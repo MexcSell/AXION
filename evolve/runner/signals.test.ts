@@ -126,3 +126,23 @@ test('the newest 3 checks end lines reach Signals.checks with detail cut to 300'
   assert.ok(s.checks.every((c) => c.detail.length === 300), s.checks.map((c) => c.detail.length).join());
   assert.deepEqual(s.guard, [], 'no outcome lines');
 });
+
+test('an inject-failure run is no evidence: its runner lines and the Guard lines of its commits are left out', () => {
+  const inj = 'f'.repeat(40);
+  const s = boundSignals(raw({
+    runner: [
+      { at: '2026-11-27T11:00:00.000Z', event: 'deploy', mission: 'M-5', attempt: 1, commit: inj, injected: true },
+      { at: '2026-11-27T11:10:00.000Z', event: 'end', mission: 'M-5', attempt: 1, commit: inj, outcome: 'rolled_back', reason: 'injected', injected: true },
+      end(6, 'a real one'),
+    ],
+    guard: [
+      { at: '2026-11-27T11:05:00.000Z', sha: inj, step: 'checks', event: 'end', ok: true, detail: 'passed 1 (baseline 1)' },
+      { at: '2026-11-27T11:09:00.000Z', sha: inj, step: 'record', event: 'outcome', outcome: 'rolled_back', failedStep: 'watch', reason: 'watch failed: injected 503' },
+      outcome(7, 'a real rejection'),
+    ],
+  }), [SECRET]);
+  assert.deepEqual(s.runner.map((r) => r.mission), ['M-6']);
+  assert.deepEqual(s.guard.map((g) => g.reason), ['a real rejection']);
+  assert.deepEqual(s.checks, []);
+  assert.ok(!JSON.stringify(s).includes('injected'));
+});

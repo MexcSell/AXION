@@ -55,7 +55,11 @@ export function boundSignals(raw: RawSignals, secrets: string[]): Signals {
   /** redact (before any cut: a cut through a secret leaves an unredactable part), emails out, cut, storable */
   const clean = (v: unknown, n: number) => storable(noEmail(storable(redactSecrets(str(v), secrets))).slice(0, n));
   const sha12 = (v: unknown) => clean(v, 12);
-  const guardLines = Array.isArray(raw.guard) ? raw.guard.filter(isRec) : [];
+  const runnerLines = Array.isArray(raw.runner) ? raw.runner.filter(isRec) : [];
+  // `once --inject-failure` (Claude Code's demo) is no evidence: its runner lines and the Guard's lines of its commits are left
+  // out (as churn.ts leaves them out of anti-churn)
+  const injected = new Set(runnerLines.filter((e) => e.injected === true && typeof e.commit === 'string').map((e) => e.commit as string));
+  const guardLines = (Array.isArray(raw.guard) ? raw.guard.filter(isRec) : []).filter((l) => !(typeof l.sha === 'string' && injected.has(l.sha)));
 
   const guard = guardLines
     .filter((l) => l.event === 'outcome' && typeof l.outcome === 'string' && typeof l.sha === 'string')
@@ -68,8 +72,8 @@ export function boundSignals(raw: RawSignals, secrets: string[]): Signals {
     .slice(-B.checks).reverse()
     .map((l) => ({ at: clean(l.at, 40), sha12: sha12(l.sha), ok: l.ok === true, detail: clean(l.detail, B.checksDetail) }));
 
-  const runner = (Array.isArray(raw.runner) ? raw.runner : [])
-    .filter((e) => isRec(e) && e.event === 'end' && e.outcome !== 'settled')
+  const runner = runnerLines
+    .filter((e) => e.event === 'end' && e.outcome !== 'settled' && e.injected !== true)
     .slice(-B.runnerEnds).reverse()
     .map((e) => ({ at: clean(e.at, 40), mission: clean(e.mission, 40), outcome: clean(e.outcome, 40), reason: clean(e.reason, B.runnerReason) }));
 
