@@ -61,6 +61,11 @@ export const QUOTA_PATTERNS: RegExp[] = [
   /usage limit reached/i,
   /\b(?:5-hour|weekly|session|daily) limit reached/i,
   /you(?:'|’)ve hit your (?:usage )?limit/i,
+  // Claude CLI 2.1.325: "You've hit your 5-hour/weekly/monthly (spend) limit", "...your team's shared budget", and so on
+  /you(?:'|’)ve hit your\b/i,
+  /\bout of usage\b/i,
+  /spend limit reached/i,
+  /credit balance (?:is )?too low/i,
   /\brate[ _-]?limit(?:ed|_error)?\b/i,
   /\b429\b/,
   /quota (?:exceeded|exhausted)/i,
