@@ -202,6 +202,58 @@ describe('Settings and nav', () => {
   });
 });
 
+// S3-R12 (I2): the owner's only shell-free kill switch (Settings › Evolution: Pause) and the Evolution page are mounted from
+// two unprotected files. These source pins (this file is modify:-protected once live and runs in the Guard's checks) make an
+// auto-live change that drops either mount fail the Guard. Comments are stripped first, so a commented-out mount does not pass.
+const code = (src: string) => src.replace(/\/\*[\s\S]*?\*\//g, '').split('\n').map((l) => l.replace(/(^|[^:'"`\\])\/\/.*$/, '$1')).join('\n');
+const esc = (s: string) => s.replace(/[.*+?^${}()|[\]\\/]/g, '\\$&');
+/** the identifier a module's default export or named export `name` is bound to (static import or React.lazy), or null */
+function boundTo(src: string, module: string, name: string): string | null {
+  const mod = `['"](?:@\\/|\\.\\.?\\/)${esc(module)}(?:\\.tsx)?['"]`;
+  const named = new RegExp(`import\\s*\\{[^}]*?\\b${name}(?:\\s+as\\s+(\\w+))?\\s*[,}][^;]*?from\\s*${mod}`).exec(src);
+  if (named) return named[1] ?? name;
+  const def = new RegExp(`import\\s+(\\w+)\\s+from\\s*${mod}`).exec(src);
+  if (def) return def[1];
+  const lazy = new RegExp(`(?:const|let)\\s+(\\w+)\\s*=\\s*(?:React\\.)?lazy\\(\\s*\\(\\)\\s*=>\\s*import\\(\\s*${mod}\\s*\\)`).exec(src);
+  return lazy ? lazy[1] : null;
+}
+function settingsMountsEvolution(raw: string): boolean {
+  const src = code(raw);
+  const id = boundTo(src, 'features/evolution/EvolutionSettingsTab', 'EvolutionSettingsTab');
+  return id !== null && new RegExp(`tab\\s*===\\s*['"]Evolution['"]\\s*&&[^;]{0,240}?<${id}\\b`).test(src);
+}
+function appRoutesEvolve(raw: string): boolean {
+  const src = code(raw);
+  const id = boundTo(src, 'features/evolution/EvolvePage', 'EvolvePage');
+  if (id === null) return false;
+  const el = `element=\\{\\s*<${id}\\b[^}]*\\}`;
+  return new RegExp(`<Route\\b[^<]*?path=["']/evolve["'][^<]*?${el}`).test(src) || new RegExp(`<Route\\b[^<]*?${el}[^<]*?path=["']/evolve["']`).test(src);
+}
+
+describe('the Evolution mounts (I2)', () => {
+  const settings = readFileSync(new URL('../../web/src/pages/Settings.tsx', import.meta.url), 'utf8');
+  const app = readFileSync(new URL('../../web/src/App.tsx', import.meta.url), 'utf8');
+  it('Settings.tsx renders <EvolutionSettingsTab /> on the Evolution tab', () => expect(settingsMountsEvolution(settings)).toBe(true));
+  it('App.tsx routes /evolve to EvolvePage', () => expect(appRoutesEvolve(app)).toBe(true));
+  it('the pins fail when a mount is dropped, renamed away or commented out; a lazy mount passes', () => {
+    const tab = /<EvolutionSettingsTab \/>/;
+    expect(tab.test(settings)).toBe(true);
+    expect(settingsMountsEvolution(settings.replace(tab, '<Panel title="Evolution">gone</Panel>'))).toBe(false);
+    expect(settingsMountsEvolution(settings.replace(/import \{ EvolutionSettingsTab \} from[^\n]*\n/, ''))).toBe(false);
+    expect(settingsMountsEvolution(settings.replace(/tab === 'Evolution' &&/, "tab === 'Evolutionx' &&"))).toBe(false);
+    expect(settingsMountsEvolution(settings.replace(/\n(\s*)\{tab === 'Evolution'[^\n]*/, (l) => `\n// ${l.trim()}`))).toBe(false);
+    expect(settingsMountsEvolution(settings.replace(/import \{ EvolutionSettingsTab \} from ('[^']+');/,
+      "const EvolutionSettingsTab = lazy(() => import($1).then((m) => ({ default: m.EvolutionSettingsTab })));"))).toBe(true);
+    const route = /<Route path="\/evolve" element=\{<Evolve \/>\} \/>/;
+    expect(route.test(app)).toBe(true);
+    expect(appRoutesEvolve(app.replace(route, ''))).toBe(false);
+    expect(appRoutesEvolve(app.replace(route, '<Route path="/evolve" element={<NotFound />} />'))).toBe(false);
+    expect(appRoutesEvolve(app.replace(/const Evolve = lazy[^\n]*\n/, ''))).toBe(false);
+    expect(appRoutesEvolve(app.replace(route, '{/* <Route path="/evolve" element={<Evolve />} /> */}'))).toBe(false);
+    expect(appRoutesEvolve(app.replace(/const Evolve = lazy[^\n]*\n/, "import Evolve from '@/features/evolution/EvolvePage';\n"))).toBe(true);
+  });
+});
+
 describe('help keys', () => {
   it('every help key used by the new files exists in the registry', () => {
     const dir = new URL('../../web/src/features/evolution/', import.meta.url);
