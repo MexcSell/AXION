@@ -359,3 +359,46 @@ test('R31: the Workshop user comes from the config (axion-ws, looked up by the r
   const run = calls.find((c) => c.args[0] === 'run')!.args;
   assert.equal(run[run.indexOf('--user') + 1], '987:982');
 });
+
+// ---- step 3: Claude 1's usage limit (B8) and the effective engineer cap ----
+
+test('a CLI envelope {is_error:true, result:"Claude AI usage limit reached|<epoch>"} → not ok with quota.until = epoch*1000; the shown error has no secret', async () => {
+  const epoch = Math.floor(Date.now() / 1000) + 2 * 3600;
+  const stdout = JSON.stringify({ type: 'result', subtype: 'success', is_error: true, result: `Claude AI usage limit reached|${epoch} ${FAKE_SECRET}` });
+  const r = await runEngineer({ changeDir: CHANGE, mission, attempt: 1 }, fakeExec({ runAnswer: { code: 1, stdout, stderr: `x ${FAKE_SECRET}` } }).exec, cfg);
+  assert.equal(r.ok, false);
+  assert.deepEqual(r.quota, { until: epoch * 1000 });
+  assert.ok(!(r.error ?? '').includes(FAKE_SECRET), r.error);
+  const rv = await runReviewer({ mission, diff: '+x\n' }, fakeExec({ runAnswer: { code: 1, stdout } }).exec, cfg);
+  assert.equal(rv.ok, false);
+  assert.deepEqual(rv.quota, { until: epoch * 1000 });
+  assert.ok(!rv.concerns.join(' ').includes(FAKE_SECRET));
+  // the raw stderr too (exit ≠ 0, no stdout); no epoch → now + 60 min (clamped)
+  const t0 = Date.now();
+  const s = await runEngineer({ changeDir: CHANGE, mission, attempt: 1 }, fakeExec({ runAnswer: { code: 1, stderr: 'API Error: 429 {"type":"error","error":{"type":"rate_limit_error"}}' } }).exec, cfg);
+  assert.equal(s.ok, false);
+  assert.ok(s.quota && s.quota.until >= t0 + 60 * 60_000 && s.quota.until <= Date.now() + 60 * 60_000, JSON.stringify(s.quota));
+});
+
+test('a non-envelope stdout mentioning "429" or "ratelimit.ts" with exit 1 → not quota; a successful answer that mentions it is not quota either', async () => {
+  for (const stdout of ['edited web/src/ratelimit.ts', 'HTTP 429 handling added', '{"partial": "429"']) {
+    const r = await runEngineer({ changeDir: CHANGE, mission, attempt: 1 }, fakeExec({ runAnswer: { code: 1, stdout } }).exec, cfg);
+    assert.equal(r.ok, false);
+    assert.equal(r.quota, undefined, stdout);
+  }
+  const ok = await runEngineer({ changeDir: CHANGE, mission, attempt: 1 }, fakeExec({ runAnswer: { stdout: envelope('added ratelimit.ts for 429 usage limit reached <report>{"goal":"g"}</report>') } }).exec, cfg);
+  assert.equal(ok.ok, true);
+  assert.equal(ok.quota, undefined);
+  const env = await runEngineer({ changeDir: CHANGE, mission, attempt: 1 }, fakeExec({ runAnswer: { stdout: envelope('usage limit reached', { is_error: false, subtype: 'error_max_turns' }) } }).exec, cfg);
+  assert.equal(env.ok, false);
+  assert.equal(env.quota, undefined, 'only an error envelope (is_error: true) is scanned');
+});
+
+test('runEngineer: the effective cap (capMs) is used when it is below the ceiling; never above cfg.engineerCapMs', async () => {
+  const a = fakeExec({ runAnswer: { stdout: envelope('<report>{}</report>') } });
+  await runEngineer({ changeDir: CHANGE, mission, attempt: 1, capMs: 7 * 60_000 }, a.exec, cfg);
+  assert.ok(a.sleeps.includes(7 * 60_000), String(a.sleeps));
+  const b = fakeExec({ runAnswer: { stdout: envelope('<report>{}</report>') } });
+  await runEngineer({ changeDir: CHANGE, mission, attempt: 1, capMs: 99 * 60_000 }, b.exec, cfg);
+  assert.ok(b.sleeps.includes(cfg.engineerCapMs) && !b.sleeps.includes(99 * 60_000), String(b.sleeps));
+});

@@ -20,6 +20,7 @@ import { LOG_OPTS } from '../guard/effects-docker.ts';
 import { engineerPrompt, parseReport, parseReview, reviewerPrompt } from './prompts.ts';
 import type { Mission } from './prompts.ts';
 import { loadRules, redactSecrets, SAFE_PATH } from './gates.ts';
+import { isQuotaError, quotaUntil } from './limits.ts';
 
 export type RunResult = { code: number; stdout: string; stderr: string };
 export type ExecOpts = { input?: string; timeoutMs?: number };
@@ -169,7 +170,8 @@ function dockerRun(cfg: WorkshopConfig, name: string, mount: string | null, clau
 }
 
 type Envelope = { is_error?: unknown; subtype?: unknown; result?: unknown; permission_denials?: unknown };
-type CliOutcome = { ok: true; result: string; denials: number } | { ok: false; timedOut: boolean; error: string; containerAlive?: true };
+/** quota (step 3, B8): Claude 1's usage limit, seen in the raw stderr or in the `result` of an error envelope (never in an answer) */
+type CliOutcome = { ok: true; result: string; denials: number } | { ok: false; timedOut: boolean; error: string; containerAlive?: true; quota?: { until: number } };
 
 const tail = (s: string, n = 400) => (s.length > n ? `…${s.slice(-n)}` : s).trim();
 const NO_SUCH = /no such (container|object)/i;
@@ -199,6 +201,9 @@ async function ensureGone(x: Exec, name: string): Promise<boolean> {
  * After ANY non-ok outcome (timeout, failed docker client, signal-killed client, lost daemon connection, a CLI error) the
  * container is killed, removed and confirmed gone (I5); if it still exists the outcome says containerAlive: the caller
  * must not diff or commit the tree (the container may still write to /work). Raw texts are redacted before any cut.
+ * Step 3 (B8): a non-ok outcome carries `quota` when its raw stderr, or the `result` of an envelope with `is_error: true`,
+ * matches QUOTA_PATTERNS (scanned before any cut; the shown error stays redacted). Stdout that is not such an envelope is
+ * never scanned, so an agent's text that mentions `ratelimit.ts` or `429` cannot trip it.
  */
 async function cliRun(x: Exec, name: string, args: string[], input: string, capMs: number, secrets: string[]): Promise<CliOutcome> {
   const red = (t: string) => redactSecrets(t, secrets);
@@ -221,15 +226,19 @@ async function cliRun(x: Exec, name: string, args: string[], input: string, capM
       return { ok: false, timedOut: false, error: `docker client failed: ${tail(red(e instanceof Error ? e.message : String(e)))}` };
     }
     const r = done.r;
-    if (r.code !== 0 && r.stdout.trim() === '') return { ok: false, timedOut: false, error: `exit ${r.code}: ${tail(red(r.stderr))}` };
+    // B8: the raw texts, before any cut or redaction (only stderr and an error envelope's result)
+    const quota = (raw: string): { quota?: { until: number } } => (isQuotaError(raw) ? { quota: { until: quotaUntil(raw, Date.now()) } } : {});
+    if (r.code !== 0 && r.stdout.trim() === '') return { ok: false, timedOut: false, error: `exit ${r.code}: ${tail(red(r.stderr))}`, ...quota(r.stderr) };
     let env: Envelope;
     try {
       env = JSON.parse(r.stdout.trim()) as Envelope;
     } catch {
-      return { ok: false, timedOut: false, error: `unparsable CLI output (exit ${r.code})` };
+      return { ok: false, timedOut: false, error: `unparsable CLI output (exit ${r.code})`, ...quota(r.stderr) };
     }
     if (env.is_error !== false || env.subtype !== 'success' || typeof env.result !== 'string') {
-      return { ok: false, timedOut: false, error: `CLI error: ${tail(red(String(env.subtype)), 80)} (exit ${r.code})` };
+      const q = env.is_error === true && typeof env.result === 'string' && isQuotaError(env.result) ? quota(env.result) : quota(r.stderr);
+      const limit = q.quota ? '; Claude 1\'s usage limit was reached' : '';
+      return { ok: false, timedOut: false, error: `CLI error: ${tail(red(String(env.subtype)), 80)} (exit ${r.code})${limit}`, ...q };
     }
     return { ok: true, result: env.result, denials: Array.isArray(env.permission_denials) ? env.permission_denials.length : 0 };
   })();
@@ -253,14 +262,20 @@ export type EngineerResult = {
   denials?: number;
   /** the container could not be confirmed gone: do not diff or commit the tree (I5) */
   containerAlive?: true;
+  /** step 3 (B8): Claude 1's usage limit was reached; the runner pauses until then and requeues the mission */
+  quota?: { until: number };
 };
+/** the reviewer's verdict; `quota` as in EngineerResult */
+export type ReviewResult = { ok: boolean; concerns: string[]; quota?: { until: number } };
 
 /**
  * One engineer attempt on the exported tree at <changeDir>/tree (owned by cfg.user). ok = the CLI finished without error and
  * the answer ends with a <report> block; `denials` = tool calls the permission layer refused. The tree holds the result.
+ * `capMs` (step 3): the effective cap of this run (the DB's engineer minutes and the change's remaining wall time); it never
+ * exceeds cfg.engineerCapMs (the host ceiling).
  */
 export async function runEngineer(
-  o: { changeDir: string; mission: Mission; attempt: number; feedback?: string },
+  o: { changeDir: string; mission: Mission; attempt: number; feedback?: string; capMs?: number },
   x: Exec,
   cfg: WorkshopConfig,
 ): Promise<EngineerResult> {
@@ -284,9 +299,11 @@ export async function runEngineer(
   const name = `${cfg.namePrefix}-${o.mission.id}-a${o.attempt}`;
   const prompt = engineerPrompt({ mission: o.mission, attempt: o.attempt, feedback: o.feedback, protectedPatterns: rules });
   const args = dockerRun(cfg, name, tree, engineerArgs({ model: cfg.model, settings }));
-  const r = await cliRun(x, name, args, prompt, cfg.engineerCapMs, cfg.secrets);
+  const capMs = typeof o.capMs === 'number' && Number.isFinite(o.capMs) && o.capMs > 0 ? Math.min(o.capMs, cfg.engineerCapMs) : cfg.engineerCapMs;
+  const r = await cliRun(x, name, args, prompt, capMs, cfg.secrets);
   if (!r.ok) {
-    return { ok: false, report: '', timedOut: r.timedOut, error: redactSecrets(r.error, cfg.secrets), ...(r.containerAlive ? { containerAlive: true as const } : {}) };
+    return { ok: false, report: '', timedOut: r.timedOut, error: redactSecrets(r.error, cfg.secrets), ...(r.containerAlive ? { containerAlive: true as const } : {}),
+      ...(r.quota ? { quota: r.quota } : {}) };
   }
   const report = parseReport(r.result);
   if (report === null) return { ok: false, report: '', timedOut: false, error: 'no report block in the answer', denials: r.denials };
@@ -298,7 +315,7 @@ export async function runReviewer(
   o: { mission: Mission; diff: string; attempt?: number },
   x: Exec,
   cfg: WorkshopConfig,
-): Promise<{ ok: boolean; concerns: string[] }> {
+): Promise<ReviewResult> {
   const attempt = o.attempt ?? 1;
   checkMission(o.mission, attempt);
   checkSecrets(cfg);
@@ -306,7 +323,7 @@ export async function runReviewer(
   const name = `${cfg.namePrefix}-${o.mission.id}-a${attempt}-review`;
   const args = dockerRun(cfg, name, null, reviewerArgs({ model: cfg.model, settings: cliSettings(cfg.rules) }));
   const r = await cliRun(x, name, args, reviewerPrompt({ mission: o.mission, diff: o.diff }), cfg.reviewerCapMs, cfg.secrets);
-  if (!r.ok) return { ok: false, concerns: [redactSecrets(`review did not complete: ${r.error}`, cfg.secrets)] };
+  if (!r.ok) return { ok: false, concerns: [redactSecrets(`review did not complete: ${r.error}`, cfg.secrets)], ...(r.quota ? { quota: r.quota } : {}) };
   const v = parseReview(r.result);
   return { ok: v.ok, concerns: v.concerns.map((c) => redactSecrets(c, cfg.secrets)) };
 }
