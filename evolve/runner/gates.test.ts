@@ -95,10 +95,13 @@ const FIXTURES: Record<string, { hit: string[]; miss: string[] }> = {
     hit: ['await fetch(url)', 'x = fetch ("/a")', 'globalThis.fetch(u)', "globalThis['fetch'](u)", 'const ws = new WebSocket(u)', 'new EventSource(u)', 'new XMLHttpRequest()', 'navigator.sendBeacon(u, d)',
       // C5: optional call and aliased fetch
       'fetch?.(u)', 'globalThis.fetch?.(u)', 'const f = fetch', 'const { fetch } = globalThis', 'x(fetch)', '[fetch]', 'return fetch;', 'fetch.bind(globalThis)',
-      'fetch.call(null, u)', 'a: fetch', 'const g = window.fetch;', 'const { fetch: f } = self', 'fetch.apply(null, a)', 'const h = ok && fetch', 'run(() => fetch)', 'const f = fetch as typeof x'],
+      'fetch.call(null, u)', 'a: fetch', 'const g = window.fetch;', 'const { fetch: f } = self', 'fetch.apply(null, a)', 'const h = ok && fetch', 'run(() => fetch)', 'const f = fetch as typeof x',
+      // fix round 1: optional chaining on the global, Node's `global`, an await operand, and a line that is only fetch (multi-line)
+      'const f = globalThis?.fetch', 'const g = window?.fetch', 'const h = global.fetch', 'const { fetch } = global', 'const i = await fetch',
+      '  fetch;', '  fetch,', '  fetch', '  globalThis.fetch;', '  window?.fetch,'],
     miss: ['prefetch(x)', 'fetchData(x)', 'const fetched = 1', 'type WebSocketLike = {}', "const label = 'fetching'",
       'const fetched = x', 'x = refetch', 'onFetch = y', 'fetchData = z', 'const { refetch } = query', 'type T = { fetch: boolean }', 'x = fetch_count',
-      'const a = client.fetch', 'const { fetch } = useQuery()', 'myself.fetch.bind(x)', 'x = fetch$1', '// api mode: fetch and follow this mission', ' * means: fetch the pages, update this file'],
+      'const a = client.fetch', 'const { fetch } = useQuery()', 'myself.fetch.bind(x)', 'x = fetch$1', 'const { fetch } = globalGlue', 'x = global.fetchAll', 'refetch;', '  fetch_count,', '// api mode: fetch and follow this mission', ' * means: fetch the pages, update this file'],
   },
   url: {
     hit: ['const u = "https://evil.example/x"', "load('http://10.0.0.1:80/')", "const u = '//evil.example/p?' + d", 'new WebSocket("ws://evil.example/x")', "'wss://x.example'", 'const u = "//localhost:3000/x"', "'ftp://files.example/a'",
@@ -256,4 +259,25 @@ test('secretForms keeps the hex form at index 2, and adds C-escaped forms only w
   assert.ok(secretForms(plain).length <= 9);
   // a control character and a non-ASCII byte
   assert.ok(secretForms('ab\tcdefghijkl').includes('ab\\tcdefghijkl'));
+});
+
+test('a crafted long line is scanned in well under a second (no regex blow-up in the destructuring rules)', () => {
+  const lines = [
+    '{ '.repeat(10000) + 'fetch ',
+    '{ fetch '.repeat(2500),
+    '{ env '.repeat(3300),
+    '{'.repeat(20000),
+    '{ ' + 'fetch '.repeat(3300),
+    '{ ' + 'env '.repeat(5000),
+    '= '.repeat(10000) + 'fetch',
+    'fetch '.repeat(3300),
+    'x = ' + ' '.repeat(20000) + 'y',
+  ];
+  for (const l of lines) {
+    const t0 = Date.now();
+    scanFlags(l);
+    assert.ok(Date.now() - t0 < 1000, `${Date.now() - t0} ms on a ${l.length}-char line starting ${l.slice(0, 20)}`);
+  }
+  assert.ok(scanFlags('const { a, fetch, b } = globalThis').includes('fetch'));
+  assert.ok(scanFlags('const { a, env, b } = process').includes('env'));
 });

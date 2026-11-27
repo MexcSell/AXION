@@ -53,18 +53,29 @@ const NODE_IO = /(?:\bfrom\s*|\brequire\s*\(\s*|\bimport\s*\(\s*|\bimport\s+)['"
 const FETCH_CALL = /\bfetch\s*(?:\?\.\s*)?\(|\[\s*['"`]fetch['"`]\s*\]|\bnew\s+(?:WebSocket|EventSource|XMLHttpRequest)\b|\bsendBeacon\s*\(/;
 // a bare `fetch` (or globalThis./window./self.fetch, not a property of something else) taken as a value: assigned, passed,
 // in an array, a property value (not prose: `mode: fetch and follow`), returned, an operand, bound/called through .bind/.call/.apply, or destructured from the global
-const FETCH = String.raw`(?:\b(?:globalThis|window|self)\s*\.\s*|(?<![\w$.]))fetch(?![\w$])`;
+const FETCH = String.raw`(?:\b(?:globalThis|window|self|global)\s*\??\.\s*|(?<![\w$.]))fetch(?![\w$])`;
 const FETCH_ALIAS = new RegExp(
-  String.raw`(?:[=(\[,:?]|=>|&&|\|\||\?\?|\breturn\b)\s*${FETCH}(?!\s*\()(?!\s*\.(?!\s*(?:bind|call|apply)\b))(?!\s+(?!as\b|satisfies\b)[A-Za-z])`
+  String.raw`(?:[=(\[,:?]|=>|&&|\|\||\?\?|\b(?:return|await)\b)\s*${FETCH}(?!\s*\()(?!\s*\.(?!\s*(?:bind|call|apply)\b))(?!\s+(?!as\b|satisfies\b)[A-Za-z])`
   + String.raw`|${FETCH}\s*\.\s*(?:bind|call|apply)\b`
-  + String.raw`|\{[^}]*(?<![\w$.])fetch(?![\w$])[^}]*\}\s*=\s*(?:globalThis|window|self)\b`,
+  // an added line that is only `fetch` (the statement or call continues on a neighbouring line)
+  + String.raw`|^\s*${FETCH}\s*[;,)\]]*\s*$`,
 );
+// `{ …name… } = <global>` (destructuring). The braces are matched with [^{}]* and the inner text tested separately: a single
+// pattern with two [^}]* around the name takes cubic time on a crafted line, and a regex cannot be interrupted by a timer.
+const destructured = (name: string, from: string) => {
+  const inner = new RegExp(String.raw`(?<![\w$.])${name}(?![\w$])`);
+  const outer = new RegExp(String.raw`\{([^{}]*)\}\s*=\s*(?:${from})\b`, 'g');
+  return (s: string) => { for (const m of s.matchAll(outer)) if (inner.test(m[1])) return true; return false; };
+};
+const ENV_ACCESS = /\bprocess\s*(?:\??\.\s*env\b|(?:\?\.\s*)?\[\s*['"`]env['"`]\s*\])|(?:\bfrom\s*|\brequire\s*\(\s*|\bimport\s*\(\s*|\bimport\s+)['"`](?:node:)?process['"`]/;
+const FETCH_DESTRUCTURED = destructured('fetch', 'globalThis|window|self|global');
+const ENV_DESTRUCTURED = destructured('env', 'process');
 
 export const FLAG_RULES: { id: string; label: string; test: (line: string) => boolean }[] = [
   {
     id: 'fetch',
     label: 'network call (fetch(, WebSocket, …)',
-    test: (s) => FETCH_CALL.test(s) || FETCH_ALIAS.test(s),
+    test: (s) => FETCH_CALL.test(s) || FETCH_ALIAS.test(s) || FETCH_DESTRUCTURED(s),
   },
   // absolute URLs of any network scheme, and protocol-relative ones in a string ('//host.x/…', "//host:port", '//localhost/x',
   // '//2130706433/', '//[::1]:80');
@@ -77,7 +88,7 @@ export const FLAG_RULES: { id: string; label: string; test: (line: string) => bo
   {
     id: 'env',
     label: 'process.env',
-    test: re(/\bprocess\s*(?:\??\.\s*env\b|(?:\?\.\s*)?\[\s*['"`]env['"`]\s*\])|\{[^}]*\benv\b[^}]*\}\s*=\s*process\b|(?:\bfrom\s*|\brequire\s*\(\s*|\bimport\s*\(\s*|\bimport\s+)['"`](?:node:)?process['"`]/),
+    test: (s) => ENV_ACCESS.test(s) || ENV_DESTRUCTURED(s),
   },
   { id: 'node_io', label: 'Node network/process module import', test: re(NODE_IO) },
   { id: 'child_process', label: 'child_process', test: re(/\bchild_process\b/) },
