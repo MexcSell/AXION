@@ -28,8 +28,12 @@
 // `failed` with the reason. A refused mission write (the mission left `running`: paused, canceled) stops the change at
 // once and is never retried; the runner-history keeps the truth. Every text that reaches the mission is redacted with every
 // form of every secret, and nothing the engineer produced (report, file names, diffstat) is shown before the gates pass.
+// Step 3 (Task 7, C4): a thumbs-down revert mission (origin revert) has one attempt, no engineer and no reviewer: revert.ts
+// builds it in repo.git (prepareRevert: went-live check, noop, conflict, gates), then the same typecheck, R34 hold and Guard;
+// any failure ends it failed (never a next attempt). Its deploy/held lines carry `revertOf`; live → the `reverted` churn entry.
 
 import { gates, redactSecrets } from './gates.ts';
+import type { GateResult } from './gates.ts';
 import type { Mission } from './prompts.ts';
 import type { EngineerResult, ReviewResult } from './workshop.ts';
 import type { ClassifyInput } from '../guard/classify.ts';
@@ -40,6 +44,7 @@ import { areasOf, blockedPatch, churnKind } from './churn.ts';
 import type { ChurnEntry } from './churn.ts';
 import { payloadHash, runnerStatus, scorecardRows } from './scorecard.ts';
 import { ideaTick } from './ideas.ts';
+import { fileRevertRequest, prepareRevert, recordReverted } from './revert.ts';
 import type { IdeaInfo } from './prompts.ts';
 import type { WorkshopRun } from './workshop.ts';
 import type { RawSignals } from './signals.ts';
@@ -106,6 +111,12 @@ export interface MissionCli {
   fileIdea(idea: IdeaInfo): Promise<{ id: string }>;
   /** step 3 (G3): `settings-set`, the patch on stdin, no --by (the first approved administrator); throws on failure */
   settingsSet(patch: { ideasEnabled?: boolean }): Promise<void>;
+  /**
+   * step 3 (Task 7): `file --origin revert --of <mission> --commit <sha> --by <user id>` (a thumbs-down request of `config`):
+   * the new revert mission, or `exists` (revert_exists: one was filed for that commit before); any other refusal (not_live,
+   * staffing_unfinished with the mission's id, …) or failure throws
+   */
+  fileRevert(r: { mission: string; commit: string; by: string }): Promise<{ id: string } | { exists: string }>;
 }
 
 /** one line of runner-history.jsonl: outcomes and pointers only, never a diff, a report or a secret */
@@ -122,6 +133,11 @@ export type HistoryEntry = {
   outcome?: string; reason?: string; injected?: boolean; by?: string; since?: string;
   /** step 3, on claim/deploy/held lines: `git patch-id --stable` of the engineer's diff, its areas (churn.ts), the mission's origin */
   patchId?: string; areas?: string[]; origin?: string;
+  /**
+   * step 3 (Task 7), on a revert's deploy/held lines: the reverted change (its mission and commit), its own patch id (its diff on
+   * its parent) and areas: the `reverted` churn entry whoever sees the revert go live writes (runChange, approve, settle)
+   */
+  revertOf?: { mission: string; commit: string; patchId: string; areas: string[] };
 };
 export type GuardStep = { step: string; event: 'start' | 'end'; ok?: boolean; detail?: string };
 export type GuardResult = { outcome: string; failedStep?: string; reason?: string; image?: string; hits?: string[]; base?: string };
@@ -134,6 +150,12 @@ export type DeployAnswer = { code: number; result: GuardResult | null; stderr: s
   /** M3: evolve/main is at the deployed commit after the Guard ended (read only for exit 1 with a live record) */
   mainAtSha?: boolean };
 export type Diff = { text: string; files: ClassifyInput[]; stat: string };
+/**
+ * step 3 (Task 7): a revert built in repo.git (effects.ts revertCommit): ok (the commit on live, an empty change directory, the
+ * target's resolved parent), noop (the tree is live's already), conflict (the files), refused (a merge or a root commit)
+ */
+export type RevertResult = { kind: 'ok'; sha: string; changeDir: string; parent: string } | { kind: 'noop'; why: string }
+  | { kind: 'conflict'; files: string[] } | { kind: 'refused'; why: string };
 
 export interface RunnerEffects {
   missions: MissionCli;
@@ -211,6 +233,15 @@ export interface RunnerEffects {
   idea(o: { changeDir: string; prompt: string }): Promise<WorkshopRun>;
   /** the idea judge (tester-01): no tools, no mount (workshop.ts runJudge) */
   judge(o: { prompt: string; name: string }): Promise<WorkshopRun>;
+  // ---- step 3 (Task 7): the thumbs-down revert ----
+  /**
+   * the revert of `target` on `live` in the bare repo.git, no worktree: `git merge-tree --write-tree --merge-base=<target>
+   * <live> <target^>` and `commit-tree <tree> -p <live>` (author and committer axion-evolve revert); the message is
+   * `Revert "<target subject>"`, a blank line, then `message`. ok: <changes>/<id>/a1 is created empty.
+   */
+  revertCommit(o: { id: string; target: string; live: string; message: string }): Promise<RevertResult>;
+  /** `git merge-base --is-ancestor a b` */
+  isAncestor(a: string, b: string): Promise<boolean>;
 }
 
 export type ChangeOutcome = {
@@ -218,7 +249,9 @@ export type ChangeOutcome = {
   /** inject_live: the injected failure went live (an alarm, never a success) */
   outcome: 'live' | 'needs_owner' | 'rejected' | 'rolled_back' | 'failed' | 'stopped' | 'gone' | 'error' | 'inject_live'
     /** step 3 (B8): Claude 1's usage limit; the mission was requeued and the runner paused until the limit resets */
-    | 'requeued';
+    | 'requeued'
+    /** step 3 (Task 7): a revert with nothing to undo (finish noop) */
+    | 'noop';
   attempt: number; commit?: string; reason: string;
   /** the mission may still show the change in flight (a refused write, a finish that threw, a runner error): settle it now */
   settle?: true;
@@ -488,6 +521,9 @@ export async function runChange(fx: RunnerEffects, m: Mission, opts: { inject: b
   /** a finish threw after the Guard answered (an `unsettled` line): the tick settles it right after (I3) */
   let unsettled = false;
   const pushed: string[] = [];
+  /** step 3 (Task 7): a thumbs-down revert (one attempt, no engineer, no reviewer; never injected: the tick passes inject false) */
+  const isRevert = m.origin === 'revert';
+  const maxAttempts = isRevert ? 1 : CAPS.attempts;
   const hist = (e: Omit<HistoryEntry, 'at'>) => fx.appendHistory({ mission: m.id, ...e, ...(opts.inject ? { injected: true } : {}) });
   /** the end line (the truth), then the pause rule */
   const done = async (o: ChangeOutcome): Promise<ChangeOutcome> => {
@@ -543,75 +579,90 @@ export async function runChange(fx: RunnerEffects, m: Mission, opts: { inject: b
     if (secrets.length === 0) return await end('failed', 'error', 'The runner could not read its secrets (secrets/*.env); it refuses to work without redaction.', { state: 'failed' });
     let feedback: string | undefined;
     let lastRejected: { text: string; evolve: FinishEvolve } | null = null;
-    for (attempt = 1; attempt <= CAPS.attempts; attempt++) {
+    for (attempt = 1; attempt <= maxAttempts; attempt++) {
       await checkpoint(`attempt ${attempt}`);
-      const base = await fx.liveSha();
-      await w.say(AGENTS.gm, attempt === 1
-        ? `The GM handed the change to ${AGENTS.engineer} (attempt 1 of ${CAPS.attempts}, on evolve/main ${short(base)}).`
-        : `Attempt ${attempt} of ${CAPS.attempts}: back to ${AGENTS.engineer} with the feedback (on evolve/main ${short(base)}).`,
-      { state: 'working', attempt, base }, [...ATTEMPT_FIELDS]);
-      const changeDir = await fx.exportTree(m.id, attempt, base);
+      let changeDir: string, base: string, sha: string, d: Diff, g: GateResult, message: string, engDiff: string, patchId: string, areas: string[];
+      let report: string | undefined;
+      let revertOf: HistoryEntry['revertOf'];
+      if (isRevert) {
+        // step 3 (Task 7): the runner builds the revert itself in repo.git (revert.ts): no engineer, no reviewer, one attempt; no
+        // importObjects (commit-tree wrote into repo.git; the empty change directory has no scratch objects: F14)
+        const p = await prepareRevert(fx, m, { secrets, say: w.say, clear: [...ATTEMPT_FIELDS] });
+        if (p.kind === 'end') return await end(p.outcome, p.outcome, p.text, p.evolve);
+        ({ changeDir, base, sha, d, g, message, patchId, areas, revertOf } = p);
+        engDiff = d.text;
+      } else {
+        base = await fx.liveSha();
+        await w.say(AGENTS.gm, attempt === 1
+          ? `The GM handed the change to ${AGENTS.engineer} (attempt 1 of ${CAPS.attempts}, on evolve/main ${short(base)}).`
+          : `Attempt ${attempt} of ${CAPS.attempts}: back to ${AGENTS.engineer} with the feedback (on evolve/main ${short(base)}).`,
+        { state: 'working', attempt, base }, [...ATTEMPT_FIELDS]);
+        changeDir = await fx.exportTree(m.id, attempt, base);
 
-      // ---- engineer (nothing it produced is shown before the gates) ----
-      const capMs = Math.max(60_000, Math.min(lim.engineerMs, lim.wallMs - elapsed()));
-      const eng = await fx.engineer({ changeDir, mission: m, attempt, capMs, ...(feedback !== undefined ? { feedback } : {}) });
-      if (eng.containerAlive) {
-        if (eng.quota) await fx.writeQuotaPause(eng.quota.until, `Claude 1's usage limit was reached (the engineer, ${m.id} attempt ${attempt})`);
-        return await end('failed', 'failed', `The engineer's container could not be confirmed gone, so its tree was not used (nothing committed): ${eng.error ?? ''}`, { state: 'failed' });
-      }
-      // B8: before R29 and before any checkpoint (which would see the quota pause and stop the change instead)
-      if (eng.quota) return await requeue('the engineer', eng.quota.until);
-      if (!eng.ok) {
-        // R29: a timeout, a CLI error or a missing report is retried within the attempt cap, with the reason as feedback
-        const why = eng.timedOut
-          ? `The engineer's run of attempt ${attempt} hit the ${Math.round(capMs / 60_000)} min wall cap and was stopped; nothing was committed.`
-          : `The engineer's run of attempt ${attempt} did not finish properly (${red(eng.error ?? 'no report')}); nothing was committed.`;
-        feedback = `${why} Start again on a fresh tree: make a smaller, focused change and end your answer with the <report> block.`;
-        lastRejected = { text: why, evolve: { state: 'failed' } };
-        if (attempt < CAPS.attempts) { await w.say(AGENTS.gm, `${why} Back to ${AGENTS.engineer}.`, { state: 'working', attempt }); continue; }
-        break;
-      }
-      await w.say(AGENTS.engineer, `${AGENTS.engineer} finished attempt ${attempt}; the runner builds the commit and runs the diff gates.`, { state: 'checking', attempt });
+        // ---- engineer (nothing it produced is shown before the gates) ----
+        const capMs = Math.max(60_000, Math.min(lim.engineerMs, lim.wallMs - elapsed()));
+        const eng = await fx.engineer({ changeDir, mission: m, attempt, capMs, ...(feedback !== undefined ? { feedback } : {}) });
+        if (eng.containerAlive) {
+          if (eng.quota) await fx.writeQuotaPause(eng.quota.until, `Claude 1's usage limit was reached (the engineer, ${m.id} attempt ${attempt})`);
+          return await end('failed', 'failed', `The engineer's container could not be confirmed gone, so its tree was not used (nothing committed): ${eng.error ?? ''}`, { state: 'failed' });
+        }
+        // B8: before R29 and before any checkpoint (which would see the quota pause and stop the change instead)
+        if (eng.quota) return await requeue('the engineer', eng.quota.until);
+        if (!eng.ok) {
+          // R29: a timeout, a CLI error or a missing report is retried within the attempt cap, with the reason as feedback
+          const why = eng.timedOut
+            ? `The engineer's run of attempt ${attempt} hit the ${Math.round(capMs / 60_000)} min wall cap and was stopped; nothing was committed.`
+            : `The engineer's run of attempt ${attempt} did not finish properly (${red(eng.error ?? 'no report')}); nothing was committed.`;
+          feedback = `${why} Start again on a fresh tree: make a smaller, focused change and end your answer with the <report> block.`;
+          lastRejected = { text: why, evolve: { state: 'failed' } };
+          if (attempt < maxAttempts) { await w.say(AGENTS.gm, `${why} Back to ${AGENTS.engineer}.`, { state: 'working', attempt }); continue; }
+          break;
+        }
+        await w.say(AGENTS.engineer, `${AGENTS.engineer} finished attempt ${attempt}; the runner builds the commit and runs the diff gates.`, { state: 'checking', attempt });
 
-      // ---- commit + gates ----
-      await checkpoint('the commit');
-      const message = `evolve(${m.id}): ${m.title.replace(/\s+/g, ' ').trim().slice(0, 60)}\n\nAttempt ${attempt}, written by ${AGENTS.engineer} in the Workshop.\n`;
-      const engSha = await fx.commit({ changeDir, parent: base, message });
-      if (engSha === null) return await end('failed', 'failed', 'No change: the engineer changed no file, so nothing was committed or deployed.', { state: 'failed', base });
-      const sha = opts.inject ? await fx.injectFailure({ changeDir, parent: engSha }) : engSha;
-      const d = await fx.diff(changeDir, base, sha);
-      const g = gates({ diff: d.text, files: d.files, secrets, report: eng.report, message });
-      if (g.secretHits.length > 0) {
-        await fx.removeChange(m.id);
-        fx.log(`${m.id}: secret gate hit (${g.secretHits.length}); tree and scratch objects deleted`);
-        return await end('failed', 'failed', SECRET_TEXT, { state: 'failed' });
+        // ---- commit + gates ----
+        await checkpoint('the commit');
+        message = `evolve(${m.id}): ${m.title.replace(/\s+/g, ' ').trim().slice(0, 60)}\n\nAttempt ${attempt}, written by ${AGENTS.engineer} in the Workshop.\n`;
+        const engSha = await fx.commit({ changeDir, parent: base, message });
+        if (engSha === null) return await end('failed', 'failed', 'No change: the engineer changed no file, so nothing was committed or deployed.', { state: 'failed', base });
+        sha = opts.inject ? await fx.injectFailure({ changeDir, parent: engSha }) : engSha;
+        d = await fx.diff(changeDir, base, sha);
+        g = gates({ diff: d.text, files: d.files, secrets, report: eng.report, message });
+        if (g.secretHits.length > 0) {
+          await fx.removeChange(m.id);
+          fx.log(`${m.id}: secret gate hit (${g.secretHits.length}); tree and scratch objects deleted`);
+          return await end('failed', 'failed', SECRET_TEXT, { state: 'failed' });
+        }
+        // ---- anti-churn: the engineer's diff must not be a patch the Guard already refused, rolled back or that was reverted ----
+        engDiff = sha === engSha ? d.text : (await fx.diff(changeDir, base, engSha)).text;
+        patchId = '';
+        try { patchId = await fx.patchId(engDiff); } catch (e) { fx.log(`${m.id}: git patch-id failed (${red(msg(e)).slice(0, 200)}); the anti-churn check is skipped for this attempt`); }
+        areas = areasOf(d.files);
+        const same = blockedPatch(await fx.readChurn().catch(() => [] as ChurnEntry[]), patchId);
+        if (same) {
+          const text = `The engineer's change of attempt ${attempt} is identical (git patch-id) to the ${same.kind} change ${short(same.commit)} of ${same.mission}; make a different change.`;
+          feedback = text;
+          lastRejected = { text, evolve: { state: 'rejected', base } };
+          if (attempt < maxAttempts) { await w.say(AGENTS.reviewer, `${text} Back to the engineer.`, { state: 'working', attempt }); continue; }
+          break;
+        }
+        report = eng.report;
+        await fx.importObjects(changeDir, base, sha);
       }
-      // ---- anti-churn: the engineer's diff must not be a patch the Guard already refused, rolled back or that was reverted ----
-      const engDiff = sha === engSha ? d.text : (await fx.diff(changeDir, base, engSha)).text;
-      let patchId = '';
-      try { patchId = await fx.patchId(engDiff); } catch (e) { fx.log(`${m.id}: git patch-id failed (${red(msg(e)).slice(0, 200)}); the anti-churn check is skipped for this attempt`); }
-      const areas = areasOf(d.files);
-      const same = blockedPatch(await fx.readChurn().catch(() => [] as ChurnEntry[]), patchId);
-      if (same) {
-        const text = `The engineer's change of attempt ${attempt} is identical (git patch-id) to the ${same.kind} change ${short(same.commit)} of ${same.mission}; make a different change.`;
-        feedback = text;
-        lastRejected = { text, evolve: { state: 'rejected', base } };
-        if (attempt < CAPS.attempts) { await w.say(AGENTS.reviewer, `${text} Back to the engineer.`, { state: 'working', attempt }); continue; }
-        break;
-      }
-      const tags = { ...(patchId ? { patchId } : {}), areas, origin: m.origin };
-      await fx.importObjects(changeDir, base, sha);
+      const tags = { ...(patchId ? { patchId } : {}), areas, origin: m.origin, ...(revertOf ? { revertOf } : {}) };
       commit = sha;
       const files = d.files.map((f) => (f.oldPath ? `${f.status} ${f.oldPath} -> ${f.path}` : `${f.status} ${f.path}`));
-      const shown = { attempt, commit: sha, base, filesChanged: files, diffStat: d.stat, report: eng.report };
+      const shown = { attempt, commit: sha, base, filesChanged: files, diffStat: d.stat, ...(report !== undefined ? { report } : {}) };
+      /** who reports the gates and the typecheck: the reviewer's desk, or the GM for a revert (it has no reviewer) */
+      const checker = isRevert ? AGENTS.gm : AGENTS.reviewer;
       const hits = [...g.protectedHits.map((p) => `protected: ${p}`), ...g.flags.map((f) => `flag: ${f}`)];
       if (hits.length > 0 && opts.inject) {
         return await end('failed', 'failed', `inject-failure run: the engineer's change needs the owner (${hits.length}: ${hits.slice(0, 5).join('; ')}). `
           + 'An injected commit is never held for approval, so nothing was kept or deployed.', { ...shown, state: 'failed', hits });
       }
       const n = `${files.length} file${files.length === 1 ? '' : 's'}`;
-      await w.say(AGENTS.reviewer, hits.length > 0
-        ? `Diff gates: no secret (${n}), but ${hits.length} hit${hits.length === 1 ? '' : 's'} (protected paths or flags): the change needs the owner's approval once the typecheck and the review pass. Typecheck next.`
+      await w.say(checker, hits.length > 0
+        ? `Diff gates: no secret (${n}), but ${hits.length} hit${hits.length === 1 ? '' : 's'} (protected paths or flags): the change needs the owner's approval once the typecheck ${isRevert ? 'passes' : 'and the review pass'}. Typecheck next.`
         : `Diff gates passed (${n}, no protected path, no flag, no secret). Typecheck next.`,
       { state: 'checking', ...shown, ...(hits.length ? { hits } : {}) });
 
@@ -623,25 +674,28 @@ export async function runChange(fx: RunnerEffects, m: Mission, opts: { inject: b
         const text = `The typecheck (tsc --noEmit, server and web) failed on attempt ${attempt}.`;
         feedback = `${text} The last ${FEEDBACK_LINES} lines:\n${errors}`;
         lastRejected = { text: feedback, evolve: { state: 'rejected', commit: sha, base, checks: errors } };
-        if (attempt < CAPS.attempts) { await w.say(AGENTS.reviewer, `${text} Back to the engineer.`, { state: 'working', attempt, checks: errors }); continue; }
+        if (attempt < maxAttempts) { await w.say(AGENTS.reviewer, `${text} Back to the engineer.`, { state: 'working', attempt, checks: errors }); continue; }
         break;
       }
-      await w.say(AGENTS.reviewer, 'Typecheck passed (server and web). The reviewer reads the diff.', { state: 'checking', attempt, checks: 'typecheck: server ok, web ok' });
+      await w.say(checker, `Typecheck passed (server and web). ${isRevert ? 'A revert has no reviewer: the Guard next.' : 'The reviewer reads the diff.'}`, { state: 'checking', attempt, checks: 'typecheck: server ok, web ok' });
 
-      // ---- reviewer (the engineer's diff; an injected failure commit is not the engineer's work) ----
-      await checkpoint('the review');
-      const rv = await fx.reviewer({ mission: m, diff: engDiff, attempt });
-      if (rv.quota) return await requeue('the reviewer', rv.quota.until);
-      if (!rv.ok) {
-        const concerns = rv.concerns.length ? rv.concerns : ['(no reason given)'];
-        const text = `The reviewer (${AGENTS.reviewer}) did not accept attempt ${attempt}:\n${concerns.map((x) => `- ${x}`).join('\n')}`;
-        feedback = text;
-        lastRejected = { text, evolve: { state: 'rejected', commit: sha, base } };
-        if (attempt < CAPS.attempts) { await w.say(AGENTS.reviewer, `${text}\nBack to the engineer.`, { state: 'working', attempt }); continue; }
-        break;
+      // ---- reviewer (the engineer's diff; an injected failure commit is not the engineer's work); a revert has none ----
+      let verdict = 'A revert has no reviewer: it restores the code the reverted change replaced, on top of the live code.';
+      if (!isRevert) {
+        await checkpoint('the review');
+        const rv = await fx.reviewer({ mission: m, diff: engDiff, attempt });
+        if (rv.quota) return await requeue('the reviewer', rv.quota.until);
+        if (!rv.ok) {
+          const concerns = rv.concerns.length ? rv.concerns : ['(no reason given)'];
+          const text = `The reviewer (${AGENTS.reviewer}) did not accept attempt ${attempt}:\n${concerns.map((x) => `- ${x}`).join('\n')}`;
+          feedback = text;
+          lastRejected = { text, evolve: { state: 'rejected', commit: sha, base } };
+          if (attempt < maxAttempts) { await w.say(AGENTS.reviewer, `${text}\nBack to the engineer.`, { state: 'working', attempt }); continue; }
+          break;
+        }
+        verdict = `The reviewer (${AGENTS.reviewer}) accepted the change.${rv.concerns.length ? ` Notes: ${rv.concerns.join('; ')}` : ''}`;
+        await w.say(AGENTS.reviewer, verdict, { state: 'checking', attempt });
       }
-      const verdict = `The reviewer (${AGENTS.reviewer}) accepted the change.${rv.concerns.length ? ` Notes: ${rv.concerns.join('; ')}` : ''}`;
-      await w.say(AGENTS.reviewer, verdict, { state: 'checking', attempt });
 
       // ---- R34: a protected or flagged change is held only after the typecheck and the review passed ----
       if (hits.length > 0) {
@@ -678,6 +732,8 @@ export async function runChange(fx: RunnerEffects, m: Mission, opts: { inject: b
       const r = a.recorded ?? null;
       // step 3: a rejection at a step of the change's own (build, checks, boot, start, smoke) or a rollback is churn
       await recordChurn(fx, { outcome: kind, failedStep: r?.failedStep, mission: m.id, commit: sha, patchId, areas, injected: opts.inject });
+      // step 3 (C4): a revert that went live counts as `reverted` for that change's areas (before any finish: the truth first)
+      if (kind === 'live' && !opts.inject) await recordReverted(fx, revertOf);
       if (w.gone) {
         // the mission refused a write while the Guard ran: record what the Guard really did, write nothing more
         const real: ChangeOutcome['outcome'] = kind === 'live' && opts.inject ? 'inject_live' : kind === 'busy' || kind === 'unclear' ? 'failed' : kind;
@@ -692,7 +748,8 @@ export async function runChange(fx: RunnerEffects, m: Mission, opts: { inject: b
           await raiseAlarm(fx, sha, m.id);
           return o;
         }
-        return await end('completed', 'live', `Live: ${short(sha)} passed the Guard (build, checks, boot, smoke, switch, watch) and evolve/main is at it.`, { ...shown, guard: gi }, deployed);
+        const undone = revertOf ? ` The change ${short(revertOf.commit)} of ${revertOf.mission} is undone (reverted).` : '';
+        return await end('completed', 'live', `Live: ${short(sha)} passed the Guard (build, checks, boot, smoke, switch, watch) and evolve/main is at it.${undone}`, { ...shown, guard: gi }, deployed);
       }
       if (kind === 'needs_owner') {
         const gh = r?.hits ?? [];
@@ -710,7 +767,8 @@ export async function runChange(fx: RunnerEffects, m: Mission, opts: { inject: b
       if (kind === 'rolled_back') {
         return await end('failed', 'rolled_back', `Rolled back: the Guard switched to ${short(sha)}, then ${r?.failedStep ?? 'a step'} failed and the previous version is live again (${r?.reason ?? ''}).`, { ...shown, state: 'rolled_back', guard: gi }, deployed);
       }
-      if (kind === 'rejected' && (r?.failedStep === 'build' || r?.failedStep === 'checks')) {
+      // a revert has no next attempt: any rejection ends it failed below (C4)
+      if (kind === 'rejected' && !isRevert && (r?.failedStep === 'build' || r?.failedStep === 'checks')) {
         const text = `The Guard rejected attempt ${attempt} at ${r.failedStep}.`;
         feedback = `${text} Its reason (the Guard keeps only the tail of the failing log):\n${lastLines(red(r.reason ?? ''))}`;
         lastRejected = { text: feedback, evolve: { ...shown, state: 'rejected', guard: gi } };
@@ -718,17 +776,20 @@ export async function runChange(fx: RunnerEffects, m: Mission, opts: { inject: b
         pushed.pop();
         await hist({ event: 'retry', attempt, commit: sha, outcome: 'rejected', reason: `${r.failedStep}`.slice(0, 40) });
         answered = false; // the change goes on
-        if (attempt < CAPS.attempts) { await w.say(AGENTS.release, `${text} Back to the engineer with the reason.`, { state: 'working', attempt, guard: gi }); continue; }
+        if (attempt < maxAttempts) { await w.say(AGENTS.release, `${text} Back to the engineer with the reason.`, { state: 'working', attempt, guard: gi }); continue; }
         break;
       }
       const why = kind === 'busy' ? gi.reason ?? 'busy' : guardText(a);
-      const o = await end('failed', kind === 'rejected' ? 'rejected' : 'failed', `The Guard did not deploy the change: ${why}`, { ...shown, state: kind === 'rejected' ? 'rejected' : 'failed', guard: gi }, deployed);
+      const o = await end('failed', kind === 'rejected' ? 'rejected' : 'failed', `The Guard did not deploy the change: ${why}${isRevert ? '\nA revert gets one attempt: it is not retried and no engineer fixes it.' : ''}`, { ...shown, state: kind === 'rejected' ? 'rejected' : 'failed', guard: gi }, deployed);
       if (kind === 'unclear') await pauseUnclear(fx, m.id, a, red);
       return o;
     }
-    attempt = Math.min(attempt, CAPS.attempts);
+    attempt = Math.min(attempt, maxAttempts);
     const last = lastRejected ?? { text: 'no attempt passed', evolve: {} };
     const kind = last.evolve.state === 'failed' ? 'failed' : 'rejected';
+    if (isRevert) {
+      return await end('failed', kind, `The revert did not pass: ${last.text}\nA revert gets one attempt: it is not retried and no engineer fixes it. Nothing was deployed.`, { ...last.evolve, state: kind });
+    }
     return await end('failed', kind, `Failed after ${CAPS.attempts} attempts. The last one: ${last.text}`, { ...last.evolve, state: kind });
   } catch (e) {
     if (e instanceof Gone) {
@@ -847,13 +908,16 @@ async function settle(fx: RunnerEffects, o: { wait: boolean; recover: boolean; /
         closed = false;
       }
     }
-    const tags = { ...(d.patchId ? { patchId: d.patchId } : {}), ...(d.areas ? { areas: d.areas } : {}), ...(d.origin ? { origin: d.origin } : {}) };
+    const tags = { ...(d.patchId ? { patchId: d.patchId } : {}), ...(d.areas ? { areas: d.areas } : {}), ...(d.origin ? { origin: d.origin } : {}),
+      ...(d.revertOf ? { revertOf: d.revertOf } : {}) };
     if (outcome === 'needs_owner') await fx.appendHistory({ event: 'held', mission: d.mission, attempt: d.attempt, ref: d.ref, commit: d.commit, base: d.base, ...tags });
     else if (d.ref) await fx.deleteRef(d.ref).catch(() => {});
     // step 3: churn from the deploy line's patch id and areas (a deploy line only: an unsettled one was recorded when it ended)
     if (out && (outcome === 'rolled_back' || outcome === 'rejected')) {
       await recordChurn(fx, { outcome, failedStep: out.failedStep, mission: d.mission, commit: d.commit, patchId: d.patchId, areas: d.areas, injected: d.injected });
     }
+    // step 3 (C4): a revert settled as live counts as `reverted` (from its deploy line's revertOf)
+    if (outcome === 'live' && !d.injected) await recordReverted(fx, d.revertOf);
     if (outcome === 'rolled_back') await pauseOnStreak(fx, d.mission, await o.limit());
     if (outcome === 'inject_live') await raiseAlarm(fx, d.commit, d.mission);
     // N3: counted only when really closed (a finish that threw leaves it open as unsettled)
@@ -949,10 +1013,12 @@ function memo<T>(f: () => Promise<T>): () => Promise<T> {
 }
 
 /**
- * M1 reconcile, PAUSED, the quota pause, M2 unfinished Guard deploy, Settings › Evolution (`config`: unreadable → paused, C2),
- * the day cap in force, claim (with the run halt and the Settings pause, M7), [nothing claimed: one GM idea (ideas.ts), a filed
- * one claimed at once], one change, then I3 settle. Every result ends with the scorecard sync (syncIfChanged). The caller holds
- * the runner lock. `cadence`: the 30-min idea cadence applies (`run`; `once` ignores it, G5).
+ * The combined order after Tasks 5–7: settle (M1 reconcile) → PAUSED → the quota pause → an open deploy / M2 unfinished Guard
+ * deploy → `config` (unreadable → paused, C2) → effectiveLimits (and the streak) → the day cap → the Settings › Evolution pause
+ * (halted, nothing filed or claimed: F17) → one revert request filed (revert.ts, Task 7) → `next` (reverts first; the run halt,
+ * M7) → the change; or, when `next` is idle → one GM idea (ideas.ts, Task 6) → `next` once more → the change or idle; then I3
+ * settle. Every result ends with the scorecard sync (syncIfChanged, Task 5). The caller holds the runner lock. `cadence`: the
+ * 30-min idea cadence applies (`run`; `once` ignores it, G5).
  */
 async function tickLocked(fx: RunnerEffects, inject: boolean, cadence: boolean): Promise<TickResult> {
   const t: { limits: Limits | null } = { limits: null };
@@ -994,6 +1060,12 @@ async function tickBody(fx: RunnerEffects, inject: boolean, cadence: boolean, t:
   if (streak !== null) return { kind: 'paused', reason: streak };
   const count = claimsToday(h, fx.now());
   if (count >= limits.changesPerDay) return { kind: 'cap', count };
+  // step 3 (Task 7, F17): the Settings › Evolution pause stops the tick here: no revert is filed and nothing is claimed (the run
+  // halt stays `next`'s check, M7)
+  const cfg = await config();
+  if (cfg.settings?.paused) return { kind: 'halted', reason: `paused in Settings › Evolution: ${String(cfg.settings.pauseReason ?? 'no reason given').slice(0, 200)}` };
+  // F16: at most one thumbs-down revert request filed per tick, claimed right below (reverts sort first); never on an inject run
+  if (!inject && cfg.revertRequests.length > 0) await fileRevertRequest(fx, cfg);
   let n = await fx.missions.next();
   if (n.halted !== undefined) return { kind: 'halted', reason: n.halted };
   if (!n.mission) {
@@ -1033,7 +1105,9 @@ async function tickBody(fx: RunnerEffects, inject: boolean, cadence: boolean, t:
     out = { mission: m.id, outcome: 'live', attempt, commit: liveSha, reason: text.slice(0, 300), ...(okFin ? {} : { settle: true as const }) };
     await fx.appendHistory({ event: 'end', mission: m.id, attempt, commit: liveSha, outcome: 'settled', reason: `claimed again after live: ${okFin ? 'finished completed' : 'finish failed'}` });
   } else {
-    out = await runChange(fx, m, { inject, limits });
+    // a revert is never injected (its lines are not marked injected: approve refuses an injected held entry, churn skips one)
+    if (inject && m.origin === 'revert') fx.log(`${m.id} is a revert: --inject-failure does not apply to it; it runs as a plain revert`);
+    out = await runChange(fx, m, { inject: inject && m.origin !== 'revert', limits });
   }
   // I3: a refused write, a finish that threw or a runner error: settle now (reconcile, then recover when nothing is open); N1:
   // also after the "Already live" finish failed
@@ -1156,7 +1230,8 @@ export async function approve(fx: RunnerEffects, id: string): Promise<{ code: nu
     const attempt = held.attempt ?? 1;
     const w = writer(fx, id, secrets);
     const since = new Date(fx.now()).toISOString();
-    const tags = { ...(held.patchId ? { patchId: held.patchId } : {}), ...(held.areas ? { areas: held.areas } : {}), ...(held.origin ? { origin: held.origin } : {}) };
+    const tags = { ...(held.patchId ? { patchId: held.patchId } : {}), ...(held.areas ? { areas: held.areas } : {}), ...(held.origin ? { origin: held.origin } : {}),
+      ...(held.revertOf ? { revertOf: held.revertOf } : {}) };
     await fx.appendHistory({ event: 'deploy', mission: id, attempt, ref: held.ref, commit: held.commit, base: held.base, by: 'approve', since, ...tags });
     let a: DeployAnswer;
     // a refusal here (the mission left running right after `approved`) means: deploy nothing
@@ -1181,6 +1256,8 @@ export async function approve(fx: RunnerEffects, id: string): Promise<{ code: nu
     const kind = guardKind(a);
     const evolve = { attempt, commit: held.commit, base: held.base, guard: gi };
     await recordChurn(fx, { outcome: kind, failedStep: r?.failedStep, mission: id, commit: held.commit, patchId: held.patchId, areas: held.areas });
+    // step 3 (C4): a held revert (a protected path) that the owner made live counts as `reverted` (the held line's revertOf)
+    if (kind === 'live') await recordReverted(fx, held.revertOf);
     if (kind === 'busy') {
       // M5: the Guard stayed busy for the whole wait: nothing was deployed. The change stays held (its ref, a new held
       // entry after this end line) and the mission goes back to waiting for the approval, so the same command works again.

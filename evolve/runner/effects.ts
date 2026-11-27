@@ -30,6 +30,7 @@ import type { CliConfig, CliSignals, DeployAnswer, GuardResult, GuardStep, Histo
 import type { ChurnEntry } from './churn.ts';
 import { IDEAS, QUOTA } from './config.ts';
 import { SIGNAL_BOUNDS } from './signals.ts';
+import { validRequest } from './revert.ts';
 import { CAPS, CLI_ENV_DIR, CONTAINER_PREFIXES, DB_USER, WORKER_USER, GUARD_BIN, GUARD_LOG_DIR, WORKER_PREFIXES, HISTORY_KEEP, MAX_DIFF_BYTES, REF_PREFIX, SOCKET_DIR, TIMING } from './config.ts';
 import type { RunnerPaths } from './config.ts';
 
@@ -151,6 +152,8 @@ const GIT_SAFE = ['-c', 'core.hooksPath=/dev/null', '-c', 'core.fsmonitor=false'
   '-c', 'core.untrackedCache=false', '-c', 'core.splitIndex=false', '-c', 'core.attributesFile=/dev/null', '-c', 'core.excludesFile=/dev/null',
   '-c', 'gc.auto=0', '-c', 'maintenance.auto=false', '-c', 'core.symlinks=true'];
 const AUTHOR = { GIT_AUTHOR_NAME: 'AXION engineer', GIT_AUTHOR_EMAIL: 'engineer@axion.invalid', GIT_COMMITTER_NAME: 'axion-evolve', GIT_COMMITTER_EMAIL: 'evolve@axion.invalid' };
+/** step 3 (Task 7): the thumbs-down revert's author and committer */
+const REVERTER = { GIT_AUTHOR_NAME: 'axion-evolve revert', GIT_AUTHOR_EMAIL: 'evolve@axion.invalid', GIT_COMMITTER_NAME: 'axion-evolve revert', GIT_COMMITTER_EMAIL: 'evolve@axion.invalid' };
 const INJECTOR = { GIT_AUTHOR_NAME: 'axion-evolve inject-failure', GIT_AUTHOR_EMAIL: 'evolve@axion.invalid', GIT_COMMITTER_NAME: 'axion-evolve', GIT_COMMITTER_EMAIL: 'evolve@axion.invalid' };
 
 // ---- the exit demo's failure (once --inject-failure only) ----
@@ -535,6 +538,18 @@ export function makeEffects(o: EffectsOptions): RunnerEffects {
       const { code, out } = await cli('file', ['--origin', 'idea'], JSON.stringify(body));
       if (code !== 0 || typeof out.id !== 'string' || !ID_RE.test(out.id)) throw new Error(`evolve-missions file --origin idea: exit ${code} ${JSON.stringify(out).slice(0, 300)}`);
       return { id: out.id };
+    },
+    async fileRevert(r) {
+      // M10: checked again here (argv values: never an option, never a revision expression)
+      if (!validRequest(r)) {
+        throw new Error(`evolve-missions file --origin revert: not a valid revert request ${JSON.stringify(r).slice(0, 160)}`);
+      }
+      const { code, out } = await cli('file', ['--origin', 'revert', '--of', r.mission, '--commit', r.commit, '--by', r.by]);
+      if (code === 0 && typeof out.id === 'string' && ID_RE.test(out.id)) return { id: out.id };
+      if (code === 1 && out.error === 'revert_exists' && typeof out.id === 'string' && ID_RE.test(out.id)) return { exists: out.id };
+      // staffing_unfinished (the mission exists, its staffing did not finish: `next` never claims it), not_live, …
+      const what = typeof out.error === 'string' ? `${out.error}${typeof out.id === 'string' ? ` (mission ${out.id.slice(0, 40)})` : ''}` : `exit ${code}`;
+      throw new Error(`evolve-missions file --origin revert: ${what} ${JSON.stringify(out).slice(0, 200)}`);
     },
     async settingsSet(patch) {
       // the patch on stdin; no --by: the CLI acts as the first approved administrator (audited "set from the host by Claude Code")
@@ -1035,6 +1050,47 @@ export function makeEffects(o: EffectsOptions): RunnerEffects {
     },
     async idea(i) {
       return runIdea(i, exec, await workshopCfg());
+    },
+
+    // ---- step 3 (Task 7): the thumbs-down revert, in the bare repo.git (no worktree, never `git revert`) ----
+    async revertCommit({ id, target, live, message }) {
+      assertSha(target, 'revert target');
+      assertSha(live, 'revert live');
+      const dir = changeDirOf(id, 1); // the id is checked before any git call
+      const parents = (await gitMust(['rev-list', '--parents', '-n', '1', '--end-of-options', target])).split(/\s+/).slice(1);
+      if (parents.length > 1) return { kind: 'refused', why: 'a merge commit is not reverted automatically' };
+      if (parents.length === 0) return { kind: 'refused', why: 'the first commit of the repository has no parent to go back to' };
+      // the parent as its own 40-hex sha (assertSha refuses `<sha>^` as a diff base)
+      const parent = await revParse(`${target}^`);
+      // the target's change undone on live: a three-way merge of live and the target's parent, with the target as the base
+      const mt = await git(['merge-tree', '--write-tree', '--name-only', '--no-messages', '-z', `--merge-base=${target}`, live, parent]);
+      const parts = mt.stdout.split('\0');
+      if (mt.code === 1) {
+        // <tree>\0<conflicted file>\0…: the names as they are (-z: never C-quoted)
+        const files = [...new Set(parts.slice(1).filter((x) => x !== ''))];
+        return { kind: 'conflict', files };
+      }
+      if (mt.code !== 0) throw new Error(`git merge-tree: ${tail(mt.stderr || mt.stdout) || `exit ${mt.code}`}`);
+      const tree = (parts[0] ?? '').trim();
+      if (!/^[0-9a-f]{40}$/.test(tree)) throw new Error(`git merge-tree: no tree id (${JSON.stringify(tree.slice(0, 60))})`);
+      if (tree === await revParse(`${live}^{tree}`)) return { kind: 'noop', why: 'the change is already gone from the live code' };
+      const subject = (await gitMust(['log', '-1', '--format=%s', '--end-of-options', target])).replace(/[\r\n]+/g, ' ');
+      const sha = await gitMust(['commit-tree', tree, '-p', live, '-F', '-'], { env: REVERTER, input: `Revert "${subject}"\n\n${message}` });
+      assertSha(sha, 'commit-tree (revert)');
+      // the change directory: created empty (the typecheck writes its check/ there; diff and typecheck read repo.git: no objects dir)
+      await mkdir(P.changes, { recursive: true, mode: 0o700 });
+      await chmod(P.changes, 0o700);
+      await rm(dir, { recursive: true, force: true });
+      await mkdir(dir, { recursive: true, mode: 0o700 });
+      return { kind: 'ok', sha, changeDir: dir, parent };
+    },
+    async isAncestor(a, b) {
+      assertSha(a, 'ancestor');
+      assertSha(b, 'descendant');
+      const r = await git(['merge-base', '--is-ancestor', a, b]);
+      if (r.code === 0) return true;
+      if (r.code === 1) return false;
+      throw new Error(`git merge-base --is-ancestor: ${tail(r.stderr) || `exit ${r.code}`}`);
     },
     async judge(j) {
       return runJudge(j, exec, await workshopCfg());

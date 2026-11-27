@@ -692,3 +692,116 @@ test('rawSignals: docker logs --tail 2000 of the active slot (no secret in argv)
   assert.equal(r2.logs, '');
   assert.ok(!w2.logs.join('\n').includes(SECRET), 'the docker logs error text is never logged');
 });
+
+// ---- step 3 (Task 7): the thumbs-down revert, built in the bare repo.git (merge-tree + commit-tree, no worktree) ----
+
+/** a commit on `parent` in repo.git with `files` changed (null = deleted), built with a temporary index (no worktree) */
+function commitOn(w: ReturnType<typeof world>, parent: string, files: Record<string, string | null>, subject = 'change', parents: string[] = [parent]): string {
+  const idx = join(w.root, `idx-${randomBytes(4).toString('hex')}`);
+  const env = { PATH: process.env.PATH, GIT_DIR: w.repo, GIT_INDEX_FILE: idx, GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: '/dev/null', HOME: '/nonexistent',
+    GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 't@t', GIT_COMMITTER_NAME: 't', GIT_COMMITTER_EMAIL: 't@t' };
+  const run = (args: string[], input?: string) => {
+    const r = spawnSync('git', args, { env, encoding: 'utf8', input });
+    if (r.status !== 0) throw new Error(`git ${args.join(' ')}: ${r.stderr}`);
+    return r.stdout.trim();
+  };
+  run(['read-tree', parent]);
+  for (const [f, text] of Object.entries(files)) {
+    if (text === null) run(['update-index', '--force-remove', '--', f]);
+    else run(['update-index', '--add', '--cacheinfo', `100644,${run(['hash-object', '-w', '--stdin'], text)},${f}`]);
+  }
+  const tree = run(['write-tree']);
+  return run(['commit-tree', tree, ...parents.flatMap((p) => ['-p', p]), '-F', '-'], `${subject}\n`);
+}
+const treeOf = (w: ReturnType<typeof world>, c: string) => git(w.repo, ['rev-parse', `${c}^{tree}`]);
+const fileAt = (w: ReturnType<typeof world>, c: string, f: string) => spawnSync('git', ['--git-dir', w.repo, 'show', `${c}:${f}`], { encoding: 'utf8' });
+
+test('revertCommit: a clean revert of the tip and of a commit under a later unrelated commit → ok, parent = live, tree = live minus the target\'s change', async () => {
+  const w = world();
+  const T = commitOn(w, w.base, { 'web/src/a.ts': 'export const a = 2;\n', 'web/src/b.ts': 'export const b = 1;\n' }, 'evolve(M-1): Make a two');
+  const message = `This reverts commit ${T} (owner thumbs-down on M-1).\n`;
+  // the tip
+  const r1 = await w.fx.revertCommit({ id: 'M-5', target: T, live: T, message });
+  assert.equal(r1.kind, 'ok', JSON.stringify(r1));
+  if (r1.kind !== 'ok') return;
+  assert.equal(git(w.repo, ['rev-parse', `${r1.sha}^`]), T, 'parent = live');
+  assert.equal(git(w.repo, ['rev-list', '--parents', '-n', '1', r1.sha]).split(' ').length, 2, 'one parent');
+  assert.equal(treeOf(w, r1.sha), treeOf(w, w.base), 'the tip reverted = its parent\'s tree');
+  assert.equal(r1.parent, w.base);
+  assert.equal(git(w.repo, ['log', '-1', '--format=%B', r1.sha]), `Revert "evolve(M-1): Make a two"\n\nThis reverts commit ${T} (owner thumbs-down on M-1).`);
+  assert.equal(git(w.repo, ['log', '-1', '--format=%an <%ae>|%cn <%ce>', r1.sha]), 'axion-evolve revert <evolve@axion.invalid>|axion-evolve revert <evolve@axion.invalid>');
+  assert.equal(r1.changeDir, join(w.paths.changes, 'M-5', 'a1'));
+  assert.deepEqual(readdirSync(r1.changeDir), [], 'the change directory is created empty (no objects dir: F14)');
+  // under a later unrelated commit
+  const U = commitOn(w, T, { 'web/src/c.ts': 'export const c = 1;\n' }, 'evolve(M-2): add c');
+  const r2 = await w.fx.revertCommit({ id: 'M-6', target: T, live: U, message });
+  assert.equal(r2.kind, 'ok', JSON.stringify(r2));
+  if (r2.kind !== 'ok') return;
+  assert.equal(git(w.repo, ['rev-parse', `${r2.sha}^`]), U);
+  assert.equal(fileAt(w, r2.sha, 'web/src/a.ts').stdout, 'export const a = 1;\n');
+  assert.notEqual(fileAt(w, r2.sha, 'web/src/b.ts').status, 0, 'b.ts (added by the target) is gone');
+  assert.equal(fileAt(w, r2.sha, 'web/src/c.ts').stdout, 'export const c = 1;\n', 'the later change stays');
+  assert.equal(git(w.repo, ['rev-parse', 'refs/heads/evolve/main']), w.base, 'no ref moved');
+  assert.equal(await w.fx.isAncestor(T, U), true);
+  assert.equal(await w.fx.isAncestor(U, T), false);
+  // the revert's diff reads repo.git directly (the empty change directory has no scratch objects)
+  const d = await w.fx.diff(r2.changeDir, U, r2.sha);
+  assert.deepEqual(d.files.map((f) => `${f.status} ${f.path}`).sort(), ['D web/src/b.ts', 'M web/src/a.ts']);
+});
+
+test('revert of a commit later commits depend on → conflict with the file', async () => {
+  const w = world();
+  const T = commitOn(w, w.base, { 'web/src/a.ts': 'export const a = 2;\n' }, 'evolve(M-1): a two');
+  const D = commitOn(w, T, { 'web/src/a.ts': 'export const a = 3;\n' }, 'evolve(M-2): a three');
+  const r = await w.fx.revertCommit({ id: 'M-5', target: T, live: D, message: 'x\n' });
+  assert.deepEqual(r, { kind: 'conflict', files: ['web/src/a.ts'] });
+  assert.ok(!existsSync(join(w.paths.changes, 'M-5')), 'no change directory for a conflict');
+});
+
+test('an already reverted change → noop', async () => {
+  const w = world();
+  const T = commitOn(w, w.base, { 'web/src/a.ts': 'export const a = 2;\n' }, 'evolve(M-1): a two');
+  const U = commitOn(w, T, { 'web/src/c.ts': 'c\n' });
+  const r1 = await w.fx.revertCommit({ id: 'M-5', target: T, live: U, message: 'x\n' });
+  assert.equal(r1.kind, 'ok');
+  if (r1.kind !== 'ok') return;
+  // the target is still an ancestor of the revert: only the tree tells it is gone
+  assert.equal(await w.fx.isAncestor(T, r1.sha), true);
+  const r2 = await w.fx.revertCommit({ id: 'M-6', target: T, live: r1.sha, message: 'x\n' });
+  assert.equal(r2.kind, 'noop');
+  assert.match(r2.kind === 'noop' ? r2.why : '', /already gone from the live code/);
+});
+
+test('a merge commit → refused (also a root commit); a non-sha is an error', async () => {
+  const w = world();
+  const A1 = commitOn(w, w.base, { 'web/src/a.ts': 'export const a = 2;\n' });
+  const B1 = commitOn(w, w.base, { 'web/src/b.ts': 'b\n' });
+  const M = commitOn(w, A1, { 'web/src/b.ts': 'b\n' }, 'merge', [A1, B1]);
+  const r = await w.fx.revertCommit({ id: 'M-5', target: M, live: M, message: 'x\n' });
+  assert.deepEqual(r, { kind: 'refused', why: 'a merge commit is not reverted automatically' });
+  const root = await w.fx.revertCommit({ id: 'M-5', target: w.base, live: A1, message: 'x\n' });
+  assert.equal(root.kind, 'refused');
+  await assert.rejects(w.fx.revertCommit({ id: 'M-5', target: `${A1}^`, live: A1, message: 'x\n' }), /40-char/);
+  await assert.rejects(w.fx.isAncestor('HEAD', A1), /40-char/);
+});
+
+test('mission CLI step 3: file --origin revert (--of/--commit/--by in argv, never stdin), revert_exists → {exists}, staffing_unfinished and other refusals throw', async () => {
+  const answers: Record<string, { code: number; stdout: string }> = { file: { code: 0, stdout: '{"id":"M-21"}\n' } };
+  const f = dockerFake((args) => answers[args[args.indexOf('src/cli/evolve-missions.ts') + 1]] ?? { code: 1, stdout: '' });
+  const w = world({ proc: f.proc });
+  const req = { mission: 'M-3', commit: 'c'.repeat(40), by: 'u-abc123' };
+  assert.deepEqual(await w.fx.missions.fileRevert(req), { id: 'M-21' });
+  const c = f.calls.at(-1)!;
+  assert.deepEqual(c.args.slice(c.args.indexOf('src/cli/evolve-missions.ts') + 1), ['file', '--origin', 'revert', '--of', 'M-3', '--commit', 'c'.repeat(40), '--by', 'u-abc123']);
+  answers.file = { code: 1, stdout: '{"error":"revert_exists","id":"M-20"}\n' };
+  assert.deepEqual(await w.fx.missions.fileRevert(req), { exists: 'M-20' });
+  answers.file = { code: 1, stdout: '{"error":"staffing_unfinished","id":"M-22","code":"ERROR"}\n' };
+  await assert.rejects(w.fx.missions.fileRevert(req), /staffing_unfinished.*M-22/);
+  answers.file = { code: 1, stdout: '{"error":"not_live"}\n' };
+  await assert.rejects(w.fx.missions.fileRevert(req), /not_live/);
+  const n = f.calls.length;
+  for (const bad of [{ ...req, mission: 'M-3; rm' }, { ...req, commit: 'c'.repeat(39) }, { ...req, by: '--help' }]) {
+    await assert.rejects(w.fx.missions.fileRevert(bad), /revert request/);
+  }
+  assert.equal(f.calls.length, n, 'a malformed request never reaches the CLI');
+});

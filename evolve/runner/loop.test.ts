@@ -4,7 +4,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { randomBytes } from 'node:crypto';
 import { approve, claimsToday, once, rollbackStreak, runForever, startup, StillDeploying } from './loop.ts';
-import type { ChangeRow, CliConfig, CliSignals, DeployAnswer, EvolveRunnerStatus, GuardStep, HistoryEntry, RunnerEffects, WriteResult } from './loop.ts';
+import type { ChangeRow, CliConfig, CliSignals, DeployAnswer, EvolveRunnerStatus, GuardStep, HistoryEntry, RevertResult, RunnerEffects, WriteResult } from './loop.ts';
 import type { ChurnEntry } from './churn.ts';
 import type { DbSettings } from './limits.ts';
 import { createHash } from 'node:crypto';
@@ -22,6 +22,10 @@ const SECRET = ['sk', 'ant', 'oat01', randomBytes(24).toString('base64url')].joi
 const BASE = 'b'.repeat(40);
 const shaOf = (n: number) => String(n).repeat(40);
 const T0 = Date.parse('2026-11-27T10:00:00Z');
+// Task 7: the live change a thumbs-down reverts (TARGET, of M-1), its parent, and the revert commit the runner builds
+const TARGET = 'a'.repeat(40);
+const TARGET_PARENT = 'c'.repeat(40);
+const REVERT_SHA = 'e'.repeat(40);
 
 const diffOf = (file: string, added: string[]) =>
   [`diff --git a/${file} b/${file}`, 'index 1111111..2222222 100644', `--- a/${file}`, `+++ b/${file}`,
@@ -44,7 +48,8 @@ type Script = {
   lockFree: boolean;
   engineer: (o: { attempt: number; feedback?: string }) => EngineerResult;
   commit: (attempt: number) => string | null;
-  diff: (attempt: number, sha: string) => { text: string; files: ClassifyInput[]; stat: string };
+  /** `base` (Task 7): a revert's diffs are on the live commit (the revert) and on the target's parent (the target's own diff) */
+  diff: (attempt: number, sha: string, base: string) => { text: string; files: ClassifyInput[]; stat: string };
   typecheck: (attempt: number) => { ok: boolean; log: string };
   reviewer: (attempt: number) => { ok: boolean; concerns: string[] };
   /** `history`: what the Guard's history.jsonl records for that deploy (default: the same as `result`) */
@@ -83,6 +88,13 @@ type Script = {
   /** the judge's run (default: ok) */
   judgeRun: () => WorkshopRun;
   cliSignals: () => CliSignals;
+  // ---- step 3 (Task 7): the thumbs-down revert ----
+  /** effects.revertCommit (default: ok, the revert commit REVERT_SHA on the live commit, the target's parent TARGET_PARENT) */
+  revertCommit: (o: { id: string; target: string; live: string; message: string }) => RevertResult;
+  /** effects.isAncestor (default: true) */
+  isAncestor: (a: string, b: string) => boolean;
+  /** missions.fileRevert (default: a new revert mission M-<70+n> queued; throw = a failing CLI) */
+  fileRevert: (r: { mission: string; commit: string; by: string }) => { id: string } | { exists: string };
 };
 
 const IDEA: IdeaInfo = { title: 'Collapse the files list after 20 files', goal: 'Long file lists push the change report off the screen; collapse them.',
@@ -120,6 +132,9 @@ function fake(s: Partial<Script> = {}) {
   const filed: IdeaInfo[] = [];
   const reviewerMissions: Mission[] = [];
   let attemptNow = 0;
+  let reverting = false;
+  const revertInputs: { id: string; target: string; live: string; message: string }[] = [];
+  const revertsFiled: { mission: string; commit: string; by: string }[] = [];
   const fx: RunnerEffects = {
     missions: {
       async halted() { calls.push('halted'); return s.halted?.() ?? { halted: false }; },
@@ -129,7 +144,7 @@ function fake(s: Partial<Script> = {}) {
         const h = s.halted?.();
         if (h?.halted) return { mission: null, halted: h.reason ?? 'halted' };
         const m = queue.shift() ?? null;
-        if (m) claimed[m.id] = m;
+        if (m) { claimed[m.id] = m; reverting = m.origin === 'revert'; }
         return { mission: m };
       },
       async file(owner, text) { calls.push(`file:${owner}`); return { id: `M-${text.length}` }; },
@@ -160,6 +175,13 @@ function fake(s: Partial<Script> = {}) {
         return { id };
       },
       async settingsSet(p) { calls.push(`settingsSet:${JSON.stringify(p)}`); },
+      async fileRevert(r) {
+        calls.push('fileRevert');
+        revertsFiled.push(r);
+        const res = s.fileRevert ? s.fileRevert(r) : { id: `M-${70 + revertsFiled.length}` };
+        if ('id' in res) queue.unshift({ id: res.id, title: `Revert: change of ${r.mission}`, text: 'Undo it.', criteria: [], owner: 'Luca', origin: 'revert', revertOf: { mission: r.mission, commit: r.commit } });
+        return res;
+      },
     },
     async secrets() { return s.secrets?.() ?? [SECRET, 'pw-' + 'x'.repeat(20)]; },
     async paused() { return s.paused?.() ?? paused; },
@@ -192,9 +214,10 @@ function fake(s: Partial<Script> = {}) {
     },
     async injectFailure(o) { calls.push('inject'); assert.equal(o.parent, shaOf(attemptNow)); return 'f'.repeat(40); },
     async diff(_dir, base, sha) {
+      if (reverting) { calls.push(`diff:${sha.slice(0, 1)}`); return s.diff?.(attemptNow, sha, base) ?? CLEAN; }
       calls.push(`diff:${sha.slice(0, 1)}`);
       assert.equal(base, s.liveSha ?? BASE);
-      return s.diff?.(attemptNow, sha) ?? CLEAN;
+      return s.diff?.(attemptNow, sha, base) ?? CLEAN;
     },
     async importObjects() { calls.push('import'); },
     async typecheck() { calls.push('typecheck'); return s.typecheck?.(attemptNow) ?? { ok: true, log: '' }; },
@@ -241,10 +264,17 @@ function fake(s: Partial<Script> = {}) {
     },
     async idea(o) { calls.push('idea'); ideaInputs.push(o); return s.ideaRun?.() ?? { ok: true, text: ideasText(), timedOut: false }; },
     async judge(o) { calls.push('judge'); judgeInputs.push(o); return s.judgeRun?.() ?? { ok: true, text: '{"ok": true, "concerns": []}', timedOut: false }; },
+    // ---- step 3 (Task 7) ----
+    async revertCommit(o) {
+      calls.push('revertCommit');
+      revertInputs.push(o);
+      return s.revertCommit?.(o) ?? { kind: 'ok', sha: REVERT_SHA, changeDir: `/changes/${o.id}/a1`, parent: TARGET_PARENT };
+    },
+    async isAncestor(a, b) { calls.push('isAncestor'); return s.isAncestor?.(a, b) ?? true; },
   };
   const finish = () => writes.filter((w) => w.kind === 'finish');
   return { fx, calls, writes, history, refs, engineerInputs, reviewerDiffs, deployInputs, finish, isPaused: () => paused, ideaInputs, judgeInputs, filed, reviewerMissions,
-    churn, syncs, logs, guard, quota: () => quota, advance: (ms: number) => { now += ms; }, now: () => now,
+    churn, syncs, logs, guard, quota: () => quota, revertInputs, revertsFiled, advance: (ms: number) => { now += ms; }, now: () => now,
     /** the owner's Retry (or any re-queue): the mission is claimable again */
     requeue: (m: Mission) => { queue.push(m); } };
 }
@@ -1505,4 +1535,184 @@ test('S3-R9: a secret the GM writes JSON-escaped (\\u form) never reaches the fi
   noSecret(f.filed);
   assert.match(f.filed[0].goal, /\[redacted\]/);
   noSecret(f.judgeInputs);
+});
+
+// ---- Task 7: thumbs-down → a revert change through the Guard (C4) ----
+
+const REQ = { mission: 'M-1', commit: TARGET, by: 'u-1' };
+const revertCfg = (...reqs: { mission: string; commit: string; by: string }[]) => (): CliConfig => ({ ...cfgOf(), revertRequests: reqs.length ? reqs : [REQ] });
+const revertMission = (id = 'M-30', of = { mission: 'M-1', commit: TARGET }): Mission => ({ id, title: 'Revert: Make the button blue', text: 'Undo it.', criteria: [], owner: 'Luca', origin: 'revert', revertOf: of });
+/** the target's own diff (on its parent) touches web/src/features/mission; the revert's diff (on live) the same file back */
+const TARGET_DIFF = { text: diffOf('web/src/features/mission/list.tsx', ['export const dense = true;']), files: [{ path: 'web/src/features/mission/list.tsx', status: 'M' }] as ClassifyInput[], stat: '' };
+const REVERT_DIFF = { text: diffOf('web/src/features/mission/list.tsx', ['export const dense = false;']), files: [{ path: 'web/src/features/mission/list.tsx', status: 'M' }] as ClassifyInput[], stat: ' list.tsx | 1 +' };
+const revertDiffs = (revert = REVERT_DIFF) => (_a: number, sha: string, base: string) => (sha === TARGET ? (assert.equal(base, TARGET_PARENT), TARGET_DIFF) : (assert.equal(base, BASE), revert));
+
+test('thumbs-down request → fileRevert → the revert mission is claimed in the same tick', async () => {
+  const f = fake({ missions: [], wentLive: [{ mission: 'M-1', commit: TARGET }], config: revertCfg(), diff: revertDiffs(),
+    patchId: (d) => (d === TARGET_DIFF.text ? 'd'.repeat(40) : '9'.repeat(40)) });
+  const r = await once(f.fx, { inject: false });
+  assert.equal(r.kind === 'change' && r.outcome.outcome, 'live', JSON.stringify(r));
+  inOrder(f.calls, ['config', 'fileRevert', 'next', 'isAncestor', 'revertCommit', 'diff:e', 'typecheck', 'setRef:incoming/evolve-M-71-a1', 'deploy', 'churn:reverted', 'finish:completed']);
+  assert.deepEqual(f.revertsFiled, [REQ]);
+  assert.ok(!f.calls.some((c) => c.startsWith('engineer') || c === 'reviewer' || c.startsWith('export')), 'no engineer, no reviewer, no export');
+  assert.deepEqual(f.revertInputs, [{ id: 'M-71', target: TARGET, live: BASE, message: `This reverts commit ${TARGET} (owner thumbs-down on M-1).\n` }]);
+  assert.equal(f.deployInputs[0].sha, REVERT_SHA);
+  const dep = f.history.find((h) => h.event === 'deploy')!;
+  assert.deepEqual(dep.revertOf, { mission: 'M-1', commit: TARGET, patchId: 'd'.repeat(40), areas: ['web/src/features/mission'] });
+  assert.equal(dep.origin, 'revert');
+  assert.equal(f.churn.length, 1);
+  assert.deepEqual({ ...f.churn[0], at: undefined }, { at: undefined, kind: 'reverted', mission: 'M-1', commit: TARGET, patchId: 'd'.repeat(40), areas: ['web/src/features/mission'] });
+  assert.match(f.finish()[0].body.text, /reverted|undone/i);
+  assert.equal(f.finish()[0].body.evolve.commit, REVERT_SHA);
+});
+
+test('a request whose commit is not the went-live record → skipped with one note, nothing filed', async () => {
+  const f = fake({ missions: [], wentLive: [{ mission: 'M-1', commit: 'f'.repeat(40) }], config: revertCfg() });
+  for (let i = 0; i < 2; i++) assert.equal((await once(f.fx, { inject: false })).kind, 'idle');
+  assert.ok(!f.calls.includes('fileRevert'));
+  assert.equal(f.calls.filter((c) => c === 'next').length, 2, 'next still runs');
+  const notes = f.history.filter((h) => h.event === 'note' && /revert request skipped/.test(h.reason ?? ''));
+  assert.equal(notes.length, 1, 'one note per process');
+  assert.match(notes[0].reason!, /M-1/);
+});
+
+test('an invalid first revert request does not block a valid second one', async () => {
+  const bad = [{ mission: 'M-1; x', commit: TARGET, by: 'u-1' }, { mission: 'M-2', commit: 'abc', by: 'u-1' }, { mission: 'M-3', commit: 'b'.repeat(40), by: '--by' }];
+  const good = { mission: 'M-4', commit: 'd'.repeat(40), by: 'u-2' };
+  const f = fake({ missions: [], wentLive: [{ mission: 'M-4', commit: good.commit }, { mission: 'M-3', commit: 'b'.repeat(40) }], config: revertCfg(...bad, good), isAncestor: () => false });
+  const r = await once(f.fx, { inject: false });
+  assert.deepEqual(f.revertsFiled, [good]);
+  assert.equal(r.kind === 'change' && r.outcome.outcome, 'noop');
+  assert.equal(f.history.filter((h) => h.event === 'note' && /revert request skipped/.test(h.reason ?? '')).length, 3);
+  assert.ok(f.history.some((h) => h.event === 'note' && /revert request filed: M-71 undoes dddddddddddd of M-4/.test(h.reason ?? '')));
+});
+
+test('the Settings pause is on → no revert is filed, next is not called', async () => {
+  const f = fake({ missions: [], wentLive: [{ mission: 'M-1', commit: TARGET }], config: () => ({ ...cfgOf({ paused: true, pauseReason: 'owner looks at the scorecard' }), revertRequests: [REQ] }) });
+  const r = await once(f.fx, { inject: false });
+  assert.equal(r.kind, 'halted');
+  assert.match(r.kind === 'halted' ? r.reason : '', /Settings › Evolution.*owner looks at the scorecard/);
+  assert.ok(!f.calls.includes('fileRevert'));
+  assert.ok(!f.calls.includes('next'));
+});
+
+test('a staffing_unfinished filing is surfaced once (log and note with the mission) and never retried; next still runs', async () => {
+  const f = fake({ missions: [], wentLive: [{ mission: 'M-1', commit: TARGET }], config: revertCfg(),
+    fileRevert: () => { throw new Error('evolve-missions file --origin revert: staffing_unfinished (mission M-40)'); } });
+  for (let i = 0; i < 3; i++) await once(f.fx, { inject: false });
+  assert.equal(f.calls.filter((c) => c === 'fileRevert').length, 1);
+  assert.equal(f.calls.filter((c) => c === 'next').length, 3);
+  const notes = f.history.filter((h) => h.event === 'note' && /staffing_unfinished/.test(h.reason ?? ''));
+  assert.equal(notes.length, 1);
+  assert.match(notes[0].reason!, /M-40/);
+  assert.ok(f.logs.some((l) => /staffing_unfinished/.test(l)));
+});
+
+test('revert of a commit later commits depend on', async () => {
+  // a merge conflict: failed with the conflicting files, nothing deployed
+  const c = fake({ missions: [revertMission()], wentLive: [{ mission: 'M-1', commit: TARGET }], revertCommit: () => ({ kind: 'conflict', files: ['web/src/a.ts'] }) });
+  const r = await once(c.fx, { inject: false });
+  assert.equal(r.kind === 'change' && r.outcome.outcome, 'failed');
+  const fin = c.finish()[0];
+  assert.equal(fin.body.outcome, 'failed');
+  assert.match(fin.body.text, /The revert conflicts with later changes in: web\/src\/a\.ts\. Nothing was deployed\./);
+  assert.ok(!c.calls.some((x) => x.startsWith('setRef') || x === 'deploy' || x === 'typecheck'));
+  assert.ok(!c.churn.length);
+  // a clean revert that breaks the typecheck: failed, no engineer, one attempt only
+  const t = fake({ missions: [revertMission()], wentLive: [{ mission: 'M-1', commit: TARGET }], diff: revertDiffs(), typecheck: () => ({ ok: false, log: 'src/x.ts(1,1): error TS2304: Cannot find name dense' }) });
+  const r2 = await once(t.fx, { inject: false });
+  assert.equal(r2.kind === 'change' && r2.outcome.outcome, 'rejected');
+  assert.equal(t.finish().length, 1);
+  assert.equal(t.finish()[0].body.outcome, 'failed');
+  assert.match(t.finish()[0].body.text, /typecheck/);
+  assert.match(t.finish()[0].body.text, /not retried/);
+  assert.equal(t.calls.filter((x) => x === 'typecheck').length, 1);
+  assert.equal(t.calls.filter((x) => x === 'revertCommit').length, 1);
+  assert.ok(!t.calls.some((x) => x.startsWith('engineer') || x === 'reviewer' || x === 'deploy'));
+  // the Guard rejects it at checks: failed at once, no next attempt
+  const g = fake({ missions: [revertMission()], wentLive: [{ mission: 'M-1', commit: TARGET }], diff: revertDiffs(), deploys: [rejected('checks', 'checks failed: 1 failed')] });
+  await once(g.fx, { inject: false });
+  assert.equal(g.calls.filter((x) => x === 'deploy').length, 1);
+  assert.equal(g.finish()[0].body.outcome, 'failed');
+  assert.ok(!g.calls.some((x) => x.startsWith('engineer')));
+  assert.ok(!g.churn.some((e) => e.kind === 'reverted'));
+});
+
+test('a revert that is not this runner\'s went-live record fails; one already reverted (churn) or no longer in the live code is a noop', async () => {
+  const n = fake({ missions: [revertMission()], wentLive: [{ mission: 'M-1', commit: 'f'.repeat(40) }] });
+  await once(n.fx, { inject: false });
+  assert.equal(n.finish()[0].body.outcome, 'failed');
+  assert.match(n.finish()[0].body.text, /not a change this runner made live/);
+  assert.ok(!n.calls.includes('revertCommit'));
+  const prior: ChurnEntry = { at: '2026-11-27T09:00:00Z', kind: 'reverted', mission: 'M-1', commit: TARGET, patchId: 'd'.repeat(40), areas: ['web/src'] };
+  const a = fake({ missions: [revertMission()], wentLive: [{ mission: 'M-1', commit: TARGET }], churn: [prior] });
+  const ra = await once(a.fx, { inject: false });
+  assert.equal(ra.kind === 'change' && ra.outcome.outcome, 'noop');
+  assert.equal(a.finish()[0].body.outcome, 'noop');
+  assert.ok(!a.calls.includes('revertCommit') && !a.calls.includes('deploy'));
+  const g = fake({ missions: [revertMission()], wentLive: [{ mission: 'M-1', commit: TARGET }], isAncestor: () => false });
+  await once(g.fx, { inject: false });
+  assert.equal(g.finish()[0].body.outcome, 'noop');
+  assert.ok(!g.calls.includes('revertCommit') && !g.calls.includes('deploy'));
+  const t = fake({ missions: [revertMission()], wentLive: [{ mission: 'M-1', commit: TARGET }], revertCommit: () => ({ kind: 'noop', why: 'the change is already gone from the live code' }) });
+  await once(t.fx, { inject: false });
+  assert.equal(t.finish()[0].body.outcome, 'noop');
+  assert.match(t.finish()[0].body.text, /already gone from the live code/);
+  assert.ok(!t.calls.includes('deploy'));
+  const m = fake({ missions: [revertMission()], wentLive: [{ mission: 'M-1', commit: TARGET }], revertCommit: () => ({ kind: 'refused', why: 'a merge commit is not reverted automatically' }) });
+  await once(m.fx, { inject: false });
+  assert.equal(m.finish()[0].body.outcome, 'failed');
+  assert.match(m.finish()[0].body.text, /merge commit/);
+});
+
+test('revert touching a protected path → held for the owner with the approve command; approve → live → churn gets the reverted entry from the held line\'s revertOf', async () => {
+  const prot = { text: diffOf('evolve/guard/x.ts', ['export const x = 0;']), files: [{ path: 'evolve/guard/x.ts', status: 'M' }] as ClassifyInput[], stat: '' };
+  const f = fake({ missions: [revertMission()], wentLive: [{ mission: 'M-1', commit: TARGET }], diff: revertDiffs(prot), patchId: (d) => (d === TARGET_DIFF.text ? 'd'.repeat(40) : '9'.repeat(40)) });
+  const r = await once(f.fx, { inject: false });
+  assert.equal(r.kind === 'change' && r.outcome.outcome, 'needs_owner');
+  const fin = f.finish()[0];
+  assert.equal(fin.body.outcome, 'needs_owner');
+  assert.match(fin.body.text, /axion-evolve approve M-30/);
+  assert.ok(fin.body.evolve.hits.includes('protected: evolve/guard/x.ts'));
+  assert.ok(!f.calls.includes('deploy'));
+  const held = f.history.find((h) => h.event === 'held')!;
+  assert.deepEqual(held.revertOf, { mission: 'M-1', commit: TARGET, patchId: 'd'.repeat(40), areas: ['web/src/features/mission'] });
+  assert.equal(f.refs['incoming/evolve-M-30-a1'], REVERT_SHA);
+  assert.equal(f.churn.length, 0);
+  const a = await approve(f.fx, 'M-30');
+  assert.equal(a.code, 0, a.message);
+  assert.deepEqual(f.deployInputs.at(-1), { ref: 'incoming/evolve-M-30-a1', sha: REVERT_SHA, approve: { sha: REVERT_SHA, base: BASE } });
+  assert.deepEqual(f.churn.map((e) => [e.kind, e.mission, e.commit, e.patchId, e.areas]), [['reverted', 'M-1', TARGET, 'd'.repeat(40), ['web/src/features/mission']]]);
+  assert.deepEqual(f.history.filter((h) => h.event === 'deploy').at(-1)!.revertOf, held.revertOf, 'approve\'s deploy line carries it too');
+});
+
+test('a revert deploy left open and settled from the Guard\'s history as live → churn gets the reverted entry', async () => {
+  const revertOf = { mission: 'M-1', commit: TARGET, patchId: 'd'.repeat(40), areas: ['web/src/features/mission'] };
+  const open: HistoryEntry = { at: '2026-11-27T09:30:00Z', event: 'deploy', mission: 'M-30', attempt: 1, commit: REVERT_SHA, base: BASE, ref: 'incoming/evolve-M-30-a1',
+    since: '2026-11-27T09:30:00Z', patchId: '9'.repeat(40), areas: ['web/src/features/mission'], origin: 'revert', revertOf };
+  const f = fake({ missions: [], history: [open], guardOutcome: (sha) => (sha === REVERT_SHA ? { outcome: 'live' } : null) });
+  await once(f.fx, { inject: false });
+  assert.equal(f.finish()[0].body.outcome, 'completed');
+  assert.deepEqual(f.churn.map((e) => [e.kind, e.mission, e.commit, e.patchId, e.areas]), [['reverted', 'M-1', TARGET, 'd'.repeat(40), ['web/src/features/mission']]]);
+  // a second settle (or a second live answer) never writes it twice
+  const g = fake({ missions: [], history: [open], churn: [{ at: '2026-11-27T09:40:00Z', kind: 'reverted', ...revertOf }], guardOutcome: () => ({ outcome: 'live' }) });
+  await once(g.fx, { inject: false });
+  assert.equal(g.churn.length, 1);
+});
+
+test('a clean revert reaches the Guard without importObjects being called', async () => {
+  const f = fake({ missions: [revertMission()], wentLive: [{ mission: 'M-1', commit: TARGET }], diff: revertDiffs() });
+  await once(f.fx, { inject: false });
+  assert.ok(f.calls.includes('deploy'));
+  assert.ok(!f.calls.includes('import'));
+  inOrder(f.calls, ['revertCommit', 'diff:e', 'typecheck', 'deploy', 'remove:M-30']);
+});
+
+test('once --inject-failure never injects into a revert (its lines are not marked injected) and files no revert request', async () => {
+  const f = fake({ missions: [revertMission()], wentLive: [{ mission: 'M-1', commit: TARGET }], diff: revertDiffs(), config: revertCfg() });
+  const r = await once(f.fx, { inject: true });
+  assert.equal(r.kind === 'change' && r.outcome.outcome, 'live');
+  assert.ok(!f.calls.includes('inject') && !f.calls.includes('fileRevert'));
+  assert.ok(!f.history.some((h) => h.injected));
+  assert.equal(f.churn.filter((e) => e.kind === 'reverted').length, 1);
 });

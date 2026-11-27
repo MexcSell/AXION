@@ -2,7 +2,7 @@ import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import { makeTestApp, withAdmin, type TestApp } from './helpers.ts';
 import { runCli, IDEA_LIMITS as CLI_IDEA_LIMITS, isCanonicalArea as cliIsCanonicalArea } from '../src/cli/evolve-missions.ts';
 import { approve, once } from '../../evolve/runner/loop.ts';
-import type { ChangeRow as HostChangeRow, CliConfig, CliSignals, DeployAnswer, EvolveRunnerStatus as HostRunnerStatus, HistoryEntry, MissionCli, RunnerEffects, WriteResult } from '../../evolve/runner/loop.ts';
+import type { ChangeRow as HostChangeRow, CliConfig, CliSignals, DeployAnswer, EvolveRunnerStatus as HostRunnerStatus, HistoryEntry, MissionCli, RevertResult, RunnerEffects, WriteResult } from '../../evolve/runner/loop.ts';
 import type { IdeaInfo as HostIdeaInfo, Mission } from '../../evolve/runner/prompts.ts';
 import { IDEA_LIMITS as HOST_IDEA_LIMITS, isCanonicalArea as hostIsCanonicalArea } from '../../evolve/runner/ideas.ts';
 import type { WorkshopRun } from '../../evolve/runner/workshop.ts';
@@ -100,6 +100,12 @@ function realMissions(bodies: { cmd: string; body: unknown; code: number; out: u
       const r = await call(['settings-set'], patch);
       if (r.code !== 0) throw new Error(`evolve-missions settings-set: exit ${r.code} ${JSON.stringify(r.out)}`);
     },
+    async fileRevert(q) {
+      const r = await call(['file', '--origin', 'revert', '--of', q.mission, '--commit', q.commit, '--by', q.by]);
+      if (r.code === 0 && typeof r.out.id === 'string') return { id: r.out.id };
+      if (r.code === 1 && r.out.error === 'revert_exists' && typeof r.out.id === 'string') return { exists: r.out.id };
+      throw new Error(`evolve-missions file --origin revert: exit ${r.code} ${JSON.stringify(r.out)}`);
+    },
   };
 }
 
@@ -112,6 +118,15 @@ type Plan = {
   engineer?: (attempt: number) => EngineerResult;
   /** the GM's idea call (step 3, Task 6) */
   idea?: () => WorkshopRun;
+  // ---- step 3 (Task 7) ----
+  /** the engineer's commit (default: shaOf(attempt)) */
+  commit?: (attempt: number) => string;
+  /** a diff by its base and sha (wins over `diff`): a revert's diffs are on the live commit and on the target's parent */
+  diffOf?: (base: string, sha: string) => { text: string; files: { path: string; status: 'A' | 'M' | 'D' | 'R' }[]; stat: string } | undefined;
+  revertCommit?: (o: { id: string; target: string; live: string; message: string }) => RevertResult;
+  isAncestor?: (a: string, b: string) => boolean;
+  /** evolve/main (default BASE) */
+  liveSha?: () => string;
 };
 
 function fakeRunner(plan: Plan = {}) {
@@ -131,6 +146,8 @@ function fakeRunner(plan: Plan = {}) {
   let paused: string | null = null;
   let quota: { until: number; reason: string } | null = null;
   const churn: ChurnEntry[] = [];
+  /** R41: the went-live record (appendHistory adds every `end` live) */
+  const wentLive: { mission: string; commit: string }[] = [];
   /** the Guard's history.jsonl: each deploy adds its checks and outcome lines */
   const guard: unknown[] = [];
   let pid = 0;
@@ -141,17 +158,20 @@ function fakeRunner(plan: Plan = {}) {
     async writePaused(r) { paused = r; },
     async clearPaused() { const was = paused !== null; paused = null; return was; },
     async readHistory() { return history.map((e) => ({ ...e })); },
-    async appendHistory(e) { history.push({ at: new Date(now).toISOString(), ...e }); },
+    async appendHistory(e) {
+      if (e.event === 'end' && e.outcome === 'live' && e.mission && e.commit) wentLive.push({ mission: e.mission, commit: e.commit });
+      history.push({ at: new Date(now).toISOString(), ...e });
+    },
     async lock() { return async () => {}; },
     async sweep() { return []; },
     async killWorkers() { return []; },
     holdsLock: () => true,
-    async liveSha() { return BASE; },
+    async liveSha() { return plan.liveSha?.() ?? BASE; },
     async exportTree(id, attempt) { attemptNow = attempt; return `/changes/${id}/a${attempt}`; },
     async engineer(o) { return plan.engineer?.(o.attempt) ?? { ok: true, report: `{"goal":"denser rows","changed":"web/src/a.ts","attempt":${o.attempt}}`, timedOut: false }; },
-    async commit() { return shaOf(attemptNow); },
+    async commit() { return plan.commit?.(attemptNow) ?? shaOf(attemptNow); },
     async injectFailure() { throw new Error('not in this test'); },
-    async diff() { return plan.diff?.(attemptNow) ?? { text: diffOf('web/src/a.ts', [`export const rows = ${attemptNow};`]), files: [{ path: 'web/src/a.ts', status: 'M' }], stat: ' web/src/a.ts | 1 +' }; },
+    async diff(_dir, base, sha) { return plan.diffOf?.(base, sha) ?? plan.diff?.(attemptNow) ?? { text: diffOf('web/src/a.ts', [`export const rows = ${attemptNow};`]), files: [{ path: 'web/src/a.ts', status: 'M' }], stat: ' web/src/a.ts | 1 +' }; },
     async importObjects() {},
     async typecheck() { return { ok: true, log: '' }; },
     async reviewer() { return plan.reviewer?.(attemptNow) ?? { ok: true, concerns: [] }; },
@@ -173,7 +193,7 @@ function fakeRunner(plan: Plan = {}) {
     async guardOutcome(sha) { return recorded[sha] ?? null; },
     async guardBusy() { return false; },
     async guardDeploying() { return null; },
-    async wentLive() { return null; },
+    async wentLive(id) { return [...wentLive].reverse().find((x) => x.mission === id)?.commit ?? null; },
     now: () => now,
     async sleep(ms) { now += ms; },
     log() {},
@@ -189,8 +209,10 @@ function fakeRunner(plan: Plan = {}) {
     async rawSignals() { return { guard: guard.map((l) => ({ ...(l as object) })), runner: history.map((e) => ({ ...e })), logs: '', backlog: '', cli: await wrapped.signals() }; },
     async idea() { return plan.idea?.() ?? { ok: true, text: '<ideas>[]</ideas>', timedOut: false }; },
     async judge() { return { ok: true, text: '{"ok": true, "concerns": []}', timedOut: false }; },
+    async revertCommit(o) { return plan.revertCommit?.(o) ?? { kind: 'noop', why: 'no revert in this test' }; },
+    async isAncestor(a, b) { return plan.isAncestor?.(a, b) ?? true; },
   };
-  return { fx, bodies, history, refs, advance: (ms: number) => { now += ms; }, quota: () => quota };
+  return { fx, bodies, history, refs, churn, wentLive, advance: (ms: number) => { now += ms; }, quota: () => quota };
 }
 
 const pres = async (id: string) => (await t.pool.query('select status, presentation from missions where id=$1', [id])).rows[0] as { status: string; presentation: Record<string, any> };
@@ -388,6 +410,130 @@ describe('the runner loop through the real mission CLI (M12: bodies and schemas 
     expect(p.presentation).toMatchObject({ origin: 'idea', idea, filedBy: 'gm', evolve: { state: 'live' } });
     expect(f.history.find((h) => (h.event as string) === 'idea')).toMatchObject({ outcome: 'filed', mission: id });
     expect(f.history.find((h) => h.event === 'claim')).toMatchObject({ mission: id, origin: 'idea' });
+  });
+
+  it('step 3 (Task 7): fileRevert runs against the real file --origin revert body (revert_exists on the second call)', async () => {
+    const id = await fileOne('Make the missions list denser.');
+    const f = fakeRunner();
+    expect((await once(f.fx, { inject: false })).kind).toBe('change');
+    expect((await pres(id)).presentation.evolve).toMatchObject({ state: 'live', commit: shaOf(1) });
+    const m = realMissions([]);
+    const req = { mission: id, commit: shaOf(1), by: A.adminId };
+    const a = await m.fileRevert(req);
+    expect('id' in a).toBe(true);
+    const rid = 'id' in a ? a.id : '';
+    expect(await m.fileRevert(req)).toEqual({ exists: rid });
+    const p = await pres(rid);
+    expect(p.status).toBe('running');
+    expect(p.presentation).toMatchObject({ origin: 'revert', revertOf: { mission: id, commit: shaOf(1) }, filedBy: 'thumbs-down', staffing: { stage: 'working' } });
+    // the host shape check accepts what the CLI's next sends back
+    const n = await m.next();
+    expect(n.mission).toMatchObject({ id: rid, origin: 'revert', revertOf: { mission: id, commit: shaOf(1) } });
+  });
+
+  // a change, a second one on top, a thumbs-down on the first: the revert is filed, claimed, built, typechecked and deployed
+  const MISSION_AREA = 'web/src/features/mission';
+  const areaDiff = (file: string, line: string) => ({ text: diffOf(file, [line]), files: [{ path: file, status: 'M' as const }], stat: ` ${file} | 1 +` });
+  const C1 = '1'.repeat(40), C2 = '2'.repeat(40), C3 = '3'.repeat(40), C4 = '4'.repeat(40), PARENT = 'c'.repeat(40);
+  const revertSha = (target: string) => `e${target.slice(1)}`;
+  const thumbsDown = async (id: string) => expect((await A.admin.req('PUT', `/evolve/changes/${id}/thumb`, { vote: 'down' })).status).toBe(200);
+
+  it('step 3 (Task 7): revert not the live tip → ok, Guard deploy, live, churn gets a reverted entry with the original commit\'s areas', async () => {
+    let live = BASE;
+    const seq = [C1, C2];
+    const revertInputs: { target: string; live: string; message: string }[] = [];
+    const f = fakeRunner({
+      commit: () => seq[0],
+      liveSha: () => live,
+      diffOf: (base, sha) => (sha === C2 ? areaDiff('web/src/other/b.ts', 'export const b = 2;') : areaDiff(`${MISSION_AREA}/list.tsx`, `export const dense = ${base === PARENT && sha === C1 ? 'true' : 'false'};`)),
+      revertCommit: (o) => { revertInputs.push(o); return { kind: 'ok', sha: revertSha(o.target), changeDir: `/changes/${o.id}/a1`, parent: PARENT }; },
+      isAncestor: (a, b) => a === C1 && b === C2,
+    });
+    const idA = await fileOne('Make the missions list denser.');
+    expect((await once(f.fx, { inject: false })).kind).toBe('change');
+    live = seq.shift()!;
+    const idB = await fileOne('Rename a label.');
+    await once(f.fx, { inject: false });
+    live = seq.shift()!;
+    expect((await pres(idB)).presentation.evolve).toMatchObject({ state: 'live', commit: C2 });
+    await thumbsDown(idA);
+    const r = await once(f.fx, { inject: false });
+    expect(r.kind === 'change' && r.outcome.outcome, JSON.stringify(f.bodies.filter((b) => b.code !== 0))).toBe('live');
+    expect(f.bodies.filter((b) => b.code !== 0)).toEqual([]);
+    const rid = r.kind === 'change' ? r.outcome.mission : '';
+    expect(f.bodies.map((b) => b.cmd)).toEqual(expect.arrayContaining(['config', 'file', 'next']));
+    expect(revertInputs).toEqual([{ id: rid, target: C1, live: C2, message: `This reverts commit ${C1} (owner thumbs-down on ${idA}).\n` }]);
+    const p = await pres(rid);
+    expect(p.status).toBe('completed');
+    expect(p.presentation).toMatchObject({ origin: 'revert', revertOf: { mission: idA, commit: C1 }, evolve: { state: 'live', commit: revertSha(C1), base: C2, guard: { outcome: 'live' } } });
+    expect(p.presentation.summary).toMatch(/undone \(reverted\)/);
+    expect(f.churn.map((e) => [e.kind, e.mission, e.commit, e.areas])).toEqual([['reverted', idA, C1, [MISSION_AREA]]]);
+    expect(f.history.find((h) => h.event === 'deploy' && h.mission === rid)?.revertOf).toMatchObject({ mission: idA, commit: C1, areas: [MISSION_AREA] });
+    // the scorecard row of the revert is accepted with origin revert
+    const rows = (await t.pool.query('select commit, outcome, mission_id, origin from evolve_changes order by commit')).rows;
+    expect(rows).toContainEqual({ commit: revertSha(C1), outcome: 'live', mission_id: rid, origin: 'revert' });
+    // the thumbs-down request is gone from config (one revert per commit)
+    expect((await realMissions([]).config()).revertRequests).toEqual([]);
+  });
+
+  it('step 3 (Task 7): revert of a change already reverted → finish noop, nothing deployed', async () => {
+    const f = fakeRunner({ revertCommit: () => ({ kind: 'noop', why: 'the change is already gone from the live code' }) });
+    const id = await fileOne('Make the missions list denser.');
+    await once(f.fx, { inject: false });
+    await thumbsDown(id);
+    const r = await once(f.fx, { inject: false });
+    expect(r.kind === 'change' && r.outcome.outcome, JSON.stringify(f.bodies.filter((b) => b.code !== 0))).toBe('noop');
+    expect(f.bodies.filter((b) => b.code !== 0)).toEqual([]);
+    const rid = r.kind === 'change' ? r.outcome.mission : '';
+    const p = await pres(rid);
+    expect(p.status).toBe('completed');
+    expect(p.presentation.evolve.state).toBe('noop');
+    expect(p.presentation.summary).toMatch(/already gone from the live code/);
+    expect(f.history.filter((h) => h.event === 'deploy').map((h) => h.mission)).toEqual([id]);
+    expect(f.churn).toEqual([]);
+  });
+
+  it('step 3 (Task 7): two reverts plus a rolled-back change in web/src/features/mission → an idea in that area is dropped, an owner mission there still runs', async () => {
+    const seq = [C1, C2, C3, C4];
+    const rolledBack: DeployAnswer = { code: 1, result: { outcome: 'rolled_back', failedStep: 'watch', reason: 'watch failed' }, stderr: '' };
+    const lv = (): DeployAnswer => ({ code: 0, result: { outcome: 'live' }, stderr: '' });
+    const idea: HostIdeaInfo = { title: 'Collapse the files list after 20 files', goal: 'Long file lists push the change report off the screen; collapse them.',
+      check: 'a web test renders 25 files and sees 20 plus a show-more button', area: [MISSION_AREA], why: 'the backlog asks for it' };
+    const f = fakeRunner({
+      commit: () => seq.shift()!,
+      deploys: [lv(), lv(), lv(), lv(), rolledBack, lv()],
+      diffOf: (_base, sha) => areaDiff(`${MISSION_AREA}/list.tsx`, `export const v = '${sha.slice(0, 4)}';`),
+      revertCommit: (o) => ({ kind: 'ok', sha: revertSha(o.target), changeDir: `/changes/${o.id}/a1`, parent: PARENT }),
+      idea: () => ({ ok: true, text: `<ideas>${JSON.stringify([idea])}</ideas>`, timedOut: false }),
+    });
+    const idA = await fileOne('Make the missions list denser.');
+    await once(f.fx, { inject: false });
+    const idB = await fileOne('Show the mission owner.');
+    await once(f.fx, { inject: false });
+    await thumbsDown(idA);
+    await thumbsDown(idB);
+    for (let i = 0; i < 2; i++) {
+      const r = await once(f.fx, { inject: false });
+      expect(r.kind === 'change' && r.outcome.outcome, JSON.stringify(f.bodies.filter((b) => b.code !== 0))).toBe('live');
+    }
+    const idC = await fileOne('Sort the missions by owner.');
+    const rc = await once(f.fx, { inject: false });
+    expect(rc.kind === 'change' && rc.outcome).toMatchObject({ mission: idC, outcome: 'rolled_back' });
+    expect(f.churn.map((e) => [e.kind, e.commit])).toEqual([['reverted', C1], ['reverted', C2], ['rolled_back', C3]]);
+    expect(f.bodies.filter((b) => b.code !== 0)).toEqual([]);
+    // ideas on, nothing queued: the GM's idea in that area is dropped (blocked), nothing filed
+    await realMissions([]).settingsSet({ ideasEnabled: true });
+    const ri = await once(f.fx, { inject: false });
+    expect(ri.kind).toBe('idle');
+    const line = f.history.filter((h) => (h.event as string) === 'idea').at(-1)!;
+    expect(line.outcome).toBe('dropped');
+    expect(line.reason).toMatch(/blocked area web\/src\/features\/mission/);
+    // an owner mission in that area still runs (area blocking is for ideas only)
+    const idD = await fileOne('Make the mission rows taller.');
+    const rd = await once(f.fx, { inject: false });
+    expect(rd.kind === 'change' && rd.outcome).toMatchObject({ mission: idD, outcome: 'live', commit: C4 });
+    expect((await pres(idD)).presentation.evolve).toMatchObject({ state: 'live', commit: C4 });
+    expect(f.bodies.filter((b) => b.code !== 0)).toEqual([]);
   });
 
   it('a body the CLI would refuse (an unknown evolve key) is exit 2, so drift is loud', async () => {
