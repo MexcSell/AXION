@@ -7,6 +7,7 @@ import { Chip, DemoTag } from '@/components/ui/Chips';
 import { Segmented } from '@/components/ui/Form';
 import { EmptyState } from '@/components/ui/EmptyState';
 import { Tip } from '@/components/ui/Tip';
+import { LiveStatus } from '@/components/ui/LiveStatus';
 import { openDialog } from '@/store/ui';
 import { fetchLedgerVersion, fetchVersionsPage, useLedgers } from '@/api/ledgers';
 import type { Mission } from '@/data/types';
@@ -165,7 +166,7 @@ export function LedgerTab({ m }: { m: Mission }) {
   const demo = useMemo(() => !!data && [data.ledgers.task, data.ledgers.progress].some((l) => l?.demo), [data]);
   if (!data) return (
     <div className="ld-root" data-ledger-state={error ? 'error' : 'loading'}>
-      {error ? <EmptyState icon={OctagonAlert} title="Could not load the ledgers" body={error} action={<button className="btn sm" onClick={retry}><RefreshCw size={13} />Retry</button>} /> : <div className="dim"><Loader2 size={14} className="spin" aria-hidden /> Loading the ledgers…</div>}
+      {error ? <EmptyState icon={OctagonAlert} title="Could not load the ledgers" body={error} action={<button className="btn sm" onClick={retry}><RefreshCw size={13} />Retry</button>} /> : <LiveStatus className="dim"><Loader2 size={14} className="spin" aria-hidden /> Loading the ledgers…</LiveStatus>}
     </div>
   );
   const t = data.ledgers.task, p = data.ledgers.progress;

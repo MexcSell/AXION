@@ -3,6 +3,7 @@ import { AlertTriangle, CheckCircle2, ListChecks, Layers, Users, UserX, FileX2, 
 import type { OrgCoverage, OrgCoverageChange } from '@contracts';
 import { Panel } from '@/components/ui/Panel';
 import { Chip } from '@/components/ui/Chips';
+import { LiveStatus } from '@/components/ui/LiveStatus';
 import { useAgentsCatalog } from '@/api/agents';
 import { useOrgCoverage } from '@/api/orgProposals';
 import { AGENT_BY_ID } from '@/data/agents';
@@ -70,7 +71,7 @@ export function CoverageCard() {
   return (
     <Panel icon={UserX} title="Org Coverage" help="org.coverage" sub={data ? `Active revision ${data.revision}: facts, not errors.` : 'Does the structure cover the company?'} delay={.12} data-coverage-card="">
       {error && !data ? <div className="oa-banner" role="alert"><AlertTriangle size={15} /><span>Coverage not loaded: {error}</span></div>
-        : !data ? <div className="dim" style={{ padding: 12 }}>Loading coverage…</div>
+        : !data ? <LiveStatus className="dim" style={{ padding: 12 }}>Loading coverage…</LiveStatus>
         : <CoverageFacts c={data.coverage} id="active" />}
     </Panel>
   );
