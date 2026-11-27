@@ -1081,6 +1081,12 @@ async function tickBody(fx: RunnerEffects, inject: boolean, cadence: boolean, t:
   if (cfg.settings?.paused) return { kind: 'halted', reason: `paused in Settings › Evolution: ${String(cfg.settings.pauseReason ?? 'no reason given').slice(0, 200)}` };
   // F16: at most one thumbs-down revert request filed per tick, claimed right below (reverts sort first); never on an inject run
   if (!inject && cfg.revertRequests.length > 0) await fileRevertRequest(fx, cfg);
+  // S3-R12 (m5): the went-live record decides at the claim whether a mission's change is live already; one that cannot be read
+  // (not missing: ENOENT is no record) halts the tick BEFORE `next` (S3-R11: skip the tick), so a record that stays unreadable
+  // never claims and fails queued missions one per tick. The real effect reads the whole file, so the id does not matter
+  try { await fx.wentLive('M-0'); } catch (e) {
+    return { kind: 'halted', reason: `the went-live record cannot be read (${msg(e).slice(0, 120)}); nothing is claimed until it can be read` };
+  }
   let n = await fx.missions.next();
   if (n.halted !== undefined) return { kind: 'halted', reason: n.halted };
   if (!n.mission) {
@@ -1110,8 +1116,8 @@ async function tickBody(fx: RunnerEffects, inject: boolean, cadence: boolean, t:
   try {
     liveSha = prev?.outcome === 'live' && prev.commit ? prev.commit : await fx.wentLive(m.id);
   } catch (e) {
-    // S3-R12 (m5): the went-live record cannot be read: this mission's change may be live already, so it is not made (never a
-    // second time). The claim is ended failed with an end line (no in-flight leftover; a refused finish is settled right after);
+    // S3-R12 (m5): the went-live record became unreadable after the tick's probe: this mission's change may be live already, so
+    // it is not made (never a second time). The claim is ended failed with an end line (no in-flight leftover; a refused finish is settled right after);
     // never requeued (a requeue would claim it again every tick). The owner's Retry claims it again
     return { kind: 'change', outcome: await endUnreadable(fx, m.id, e, limits) };
   }

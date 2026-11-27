@@ -1231,6 +1231,11 @@ test('I1 (S3-R8): new test files under server/test or web/scripts are not areas;
   const a = fake({ missions: [ideaMission()], churn: twoRollbacks('server/test'), diff: diff(newTest) });
   await once(a.fx, { inject: false });
   assert.equal(a.finish()[0].body.outcome, 'completed', 'a new test file in a blocked test dir does not block the idea');
+  const e = fake({ missions: [ideaMission()], churn: twoRollbacks('server/test'),
+    diff: diff([{ path: 'web/src/features/mission/list.tsx', status: 'M' }, { path: 'server/test/evolve9-list.test.ts', status: 'M' }]) });
+  await once(e.fx, { inject: false });
+  assert.match(e.finish()[0].body.text, /touches server\/test, blocked by anti-churn/, 'an existing (modified) test file is an area');
+  assert.ok(!e.calls.includes('deploy'));
   const b = fake({ missions: [ideaMission()], churn: twoRollbacks('web/src/features/mission'), diff: diff(newTest) });
   await once(b.fx, { inject: false });
   assert.match(b.finish()[0].body.text, /touches web\/src\/features\/mission, blocked by anti-churn/);
@@ -1560,8 +1565,10 @@ test('m3 (S3-R12): the idea cadence holds when the idea history line cannot be w
 });
 
 test('m5 (S3-R12): the went-live record cannot be read at a claim → the change is not made (it may be live already): finished failed with an end line, no engineer, never requeued', async () => {
+  // the tick's probe before `next` reads it fine; the read right after the claim fails (a record that broke in between)
   const f = fake();
-  f.fx.wentLive = async () => { throw new Error('EISDIR: illegal operation on a directory, read'); };
+  let reads = 0;
+  f.fx.wentLive = async () => { if (++reads > 1) throw new Error('EISDIR: illegal operation on a directory, read'); return null; };
   const r = await once(f.fx, { inject: false });
   assert.equal(r.kind, 'change');
   for (const c of ['export:a1', 'engineer:a1', 'deploy']) assert.ok(!f.calls.includes(c), c);
@@ -1572,10 +1579,24 @@ test('m5 (S3-R12): the went-live record cannot be read at a claim → the change
   assert.equal(end.outcome, 'error');
   // a finish that is refused leaves it to the settle (no in-flight leftover without a recover owed)
   const g = fake({ finish: () => ({ ok: false, refusal: { error: 'mission_not_running', status: 'paused' } }) });
-  g.fx.wentLive = async () => { throw new Error('EIO'); };
+  let greads = 0;
+  g.fx.wentLive = async () => { if (++greads > 1) throw new Error('EIO'); return null; };
   const rg = await once(g.fx, { inject: false });
   assert.equal(rg.kind === 'change' && rg.outcome.settle, true);
   assert.ok(!g.calls.includes('engineer:a1'));
+});
+
+test('m5 (S3-R12): a went-live record that stays unreadable halts the tick before `next`: nothing is claimed, no queued mission is failed, no idea round', async () => {
+  const f = fake({ missions: [mission('M-1'), mission('M-2'), mission('M-3')], config: ideasOn() });
+  f.fx.wentLive = async () => { throw new Error('EISDIR: illegal operation on a directory, read'); };
+  await runForever(f.fx, { maxTicks: 3 });
+  assert.ok(!f.calls.includes('next'), 'nothing is claimed');
+  assert.ok(!f.calls.includes('idea'));
+  assert.deepEqual(f.history.filter((h) => h.event === 'claim'), []);
+  assert.deepEqual(f.finish(), []);
+  assert.ok(f.logs.some((l) => /halted: the went-live record cannot be read/.test(l)), f.logs.join('\n'));
+  const r = await once(f.fx, { inject: false });
+  assert.equal(r.kind, 'halted');
 });
 
 test('a pause during the idea call stops before filing (the kill switch covers the idea and the judge)', async () => {
@@ -1731,7 +1752,10 @@ test('fix 3: a went-live record that cannot be read skips the request for this t
   const real = f.fx.wentLive.bind(f.fx);
   f.fx.wentLive = async (id) => { if (broken) throw new Error('EIO went-live.jsonl'); return real(id); };
   const r1 = await once(f.fx, { inject: false });
-  assert.equal(r1.kind, 'idle');
+  // S3-R12 (m5): the same unreadable record then halts the tick before `next` (nothing is claimed this tick)
+  assert.equal(r1.kind, 'halted');
+  assert.match(r1.kind === 'halted' ? r1.reason : '', /the went-live record cannot be read/);
+  assert.ok(!f.calls.includes('next'));
   assert.ok(!f.calls.includes('fileRevert'));
   assert.ok(!f.history.some((h) => h.event === 'note' && /revert request/.test(h.reason ?? '')), 'no misleading note');
   broken = false;
