@@ -25,7 +25,7 @@
 // run, once and approve: the first SIGTERM/SIGINT stops after the current step and removes the Workshop and typecheck
 // containers at once (the Workshop holds TOKEN1; its 30 min wall lives in the runner); a second one exits now. A Guard
 // deploy runs detached in its own session and is never signalled.
-// Exit codes: 0 live / done, 1 the change or approval ended otherwise (or an error), 2 usage, 3 needs the owner's approval,
+// Exit codes: 0 live (or a noop revert) / done, 1 the change or approval ended otherwise (or an error), 2 usage, 3 needs the owner's approval,
 // 4 busy (the runner lock is held), 5 nothing claimed (idle, paused, halted or the day cap). `once` prints one JSON line.
 
 import { realpathSync } from 'node:fs';
@@ -55,7 +55,7 @@ export const USAGE = `usage: axion-evolve <command>
   axion-evolve file --owner <name> --text <text>   (file an owner request: an improve mission; prints its id)
   axion-evolve ideas --dry-run          (one GM idea round, nothing filed or written; prints one JSON line)
   axion-evolve ideas --on | --off       (Settings › Evolution: the GM's ideas on or off)
-exit codes: 0 live/done, 1 failed/refused/error, 2 usage, 3 needs the owner's approval, 4 busy, 5 nothing claimed`;
+exit codes: 0 live/noop/done, 1 failed/refused/error, 2 usage, 3 needs the owner's approval, 4 busy, 5 nothing claimed`;
 
 export type Command =
   | { cmd: 'help' } | { cmd: 'run' } | { cmd: 'once'; inject: boolean } | { cmd: 'approve'; mission: string }
@@ -119,7 +119,8 @@ export function parseArgs(argv: string[]): Command {
 export function onceCode(r: TickResult): number {
   if (r.kind === 'busy') return 4;
   if (r.kind !== 'change') return 5;
-  return r.outcome.outcome === 'live' ? 0 : r.outcome.outcome === 'needs_owner' ? 3 : 1;
+  // S3-R11: a revert with nothing to undo (noop) completed the mission: no failure
+  return r.outcome.outcome === 'live' || r.outcome.outcome === 'noop' ? 0 : r.outcome.outcome === 'needs_owner' ? 3 : 1;
 }
 
 async function status(fx: RunnerEffects, paths: RunnerPaths): Promise<string> {

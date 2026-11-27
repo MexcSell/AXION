@@ -1625,6 +1625,34 @@ test('a failing filing (not staffing) is noted once, tried at most 3 times over 
   assert.ok(f.logs.some((l) => /parked until the runner restarts/.test(l)));
 });
 
+test('fix 1: a revert whose diff is identical (git patch-id) to a rolled-back change is never deployed again', async () => {
+  const prior: ChurnEntry = { at: '2026-11-27T09:00:00Z', kind: 'rolled_back', mission: 'M-9', commit: '9'.repeat(40), patchId: '7'.repeat(40), areas: ['web/src/features/mission'] };
+  const f = fake({ missions: [revertMission()], wentLive: [{ mission: 'M-1', commit: TARGET }], churn: [prior], diff: revertDiffs(),
+    patchId: (d) => (d === REVERT_DIFF.text ? '7'.repeat(40) : 'd'.repeat(40)) });
+  const r = await once(f.fx, { inject: false });
+  assert.equal(r.kind === 'change' && r.outcome.outcome, 'failed');
+  const fin = f.finish()[0];
+  assert.equal(fin.body.outcome, 'failed');
+  assert.match(fin.body.text, /identical \(git patch-id\) to the rolled_back change 999999999999 of M-9; nothing deployed/);
+  assert.ok(!f.calls.some((c) => c === 'typecheck' || c === 'deploy' || c.startsWith('setRef')));
+  assert.equal(f.churn.length, 1);
+});
+
+test('fix 3: a went-live record that cannot be read skips the request for this tick only (no note, not parked); a later read files it', async () => {
+  let broken = true;
+  const f = fake({ missions: [], wentLive: [{ mission: 'M-1', commit: TARGET }], config: revertCfg(), diff: revertDiffs() });
+  const real = f.fx.wentLive.bind(f.fx);
+  f.fx.wentLive = async (id) => { if (broken) throw new Error('EIO went-live.jsonl'); return real(id); };
+  const r1 = await once(f.fx, { inject: false });
+  assert.equal(r1.kind, 'idle');
+  assert.ok(!f.calls.includes('fileRevert'));
+  assert.ok(!f.history.some((h) => h.event === 'note' && /revert request/.test(h.reason ?? '')), 'no misleading note');
+  broken = false;
+  const r2 = await once(f.fx, { inject: false });
+  assert.deepEqual(f.revertsFiled, [REQ]);
+  assert.equal(r2.kind === 'change' && r2.outcome.outcome, 'live');
+});
+
 test('revert of a commit later commits depend on', async () => {
   // a merge conflict: failed with the conflicting files, nothing deployed
   const c = fake({ missions: [revertMission()], wentLive: [{ mission: 'M-1', commit: TARGET }], revertCommit: () => ({ kind: 'conflict', files: ['web/src/a.ts'] }) });

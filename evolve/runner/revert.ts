@@ -17,7 +17,7 @@
 
 import { gates, redactSecrets } from './gates.ts';
 import type { GateResult } from './gates.ts';
-import { areasOf } from './churn.ts';
+import { areasOf, blockedPatch } from './churn.ts';
 import { AGENTS } from './config.ts';
 import type { Mission } from './prompts.ts';
 import type { CliConfig, Diff, EvolvePatch, FinishEvolve, HistoryEntry, ProgressBody, RunnerEffects } from './loop.ts';
@@ -80,7 +80,13 @@ export async function fileRevertRequest(fx: RunnerEffects, cfg: CliConfig): Prom
       await note(fx, `revert request skipped: not a valid request (bad ${badFields(r)})`);
       continue;
     }
-    const wl = await fx.wentLive(r.mission).catch(() => null);
+    // S3-R11: a record that cannot be read skips the request for this tick only (not parked, no note); only a read that finds
+    // another commit or none parks it
+    let wl: string | null;
+    try { wl = await fx.wentLive(r.mission); } catch (e) {
+      fx.log(`revert request of ${short(r.commit)} (${r.mission}): the went-live record cannot be read (${msg(e).slice(0, 120)}); tried again at the next tick`);
+      continue;
+    }
     if (wl !== r.commit) {
       st.parked.add(key);
       await note(fx, `revert request skipped: ${short(r.commit)} of ${r.mission} is not the change this runner made live for that mission (went-live record: ${wl ? short(wl) : 'none'})`);
@@ -181,6 +187,11 @@ export async function prepareRevert(fx: RunnerEffects, m: Mission, o: {
   }
   let patchId = '';
   try { patchId = await fx.patchId(d.text); } catch (e) { fx.log(`${m.id}: git patch-id of the revert failed (${msg(e).slice(0, 120)})`); }
+  // S3: a diff the Guard already refused or rolled back (or a reverted one) is never deployed again, a revert's included
+  const same = blockedPatch(churn, patchId);
+  if (same) {
+    return failed(`The revert is identical (git patch-id) to the ${same.kind} change ${short(same.commit)} of ${same.mission}; nothing deployed.`, { base: live });
+  }
   const areas = areasOf(d.files);
   // the reverted change's own patch id and areas (its diff on its parent): what the `reverted` churn entry records
   let target: { patchId: string; areas: string[] } = { patchId: '', areas };

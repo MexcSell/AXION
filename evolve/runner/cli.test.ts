@@ -18,10 +18,11 @@ test('parseArgs: the commands; run takes nothing (never --inject-failure); once 
   }
 });
 
-test('onceCode: 0 live, 1 any other end, 3 needs owner, 4 busy, 5 nothing claimed', () => {
+test('onceCode: 0 live or noop, 1 any other end, 3 needs owner, 4 busy, 5 nothing claimed', () => {
   const ch = (outcome: string) => ({ kind: 'change' as const, outcome: { mission: 'M-1', outcome: outcome as 'live', attempt: 1, reason: '' } });
   assert.equal(onceCode(ch('live')), 0);
   assert.equal(onceCode(ch('needs_owner')), 3);
+  assert.equal(onceCode(ch('noop')), 0, 'a revert with nothing to undo is no failure (S3-R11)');
   for (const o of ['rolled_back', 'rejected', 'failed', 'stopped', 'gone', 'error']) assert.equal(onceCode(ch(o)), 1, o);
   assert.equal(onceCode({ kind: 'busy' }), 4);
   for (const k of [{ kind: 'idle' as const }, { kind: 'paused' as const, reason: 'x' }, { kind: 'halted' as const, reason: 'x' }, { kind: 'cap' as const, count: 12 }]) assert.equal(onceCode(k), 5);
