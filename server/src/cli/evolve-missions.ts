@@ -6,17 +6,32 @@
  *
  * Prints exactly ONE JSON line on stdout. Exit 0 = ok, 1 = refused or failed (`{"error": <code>, ...}`), 2 = usage or bad input.
  *
- *   halted                         → {halted:false} | {halted:true, reason}   (run_halts: global, or class `evolution`)
+ *   halted                         → {halted:false} | {halted:true, reason}   (run_halts: global, or class `evolution`; then the Settings pause:
+ *                                    "paused in Settings › Evolution by <name>: <reason>")
  *   recover                        → {recovered: [ids]}   evolve.state claimed|working|checking|deploying → failed, "interrupted (runner restarted)"
- *   next                           → {mission:null} | {mission:null, halted:true, reason} | {mission:{id,title,text,criteria,owner}}   (claims it: evolve.state claimed, attempt 1)
- *                                    a running mission whose last change ended without going live (rejected|rolled_back|failed|needs_owner,
- *                                    e.g. after Retry or a pause/resume) is claimable again: the old evolve moves into evolve.history (last 5)
+ *   next                           → {mission:null} | {mission:null, halted:true, reason} | {mission:{id,title,text,criteria,owner,origin,idea?,revertOf?}}
+ *                                    (claims it: evolve.state claimed, attempt 1). Order: reverts, then owner requests, then ideas (each oldest
+ *                                    first); idea missions are skipped while Settings › Evolution has ideas off. The Settings pause halts like a run halt.
+ *                                    A running mission whose last change ended without going live (rejected|rolled_back|failed|needs_owner|queued,
+ *                                    e.g. after Retry, a pause/resume or a requeue) is claimable again: the old evolve moves into evolve.history (last 5)
  *   progress <id>   stdin {by, text, evolve, clear?}  → {ok:true, id, state}   clear: change fields of an earlier attempt removed first
  *                                                      (commit, filesChanged, diffStat, report, checks, guard, hits; the runner sends it when
  *                                                      an attempt starts, so attempt n never shows attempt n-1's commit)
- *   finish <id>     stdin {outcome, text, evolve}     → {ok:true, id, status, state}   completed: verify+complete; failed: fail; needs_owner: requestApproval
+ *   finish <id>     stdin {outcome, text, evolve}     → {ok:true, id, status, state}   completed: verify+complete (live); noop: verify+complete (noop);
+ *                                                      failed: fail; needs_owner: requestApproval; requeue: no state action, still running (queued)
  *   approved <id>                  → {ok:true, id, status:'running', state:'deploying'}   (waiting_approval → approvalDone → running)
  *   file --owner <name> --text <text> → {id}   an `improve` mission created as POST /missions would for that administrator, staffed to the end
+ *   file --origin idea   stdin IdeaInfo → {id}   the GM's idea (IDEA_LIMITS) as an improve mission of the first approved admin, staffed to the end
+ *   file --origin revert --of <M-id> --commit <40-hex> --by <user id> → {id} | exit 1 {error:'not_live'} | {error:'revert_exists', id}
+ *                                    a thumbs-down revert of a live change, owned by the voter (an approved admin), staffed to the end
+ *   config                         → {settings: EvolveSettings|null (null: no row), revertRequests: [{mission, commit, by}] (≤5), queuedIdeas}
+ *   signals                        → {halts: [{scope, target, halted, reason, at}] (newest 5), missions: [{id, title, origin, state, status, updatedAt,
+ *                                    revertOf?}] (newest 30 improve missions)}   no mission text, no member data
+ *   sync            stdin {changes: ChangeRow[] (≤500), runner: EvolveRunnerStatus} → {ok:true, upserted, skipped}   a bad row is skipped and
+ *                                    counted; a bad envelope is exit 2 and writes nothing
+ *   settings-pause [--by <admin username>]  stdin {reason}  → {ok:true, settings}   the Settings › Evolution pause, as that admin (default: the
+ *   settings-resume [--by <admin username>]                 → {ok:true, settings}   first approved admin); audited "set from the host by Claude Code"
+ *   settings-set [--by <admin username>]    stdin {ideasEnabled?, changesPerDay?, wallMinutes?, engineerMinutes?, rollbacksToPause?} → {ok:true, settings}
  *
  * Texts from the runner and the agents are stored verbatim (never interpreted), cut to fixed lengths (see CAPS). Every write takes the
  * mission row lock first (`select … for update`) and merges into the row it read; state changes use system actions only.
@@ -37,7 +52,10 @@ import { createMission } from '../missions/service.ts';
 import { staffingStep } from '../missions/staffing-sim.ts';
 import { readEffectiveHalt } from '../jobs/run-halts.ts';
 import { normalizeName } from '../auth/names.ts';
-import type { EvolveInfo, EvolveState } from '../../../web/src/data/types.ts';
+import { readSettings, writeSettings, setPause, upsertChanges, writeRunnerStatus, revertRequests, recordRevert, revertMission, type ChangeRow } from '../evolve-loop/store.ts';
+import { SettingsIn, PauseReason } from '../evolve-loop/schemas.ts';
+import { EVOLVE_OUTCOMES, EVOLVE_ORIGINS, EVOLVE_PAUSE_REASON_MAX, type EvolveRunnerStatus, type EvolveSettings } from '../../../shared/contracts/src/evolve-loop.ts';
+import type { EvolveInfo, EvolveState, IdeaInfo } from '../../../web/src/data/types.ts';
 
 const TENANT = 't-1';
 const ACTOR = 'axion-evolve';
@@ -47,10 +65,10 @@ export const CAPS = { text: 4000, by: 40, lastEvent: 200, logTail: 200, missionT
 const IN_FLIGHT: EvolveState[] = ['claimed', 'working', 'checking', 'deploying'];
 /** what `progress` may set; the end states come only from `finish` (and `approved` sets deploying after the owner's yes) */
 const PROGRESS_STATES = ['claimed', 'working', 'checking', 'deploying'] as const;
-/** the change is over: progress and finish refuse */
-const FINISHED: EvolveState[] = ['live', 'rejected', 'rolled_back', 'needs_owner', 'failed'];
+/** the change is over: progress and finish refuse (`queued`: requeued, waiting to be claimed again) */
+const FINISHED: EvolveState[] = ['live', 'rejected', 'rolled_back', 'needs_owner', 'failed', 'noop', 'queued'];
 /** ruling R23: a running mission whose last change ended like this is claimed again as a fresh change (never `live`, never in flight) */
-const RECLAIMABLE: EvolveState[] = ['rejected', 'rolled_back', 'failed', 'needs_owner'];
+const RECLAIMABLE: EvolveState[] = ['rejected', 'rolled_back', 'failed', 'needs_owner', 'queued'];
 const HISTORY_TAIL = 5;
 const FAILABLE: MissionStatus[] = ['planning', 'running', 'waiting_approval', 'verifying'];
 const RECOVER_REASON = 'interrupted (runner restarted)';
@@ -94,7 +112,7 @@ const line = (n: number) => str().min(1).transform((s) => clip(s, n));
 /** the change fields of one attempt; `progress` may remove them (`clear`) when the next attempt starts */
 const ATTEMPT_FIELDS = ['commit', 'filesChanged', 'diffStat', 'report', 'checks', 'guard', 'hits'] as const satisfies readonly (keyof EvolveInfo)[];
 const ProgressIn = z.object({ by: line(CAPS.by), text: line(CAPS.text), evolve: EvolvePatch, clear: z.array(z.enum(ATTEMPT_FIELDS)).max(ATTEMPT_FIELDS.length).optional() }).strict();
-const FinishIn = z.object({ outcome: z.enum(['completed', 'failed', 'needs_owner']), text: line(CAPS.text), evolve: FinishEvolve }).strict();
+const FinishIn = z.object({ outcome: z.enum(['completed', 'failed', 'needs_owner', 'requeue', 'noop']), text: line(CAPS.text), evolve: FinishEvolve }).strict();
 type Patch = Partial<EvolveInfo>;
 
 async function readJson<T>(io: CliIo, schema: z.ZodType<T>): Promise<T> {
@@ -172,19 +190,28 @@ function assertRunningChange(r: Row | undefined): asserts r is Row {
   if (FINISHED.includes(e.state)) throw refuse({ error: 'change_finished', state: e.state });
 }
 
-async function halted(db: Db | Tx) {
+/** The run halt, then the Settings › Evolution pause; also the settings (for `next`). An unreadable settings row throws (fails closed). */
+async function haltState(db: Db | Tx): Promise<{ out: { halted: false } | { halted: true; reason: string }; settings: EvolveSettings }> {
   // the newest row of global, then class `evolution`, decides; an unreadable row counts as a halt (fails closed). No run row can have
   // an empty target (table check), so runId '' adds nothing.
   const h = await readEffectiveHalt(db, TENANT, { runId: '', taskClass: 'evolution' });
-  return h.halted ? { halted: true, reason: h.reason ?? 'halted' } : { halted: false };
+  const settings = await readSettings(db, TENANT);
+  if (h.halted) return { out: { halted: true, reason: h.reason ?? 'halted' }, settings };
+  if (settings.paused) {
+    const name = settings.updatedBy ? (await db.query('select name from users where tenant_id=$1 and id=$2', [TENANT, settings.updatedBy])).rows[0]?.name as string | undefined : undefined;
+    return { out: { halted: true, reason: `paused in Settings › Evolution by ${name ?? 'an administrator'}: ${settings.pauseReason ?? 'no reason given'}` }, settings };
+  }
+  return { out: { halted: false }, settings };
 }
+const halted = async (db: Db | Tx) => (await haltState(db)).out;
 
 async function next(io: CliIo) {
   const now = io.now?.() ?? Date.now();
   return tx(io.pool, async (c) => {
-    const h = await halted(c);
+    const { out: h, settings } = await haltState(c);
     if (h.halted) return { mission: null, ...h };
-    // the oldest eligible mission; a row another runner holds is skipped, and every clause is checked again on the locked row
+    // reverts first, then owner requests, then ideas (G5), oldest first; idea missions wait while ideas are off.
+    // A row another runner holds is skipped, and every clause is checked again on the locked row
     const cand = (await c.query(
       `select m.id from missions m
          join mission_revisions r on r.mission_id = m.id and r.revision = m.current_revision
@@ -194,21 +221,25 @@ async function next(io: CliIo) {
           and u.role = 'admin' and u.status = 'approved' and cb.role = 'admin' and cb.status = 'approved'
           and (not (m.presentation ? 'evolve') or m.presentation->'evolve'->>'state' = any($2::text[]))
           and m.presentation->'staffing'->>'stage' = 'working'
-        order by m.created_at, m.id
+          and ($3::boolean or coalesce(m.presentation->>'origin', 'owner') <> 'idea')
+        order by case m.presentation->>'origin' when 'revert' then 0 when 'idea' then 2 else 1 end, m.created_at, m.id
         limit 1
-        for update of m skip locked`, [TENANT, RECLAIMABLE])).rows[0];
+        for update of m skip locked`, [TENANT, RECLAIMABLE, settings.ideasEnabled])).rows[0];
     if (!cand) return { mission: null };
     const r = await lockMission(c, cand.id);
     const p = r?.presentation ?? {};
     const prev = p.evolve as EvolveInfo | undefined;
     if (!r || r.status !== 'running' || r.kind !== 'improve' || r.owner_role !== 'admin' || r.owner_status !== 'approved' || r.editor_role !== 'admin'
-      || r.editor_status !== 'approved' || (prev && !RECLAIMABLE.includes(prev.state)) || p.staffing?.stage !== 'working') return { mission: null };
+      || r.editor_status !== 'approved' || (prev && !RECLAIMABLE.includes(prev.state)) || p.staffing?.stage !== 'working'
+      || (!settings.ideasEnabled && p.origin === 'idea')) return { mission: null };
     // a fresh change: the previous one (if any) is kept, without its own history, in a bounded tail
     const history = prev ? [...(prev.history ?? []), (({ history: _h, ...rest }) => rest)(prev)].slice(-HISTORY_TAIL) : undefined;
     await write(c, r, { by: ACTOR, text: prev ? `The runner picked up this mission again (the previous change ended ${prev.state}).` : 'The runner picked up this change.',
       evolve: { state: 'claimed', attempt: 1, ...(history ? { history } : {}) }, fresh: true, now });
+    // origin lives at the top level of presentation (never in evolve, which a claim rebuilds); none = the owner's request
     return { mission: { id: r.id as string, title: r.title as string, text: r.text as string,
-      criteria: ((r.criteria ?? []) as { text: string }[]).map((x) => String(x.text)), owner: r.owner_name as string } };
+      criteria: ((r.criteria ?? []) as { text: string }[]).map((x) => String(x.text)), owner: r.owner_name as string,
+      origin: typeof p.origin === 'string' ? p.origin : 'owner', ...(p.idea ? { idea: p.idea as IdeaInfo } : {}), ...(p.revertOf ? { revertOf: p.revertOf as { mission: string; commit: string } } : {}) } };
   });
 }
 
@@ -229,11 +260,13 @@ async function finish(argv: string[], io: CliIo) {
   return tx(io.pool, async (c) => {
     const r = await lockMission(c, id);
     assertRunningChange(r);
-    const state: EvolveState = b.outcome === 'completed' ? 'live' : b.outcome === 'needs_owner' ? 'needs_owner'
+    // requeue (e.g. Claude 1's usage limit): no state action, the mission stays running and `next` claims it again; noop: nothing to change
+    const state: EvolveState = b.outcome === 'completed' ? 'live' : b.outcome === 'noop' ? 'noop' : b.outcome === 'requeue' ? 'queued' : b.outcome === 'needs_owner' ? 'needs_owner'
       : b.evolve.state === 'rejected' || b.evolve.state === 'rolled_back' ? b.evolve.state : 'failed';
-    const actions: MissionAction[] = b.outcome === 'completed' ? ['verify', 'complete'] : b.outcome === 'needs_owner' ? ['requestApproval'] : ['fail'];
+    const actions: MissionAction[] = b.outcome === 'completed' || b.outcome === 'noop' ? ['verify', 'complete'] : b.outcome === 'requeue' ? []
+      : b.outcome === 'needs_owner' ? ['requestApproval'] : ['fail'];
     const { to, steps } = plan(r.status, actions);
-    await write(c, r, { by: ACTOR, text: b.text, evolve: { ...b.evolve, state }, status: to, extra: b.outcome === 'completed' ? { progress: 100 } : undefined, now: io.now?.() ?? Date.now() });
+    await write(c, r, { by: ACTOR, text: b.text, evolve: { ...b.evolve, state }, status: to, extra: to === 'completed' ? { progress: 100 } : undefined, now: io.now?.() ?? Date.now() });
     await recordSteps(c, r, steps, `evolve-${id}`);
     return { ok: true, id, status: to, state };
   });
@@ -280,7 +313,25 @@ function flag(argv: string[], name: string) {
   return i >= 0 && i + 1 < argv.length ? argv[i + 1] : undefined;
 }
 
+/** The API's staffing simulation never hears of a mission this CLI files: take its steps here, one transaction each, no delay.
+ * A failed step still names the mission that now exists (exit 1, staffing_unfinished with its id). */
+async function staffToEnd(io: CliIo, id: string) {
+  try {
+    for (let i = 0; i < 64 && await tx(io.pool, (c) => staffingStep(c, id)); i++) { /* next step */ }
+  } catch (e) {
+    throw refuse({ error: 'staffing_unfinished', id, code: String((e as { code?: unknown })?.code ?? (e as Error)?.name ?? 'ERROR') });
+  }
+  const r = (await io.pool.query('select status, presentation from missions where id=$1', [id])).rows[0];
+  if (r?.status !== 'running' || r?.presentation?.staffing?.stage !== 'working') throw refuse({ error: 'staffing_unfinished', id, status: r?.status });
+}
+
 async function file(argv: string[], io: CliIo) {
+  if (argv.includes('--origin')) {
+    const origin = flag(argv, '--origin');
+    if (origin === 'idea') return fileIdea(io);
+    if (origin === 'revert') return fileRevert(argv, io);
+    throw usage('file --origin idea | file --origin revert --of <mission id> --commit <40-hex> --by <user id>');
+  }
   const owner = flag(argv, '--owner'), text = flag(argv, '--text');
   if (!owner || text === undefined) throw usage('file --owner <user name> --text <mission text>');
   if (!text.trim()) throw usage('the mission text is empty');
@@ -291,19 +342,179 @@ async function file(argv: string[], io: CliIo) {
   if (u.role !== 'admin' || u.status !== 'approved') throw refuse({ error: 'owner_not_admin' });
   const id = await tx(io.pool, (c) => createMission(c, { tenantId: TENANT, owner: { id: u.id, name: u.name }, text, files: [], shared: false, improve: true,
     actor: 'claude-code', actorKind: 'system', correlationId: `evolve-file-${Date.now()}`, presentation: { filedBy: 'claude-code' } }));
-  // the API's staffing simulation never hears of this mission: take its steps here, one transaction each, no delay
-  // a failed step still names the mission that now exists (exit 1, staffing_unfinished with its id)
-  try {
-    for (let i = 0; i < 64 && await tx(io.pool, (c) => staffingStep(c, id)); i++) { /* next step */ }
-  } catch (e) {
-    throw refuse({ error: 'staffing_unfinished', id, code: String((e as { code?: unknown })?.code ?? (e as Error)?.name ?? 'ERROR') });
-  }
-  const r = (await io.pool.query('select status, presentation from missions where id=$1', [id])).rows[0];
-  if (r?.status !== 'running' || r?.presentation?.staffing?.stage !== 'working') throw refuse({ error: 'staffing_unfinished', id, status: r?.status });
+  await staffToEnd(io, id);
   return { id };
 }
 
-const COMMANDS = 'halted | recover | next | progress <id> | finish <id> | approved <id> | file --owner <name> --text <text>';
+// ---- evolution step 3: ideas, reverts, settings, the scorecard sync
+
+/** The GM's idea (Task 6 pins the host copy in evolve/runner/ideas.ts against this). */
+export const IDEA_LIMITS = {
+  title: { min: 8, max: 120 }, goal: { min: 20, max: 600 }, check: { min: 10, max: 400 }, why: { max: 400 },
+  area: { min: 1, max: 8, entryMax: 120, pattern: '^[A-Za-z0-9_.\\/@+-]+$' },
+} as const;
+const AREA_RE = new RegExp(IDEA_LIMITS.area.pattern);
+/** An idea's area entry: the charset above and evolve/guard/classify.ts `isCanonicalPath` (no leading `/` or `./`, no empty, `.` or `..` segment). */
+export function isCanonicalArea(p: string): boolean {
+  if (p.length > IDEA_LIMITS.area.entryMax || !AREA_RE.test(p) || p.startsWith('/') || p.startsWith('./')) return false;
+  return p.split('/').every((seg) => seg !== '' && seg !== '.' && seg !== '..');
+}
+const L = IDEA_LIMITS;
+const IdeaIn = z.object({
+  title: str().min(L.title.min).max(L.title.max), goal: str().min(L.goal.min).max(L.goal.max), check: str().min(L.check.min).max(L.check.max),
+  area: z.array(z.string().refine(isCanonicalArea, 'a canonical repo path (letters, digits and _ . / @ + -)')).min(L.area.min).max(L.area.max),
+  why: str().max(L.why.max),
+}).strict() satisfies z.ZodType<IdeaInfo>;
+const IDEA_BYLINE = { actor: 'gm', log: 'GM proposed this improvement from AXION\'s own signals (an idea, not an owner request).', lastEvent: 'Proposed by GM (idea)' };
+const NOTE = 'set from the host by Claude Code';
+
+/** The first approved administrator (oldest account): the owner of an idea, and the default `--by`. */
+async function firstAdmin(db: Db) {
+  const u = (await db.query(`select id, name from users where tenant_id=$1 and role='admin' and status='approved' order by created_at, id limit 1`, [TENANT])).rows[0];
+  if (!u) throw refuse({ error: 'no_admin' });
+  return u as { id: string; name: string };
+}
+
+async function fileIdea(io: CliIo) {
+  const idea = await readJson(io, IdeaIn);
+  const u = await firstAdmin(io.pool);
+  const text = `${idea.goal}\n\nHow success is checked: ${idea.check}\nArea: ${idea.area.join(', ')}\nWhy (from AXION's own signals): ${idea.why}`;
+  // the owner is also the revision's author (next requires an administrator's revision); the timeline and the audit name the GM
+  const id = await tx(io.pool, (c) => createMission(c, { tenantId: TENANT, owner: { id: u.id, name: u.name }, text, files: [], shared: false, improve: true,
+    actor: 'gm', actorKind: 'system', correlationId: `evolve-idea-${Date.now()}`, presentation: { origin: 'idea', idea, filedBy: 'gm' },
+    title: idea.title, criteria: [{ text: idea.check, done: false }], byline: IDEA_BYLINE }));
+  await staffToEnd(io, id);
+  return { id };
+}
+
+class RevertExists extends Error {}
+async function fileRevert(argv: string[], io: CliIo) {
+  const of = flag(argv, '--of'), commit = flag(argv, '--commit'), by = flag(argv, '--by');
+  if (!of || !commit || !by) throw usage('file --origin revert --of <mission id> --commit <40-hex> --by <user id>');
+  if (!/^M-\d{1,9}$/.test(of)) throw usage(`not a mission id: ${of.slice(0, 40)}`);
+  if (!/^[0-9a-f]{40}$/.test(commit)) throw usage('--commit must be a full 40-hex commit id');
+  if (by.length > 120 || !storable(by)) throw usage('--by must be a user id');
+  const u = (await io.pool.query('select id, name, role, status from users where tenant_id=$1 and id=$2', [TENANT, by])).rows[0];
+  if (!u) throw refuse({ error: 'no_such_owner' });
+  if (u.role !== 'admin' || u.status !== 'approved') throw refuse({ error: 'owner_not_admin' });
+  let id: string;
+  try {
+    id = await tx(io.pool, async (c) => {
+      const r = await lockMission(c, of);
+      const e = r?.presentation?.evolve as EvolveInfo | undefined;
+      if (!r || r.kind !== 'improve' || e?.state !== 'live' || e.commit !== commit || r.presentation?.origin === 'revert') throw refuse({ error: 'not_live' });
+      const text = `Undo change ${commit.slice(0, 12)} of ${of} ("${r.title}"): ${u.name} gave it a thumbs-down. The runner reverts that commit on top of the live code; the revert goes through the same checks.`;
+      const nid = await createMission(c, { tenantId: TENANT, owner: { id: u.id, name: u.name }, text, files: [], shared: false, improve: true,
+        actor: ACTOR, actorKind: 'system', correlationId: `evolve-revert-${of}`, presentation: { origin: 'revert', revertOf: { mission: of, commit }, filedBy: 'thumbs-down' },
+        title: clip(`Revert: ${r.title}`, 160) });
+      // at most one revert per commit: a second request rolls this whole transaction back (the mission above included)
+      if (await recordRevert(c, TENANT, { commit, ofMission: of, missionId: nid, by: u.id }) === 'exists') throw new RevertExists();
+      return nid;
+    });
+  } catch (e) {
+    if (e instanceof RevertExists) throw refuse({ error: 'revert_exists', id: await revertMission(io.pool, TENANT, commit) });
+    throw e;
+  }
+  await staffToEnd(io, id);
+  return { id };
+}
+
+/** `--by <admin username>` (an approved administrator, else exit 2) or, without it, the first approved administrator. */
+async function settingsAdmin(argv: string[], io: CliIo) {
+  if (!argv.includes('--by')) return firstAdmin(io.pool);
+  const name = flag(argv, '--by');
+  if (!name) throw usage('--by <admin username>');
+  const u = (await io.pool.query('select id, name, role, status from users where tenant_id=$1 and name_key=$2', [TENANT, normalizeName(name).key])).rows[0];
+  if (!u || u.role !== 'admin' || u.status !== 'approved') throw new Refusal(2, { error: 'by_not_admin' });
+  return u as { id: string; name: string };
+}
+
+const PauseStdin = z.object({ reason: PauseReason.refine(storable, 'contains NUL or a lone surrogate (cannot be stored)') }).strict();
+
+/** settings-pause / settings-resume: exactly what the Settings › Evolution button does (setPause + audit evolve.pause|resume), as that admin. */
+async function settingsPause(argv: string[], io: CliIo, paused: boolean) {
+  const reason = paused ? (await readJson(io, PauseStdin)).reason : null;
+  const u = await settingsAdmin(argv, io);
+  await tx(io.pool, async (c) => {
+    await setPause(c, TENANT, paused, reason, u.id);
+    await audit(c, { tenantId: TENANT, actor: u.id, action: paused ? 'evolve.pause' : 'evolve.resume', subject: 'evolve', result: 'ok', correlationId: `evolve-host-${Date.now()}`,
+      detail: paused ? { reason, note: NOTE } : { note: NOTE } });
+  });
+  return { ok: true, settings: await readSettings(io.pool, TENANT) };
+}
+
+/** settings-set: the same patch and checks as PUT /evolve/settings (never the pause), as that admin. */
+async function settingsSet(argv: string[], io: CliIo) {
+  const patch = await readJson(io, SettingsIn);
+  const u = await settingsAdmin(argv, io);
+  await tx(io.pool, async (c) => {
+    await writeSettings(c, TENANT, patch, u.id);
+    await audit(c, { tenantId: TENANT, actor: u.id, action: 'evolve.settings', subject: 'evolve', result: 'ok', correlationId: `evolve-host-${Date.now()}`, detail: { ...patch, note: NOTE } });
+  });
+  return { ok: true, settings: await readSettings(io.pool, TENANT) };
+}
+
+async function config(io: CliIo) {
+  const s = await readSettings(io.pool, TENANT);
+  const queued = (await io.pool.query(`select count(*)::int as n from missions m
+      join mission_revisions r on r.mission_id = m.id and r.revision = m.current_revision
+     where m.tenant_id = $1 and m.deleted_at is null and m.status = 'running' and r.kind = 'improve' and m.presentation->>'origin' = 'idea'
+       and (not (m.presentation ? 'evolve') or m.presentation->'evolve'->>'state' = 'queued')`, [TENANT])).rows[0].n as number;
+  // readSettings gives the defaults with updatedAt null when no row exists (a stored row always has its time)
+  return { settings: s.updatedAt === null ? null : s, revertRequests: await revertRequests(io.pool, TENANT, 5), queuedIdeas: queued };
+}
+
+/** What the GM's idea call may see (C1): run halts and the improve missions' titles and states; no mission text, no member data. */
+async function signals(io: CliIo) {
+  const halts = (await io.pool.query('select scope, target, halted, reason, created_at from run_halts where tenant_id=$1 order by id desc limit 5', [TENANT])).rows
+    .map((h) => ({ scope: h.scope as string, target: h.target as string, halted: h.halted as boolean, reason: clip(String(h.reason), EVOLVE_PAUSE_REASON_MAX), at: new Date(h.created_at).toISOString() }));
+  const missions = (await io.pool.query(`select m.id, r.title, m.presentation->>'origin' as origin, m.presentation->'evolve'->>'state' as state, m.status, m.updated_at,
+        m.presentation->'revertOf'->>'mission' as revert_mission, m.presentation->'revertOf'->>'commit' as revert_commit
+      from missions m join mission_revisions r on r.mission_id = m.id and r.revision = m.current_revision
+     where m.tenant_id = $1 and m.deleted_at is null and r.kind = 'improve'
+     order by m.updated_at desc, m.id desc limit 30`, [TENANT])).rows
+    .map((m) => ({ id: m.id as string, title: clip(String(m.title), 120), origin: (m.origin ?? 'owner') as string, state: (m.state ?? null) as string | null,
+      status: m.status as string, updatedAt: new Date(m.updated_at).toISOString(),
+      ...(m.revert_mission !== null && m.revert_commit !== null ? { revertOf: { mission: m.revert_mission as string, commit: m.revert_commit as string } } : {}) }));
+  return { halts, missions };
+}
+
+/** an ISO time exactly as toISOString writes it (Postgres parses it; anything else could fail the whole batch) */
+const isoTime = z.string().regex(/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z$/).refine((s) => !Number.isNaN(Date.parse(s)) && new Date(s).toISOString() === s, 'an ISO time');
+const int4 = z.number().int().min(0).max(2 ** 31 - 1);
+const ChangeRowIn = z.object({
+  commit: z.string().regex(/^[0-9a-f]{40}$/), at: isoTime, outcome: z.enum(EVOLVE_OUTCOMES),
+  failedStep: cut(CAPS.short).optional(), mission: z.string().max(40).regex(/^M-\d+$/).optional(), origin: z.enum(EVOLVE_ORIGINS).optional(),
+  testsPassed: int4.optional(), rollbackSeconds: int4.optional(), reason: cut(300).optional(),
+}).strict() satisfies z.ZodType<ChangeRow>;
+const RunnerIn = z.object({
+  at: isoTime, paused: cut(EVOLVE_PAUSE_REASON_MAX).nullable(), quotaUntil: isoTime.nullable(), streak: int4, changesToday: int4,
+  limits: z.object({ changesPerDay: int4, wallMinutes: int4, engineerMinutes: int4, rollbacksToPause: int4, ideasEnabled: z.boolean() }).strict(),
+  blockedAreas: list, lastIdeaAt: isoTime.nullable(),
+}).strict() satisfies z.ZodType<EvolveRunnerStatus>;
+const SyncIn = z.object({ changes: z.array(z.unknown()).max(500), runner: RunnerIn }).strict();
+
+/** The runner's scorecard rows and status, in one transaction. A bad row is skipped and counted; the batch never fails on one. */
+async function sync(io: CliIo) {
+  const b = await readJson(io, SyncIn);
+  const rows: ChangeRow[] = [];
+  let skipped = 0;
+  for (const x of b.changes) {
+    const r = ChangeRowIn.safeParse(x);
+    if (r.success) rows.push(r.data); else skipped++;
+  }
+  const upserted = await tx(io.pool, async (c) => {
+    const n = await upsertChanges(c, TENANT, rows);
+    await writeRunnerStatus(c, TENANT, b.runner);
+    return n;
+  });
+  return { ok: true, upserted, skipped };
+}
+
+const COMMANDS = 'halted | recover | next | progress <id> | finish <id> | approved <id> | file --owner <name> --text <text> | file --origin idea | '
+  + 'file --origin revert --of <id> --commit <sha> --by <user id> | config | signals | sync | settings-pause [--by <admin>] | settings-resume [--by <admin>] | settings-set [--by <admin>]';
+/** the commands that read one JSON object on stdin */
+export const readsStdin = (argv: string[]) => ['progress', 'finish', 'sync', 'settings-pause', 'settings-set'].includes(argv[0]) || (argv[0] === 'file' && flag(argv, '--origin') === 'idea');
 
 /** The whole CLI without the process: tests call it in-process with their own pool. */
 export async function runCli(argv: string[], io: CliIo): Promise<CliResult> {
@@ -317,6 +528,12 @@ export async function runCli(argv: string[], io: CliIo): Promise<CliResult> {
     else if (cmd === 'finish') out = await finish(argv, io);
     else if (cmd === 'approved') out = await approved(argv, io);
     else if (cmd === 'file') out = await file(argv, io);
+    else if (cmd === 'config') out = await config(io);
+    else if (cmd === 'signals') out = await signals(io);
+    else if (cmd === 'sync') out = await sync(io);
+    else if (cmd === 'settings-pause') out = await settingsPause(argv, io, true);
+    else if (cmd === 'settings-resume') out = await settingsPause(argv, io, false);
+    else if (cmd === 'settings-set') out = await settingsSet(argv, io);
     else throw usage(`commands: ${COMMANDS}`);
     return { code: 0, out };
   } catch (e) {
@@ -345,9 +562,9 @@ async function main() {
   try {
     const pool = makePool(url, process.env.DATABASE_SCHEMA || undefined, 2);
     try {
-      // only progress and finish read stdin (the runner always passes -i; another command never waits on it)
-      const cmd = process.argv[2];
-      r = await runCli(process.argv.slice(2), { pool, stdin: cmd === 'progress' || cmd === 'finish' ? readStdin : undefined });
+      // only these commands read stdin (the runner always passes -i; another command never waits on it)
+      const argv = process.argv.slice(2);
+      r = await runCli(argv, { pool, stdin: readsStdin(argv) ? readStdin : undefined });
     } finally { await pool.end().catch(() => {}); }
   } catch (e) { // e.g. a bad schema name or an unreadable stdin: still exactly one line
     r = { code: 1, out: { error: 'failed', code: String((e as Error)?.name ?? 'ERROR'), message: String((e as Error)?.message ?? e).slice(0, 300) } };

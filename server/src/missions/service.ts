@@ -135,8 +135,14 @@ export interface CreateMissionInput {
   improve?: boolean;
   /** who did it, for the audit row and the event: the owner through the API; the evolve CLI names itself */
   actor: string; actorKind?: 'human' | 'system'; correlationId: string;
-  /** extra top-level presentation fields (the evolve CLI's `filedBy`) */
+  /** extra top-level presentation fields (the evolve CLI's `filedBy`, `origin`, `idea`, `revertOf`) */
   presentation?: Record<string, unknown>;
+  /** evolution step 3 (the evolve CLI's idea and revert missions): the revision's title instead of one derived from the text */
+  title?: string;
+  /** the revision's acceptance criteria (default none) */
+  criteria?: { text: string; done: boolean }[];
+  /** who the timeline names first: replaces the first staffing log line (`{by: actor, text: log}`) and `lastEvent` */
+  byline?: { actor: string; log: string; lastEvent: string };
 }
 
 /**
@@ -151,10 +157,16 @@ export async function createMission(c: Tx, o: CreateMissionInput): Promise<strin
   let status: MissionStatus = 'draft';
   status = transition(status, 'submit');
   status = transition(status, 'plan');
+  const p = d.presentation as Record<string, any>;
+  if (o.byline) {
+    const [first, ...rest] = p.staffing.log as { at: number }[];
+    p.staffing = { ...p.staffing, log: [{ at: first.at, by: o.byline.actor, text: o.byline.log }, ...rest] };
+    p.lastEvent = o.byline.lastEvent;
+  }
   await c.query(`insert into missions(id, tenant_id, owner_id, shared, status, presentation) values ($1,$2,$3,$4,$5,$6)`,
-    [id, o.tenantId, o.owner.id, o.shared, status, JSON.stringify({ ...d.presentation, ...(o.presentation ?? {}) })]);
-  await c.query(`insert into mission_revisions(mission_id, revision, title, kind, priority, text, files, criteria, created_by) values ($1,1,$2,$3,'normal',$4,$5,'[]',$6)`,
-    [id, d.title, d.kind, o.text.trim(), JSON.stringify(o.files), o.owner.id]);
+    [id, o.tenantId, o.owner.id, o.shared, status, JSON.stringify({ ...p, ...(o.presentation ?? {}) })]);
+  await c.query(`insert into mission_revisions(mission_id, revision, title, kind, priority, text, files, criteria, created_by) values ($1,1,$2,$3,'normal',$4,$5,$6,$7)`,
+    [id, o.title ?? d.title, d.kind, o.text.trim(), JSON.stringify(o.files), JSON.stringify(o.criteria ?? []), o.owner.id]);
   await audit(c, { tenantId: o.tenantId, actor: o.actor, action: 'mission.create', subject: id, result: 'ok', correlationId: o.correlationId, detail: { shared: o.shared, files: o.files.length } });
   await emit(c, { tenantId: o.tenantId, actor: o.actor, ...(o.actorKind ? { actorKind: o.actorKind } : {}), correlationId: o.correlationId, type: 'mission.created', subject: id, missionId: id, payload: { status } });
   return id;

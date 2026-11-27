@@ -5,7 +5,8 @@ import { parse } from '../auth/routes.ts';
 import { ApiError, notFound } from '../errors.ts';
 import { tx } from '../db.ts';
 import { audit } from '../audit.ts';
-import { EVOLVE_LIMITS, EVOLVE_PAUSE_REASON_MAX, type EvolveSettingsDto, type EvolveScorecardDto, type EvolveChangeDto } from '../../../shared/contracts/src/evolve-loop.ts';
+import { EVOLVE_LIMITS, type EvolveSettingsDto, type EvolveScorecardDto, type EvolveChangeDto } from '../../../shared/contracts/src/evolve-loop.ts';
+import { SettingsIn, PauseIn } from './schemas.ts';
 import { readSettings, writeSettings, setPause, readRunnerStatus, scorecard, setThumb, missionChange, VOTABLE_SQL } from './store.ts';
 
 /**
@@ -17,15 +18,6 @@ import { readSettings, writeSettings, setPause, readRunnerStatus, scorecard, set
  *  PUT  /evolve/changes/:id/thumb        {vote: 'up'|'down'|null} on a live improve mission (:id) that is not a revert; a down vote asks the runner for a revert
  * Protected (evolve/protected.txt): the runner trusts the pause and the limits written here. No route accepts or changes a mission's origin.
  */
-const limit = (k: keyof typeof EVOLVE_LIMITS) => z.number().int().min(EVOLVE_LIMITS[k].min).max(EVOLVE_LIMITS[k].max).optional();
-const SettingsIn = z.object({
-  changesPerDay: limit('changesPerDay'), wallMinutes: limit('wallMinutes'), engineerMinutes: limit('engineerMinutes'), rollbacksToPause: limit('rollbacksToPause'),
-  ideasEnabled: z.boolean().optional(),
-}).strict().refine((b) => Object.values(b).some((v) => v !== undefined), { message: 'Change at least one setting.' });
-const PauseIn = z.discriminatedUnion('paused', [
-  z.object({ paused: z.literal(true), reason: z.string().trim().min(1, 'Say why the loop is paused.').max(EVOLVE_PAUSE_REASON_MAX) }).strict(),
-  z.object({ paused: z.literal(false) }).strict(),
-]);
 const ThumbIn = z.object({ vote: z.enum(['up', 'down']).nullable() }).strict();
 
 export default async function evolveLoopRoutes(app: FastifyInstance) {

@@ -79,7 +79,7 @@ describe('next', () => {
     await t.pool.query(`update mission_revisions set criteria=$2 where mission_id=$1`, [a, JSON.stringify([{ text: 'Rows are 32 px', done: false }])]);
     const before = (await row(a)).row_version;
     const r1 = await cli(['next']);
-    expect(r1).toEqual({ code: 0, out: { mission: { id: a, title: expect.any(String), text: 'First change.', criteria: ['Rows are 32 px'], owner: 'Luca' } } });
+    expect(r1).toEqual({ code: 0, out: { mission: { id: a, title: expect.any(String), text: 'First change.', criteria: ['Rows are 32 px'], owner: 'Luca', origin: 'owner' } } }); // step 3 added origin
     const p = await pres(a);
     expect(p.evolve).toMatchObject({ state: 'claimed', attempt: 1 });
     expect(p.evolve.history).toBeUndefined();

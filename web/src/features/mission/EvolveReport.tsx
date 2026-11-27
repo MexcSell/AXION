@@ -18,6 +18,7 @@ export const EVOLVE_STATE: Record<EvolveState, { label: string; hue: number; not
   rolled_back: { label: 'Rolled back', hue: 25, note: 'The change was deployed, failed its watch period and was rolled back.' },
   needs_owner: { label: 'Needs the owner', hue: 320, note: 'The change touches a protected area, so it waits for the owner to decide.' },
   failed: { label: 'Failed', hue: 0, note: 'The runner could not complete this change.' },
+  noop: { label: 'Nothing to do', hue: 200, note: 'The runner found nothing to change (for a revert: the change is already gone from the live code).' },
 };
 
 export const shortCommit = (c: string) => c.slice(0, 7);

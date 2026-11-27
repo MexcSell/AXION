@@ -94,10 +94,10 @@ export async function setThumb(c: Tx, tenant: string, missionId: string, userId:
 
 /**
  * A mission a thumb may be given on (alias m, with its current revision r): a live `improve` change that is not itself a revert.
- * An owner mission has no origin, so the NULL is read as 'owner' (a bare `<>` would refuse it). Shared by the thumb route's 409,
- * `canVote` and `revertRequests`.
+ * An owner mission has no origin, so the NULL is read as 'owner' (a bare `<>` would refuse it). The commit must be a full 40-hex sha (the
+ * form evolve_changes stores), whatever the CLI accepted. Shared by the thumb route's 409, `canVote` and `revertRequests`.
  */
-export const VOTABLE_SQL = `(r.kind = 'improve' and m.presentation->'evolve'->>'state' = 'live' and m.presentation->'evolve'->>'commit' is not null
+export const VOTABLE_SQL = `(r.kind = 'improve' and m.presentation->'evolve'->>'state' = 'live' and m.presentation->'evolve'->>'commit' ~ '^[0-9a-f]{40}$'
   and coalesce(m.presentation->>'origin', 'owner') <> 'revert')`;
 
 /** Down votes on a live change whose commit has no revert yet: one per commit (its oldest down vote), oldest vote first, at most `max`. */
@@ -120,6 +120,11 @@ export async function recordRevert(c: Tx, tenant: string, p: { commit: string; o
   const r = await c.query(`insert into evolve_reverts (tenant_id, commit, of_mission, mission_id, requested_by) values ($1, $2, $3, $4, $5)
     on conflict (tenant_id, commit) do nothing`, [tenant, p.commit, p.ofMission, p.missionId, p.by]);
   return r.rowCount === 1 ? 'ok' : 'exists';
+}
+
+/** The revert mission filed for a commit, or null. */
+export async function revertMission(db: Q, tenant: string, commit: string): Promise<string | null> {
+  return ((await db.query('select mission_id from evolve_reverts where tenant_id = $1 and commit = $2', [tenant, commit])).rows[0]?.mission_id as string | undefined) ?? null;
 }
 
 // ---- the scorecard
@@ -172,8 +177,9 @@ export async function scorecard(db: Q, tenant: string, days: number, viewerId: s
     group by d.day order by d.day`, [tenant, days])).rows;
   const rb = (await db.query(`select count(*)::int as count, percentile_cont(0.5) within group (order by rollback_seconds) as median, max(rollback_seconds) as max
     from evolve_changes where tenant_id = $1 and outcome = 'rolled_back' and outcome_at >= ${start}`, [tenant, days])).rows[0];
+  // the newest 500 points, oldest first
   const tests = (await db.query(`select outcome_at, tests_passed from evolve_changes where tenant_id = $1 and tests_passed is not null and outcome_at >= ${start}
-    order by outcome_at, commit limit 500`, [tenant, days])).rows;
+    order by outcome_at desc, commit desc limit 500`, [tenant, days])).rows.reverse();
   const rate = (await db.query(`select count(*) filter (where outcome = 'live')::int as live, count(*) filter (where outcome in ('live', 'rolled_back', 'rejected'))::int as total
     from evolve_changes where tenant_id = $1 and outcome_at >= ${start}`, [tenant, 7])).rows[0];
   const thumbs = (await db.query(`select count(*) filter (where vote = 'up')::int as up, count(*) filter (where vote = 'down')::int as down

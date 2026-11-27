@@ -228,6 +228,37 @@ describe('/evolve/changes/:id/thumb', () => {
   });
 });
 
+describe('Task 1 review fixes (carried into Task 2)', () => {
+  it('M1: a live change whose commit is not a full 40-hex sha gets no thumb (409), is not votable on the scorecard and asks for no revert', async () => {
+    const { A } = await setup();
+    const short = await improveMission(A.admin, { state: 'live', commit: 'abc1234' });
+    const upper = await improveMission(A.admin, { state: 'live', commit: 'A'.repeat(40) });
+    for (const id of [short, upper]) {
+      const r = await A.admin.req('PUT', `/evolve/changes/${id}/thumb`, { vote: 'down' });
+      expect(r.status, id).toBe(409);
+      expect(r.body.code).toBe('NOT_LIVE');
+    }
+    // a vote that reached the table anyway (written behind the API's back) asks for nothing
+    await t.pool.query(`insert into evolve_thumbs (tenant_id, mission_id, user_id, vote, commit) values ($1, $2, $3, 'down', 'abc1234')`, [TENANT, short, A.adminId]);
+    expect(await revertRequests(t.pool, TENANT)).toEqual([]);
+    const full = await improveMission(A.admin, { state: 'live', commit: sha('a') });
+    expect((await A.admin.req('PUT', `/evolve/changes/${full}/thumb`, { vote: 'down' })).status).toBe(200);
+    expect(await revertRequests(t.pool, TENANT)).toEqual([{ mission: full, commit: sha('a'), by: A.adminId }]);
+  });
+
+  it('M2: the scorecard tests series keeps the NEWEST 500 points, oldest first', async () => {
+    const { A } = await setup();
+    const base = Date.now() - 6 * 3600_000; // all within today's window (days=2 covers yesterday too)
+    const rows: ChangeRow[] = Array.from({ length: 503 }, (_, i) => ({ commit: (i.toString(16).padStart(3, '0')).repeat(14).slice(0, 40), at: new Date(base + i * 1000).toISOString(), outcome: 'rejected', testsPassed: i }));
+    await seed(rows);
+    const sc = (await A.admin.req('GET', '/evolve/scorecard?days=2')).body;
+    expect(sc.tests).toHaveLength(500);
+    expect(sc.tests[0].passed).toBe(3);
+    expect(sc.tests.at(-1).passed).toBe(502);
+    expect(sc.tests.map((x: { passed: number }) => x.passed)).toEqual(Array.from({ length: 500 }, (_, i) => i + 3));
+  });
+});
+
 describe('host ceilings', () => {
   it('limits mirror the host ceilings', () => {
     expect(Object.keys(EVOLVE_LIMITS).sort()).toEqual(Object.keys(CEILINGS).sort());

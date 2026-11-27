@@ -70,7 +70,7 @@ export interface MissionPhase { key: string; label: string; state: 'done' | 'act
  * Evolution step 2: the change report of an `improve` mission (presentation.evolve). Written by the host runner's CLI,
  * only read here. Anything the runner did not know yet is absent.
  */
-export type EvolveState = 'queued' | 'claimed' | 'working' | 'checking' | 'deploying' | 'live' | 'rejected' | 'rolled_back' | 'needs_owner' | 'failed';
+export type EvolveState = 'queued' | 'claimed' | 'working' | 'checking' | 'deploying' | 'live' | 'rejected' | 'rolled_back' | 'needs_owner' | 'failed' | 'noop';
 export interface EvolveInfo {
   state: EvolveState; attempt: number; updatedAt: string;
   commit?: string; base?: string; filesChanged?: string[]; diffStat?: string; checks?: string;
@@ -79,6 +79,8 @@ export interface EvolveInfo {
   /** earlier changes of this mission (a re-claim after one ended without going live), oldest first, at most 5; not rendered */
   history?: Omit<EvolveInfo, 'history'>[];
 }
+/** Evolution step 3: the GM's idea behind an `origin: 'idea'` mission (written only by the host runner's CLI). */
+export interface IdeaInfo { title: string; goal: string; check: string; area: string[]; why: string }
 
 export interface Mission {
   id: string;
@@ -100,6 +102,12 @@ export interface Mission {
   staffing?: import('@/features/mission/staffing').Staffing;
   /** `improve` missions only: the change report written by the host runner (state, commit, files, checks, report) */
   evolve?: EvolveInfo;
+  /** evolution step 3: who asked for this `improve` change (absent = the owner); set only by the host runner's CLI, never by the API */
+  origin?: 'owner' | 'idea' | 'revert';
+  /** `origin: 'idea'`: the GM's idea */
+  idea?: IdeaInfo;
+  /** `origin: 'revert'`: the live change this mission undoes */
+  revertOf?: { mission: string; commit: string };
   objective: string;
   criteria: { text: string; done: boolean }[];
   progress: number; // verified %
