@@ -1,0 +1,80 @@
+// Evolution step 3: the limits in force (C2) and Claude 1's usage limit (B8). Pure.
+// Settings › Evolution (the DB, read through the mission CLI's `config`) can only TIGHTEN the host ceilings in config.ts: every
+// stored number is min()'d with its ceiling. No settings row → the ceilings, ideas off. A value of the wrong type is a
+// ConfigError, which the runner treats like settings it cannot read (paused, fail closed).
+
+import { CEILINGS, QUOTA } from './config.ts';
+
+/**
+ * A host copy of EvolveSettings (shared/contracts/src/evolve-loop.ts, Task 1): host code does not import server code.
+ * server/test/evolve2-runner-bodies.test.ts pins the two shapes against each other (D7).
+ */
+export type DbSettings = {
+  changesPerDay: number; wallMinutes: number; engineerMinutes: number; rollbacksToPause: number;
+  ideasEnabled: boolean; paused: boolean;
+  pauseReason: string | null;
+  updatedAt: string | null;
+  updatedBy: string | null;
+};
+
+export type Limits = { changesPerDay: number; wallMs: number; engineerMs: number; rollbacksToPause: number; ideasEnabled: boolean };
+
+/** the ceilings, ideas off (no settings row) */
+export const HOST_LIMITS: Limits = {
+  changesPerDay: CEILINGS.changesPerDay,
+  wallMs: CEILINGS.wallMinutes * 60_000,
+  engineerMs: CEILINGS.engineerMinutes * 60_000,
+  rollbacksToPause: CEILINGS.rollbacksToPause,
+  ideasEnabled: false,
+};
+
+export class ConfigError extends Error {}
+
+function int(s: Record<string, unknown>, k: keyof DbSettings): number {
+  const v = s[k];
+  if (typeof v !== 'number' || !Number.isInteger(v)) throw new ConfigError(`Settings › Evolution: ${k} is not an integer (${JSON.stringify(v)?.slice(0, 40)})`);
+  return v;
+}
+
+/** The limits in force: each DB number min()'d with its ceiling, floored at 0 (rollbacks at 1); null (no row) → HOST_LIMITS. */
+export function effectiveLimits(s: DbSettings | null): Limits {
+  if (s === null) return { ...HOST_LIMITS };
+  if (typeof s !== 'object' || Array.isArray(s)) throw new ConfigError('Settings › Evolution: the settings are not an object');
+  const o = s as unknown as Record<string, unknown>;
+  if (typeof o.ideasEnabled !== 'boolean') throw new ConfigError('Settings › Evolution: ideasEnabled is not a boolean');
+  const cap = (k: keyof DbSettings, ceiling: number, floor: number) => Math.max(floor, Math.min(int(o, k), ceiling));
+  return {
+    changesPerDay: cap('changesPerDay', CEILINGS.changesPerDay, 0),
+    wallMs: cap('wallMinutes', CEILINGS.wallMinutes, 0) * 60_000,
+    engineerMs: cap('engineerMinutes', CEILINGS.engineerMinutes, 0) * 60_000,
+    rollbacksToPause: cap('rollbacksToPause', CEILINGS.rollbacksToPause, 1),
+    ideasEnabled: o.ideasEnabled,
+  };
+}
+
+/**
+ * Claude 1's usage limit in the CLI's error text (Claude Code's call; unverified against the real CLI until Task 8 step 2).
+ * Only ever applied to a run's raw stderr or to the `result` of an error envelope (workshop.ts cliRun), never to an agent's
+ * answer: `ratelimit.ts` or `429` in an answer would match.
+ */
+export const QUOTA_PATTERNS: RegExp[] = [
+  /usage limit reached/i,
+  /\b(?:5-hour|weekly|session|daily) limit reached/i,
+  /you(?:'|’)ve hit your (?:usage )?limit/i,
+  /\brate[ _-]?limit(?:ed|_error)?\b/i,
+  /\b429\b/,
+  /quota (?:exceeded|exhausted)/i,
+  /too many requests/i,
+];
+
+export const isQuotaError = (text: string): boolean => QUOTA_PATTERNS.some((re) => re.test(text));
+
+/**
+ * When the quota pause ends: the CLI's "usage limit reached|<epoch seconds>" form names it; otherwise now + QUOTA.defaultMs.
+ * Always clamped to [now + QUOTA.minMs, now + QUOTA.maxMs].
+ */
+export function quotaUntil(text: string, now: number): number {
+  const m = /\|(\d{10})(?!\d)/.exec(text);
+  const t = m ? Number(m[1]) * 1000 : now + QUOTA.defaultMs;
+  return Math.min(now + QUOTA.maxMs, Math.max(now + QUOTA.minMs, t));
+}

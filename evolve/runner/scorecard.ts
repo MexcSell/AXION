@@ -1,0 +1,131 @@
+// Evolution step 3: the scorecard sync. Pure. The runner sends the mission CLI's `sync` (Task 2) one row per Guard outcome
+// (history.jsonl, newest 500) and its own status; the Evolution page shows them. Every row is checked here the way the CLI
+// checks it (F9): a row the CLI would skip is dropped, optional fields are omitted (never null), times are exact
+// toISOString() values in the years 1970..9999, and every reason is redacted with every secret form and cut to 300.
+// The runner syncs only when the payload (without `runner.at`) changed since the last successful sync (F10).
+
+import { createHash } from 'node:crypto';
+import { redactSecrets } from './gates.ts';
+import { claimsToday, rollbackStreak, storable } from './loop.ts';
+import type { ChangeRow, EvolveRunnerStatus, HistoryEntry } from './loop.ts';
+import type { Limits } from './limits.ts';
+import { blockedAreas } from './churn.ts';
+import type { ChurnEntry } from './churn.ts';
+
+/** the outcomes and origins the CLI accepts (EVOLVE_OUTCOMES / EVOLVE_ORIGINS in shared/contracts/src/evolve-loop.ts) */
+const OUTCOMES = ['live', 'rejected', 'rolled_back', 'needs_owner', 'reverted'];
+const ORIGINS = ['owner', 'idea', 'revert'];
+const ROWS_MAX = 500;
+const REASON_MAX = 300;
+const PAUSE_MAX = 200;
+const INT4_MAX = 2 ** 31 - 1;
+const SHA_RE = /^[0-9a-f]{40}$/;
+const MISSION_RE = /^M-\d{1,38}$/;
+const ISO_RE = /^(?:19[7-9]\d|[2-9]\d{3})-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z$/;
+const CHECKS_RE = /^passed (\d+) \(baseline \d+\)/;
+
+/** an exact toISOString() time in the years 1970..9999, or null */
+function iso(v: unknown): string | null {
+  const t = typeof v === 'string' ? Date.parse(v) : typeof v === 'number' ? v : Number.NaN;
+  if (!Number.isFinite(t) || t < 0) return null;
+  let s: string;
+  try { s = new Date(t).toISOString(); } catch { return null; }
+  return ISO_RE.test(s) ? s : null;
+}
+
+const int4 = (n: number) => Number.isInteger(n) && n >= 0 && n <= INT4_MAX;
+/** redacted first (a cut must never leave a partial, unredactable value), then cut; lone surrogates replaced after the cut */
+const clean = (s: string, secrets: string[], n: number) => storable(storable(redactSecrets(s, secrets)).slice(0, n));
+
+type Rec = Record<string, unknown>;
+const isRec = (v: unknown): v is Rec => typeof v === 'object' && v !== null && !Array.isArray(v);
+
+/**
+ * One row per Guard `outcome` line (the newest 500): `testsPassed` from the newest `checks` end detail "passed N (baseline M)" of
+ * that sha before it; `rollbackSeconds` (rolled_back only) = the outcome's time − the sha's last ok `switch` end before it;
+ * `mission`/`origin` from the runner's `deploy` line of that commit (origin: else the mission's `claim` line).
+ */
+export function scorecardRows(guardLines: unknown[], runner: HistoryEntry[], secrets: string[]): ChangeRow[] {
+  const byCommit = new Map<string, { mission: string; origin?: string }>();
+  const claimOrigin = new Map<string, string>();
+  for (const e of runner) {
+    if (e.event === 'claim' && typeof e.mission === 'string' && typeof e.origin === 'string') claimOrigin.set(e.mission, e.origin);
+    if (e.event === 'deploy' && typeof e.mission === 'string' && typeof e.commit === 'string') {
+      const origin = typeof e.origin === 'string' ? e.origin : claimOrigin.get(e.mission);
+      byCommit.set(e.commit, { mission: e.mission, ...(origin !== undefined ? { origin } : {}) });
+    }
+  }
+  const checks = new Map<string, number>();
+  const switched = new Map<string, number>();
+  const rows: ChangeRow[] = [];
+  for (const l of guardLines) {
+    if (!isRec(l) || typeof l.sha !== 'string') continue;
+    const sha = l.sha;
+    if (l.event === 'end' && l.step === 'checks' && typeof l.detail === 'string') {
+      const m = CHECKS_RE.exec(l.detail);
+      if (m) checks.set(sha, Number(m[1]));
+      continue;
+    }
+    if (l.event === 'end' && l.step === 'switch' && l.ok === true) {
+      const t = typeof l.at === 'string' ? Date.parse(l.at) : Number.NaN;
+      if (Number.isFinite(t)) switched.set(sha, t);
+      continue;
+    }
+    if (l.event !== 'outcome' || typeof l.outcome !== 'string') continue;
+    const at = iso(l.at);
+    if (!SHA_RE.test(sha) || at === null || !OUTCOMES.includes(l.outcome)) continue;
+    const row: ChangeRow = { commit: sha, at, outcome: l.outcome };
+    if (typeof l.failedStep === 'string') {
+      const f = clean(l.failedStep, secrets, 80);
+      if (f) row.failedStep = f;
+    }
+    const who = byCommit.get(sha);
+    if (who && MISSION_RE.test(who.mission)) {
+      row.mission = who.mission;
+      if (who.origin !== undefined && ORIGINS.includes(who.origin)) row.origin = who.origin;
+    }
+    const passed = checks.get(sha);
+    if (passed !== undefined && int4(passed)) row.testsPassed = passed;
+    const sw = switched.get(sha);
+    if (l.outcome === 'rolled_back' && sw !== undefined) {
+      const s = Math.round((Date.parse(at) - sw) / 1000);
+      if (int4(s)) row.rollbackSeconds = s;
+    }
+    if (typeof l.reason === 'string') {
+      const r = clean(l.reason, secrets, REASON_MAX);
+      if (r) row.reason = r;
+    }
+    rows.push(row);
+  }
+  return rows.slice(-ROWS_MAX);
+}
+
+/** The runner's status for the Evolution page. `paused` is redacted and cut to 200 (the one pause-reason cap, D9). */
+export function runnerStatus(o: {
+  now: number; paused: string | null; quotaUntil: number | null; history: HistoryEntry[]; limits: Limits; churn: ChurnEntry[]; secrets: string[];
+}): EvolveRunnerStatus {
+  const at = iso(o.now) ?? new Date(0).toISOString();
+  const lastIdea = [...o.history].reverse().find((e) => (e.event as string) === 'idea');
+  return {
+    at,
+    paused: o.paused === null ? null : clean(o.paused.trim(), o.secrets, PAUSE_MAX),
+    quotaUntil: o.quotaUntil === null ? null : iso(o.quotaUntil),
+    streak: rollbackStreak(o.history),
+    changesToday: claimsToday(o.history, o.now),
+    limits: {
+      changesPerDay: o.limits.changesPerDay,
+      wallMinutes: Math.round(o.limits.wallMs / 60_000),
+      engineerMinutes: Math.round(o.limits.engineerMs / 60_000),
+      rollbacksToPause: o.limits.rollbacksToPause,
+      ideasEnabled: o.limits.ideasEnabled,
+    },
+    blockedAreas: blockedAreas(o.churn).map((a) => a.slice(0, 400)).slice(0, ROWS_MAX),
+    lastIdeaAt: lastIdea ? iso(lastIdea.at) : null,
+  };
+}
+
+/** sha256 of the payload without `runner.at` (F10: an unchanged payload is not synced again) */
+export function payloadHash(p: { changes: ChangeRow[]; runner: EvolveRunnerStatus }): string {
+  const { at: _at, ...runner } = p.runner;
+  return createHash('sha256').update(JSON.stringify({ changes: p.changes, runner })).digest('hex');
+}

@@ -1,6 +1,7 @@
 // The runner's constants (evolution step 2): caps, kill switches, the agents that act, and every host path it uses.
 // Caps (plan Global Constraints): attempts per change 3; engineer wall time 30 min per attempt; reviewer 5 min; changes
-// per UTC day 12; 2 consecutive rolled-back changes → the runner writes PAUSED and stops claiming.
+// per UTC day 12; 2 consecutive rolled-back changes → the runner writes PAUSED and stops claiming. Step 3: the ceilings
+// (CEILINGS) that Settings › Evolution may only tighten (limits.ts), and the quota pause (QUOTA).
 // Root: AXION_GUARD_ROOT (default /srv/axion-evolve), the same variable the Guard reads, so a trial root moves both.
 
 import { isAbsolute, join } from 'node:path';
@@ -16,13 +17,20 @@ export const CEILINGS = {
   rollbacksToPause: 2,
 } as const;
 
+/** the runner's caps; the ones Settings › Evolution can tighten derive from CEILINGS (single source) */
 export const CAPS = {
   attempts: 3,
-  engineerMs: 30 * 60_000,
+  engineerMs: CEILINGS.engineerMinutes * 60_000,
   reviewerMs: 5 * 60_000,
-  changesPerDay: 12,
-  rollbacksToPause: 2,
+  changesPerDay: CEILINGS.changesPerDay,
+  rollbacksToPause: CEILINGS.rollbacksToPause,
 } as const;
+
+/**
+ * Evolution step 3 (B8): Claude 1's usage limit. A run that hits it writes QUOTA-PAUSE.json until the time the CLI names (or
+ * now + defaultMs), clamped to [now + minMs, now + maxMs]; the mission is requeued, at most maxRequeues times.
+ */
+export const QUOTA = { defaultMs: 60 * 60_000, minMs: 5 * 60_000, maxMs: 6 * 60 * 60_000, maxRequeues: 3 } as const;
 
 export const TIMING = {
   /** the service polls for work (and for a lifted kill switch) this often */
@@ -88,6 +96,12 @@ export type RunnerPaths = {
   guardHistory: string;
   guardLock: string;
   guardCommitFile: string;
+  /** step 3: <root>/QUOTA-PAUSE.json {until, reason}: the quota pause (B8); removed when it ends or by `axion-evolve resume` */
+  quota: string;
+  /** step 3: <root>/churn.jsonl: anti-churn entries (rejected, rolled back, reverted changes); append-only, never trimmed, mode 600 */
+  churn: string;
+  /** step 3: <root>/scorecard.json: the last scorecard payload the runner synced (host evidence), mode 600 */
+  scorecard: string;
 };
 
 export function runnerPaths(env: Record<string, string | undefined> = process.env): RunnerPaths {
@@ -107,5 +121,8 @@ export function runnerPaths(env: Record<string, string | undefined> = process.en
     guardHistory: join(root, 'history.jsonl'),
     guardLock: join(root, 'guard.lock'),
     guardCommitFile: join(root, 'guard', 'INSTALLED_COMMIT'),
+    quota: join(root, 'QUOTA-PAUSE.json'),
+    churn: join(root, 'churn.jsonl'),
+    scorecard: join(root, 'scorecard.json'),
   };
 }

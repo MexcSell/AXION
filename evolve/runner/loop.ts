@@ -34,6 +34,7 @@ import type { Mission } from './prompts.ts';
 import type { EngineerResult } from './workshop.ts';
 import type { ClassifyInput } from '../guard/classify.ts';
 import { AGENTS, CAPS, FEEDBACK_LINES, REF_PREFIX, TIMING } from './config.ts';
+import type { DbSettings } from './limits.ts';
 
 export type Refusal = { error: string; [k: string]: unknown };
 export type WriteResult = { ok: true } | { ok: false; refusal: Refusal };
@@ -48,20 +49,49 @@ export type FinishEvolve = Omit<EvolvePatch, 'state'> & { state?: 'rejected' | '
 /** M4: the change fields of an earlier attempt, removed from the mission at the start of each attempt */
 export const ATTEMPT_FIELDS = ['commit', 'filesChanged', 'diffStat', 'report', 'checks', 'guard', 'hits'] as const;
 export type ProgressBody = { by: string; text: string; evolve: EvolvePatch; clear?: (typeof ATTEMPT_FIELDS)[number][] };
-export type FinishBody = { outcome: 'completed' | 'failed' | 'needs_owner'; text: string; evolve: FinishEvolve };
+/** requeue: Claude 1's usage limit (the mission stays running, `queued`, and is claimed again); noop: nothing to change */
+export type FinishBody = { outcome: 'completed' | 'failed' | 'needs_owner' | 'requeue' | 'noop'; text: string; evolve: FinishEvolve };
+
+// ---- host copies of the Task 1/2 shapes (host code does not import server code; evolve2-runner-bodies pins them, D7) ----
+
+/** `config` (Task 2): the stored settings (null: no row → the ceilings, ideas off), thumbs-down revert requests, queued ideas */
+export type CliConfig = { settings: DbSettings | null; revertRequests: { mission: string; commit: string; by: string }[]; queuedIdeas: number };
+/** `signals` (Task 2): the newest run halts and improve missions (no mission text, no member data) */
+export type CliSignals = {
+  halts: { scope: string; target: string; halted: boolean; reason: string; at: string }[];
+  missions: { id: string; title: string; origin: string; state: string | null; status: string; updatedAt: string; revertOf?: { mission: string; commit: string } }[];
+};
+/** a scorecard row of `sync` (the store's ChangeRow): absent optional fields are omitted, never null */
+export type ChangeRow = {
+  commit: string; at: string; outcome: string;
+  failedStep?: string; mission?: string; origin?: string; testsPassed?: number; rollbackSeconds?: number; reason?: string;
+};
+/** the runner status of `sync` (EvolveRunnerStatus in shared/contracts/src/evolve-loop.ts) */
+export type EvolveRunnerStatus = {
+  at: string; paused: string | null; quotaUntil: string | null; streak: number; changesToday: number;
+  limits: { changesPerDay: number; wallMinutes: number; engineerMinutes: number; rollbacksToPause: number; ideasEnabled: boolean };
+  blockedAreas: string[]; lastIdeaAt: string | null;
+};
 
 /** server/src/cli/evolve-missions.ts through the live image (effects.ts). Exit 1 refusals come back as { ok: false }. */
 export interface MissionCli {
-  /** any failure of the check itself counts as halted (fail closed) */
+  /** any failure of the check itself counts as halted (fail closed); also the Settings › Evolution pause */
   halted(): Promise<{ halted: boolean; reason?: string }>;
   recover(): Promise<string[]>;
-  /** claims the next mission; `halted` = the run halt is active (the claim checks it, M7) */
+  /** claims the next mission; `halted` = the run halt or the Settings pause is active (the claim checks it, M7) */
   next(): Promise<{ mission: Mission | null; halted?: string }>;
   /** M6: `file --owner <name> --text <text>` (Claude Code files an owner request) */
   file(owner: string, text: string): Promise<{ id: string }>;
   progress(id: string, body: ProgressBody): Promise<WriteResult>;
   finish(id: string, body: FinishBody): Promise<WriteResult>;
   approved(id: string): Promise<WriteResult>;
+  /** step 3: Settings › Evolution and the revert requests; throws on any failure (the runner then stays paused: C2, fail closed) */
+  config(): Promise<CliConfig>;
+  /** step 3: the scorecard rows and the runner status (throws on any failure) */
+  sync(p: { changes: ChangeRow[]; runner: EvolveRunnerStatus }): Promise<void>;
+  /** step 3: the Settings › Evolution pause from the host (`settings-pause`, the reason ≤ 200 on stdin as {reason}, never argv; no --by) */
+  settingsPause(reason: string): Promise<void>;
+  settingsResume(): Promise<void>;
 }
 
 /** one line of runner-history.jsonl: outcomes and pointers only, never a diff, a report or a secret */
@@ -72,7 +102,10 @@ export type HistoryEntry = {
    *  the next start's reconcile (`since` = when that deploy started) */
   event: 'claim' | 'deploy' | 'retry' | 'held' | 'end' | 'unsettled' | 'pause' | 'resume' | 'note';
   mission?: string; attempt?: number; commit?: string; base?: string; ref?: string;
+  /** an end's outcome (live, rolled_back, rejected, failed, needs_owner, stopped, gone, error, inject_live, requeued, settled, …) */
   outcome?: string; reason?: string; injected?: boolean; by?: string; since?: string;
+  /** step 3, on claim/deploy/held lines: `git patch-id --stable` of the engineer's diff, its areas (churn.ts), the mission's origin */
+  patchId?: string; areas?: string[]; origin?: string;
 };
 export type GuardStep = { step: string; event: 'start' | 'end'; ok?: boolean; detail?: string };
 export type GuardResult = { outcome: string; failedStep?: string; reason?: string; image?: string; hits?: string[]; base?: string };
