@@ -41,11 +41,14 @@ type Rec = Record<string, unknown>;
 const isRec = (v: unknown): v is Rec => typeof v === 'object' && v !== null && !Array.isArray(v);
 
 /**
- * One row per Guard `outcome` line (the newest 500): `testsPassed` from the newest `checks` end detail "passed N (baseline M)" of
+ * One row per Guard `outcome` line (the newest 500) of a commit that is not an injected one (m1): `testsPassed` from the newest `checks` end detail "passed N (baseline M)" of
  * that sha before it; `rollbackSeconds` (rolled_back only) = the outcome's time − the sha's last ok `switch` end before it;
  * `mission`/`origin` from the runner's `deploy` line of that commit (origin: else the mission's `claim` line).
  */
 export function scorecardRows(guardLines: unknown[], runner: HistoryEntry[], secrets: string[]): ChangeRow[] {
+  // S3-R12 (m1): an `once --inject-failure` commit (any runner line of it marked injected: deploy, end, unsettled) is a demo of the
+  // Guard's watch, not a change: its outcome is no row (so no rate, rollback count or median counts it), as signals.ts and churn
+  const injected = new Set(runner.filter((e) => e.injected === true && typeof e.commit === 'string').map((e) => e.commit as string));
   const byCommit = new Map<string, { mission: string; origin?: string }>();
   const claimOrigin = new Map<string, string>();
   for (const e of runner) {
@@ -73,7 +76,7 @@ export function scorecardRows(guardLines: unknown[], runner: HistoryEntry[], sec
     }
     if (l.event !== 'outcome' || typeof l.outcome !== 'string') continue;
     const at = iso(l.at);
-    if (!SHA_RE.test(sha) || at === null || !OUTCOMES.includes(l.outcome)) continue;
+    if (!SHA_RE.test(sha) || at === null || !OUTCOMES.includes(l.outcome) || injected.has(sha)) continue;
     const row: ChangeRow = { commit: sha, at, outcome: l.outcome };
     if (typeof l.failedStep === 'string') {
       const f = clean(l.failedStep, secrets, 80);

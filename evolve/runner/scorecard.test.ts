@@ -102,3 +102,22 @@ test('payloadHash ignores runner.at only', () => {
   assert.notEqual(payloadHash(p), payloadHash({ changes: [], runner: { ...st, paused: 'x' } }));
   assert.match(payloadHash(p), /^[0-9a-f]{64}$/);
 });
+
+test('m1 (S3-R12): the Guard outcomes of `once --inject-failure` commits (runner lines marked injected) are not scorecard rows', () => {
+  const C = 'c'.repeat(40);
+  const guard = [
+    g(A, '2026-11-27T10:00:00.000Z', { step: 'switch', event: 'end', ok: true }),
+    g(A, '2026-11-27T10:02:00.000Z', { step: 'record', event: 'outcome', outcome: 'rolled_back', failedStep: 'watch', reason: 'watch failed' }),
+    g(C, '2026-11-27T10:30:00.000Z', { step: 'record', event: 'outcome', outcome: 'rolled_back', failedStep: 'watch', reason: 'watch failed' }),
+    g(B, '2026-11-27T11:00:00.000Z', { step: 'record', event: 'outcome', outcome: 'live' }),
+  ];
+  const runner: HistoryEntry[] = [
+    { at: '2026-11-27T09:59:00.000Z', event: 'claim', mission: 'M-5', origin: 'owner' },
+    { at: '2026-11-27T09:59:30.000Z', event: 'deploy', mission: 'M-5', attempt: 1, commit: A, injected: true },
+    { at: '2026-11-27T10:02:01.000Z', event: 'end', mission: 'M-5', attempt: 1, commit: A, outcome: 'rolled_back', injected: true },
+    // an injected deploy whose deploy line was trimmed: its end (or unsettled) line still marks the commit
+    { at: '2026-11-27T10:30:01.000Z', event: 'end', mission: 'M-6', attempt: 1, commit: C, outcome: 'rolled_back', injected: true },
+    { at: '2026-11-27T10:58:00.000Z', event: 'deploy', mission: 'M-7', attempt: 1, commit: B, origin: 'owner' },
+  ];
+  assert.deepEqual(scorecardRows(guard, runner, [SECRET]).map((r) => [r.commit, r.outcome, r.mission]), [[B, 'live', 'M-7']]);
+});
