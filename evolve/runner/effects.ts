@@ -677,7 +677,11 @@ export function makeEffects(o: EffectsOptions): RunnerEffects {
 
     async wentLive(mission) {
       let text: string;
-      try { text = await readFile(P.wentLive, 'utf8'); } catch { return null; }
+      // S3-R12 (m5): no file is no record (null); any other read error throws (the callers skip the request or end the claim)
+      try { text = await readFile(P.wentLive, 'utf8'); } catch (e) {
+        if ((e as NodeJS.ErrnoException)?.code === 'ENOENT') return null;
+        throw e;
+      }
       let sha: string | null = null;
       for (const l of text.split('\n')) {
         if (!l.includes(mission)) continue;

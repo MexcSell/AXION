@@ -1559,6 +1559,25 @@ test('m3 (S3-R12): the idea cadence holds when the idea history line cannot be w
   assert.equal(f.calls.filter((c) => c === 'idea').length, 3, 'once ignores the cadence (G5)');
 });
 
+test('m5 (S3-R12): the went-live record cannot be read at a claim → the change is not made (it may be live already): finished failed with an end line, no engineer, never requeued', async () => {
+  const f = fake();
+  f.fx.wentLive = async () => { throw new Error('EISDIR: illegal operation on a directory, read'); };
+  const r = await once(f.fx, { inject: false });
+  assert.equal(r.kind, 'change');
+  for (const c of ['export:a1', 'engineer:a1', 'deploy']) assert.ok(!f.calls.includes(c), c);
+  assert.deepEqual(f.finish().map((w) => [w.body.outcome, w.body.evolve.state]), [['failed', 'failed']]);
+  assert.match(f.finish()[0].body.text, /went-live record cannot be read/);
+  const end = f.history.find((h) => h.event === 'end')!;
+  assert.equal(end.mission, 'M-1');
+  assert.equal(end.outcome, 'error');
+  // a finish that is refused leaves it to the settle (no in-flight leftover without a recover owed)
+  const g = fake({ finish: () => ({ ok: false, refusal: { error: 'mission_not_running', status: 'paused' } }) });
+  g.fx.wentLive = async () => { throw new Error('EIO'); };
+  const rg = await once(g.fx, { inject: false });
+  assert.equal(rg.kind === 'change' && rg.outcome.settle, true);
+  assert.ok(!g.calls.includes('engineer:a1'));
+});
+
 test('a pause during the idea call stops before filing (the kill switch covers the idea and the judge)', async () => {
   let f: ReturnType<typeof fake>;
   let paused = false;

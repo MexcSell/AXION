@@ -1106,7 +1106,15 @@ async function tickBody(fx: RunnerEffects, inject: boolean, cadence: boolean, t:
   }
   await fx.appendHistory({ event: 'claim', mission: m.id, origin: m.origin });
   const prev = lastEnd(h, m.id);
-  const liveSha = prev?.outcome === 'live' && prev.commit ? prev.commit : await fx.wentLive(m.id);
+  let liveSha: string | null;
+  try {
+    liveSha = prev?.outcome === 'live' && prev.commit ? prev.commit : await fx.wentLive(m.id);
+  } catch (e) {
+    // S3-R12 (m5): the went-live record cannot be read: this mission's change may be live already, so it is not made (never a
+    // second time). The claim is ended failed with an end line (no in-flight leftover; a refused finish is settled right after);
+    // never requeued (a requeue would claim it again every tick). The owner's Retry claims it again
+    return { kind: 'change', outcome: await endUnreadable(fx, m.id, e, limits) };
+  }
   let out: ChangeOutcome;
   if (liveSha) {
     // the Guard made this mission's change live (runner-history, or the durable went-live record: R41), but the mission could
@@ -1128,6 +1136,22 @@ async function tickBody(fx: RunnerEffects, inject: boolean, cadence: boolean, t:
   // also after the "Already live" finish failed
   if (out.settle) await settleNow(fx, m.id, async () => limits.rollbacksToPause);
   return { kind: 'change', outcome: out };
+}
+
+/** S3-R12 (m5): a claimed mission whose went-live record cannot be read: finished failed, never made, never requeued */
+async function endUnreadable(fx: RunnerEffects, id: string, e: unknown, limits: Limits): Promise<ChangeOutcome> {
+  const secrets = await fx.secrets().catch(() => [] as string[]);
+  const red = (s: string) => storable(secrets.length ? redactSecrets(s, secrets) : s);
+  const text = `The runner's went-live record cannot be read (${red(msg(e)).slice(0, 200)}), so it cannot tell whether this change is live `
+    + 'already; it was not made (never a second time). Nothing was deployed. Retry the mission once the record can be read.';
+  fx.log(`${id}: ${text}`);
+  const okFin = secrets.length > 0 && await writer(fx, id, secrets).finish('failed', text, { attempt: 1, state: 'failed' })
+    .catch((x: unknown) => { fx.log(`${id}: finish failed: ${red(msg(x)).slice(0, 200)}`); return false; });
+  const reason = text.slice(0, 300);
+  await fx.appendHistory({ event: 'end', mission: id, attempt: 1, outcome: 'error', reason }).catch((x: unknown) => fx.log(`${id}: history end line failed: ${red(msg(x)).slice(0, 200)}`));
+  const out: ChangeOutcome = { mission: id, outcome: 'error', attempt: 1, reason, ...(okFin ? {} : { settle: true as const }) };
+  if (out.settle) await settleNow(fx, id, async () => limits.rollbacksToPause);
+  return out;
 }
 
 /**

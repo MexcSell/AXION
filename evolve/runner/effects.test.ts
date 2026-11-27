@@ -461,6 +461,14 @@ test('R41: every end live is also appended to went-live.jsonl (mode 600, never t
   assert.equal(await w.fx.wentLive('M-1'), 'a'.repeat(40), 'the went-live record is not');
 });
 
+test('m5 (S3-R12): wentLive: no record file (ENOENT) → null; a record that cannot be read (a directory in its place) throws', async () => {
+  const w = world();
+  assert.ok(!existsSync(w.paths.wentLive));
+  assert.equal(await w.fx.wentLive('M-1'), null);
+  mkdirSync(w.paths.wentLive);
+  await assert.rejects(w.fx.wentLive('M-1'), /EISDIR/);
+});
+
 test('R41 trimHistory: the newest lines plus every older held line that is still open; a closed or superseded held line goes', () => {
   const L = (e: Record<string, unknown>) => JSON.stringify({ at: '2026-11-27T10:00:00Z', ...e });
   const lines = [
