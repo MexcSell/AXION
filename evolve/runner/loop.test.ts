@@ -1204,6 +1204,49 @@ test('anti-churn: an engineer diff whose patchId matches a churn entry → no ty
   assert.equal(f.history.find((h) => h.event === 'claim')!.origin, 'owner');
 });
 
+// S3-R12 (I1): anti-churn on the diff an idea really made, not only on its declared area
+const twoRollbacks = (area: string) => [churnOf('rolled_back', shaOf(7), 'e'.repeat(40), [area], 'M-70'), churnOf('reverted', shaOf(8), 'f'.repeat(40), [area], 'M-71')];
+const ideaMission = (id = 'M-9'): Mission => ({ ...mission(id), origin: 'idea' });
+
+test('I1: an idea whose diff touches an anti-churn blocked directory → failed at once (no retry, no typecheck, nothing deployed); an owner mission with the same diff runs', async () => {
+  const f = fake({ missions: [ideaMission()], churn: twoRollbacks('web/src') });
+  const r = await once(f.fx, { inject: false });
+  assert.equal(r.kind, 'change');
+  assert.equal(f.engineerInputs.length, 1, 'no next attempt: the idea itself is the problem');
+  for (const c of ['typecheck', 'reviewer', 'deploy', 'import']) assert.ok(!f.calls.includes(c), c);
+  assert.deepEqual(f.finish().map((w) => [w.body.outcome, w.body.evolve.state]), [['failed', 'failed']]);
+  assert.match(f.finish()[0].body.text, /touches web\/src, blocked by anti-churn \(changed and reverted or rolled back twice\); an idea may not change it/);
+  const end = f.history.find((h) => h.event === 'end')!;
+  assert.equal(end.outcome, 'failed');
+  assert.equal(f.churn.length, 2, 'the failed idea writes no churn entry');
+
+  const g = fake({ missions: [mission()], churn: twoRollbacks('web/src') });
+  await once(g.fx, { inject: false });
+  assert.equal(g.finish()[0].body.outcome, 'completed', 'the anti-churn area block is for ideas only');
+});
+
+test('I1 (S3-R8): new test files under server/test or web/scripts are not areas; an existing test file or a code file in a blocked dir still is; an unreadable churn record fails an idea closed', async () => {
+  const diff = (files: ClassifyInput[]) => () => ({ text: files.map((x) => diffOf(x.path, ['export const t = 1;'])).join(''), files, stat: '' });
+  const newTest: ClassifyInput[] = [{ path: 'web/src/features/mission/list.tsx', status: 'M' }, { path: 'server/test/evolve9-list.test.ts', status: 'A' }];
+  const a = fake({ missions: [ideaMission()], churn: twoRollbacks('server/test'), diff: diff(newTest) });
+  await once(a.fx, { inject: false });
+  assert.equal(a.finish()[0].body.outcome, 'completed', 'a new test file in a blocked test dir does not block the idea');
+  const b = fake({ missions: [ideaMission()], churn: twoRollbacks('web/src/features/mission'), diff: diff(newTest) });
+  await once(b.fx, { inject: false });
+  assert.match(b.finish()[0].body.text, /touches web\/src\/features\/mission, blocked by anti-churn/);
+  // a root file or a parent directory of a blocked one overlaps it (areaBlocked's rule, fail-closed: S3-R12 ruling)
+  const c = fake({ missions: [ideaMission()], churn: twoRollbacks('web/src/features/mission'), diff: diff([{ path: 'web/src/App.tsx', status: 'M' }]) });
+  await once(c.fx, { inject: false });
+  assert.equal(c.finish()[0].body.outcome, 'failed');
+  assert.ok(!c.calls.includes('deploy'));
+  const d = fake({ missions: [ideaMission()] });
+  d.fx.readChurn = async () => { throw new Error('EACCES: churn.jsonl'); };
+  await once(d.fx, { inject: false });
+  assert.deepEqual(d.finish().map((w) => w.body.outcome), ['failed']);
+  assert.match(d.finish()[0].body.text, /anti-churn record cannot be read/);
+  assert.ok(!d.calls.includes('typecheck'));
+});
+
 test('churn recorded: rejected at checks (with patchId and areas); at backup → nothing; rolled_back; an injected run → nothing; a reconcile of an open deploy that rolled back', async () => {
   const P = 'c'.repeat(40);
   const a = fake({ patchId: () => P, deploys: [rejected('checks', 'checks failed'), live()] });

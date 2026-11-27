@@ -32,7 +32,7 @@
 // builds it in repo.git (prepareRevert: went-live check, noop, conflict, gates), then the same typecheck, R34 hold and Guard;
 // any failure ends it failed (never a next attempt). Its deploy/held lines carry `revertOf`; live → the `reverted` churn entry.
 
-import { gates, redactSecrets } from './gates.ts';
+import { gates, loadRules, redactSecrets } from './gates.ts';
 import type { GateResult } from './gates.ts';
 import type { Mission } from './prompts.ts';
 import type { EngineerResult, ReviewResult } from './workshop.ts';
@@ -40,10 +40,10 @@ import type { ClassifyInput } from '../guard/classify.ts';
 import { AGENTS, CAPS, FEEDBACK_LINES, QUOTA, REF_PREFIX, TIMING } from './config.ts';
 import { effectiveLimits, HOST_LIMITS } from './limits.ts';
 import type { DbSettings, Limits } from './limits.ts';
-import { areasOf, blockedPatch, churnKind } from './churn.ts';
+import { areaBlocked, areasOf, blockedPatch, churnKind } from './churn.ts';
 import type { ChurnEntry } from './churn.ts';
 import { payloadHash, runnerStatus, scorecardRows } from './scorecard.ts';
-import { ideaTick } from './ideas.ts';
+import { ideaTick, testArea } from './ideas.ts';
 import { fileRevertRequest, prepareRevert, recordReverted } from './revert.ts';
 import type { IdeaInfo } from './prompts.ts';
 import type { WorkshopRun } from './workshop.ts';
@@ -638,13 +638,28 @@ export async function runChange(fx: RunnerEffects, m: Mission, opts: { inject: b
         patchId = '';
         try { patchId = await fx.patchId(engDiff); } catch (e) { fx.log(`${m.id}: git patch-id failed (${red(msg(e)).slice(0, 200)}); the anti-churn check is skipped for this attempt`); }
         areas = areasOf(d.files);
-        const same = blockedPatch(await fx.readChurn().catch(() => [] as ChurnEntry[]), patchId);
+        let churn: ChurnEntry[] | null = null;
+        try { churn = await fx.readChurn(); } catch (e) { fx.log(`${m.id}: the anti-churn record cannot be read (${red(msg(e)).slice(0, 200)})`); }
+        const same = blockedPatch(churn ?? [], patchId);
         if (same) {
           const text = `The engineer's change of attempt ${attempt} is identical (git patch-id) to the ${same.kind} change ${short(same.commit)} of ${same.mission}; make a different change.`;
           feedback = text;
           lastRejected = { text, evolve: { state: 'rejected', base } };
           if (attempt < maxAttempts) { await w.say(AGENTS.reviewer, `${text} Back to the engineer.`, { state: 'working', attempt }); continue; }
           break;
+        }
+        // S3-R12 (I1): an idea may not change a directory anti-churn blocks, checked on the diff the engineer really made (the
+        // declared area was checked at the pick only, ideas.ts); new test files (S3-R8, testArea) are not areas. No next attempt:
+        // the idea itself is the problem. An unreadable churn record fails an idea closed.
+        if (m.origin === 'idea') {
+          if (churn === null) {
+            return await end('failed', 'failed', 'The anti-churn record cannot be read, so the areas this idea changed cannot be checked; an idea is not deployed without that check. Nothing was deployed.', { state: 'failed', base });
+          }
+          const rules = loadRules();
+          const ab = areaBlocked(churn, areasOf(d.files.filter((f) => !(f.status === 'A' && testArea(f.path, rules)))));
+          if (ab !== null) {
+            return await end('failed', 'failed', `The change touches ${ab}, blocked by anti-churn (changed and reverted or rolled back twice); an idea may not change it. Nothing was deployed.`, { state: 'failed', base });
+          }
         }
         report = eng.report;
         await fx.importObjects(changeDir, base, sha);
