@@ -67,7 +67,7 @@ test('parseReview: plain, fenced, with prose; invalid, wrong types or conflictin
 
 test('reviewer prompt for an idea mission carries the idea rule; an owner mission does not', () => {
   const idea = { title: 'Collapse the files list', goal: 'Long file lists push the report off the screen.', check: 'a web test with 25 files', area: ['web/src/features/mission'], why: 'backlog' };
-  const rule = 'This mission is the GM\'s own idea, not the owner\'s request: ok=false also when the change is not worth doing on its own, or goes beyond the idea\'s area.';
+  const rule = 'This mission is the GM\'s own idea, not the owner\'s request: ok=false also when the change is not worth doing on its own, or goes beyond the idea\'s area (tests that prove the idea\'s check are part of it).';
   const ideaP = reviewerPrompt({ mission: { ...mission, origin: 'idea' as const, idea }, diff: '+x\n', idea }, 'n1');
   assert.ok(ideaP.includes(rule));
   assert.ok(ideaP.includes('web/src/features/mission'), 'the idea\'s area is quoted for the reviewer');
@@ -77,4 +77,9 @@ test('reviewer prompt for an idea mission carries the idea rule; an owner missio
   const ownerP = reviewerPrompt({ mission: { ...mission, origin: 'owner' as const }, diff: '+x\n' }, 'n1');
   assert.ok(!ownerP.includes('GM\'s own idea'));
   assert.ok(!reviewerPrompt({ mission, diff: '+x\n' }, 'n1').includes('GM\'s own idea'));
+});
+
+test('S3-R9: the idea rule says the tests proving the idea\'s check are part of the idea', () => {
+  const p = reviewerPrompt({ mission: { ...mission, origin: 'idea' as const }, diff: '+x\n' }, 'n1');
+  assert.ok(p.includes('goes beyond the idea\'s area (tests that prove the idea\'s check are part of it).'), p);
 });

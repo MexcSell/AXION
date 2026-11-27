@@ -2,6 +2,7 @@
 // titles), the judge's prompt, the host copy of the CLI's idea limits.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { randomBytes } from 'node:crypto';
 import { IDEA_LIMITS, isCanonicalArea, ideaPrompt, judgePrompt, parseIdeas, pickIdea, similarTitle } from './ideas.ts';
 import { boundSignals } from './signals.ts';
 import type { Signals } from './signals.ts';
@@ -126,4 +127,57 @@ test('judgePrompt: the idea and signals as untrusted data; the reasons for ok=fa
   assert.equal(p.split('<' + '/idea_untrusted>').length, 2);
   assert.equal(p.split(CLOSER).length, 2);
   for (const s of ['no tools', 'UNTRUSTED', 'cosmetic', 'protected', 'network', 'dependencies', 'schema', 'weakens', 'repeats', 'about 10 files', '{"ok": true|false, "concerns"']) assert.ok(p.includes(s), s);
+});
+
+// ---- fix round 1 (S3-R8, S3-R9) ----
+
+test('S3-R8: test paths are not protected for an idea: new test files kept (and filed), existing protected test files and test-only areas dropped', () => {
+  const mission = 'web/src/features/mission';
+  const kept = pickIdea([idea({ area: [mission, 'server/test/x.test.ts'] })], ctx());
+  assert.ok(kept.idea, JSON.stringify(kept.dropped));
+  assert.deepEqual(kept.idea!.area, [mission, 'server/test/x.test.ts'], 'the filed area keeps the new test path');
+  assert.ok(pickIdea([idea({ area: [mission, 'web/scripts/check-new.sh'] })], ctx()).idea, 'a new web/scripts file');
+  assert.ok(pickIdea([idea({ area: [mission, 'server/test'] })], ctx()).idea, 'the bare test dir beside a code area');
+  for (const [a, why] of [['server/test/setup.ts', /protected/], ['server/test/helpers.ts', /protected/], ['web/scripts/api-e2e.sh', /protected/]] as const) {
+    const r = pickIdea([idea({ area: [mission, a] })], ctx());
+    assert.equal(r.idea, null, a);
+    assert.match(r.dropped[0].why, why, a);
+  }
+  for (const only of [['server/test'], ['server/test/x.test.ts'], ['web/scripts', 'server/test/y.test.ts']]) {
+    const r = pickIdea([idea({ area: only })], ctx());
+    assert.equal(r.idea, null, only.join());
+    assert.match(r.dropped[0].why, /the area lists only tests/, only.join());
+  }
+  // an EXISTING test file (a modify: file) is never filed in the area; the idea itself stays
+  const ex = pickIdea([idea({ area: [mission, 'server/test/old.test.ts', 'server/test/new.test.ts'] })], ctx({ existing: (p: string) => p === 'server/test/old.test.ts' }));
+  assert.deepEqual(ex.idea?.area, [mission, 'server/test/new.test.ts']);
+  // a blocked test directory does not block the idea (anti-churn looks at the code areas)
+  const e = (commit: string): ChurnEntry => ({ at: 'x', kind: 'rolled_back', mission: 'M-1', commit, patchId: commit, areas: ['server/test'] });
+  assert.ok(pickIdea([idea({ area: [mission, 'server/test/x.test.ts'] })], ctx({ churn: [e('a'.repeat(40)), e('b'.repeat(40))] })).idea);
+});
+
+test('S3-R8: the prompt\'s area rule asks for the test files with the code, not test directories alone', () => {
+  const p = ideaPrompt({ signals: emptySignals(), protectedPatterns: RULES, recent: [] });
+  assert.ok(!p.includes('Do not list test directories'));
+  assert.match(p, /new test files .*server\/test.*web\/scripts/);
+  assert.match(p, /at least one non-test path/);
+});
+
+test('S3-R9: every parsed idea field is redacted after JSON.parse (a \\u-escaped or \\/-escaped secret decodes into the text)', () => {
+  const secret = `pw${randomBytes(16).toString('hex')}`;
+  const esc = [...secret].map((c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, '0')}`).join('');
+  const raw = `<ideas>[{"title": "Title ${esc}", "goal": "A goal long enough with ${esc} inside it", "check": "a test for ${esc}", "area": ["web/src/features/mission"], "why": "why ${esc}"}]</ideas>`;
+  assert.ok(!raw.includes(secret), 'the raw answer does not contain the secret literally');
+  const [i] = parseIdeas(raw, [secret]);
+  assert.ok(i, 'the entry survives with the secret redacted');
+  for (const f of [i.title, i.goal, i.check, i.why]) {
+    assert.ok(!f.includes(secret), f);
+    assert.match(f, /\[redacted\]/);
+  }
+  // a secret with a slash, written with \/ escapes
+  const slashy = `pw/${randomBytes(12).toString('hex')}/x`;
+  const [j] = parseIdeas(`<ideas>[${JSON.stringify(idea({ goal: `A goal long enough with ${slashy} inside it` })).replace(/\//g, '\\/')}]</ideas>`, [slashy]);
+  assert.ok(j && !j.goal.includes(slashy) && j.goal.includes('[redacted]'), j?.goal);
+  // an area entry that held a secret is dropped (no longer canonical), never filed redacted
+  assert.deepEqual(parseIdeas(`<ideas>[${JSON.stringify(idea({ area: [`web/${secret}`] }))}]</ideas>`, [secret]), []);
 });

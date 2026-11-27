@@ -1480,3 +1480,29 @@ test('an idea mission\'s diff review uses the idea rule', async () => {
   const p = reviewerPrompt({ mission: m, diff: f.reviewerDiffs[0], idea: m.idea });
   assert.match(p, /This mission is the GM's own idea, not the owner's request/);
 });
+
+// ---- Task 6 fix round 1 (S3-R9) ----
+
+test('S3-R9: a pause set while the tree is exported and the signals gathered stops before the idea container starts', async () => {
+  let paused = false;
+  const f = fake({ missions: [], config: ideasOn(), paused: () => (paused ? 'paused by the owner' : null) });
+  const raw = f.fx.rawSignals.bind(f.fx);
+  f.fx.rawSignals = async (d) => { paused = true; return raw(d); };
+  assert.deepEqual(await once(f.fx, { inject: false }), { kind: 'idle' });
+  assert.ok(!f.calls.includes('idea'), 'no idea call');
+  const [line] = ideaLines(f.history);
+  assert.equal(line.outcome, 'error');
+  assert.match(line.reason ?? '', /stopped before the idea call: .*paused/);
+  assert.ok(f.calls.includes('remove:idea-20261127100000'));
+});
+
+test('S3-R9: a secret the GM writes JSON-escaped (\\u form) never reaches the filed idea', async () => {
+  const esc = [...SECRET].map((c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, '0')}`).join('');
+  const text = `<ideas>[{"title": "Collapse the files list after 20 files", "goal": "Long file lists push the report off; token ${esc} here", "check": "a web test with 25 files", "area": ["web/src/features/mission"], "why": "${esc}"}]</ideas>`;
+  const f = fake({ missions: [], config: ideasOn(), ideaRun: () => ({ ok: true, text, timedOut: false }) });
+  await once(f.fx, { inject: false });
+  assert.equal(f.filed.length, 1);
+  noSecret(f.filed);
+  assert.match(f.filed[0].goal, /\[redacted\]/);
+  noSecret(f.judgeInputs);
+});

@@ -7,6 +7,7 @@
 // ideasDryRun, which act only through RunnerEffects.
 
 import { randomBytes } from 'node:crypto';
+import { lstatSync } from 'node:fs';
 import { AGENTS, IDEAS } from './config.ts';
 import { classify } from '../guard/classify.ts';
 import { areaBlocked } from './churn.ts';
@@ -63,7 +64,8 @@ export function ideaPrompt(o: { signals: Signals; protectedPatterns: string[]; r
     '4. Never propose to weaken, skip or remove tests or checks.',
     '5. Never repeat a change listed above that was rolled back, rejected, failed or reverted, nor an idea that is still open.',
     '6. Each idea names a `check`: what the engineer can write a test for, to show the change works.',
-    '7. `area`: 1 to 8 repository paths (directories or files) the change touches, as narrow as possible (e.g. web/src/features/mission, not web or web/src), without globs, a leading ./ or a trailing /. Do not list test directories.',
+    '7. `area`: 1 to 8 repository paths (directories or files) the change touches, as narrow as possible (e.g. web/src/features/mission, not web or web/src), without globs, a leading ./ or a trailing /. '
+      + 'List the new test files the check needs too (new test files under server/test or web/scripts are fine; existing ones there are protected), with at least one non-test path: an idea whose area lists only tests is dropped.',
     '',
     'Answer with at most 3 ideas, best first, as exactly one block of JSON at the end of your reply:',
     '<ideas>[{"title": "8-120 characters", "goal": "20-600 characters: what changes and why it helps", "check": "10-400 characters: the test that proves it", "area": ["web/src/…"], "why": "up to 400 characters: the signal that supports it"}]</ideas>',
@@ -99,12 +101,17 @@ export function judgePrompt(o: { idea: IdeaInfo; signals: Signals }): string {
 
 // ---- the answer ----
 
-/** one idea entry rebuilt from exactly the five fields (the CLI's schema is strict), trimmed and checked; null = drop it */
-function ideaOf(v: unknown): IdeaInfo | null {
+/**
+ * One idea entry rebuilt from exactly the five fields (the CLI's schema is strict), redacted, trimmed and checked; null = drop it.
+ * S3-R9: every field is redacted AFTER JSON.parse: a secret the GM wrote JSON-escaped (`\u0070…`, `\/`) is not in the raw text
+ * the Workshop redacted, only in the decoded value. An area entry that held a secret is no longer canonical: the entry drops.
+ */
+function ideaOf(v: unknown, secrets: string[]): IdeaInfo | null {
   if (!v || typeof v !== 'object' || Array.isArray(v)) return null;
   const o = v as Record<string, unknown>;
   const L = IDEA_LIMITS;
-  const s = (k: string) => (typeof o[k] === 'string' ? (o[k] as string).trim() : null);
+  const red = (x: string) => (secrets.length ? redactSecrets(x, secrets) : x);
+  const s = (k: string) => (typeof o[k] === 'string' ? red(o[k] as string).trim() : null);
   const title = s('title');
   const goal = s('goal');
   const check = s('check');
@@ -114,19 +121,20 @@ function ideaOf(v: unknown): IdeaInfo | null {
     || check.length < L.check.min || check.length > L.check.max || why.length > L.why.max) return null;
   if (![title, goal, check, why].every(fits)) return null;
   if (!Array.isArray(o.area) || o.area.length < L.area.min || o.area.length > L.area.max) return null;
-  if (!o.area.every((a) => typeof a === 'string' && isCanonicalArea(a))) return null;
-  return { title, goal, check, area: [...(o.area as string[])], why };
+  const area = o.area.map((a) => (typeof a === 'string' ? red(a) : null));
+  if (!area.every((a): a is string => a !== null && isCanonicalArea(a))) return null;
+  return { title, goal, check, area, why };
 }
 
 /** The ideas of the LAST <ideas>…</ideas> block (a code fence inside is tolerated): its first 3 entries, invalid ones dropped. */
-export function parseIdeas(text: string): IdeaInfo[] {
+export function parseIdeas(text: string, secrets: string[] = []): IdeaInfo[] {
   const blocks = [...text.matchAll(/<ideas>([\s\S]*?)<\/ideas>/g)];
   if (blocks.length === 0) return [];
   const body = blocks[blocks.length - 1][1].trim().replace(/^```[A-Za-z]*\s*\n?/, '').replace(/\n?```\s*$/, '').trim();
   let v: unknown;
   try { v = JSON.parse(body); } catch { return []; }
   if (!Array.isArray(v)) return [];
-  return v.slice(0, 3).map(ideaOf).filter((i): i is IdeaInfo => i !== null);
+  return v.slice(0, 3).map((x) => ideaOf(x, secrets)).filter((i): i is IdeaInfo => i !== null);
 }
 
 // ---- the pick ----
@@ -157,6 +165,17 @@ export function protectedArea(a: string, rules: string[]): boolean {
   return rules.some((r) => literalPrefix(r).startsWith(`${a}/`));
 }
 
+/** the test trees the engineer may add new files to (`modify:` rules): new test files there are part of an idea, not a protected area */
+const TEST_DIRS = ['server/test', 'web/scripts'];
+
+/**
+ * S3-R8: an area entry that is a test path: equal to or under a TEST_DIRS directory AND classified as a NEW file it hits no rule
+ * (so server/test/setup.ts, server/test/helpers.ts and web/scripts/api-e2e.sh, protected outright, are not test paths here).
+ */
+export function testArea(a: string, rules: string[]): boolean {
+  return TEST_DIRS.some((d) => a === d || a.startsWith(`${d}/`)) && classify([{ path: a, status: 'A' }], rules).hits.length === 0;
+}
+
 const CLOSED = ['completed', 'failed', 'canceled', 'archived'];
 const FAILED = ['rolled_back', 'rejected', 'failed'];
 
@@ -180,18 +199,27 @@ export function avoidList(recent: CliSignals['missions'], now: number): { id: st
   return [...out.values()];
 }
 
-/** The first idea that survives (in the GM's order); the ones before it, with why they were dropped. */
-export function pickIdea(ideas: IdeaInfo[], ctx: { churn: ChurnEntry[]; recent: CliSignals['missions']; rules: string[]; now: number }): { idea: IdeaInfo | null; dropped: { title: string; why: string }[] } {
+/**
+ * The first idea that survives (in the GM's order); the ones before it, with why they were dropped.
+ * S3-R8: test paths (testArea) are taken out before the protected (D4) and anti-churn checks, which look at the code areas only;
+ * an idea with no code area left is dropped ("the area lists only tests"). The picked idea keeps its new-test paths in its
+ * area, never one that already exists as a file (`existing`: the exported tree; such a file is `modify:`-protected).
+ */
+export function pickIdea(ideas: IdeaInfo[], ctx: { churn: ChurnEntry[]; recent: CliSignals['missions']; rules: string[]; now: number; existing?: (path: string) => boolean }): { idea: IdeaInfo | null; dropped: { title: string; why: string }[] } {
   const dropped: { title: string; why: string }[] = [];
   const avoid = avoidList(ctx.recent, ctx.now);
   for (const idea of ideas) {
-    const prot = idea.area.find((a) => protectedArea(a, ctx.rules));
+    const tests = idea.area.filter((a) => testArea(a, ctx.rules));
+    const code = idea.area.filter((a) => !tests.includes(a));
+    if (code.length === 0) { dropped.push({ title: idea.title, why: 'the area lists only tests (no code path to change)' }); continue; }
+    const prot = code.find((a) => protectedArea(a, ctx.rules));
     if (prot !== undefined) { dropped.push({ title: idea.title, why: `protected area ${prot}` }); continue; }
-    const blocked = areaBlocked(ctx.churn, idea.area);
+    const blocked = areaBlocked(ctx.churn, code);
     if (blocked !== null) { dropped.push({ title: idea.title, why: `blocked area ${blocked} (changed and reverted or rolled back twice)` }); continue; }
     const same = avoid.find((m) => similarTitle(idea.title, m.title));
     if (same) { dropped.push({ title: idea.title, why: `similar to ${same.id} (${same.state}): ${same.title}` }); continue; }
-    return { idea, dropped };
+    const area = idea.area.filter((a) => !tests.includes(a) || !(ctx.existing?.(a) ?? false));
+    return { idea: { ...idea, area }, dropped };
   }
   return { idea: null, dropped };
 }
@@ -226,14 +254,20 @@ async function ideaRound(fx: RunnerEffects, secrets: string[], checkpoint?: () =
     r.signalsBytes = Buffer.byteLength(JSON.stringify(signals));
     const rules = loadRules();
     const avoid = avoidList(raw.cli.missions, fx.now()).map((m) => ({ title: storable(redactSecrets(m.title, secrets)).slice(0, 120), state: m.state }));
+    // S3-R9: a pause, halt or stop set while the tree was exported and the signals gathered: no idea container is started
+    const before = checkpoint ? await checkpoint() : null;
+    if (before) return { ...r, end: { outcome: 'error', reason: `stopped before the idea call: ${before}` } };
     const run = await fx.idea({ changeDir, prompt: ideaPrompt({ signals, protectedPatterns: rules, recent: avoid }) });
     if (run.quota) return { ...r, end: { outcome: 'quota', reason: `Claude 1's usage limit was reached (the GM's idea call)`, quota: run.quota } };
     if (!run.ok) return { ...r, end: { outcome: 'error', reason: `the GM's idea call did not complete: ${run.error ?? (run.timedOut ? 'timed out' : 'no answer')}` } };
-    r.ideas = parseIdeas(redactSecrets(run.text, secrets));
+    r.ideas = parseIdeas(redactSecrets(run.text, secrets), secrets);
     if (r.ideas.length === 0) return { ...r, end: { outcome: 'none', reason: 'the GM proposed no usable idea' } };
     const why = checkpoint ? await checkpoint() : null;
     if (why) return { ...r, end: { outcome: 'error', reason: `stopped before the judge: ${why}` } };
-    const pick = pickIdea(r.ideas, { churn: await fx.readChurn(), recent: raw.cli.missions, rules, now: fx.now() });
+    // a test path that already exists as a regular file in the exported tree is never filed (never followed through a link)
+    const tree = `${changeDir.replace(/\/+$/, '')}/tree`;
+    const existing = (p: string) => { try { return !lstatSync(`${tree}/${p}`).isDirectory(); } catch { return false; } };
+    const pick = pickIdea(r.ideas, { churn: await fx.readChurn(), recent: raw.cli.missions, rules, now: fx.now(), existing });
     r.dropped = pick.dropped;
     r.picked = pick.idea;
     if (!pick.idea) return { ...r, end: { outcome: 'dropped', reason: `every idea was dropped: ${pick.dropped.map((d) => `${d.title}: ${d.why}`).join('; ')}` } };

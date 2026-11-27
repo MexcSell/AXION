@@ -78,7 +78,7 @@ export function engineerPrompt(o: { mission: Mission; attempt: number; feedback?
 
 /** step 3 (C1): the reviewer judges an idea mission's idea too, not only the diff against it */
 export const IDEA_REVIEW_RULE = 'This mission is the GM\'s own idea, not the owner\'s request: ok=false also when the change is not worth doing on its own, '
-  + 'or goes beyond the idea\'s area.';
+  + 'or goes beyond the idea\'s area (tests that prove the idea\'s check are part of it).';
 
 /**
  * `idea` (step 3): the GM's idea behind the mission, quoted with it. The idea rule is keyed on `mission.origin === 'idea'`, so a
