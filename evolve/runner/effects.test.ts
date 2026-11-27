@@ -175,9 +175,12 @@ test('the Workshop runs get the caps of config.ts (CAPS.engineerMs / CAPS.review
   const w = world();
   const fx = makeEffects({ paths: w.paths, exec, log: () => {}, uidGid: '999:999', workerIds: '64999:64998' });
   const dir = await fx.exportTree('M-8', 1, w.base);
-  await fx.engineer({ changeDir: dir, mission: { id: 'M-8', title: 't', text: 'x', criteria: [] }, attempt: 1 });
-  await fx.reviewer({ mission: { id: 'M-8', title: 't', text: 'x', criteria: [] }, diff: 'd', attempt: 1 });
+  await fx.engineer({ changeDir: dir, mission: { id: 'M-8', title: 't', text: 'x', criteria: [], origin: 'owner' }, attempt: 1, capMs: CAPS.engineerMs });
+  await fx.reviewer({ mission: { id: 'M-8', title: 't', text: 'x', criteria: [], origin: 'owner' }, diff: 'd', attempt: 1 });
   assert.ok(sleeps.includes(CAPS.engineerMs), String(sleeps));
+  // step 3: the effective cap of the run (capMs), never above the ceiling
+  await fx.engineer({ changeDir: dir, mission: { id: 'M-8', title: 't', text: 'x', criteria: [], origin: 'owner' }, attempt: 2, capMs: 9 * 60_000 });
+  assert.ok(sleeps.includes(9 * 60_000), String(sleeps));
   assert.ok(sleeps.includes(CAPS.reviewerMs), String(sleeps));
   const run = runs.find((a) => a[0] === 'run')!;
   assert.ok(run.includes('axion-workshop:a1b2c3d4e5f6'));
@@ -214,7 +217,7 @@ test('mission CLI: the exact docker argv (live image from state.json, DB socket,
   assert.ok(!existsSync(envFile), 'removed right after the run');
   assert.equal(statSync(join(w.root, 'runner-cli')).mode & 0o777, 0o700);
   assert.ok(!a.some((x) => x.includes('DATABASE_URL')));
-  assert.deepEqual(await w.fx.missions.next(), { mission: { id: 'M-9', title: 't', text: 'x', criteria: ['c'], owner: 'Luca' } });
+  assert.deepEqual(await w.fx.missions.next(), { mission: { id: 'M-9', title: 't', text: 'x', criteria: ['c'], owner: 'Luca', origin: 'owner' } });
   const body = { by: 'gm', text: 'hi', evolve: { state: 'working' as const } };
   assert.deepEqual(await w.fx.missions.progress('M-9', body), { ok: false, refusal: { error: 'mission_not_running', status: 'paused' } });
   const p = f.calls.at(-1)!;
@@ -491,4 +494,134 @@ test('N5: the mission CLI env file is never left behind when the uid lookup fail
   const dir = join(w.root, 'runner-cli');
   assert.ok(!existsSync(dir) || readdirSync(dir).length === 0, 'no env file left');
   assert.equal(f.calls.length, 0);
+});
+
+// ---- step 3 (Task 5) ----
+
+test('mission CLI step 3: next maps origin/idea/revertOf; an unknown origin → error; a revertOf with a short sha is dropped (the loop refuses it as unusable)', async () => {
+  const idea = { title: 'Collapse the files list', goal: 'g'.repeat(20), check: 'a test checks it', area: ['web/src/features/mission'], why: 'signals' };
+  const answers: Record<string, { code: number; stdout: string }> = {};
+  const f = dockerFake((args) => answers[args[args.indexOf('src/cli/evolve-missions.ts') + 1]] ?? { code: 1, stdout: '' });
+  const w = world({ proc: f.proc });
+  const m = (extra: Record<string, unknown>) => ({ code: 0, stdout: `${JSON.stringify({ mission: { id: 'M-9', title: 't', text: 'x', criteria: [], owner: 'Luca', ...extra } })}\n` });
+  answers.next = m({ origin: 'idea', idea });
+  assert.deepEqual((await w.fx.missions.next()).mission, { id: 'M-9', title: 't', text: 'x', criteria: [], owner: 'Luca', origin: 'idea', idea });
+  answers.next = m({ origin: 'idea', idea: { ...idea, area: 'web' } });
+  assert.equal((await w.fx.missions.next()).mission!.idea, undefined, 'a malformed idea is dropped');
+  answers.next = m({ origin: 'revert', revertOf: { mission: 'M-3', commit: 'a'.repeat(40) } });
+  assert.deepEqual((await w.fx.missions.next()).mission!.revertOf, { mission: 'M-3', commit: 'a'.repeat(40) });
+  for (const bad of [{ mission: 'M-3', commit: 'abc1234' }, { mission: 'X-3', commit: 'a'.repeat(40) }, { mission: 'M-3', commit: 'A'.repeat(40) }, 'M-3']) {
+    answers.next = m({ origin: 'revert', revertOf: bad });
+    const r = (await w.fx.missions.next()).mission!;
+    assert.equal(r.origin, 'revert');
+    assert.equal(r.revertOf, undefined, JSON.stringify(bad));
+  }
+  answers.next = m({});
+  assert.equal((await w.fx.missions.next()).mission!.origin, 'owner', 'none → owner');
+  answers.next = m({ origin: 'gm' });
+  await assert.rejects(w.fx.missions.next(), /origin/);
+});
+
+test('mission CLI step 3: config (shape checked, throws on failure), sync (stdin, logged), settings-pause (reason on stdin ≤ 200, no --by, not in argv) and settings-resume', async () => {
+  const answers: Record<string, { code: number; stdout: string }> = {
+    config: { code: 0, stdout: '{"settings":null,"revertRequests":[{"mission":"M-1","commit":"' + 'a'.repeat(40) + '","by":"u-1"},{"mission":3}],"queuedIdeas":0}\n' },
+    sync: { code: 0, stdout: '{"ok":true,"upserted":2,"skipped":0}\n' },
+    'settings-pause': { code: 0, stdout: '{"ok":true,"settings":{}}\n' },
+    'settings-resume': { code: 0, stdout: '{"ok":true,"settings":{}}\n' },
+  };
+  const f = dockerFake((args) => answers[args[args.indexOf('src/cli/evolve-missions.ts') + 1]] ?? { code: 1, stdout: '' });
+  const logs: string[] = [];
+  const w = world({ proc: f.proc });
+  const fx = makeEffects({ paths: w.paths, proc: f.proc, log: (m) => logs.push(m), uidGid: '999:999', workerIds: '64999:64998' });
+  assert.deepEqual(await fx.missions.config(), { settings: null, revertRequests: [{ mission: 'M-1', commit: 'a'.repeat(40), by: 'u-1' }], queuedIdeas: 0 });
+  for (const bad of [{ code: 2, stdout: '{"error":"usage","detail":"commands: …"}\n' }, { code: 1, stdout: '{"error":"failed","code":"ECONNREFUSED"}\n' },
+    { code: 0, stdout: '{"settings":[],"revertRequests":[],"queuedIdeas":0}\n' }, { code: 0, stdout: '{"settings":null,"revertRequests":[],"queuedIdeas":-1}\n' }, { code: 0, stdout: 'garbage\n' }]) {
+    answers.config = bad;
+    await assert.rejects(fx.missions.config(), /config/, bad.stdout);
+  }
+  const payload = { changes: [], runner: { at: '2026-11-27T10:00:00.000Z', paused: null, quotaUntil: null, streak: 0, changesToday: 0,
+    limits: { changesPerDay: 12, wallMinutes: 45, engineerMinutes: 30, rollbacksToPause: 2, ideasEnabled: false }, blockedAreas: [], lastIdeaAt: null } };
+  await fx.missions.sync(payload);
+  assert.deepEqual(JSON.parse(f.calls.at(-1)!.input), payload);
+  assert.ok(logs.some((l) => l === 'sync: {"ok":true,"upserted":2,"skipped":0}'), logs.join(' | '));
+  answers.sync = { code: 2, stdout: '{"error":"bad_input"}\n' };
+  await assert.rejects(fx.missions.sync(payload), /sync/);
+  await fx.missions.settingsPause(`C7 proof ${'r'.repeat(300)}`);
+  const sp = f.calls.at(-1)!;
+  assert.deepEqual(sp.args.slice(sp.args.indexOf('src/cli/evolve-missions.ts') + 1), ['settings-pause']);
+  assert.equal(JSON.parse(sp.input).reason.length, 200);
+  assert.ok(JSON.parse(sp.input).reason.startsWith('C7 proof'));
+  await fx.missions.settingsResume();
+  assert.deepEqual(f.calls.at(-1)!.args.slice(-1), ['settings-resume']);
+  answers['settings-pause'] = { code: 1, stdout: '{"error":"no_admin"}\n' };
+  await assert.rejects(fx.missions.settingsPause('x'), /no_admin/);
+});
+
+test('patchId: the same change on two different bases gives the same id', async () => {
+  const w = world();
+  const env = { ...process.env, GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: '/dev/null' };
+  const mk = (files: Record<string, string>) => {
+    const dir = mkdtempSync(join(tmpdir(), 'evolve-pid-'));
+    for (const [f, t] of Object.entries(files)) { mkdirSync(join(dir, f, '..'), { recursive: true }); writeFileSync(join(dir, f), t); }
+    const idx = join(dir, '..', `idx-${randomBytes(4).toString('hex')}`);
+    const e = { ...env, GIT_DIR: w.repo, GIT_WORK_TREE: dir, GIT_INDEX_FILE: idx };
+    spawnSync('git', ['add', '-A'], { env: e });
+    const tree = spawnSync('git', ['write-tree'], { env: e, encoding: 'utf8' }).stdout.trim();
+    return spawnSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@t', 'commit-tree', tree, '-m', 'x'], { env: e, encoding: 'utf8' }).stdout.trim();
+  };
+  // base 2 moved the changed lines further down (other line numbers and blob ids; the same three context lines)
+  const ctx = 'const p1 = 1;\nconst p2 = 2;\nconst p3 = 3;\n';
+  const pad = Array.from({ length: 12 }, (_, i) => `const q${i} = ${i};`).join('\n') + '\n';
+  const base1 = mk({ 'web/src/a.ts': `${ctx}export const a = 1;\n`, 'web/src/b.ts': 'b\n' });
+  const ch1 = mk({ 'web/src/a.ts': `${ctx}export const a = 2;\n`, 'web/src/b.ts': 'b\n' });
+  const base2 = mk({ 'web/src/a.ts': `${pad}${ctx}export const a = 1;\n`, 'web/src/b.ts': 'other\n', 'c.md': 'c\n' });
+  const ch2 = mk({ 'web/src/a.ts': `${pad}${ctx}export const a = 2;\n`, 'web/src/b.ts': 'other\n', 'c.md': 'c\n' });
+  const ch3 = mk({ 'web/src/a.ts': `${ctx}export const a = 3;\n`, 'web/src/b.ts': 'b\n' });
+  const d1 = (await w.fx.diff(join(w.root, 'nochange'), base1, ch1)).text;
+  const d2 = (await w.fx.diff(join(w.root, 'nochange'), base2, ch2)).text;
+  const d3 = (await w.fx.diff(join(w.root, 'nochange'), base1, ch3)).text;
+  assert.notEqual(d1, d2, 'different bases give different diff texts');
+  const p1 = await w.fx.patchId(d1);
+  assert.match(p1, /^[0-9a-f]{40}$/);
+  assert.equal(await w.fx.patchId(d2), p1);
+  assert.notEqual(await w.fx.patchId(d3), p1);
+  await assert.rejects(w.fx.patchId(''), /patch-id/);
+});
+
+test('quota and churn files are mode 600; churn is never trimmed (2000 lines kept); an unreadable quota file is a pause', async () => {
+  const w = world();
+  assert.equal(await w.fx.quotaPause(), null);
+  await w.fx.writeQuotaPause(Date.parse('2026-11-27T12:00:00Z'), 'usage limit');
+  assert.deepEqual(await w.fx.quotaPause(), { until: Date.parse('2026-11-27T12:00:00Z'), reason: 'usage limit' });
+  assert.equal(statSync(w.paths.quota).mode & 0o777, 0o600);
+  writeFileSync(w.paths.quota, '{torn');
+  const q = await w.fx.quotaPause();
+  assert.ok(q && q.until > Date.now(), 'fail closed: an unreadable quota file pauses');
+  assert.match(q!.reason, /cannot be read/);
+  await w.fx.clearQuotaPause();
+  assert.equal(await w.fx.quotaPause(), null);
+  await w.fx.clearQuotaPause();
+  for (let i = 0; i < 2000; i++) await w.fx.appendChurn({ kind: 'rejected', mission: `M-${i}`, commit: 'a'.repeat(40), patchId: 'b'.repeat(40), areas: ['web/src'] });
+  assert.equal(statSync(w.paths.churn).mode & 0o777, 0o600);
+  const c = await w.fx.readChurn();
+  assert.equal(c.length, 2000);
+  assert.equal(c[0].mission, 'M-0');
+  assert.equal(c[1999].mission, 'M-1999');
+  assert.ok(typeof c[0].at === 'string');
+  writeFileSync(w.paths.churn, `${readFileSync(w.paths.churn, 'utf8')}{torn\n{"kind":"bogus"}\n`);
+  assert.equal((await w.fx.readChurn()).length, 2000, 'torn or malformed lines are skipped');
+});
+
+test('guardLines: the parsed lines of the last 4 MB of the Guard history (a cut first line dropped); writeScorecard is mode 600', async () => {
+  const w = world();
+  assert.deepEqual(await w.fx.guardLines(), []);
+  const line = (i: number) => JSON.stringify({ at: '2026-11-27T10:00:00.000Z', sha: 'a'.repeat(40), step: 'checks', event: 'end', ok: true, detail: `passed ${i} (baseline 1) ${'p'.repeat(200)}` });
+  const n = Math.ceil((5 * 1024 * 1024) / line(0).length);
+  writeFileSync(w.paths.guardHistory, `${Array.from({ length: n }, (_, i) => line(i)).join('\n')}\n{torn`);
+  const g = await w.fx.guardLines() as { detail: string }[];
+  assert.ok(g.length < n && g.length > n / 2, String(g.length));
+  assert.match(g.at(-1)!.detail, new RegExp(`^passed ${n - 1} `));
+  await w.fx.writeScorecard({ changes: [], runner: { at: 'x' } as never });
+  assert.equal(statSync(w.paths.scorecard).mode & 0o777, 0o600);
+  assert.deepEqual(JSON.parse(readFileSync(w.paths.scorecard, 'utf8')).changes, []);
 });

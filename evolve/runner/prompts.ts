@@ -4,7 +4,18 @@
 
 import { randomBytes } from 'node:crypto';
 
-export type Mission = { id: string; title: string; text: string; criteria: string[]; owner?: string };
+/** step 3: the GM's idea behind an `origin: 'idea'` mission (a host copy of IdeaInfo in web/src/data/types.ts; host code imports no server or web code) */
+export type IdeaInfo = { title: string; goal: string; check: string; area: string[]; why: string };
+/**
+ * A claimed mission. `origin` (step 3; set only by the protected mission CLI): the owner's request (also when the CLI sent none),
+ * the GM's idea, or a thumbs-down revert of the live change `revertOf`.
+ */
+export type Mission = {
+  id: string; title: string; text: string; criteria: string[]; owner?: string;
+  origin: 'owner' | 'idea' | 'revert';
+  idea?: IdeaInfo;
+  revertOf?: { mission: string; commit: string };
+};
 
 /** JSON with `<` escaped: the text cannot contain a closing tag of the block it is quoted in */
 const quote = (v: unknown) => JSON.stringify(v, null, 1).replace(/</g, '\\u003c');

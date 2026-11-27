@@ -27,10 +27,20 @@ test('onceCode: 0 live, 1 any other end, 3 needs owner, 4 busy, 5 nothing claime
   for (const k of [{ kind: 'idle' as const }, { kind: 'paused' as const, reason: 'x' }, { kind: 'halted' as const, reason: 'x' }, { kind: 'cap' as const, count: 12 }]) assert.equal(onceCode(k), 5);
 });
 
-function fakeFx() {
+function fakeFx(o: { config?: () => unknown; quota?: { until: number; reason: string } | null; churn?: unknown[] } = {}) {
   const hist: HistoryEntry[] = [];
   let paused: string | null = null;
+  let quota = o.quota ?? null;
+  const cliCalls: { cmd: string; reason?: string }[] = [];
   const fx = {
+    missions: {
+      async config() { cliCalls.push({ cmd: 'config' }); if (o.config) return o.config(); return { settings: null, revertRequests: [], queuedIdeas: 0 }; },
+      async settingsPause(reason: string) { cliCalls.push({ cmd: 'settings-pause', reason }); },
+      async settingsResume() { cliCalls.push({ cmd: 'settings-resume' }); },
+    },
+    async quotaPause() { return quota; },
+    async clearQuotaPause() { quota = null; },
+    async readChurn() { return o.churn ?? []; },
     async paused() { return paused; },
     async writePaused(r: string) { paused = r; },
     async clearPaused() { const w = paused !== null; paused = null; return w; },
@@ -46,7 +56,7 @@ function fakeFx() {
     holds: true,
     holdsLock() { return (fx as any).holds; },
   } as unknown as RunnerEffects;
-  return { fx, hist, isPaused: () => paused };
+  return { fx, hist, isPaused: () => paused, cliCalls, quota: () => quota };
 }
 
 test('pause / resume / status: PAUSED written and removed, history lines, status text; usage errors exit 2', async () => {
@@ -122,4 +132,56 @@ test('the stop handler removes containers only while this process holds runner.l
   await new Promise((r) => setImmediate(r));
   assert.equal((f.fx as any).killed, 0);
   assert.ok(msgs.some((m) => /not holding runner\.lock/.test(m)));
+});
+
+// ---- step 3 (Task 5) ----
+
+test('status prints the effective limits, quota until, blocked areas; resume removes QUOTA-PAUSE.json too', async () => {
+  const until = Date.parse('2026-11-27T14:00:00Z');
+  const churn = [
+    { at: 'x', kind: 'rolled_back', mission: 'M-1', commit: 'a'.repeat(40), patchId: 'p', areas: ['web/src/a'] },
+    { at: 'x', kind: 'reverted', mission: 'M-2', commit: 'b'.repeat(40), patchId: 'q', areas: ['web/src/a'] },
+  ];
+  const f = fakeFx({ quota: { until, reason: 'usage limit' }, churn,
+    config: () => ({ settings: { changesPerDay: 4, wallMinutes: 20, engineerMinutes: 50, rollbacksToPause: 1, ideasEnabled: true, paused: false, pauseReason: null, updatedAt: 'x', updatedBy: 'u' }, revertRequests: [], queuedIdeas: 0 }) });
+  const out: string[] = [];
+  const deps = { env: { AXION_GUARD_ROOT: '/nonexistent-root' }, out: (s: string) => out.push(s), err: (s: string) => out.push(s), effects: () => f.fx, noSignals: true };
+  assert.equal(await main(['status'], deps), 0);
+  const t = out.join('\n');
+  assert.match(t, /changes today \(UTC\): 0 of 4/);
+  assert.match(t, /limits in force: 4 changes\/day, wall 20 min, engineer 30 min, pause after 1 rolled back, ideas on/);
+  assert.match(t, /quota pause: until 2026-11-27T14:00:00\.000Z \(usage limit\)/);
+  assert.match(t, /blocked areas \(anti-churn\): web\/src\/a/);
+  out.length = 0;
+  assert.equal(await main(['resume'], deps), 0);
+  assert.equal(f.quota(), null);
+  assert.match(out.join('\n'), /QUOTA-PAUSE\.json removed/);
+  // unreadable settings: status says so (and the runner stays paused)
+  const g = fakeFx({ config: () => { throw new Error('exit 2 usage'); } });
+  const o2: string[] = [];
+  await main(['status'], { ...deps, out: (s: string) => o2.push(s), effects: () => g.fx });
+  assert.match(o2.join('\n'), /the Evolution settings cannot be read/);
+});
+
+test('pause --settings "C7 proof" → one settings-pause CLI call with the reason (stdin, no --by: effects.ts); no reason → "paused from the host"; resume --settings → settings-resume; neither touches PAUSED', async () => {
+  assert.deepEqual(parseArgs(['pause', '--settings', 'C7', 'proof']), { cmd: 'pause', reason: 'C7 proof', settings: true });
+  assert.deepEqual(parseArgs(['resume', '--settings']), { cmd: 'resume', settings: true });
+  assert.throws(() => parseArgs(['resume', '--settings', 'x']), UsageError);
+  const f = fakeFx();
+  const deps = { env: { AXION_GUARD_ROOT: '/nonexistent-root' }, out: () => {}, err: () => {}, effects: () => f.fx, noSignals: true };
+  assert.equal(await main(['pause', '--settings', 'C7', 'proof'], deps), 0);
+  assert.deepEqual(f.cliCalls, [{ cmd: 'settings-pause', reason: 'C7 proof' }]);
+  assert.equal(await main(['pause', '--settings'], deps), 0);
+  assert.deepEqual(f.cliCalls.at(-1), { cmd: 'settings-pause', reason: 'paused from the host' });
+  assert.equal(await main(['resume', '--settings'], deps), 0);
+  assert.deepEqual(f.cliCalls.at(-1), { cmd: 'settings-resume' });
+  assert.equal(f.isPaused(), null, 'PAUSED untouched');
+  assert.deepEqual(f.hist, [], 'no host pause/resume line');
+});
+
+test('pause cuts its reason to 200 characters', () => {
+  const r = parseArgs(['pause', 'x'.repeat(500)]);
+  assert.equal(r.cmd === 'pause' && r.reason.length, 200);
+  const s = parseArgs(['pause', '--settings', 'y'.repeat(500)]);
+  assert.equal(s.cmd === 'pause' && s.reason.length, 200);
 });

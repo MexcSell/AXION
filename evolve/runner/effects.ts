@@ -25,8 +25,10 @@ import { realHost } from '../guard/host.ts';
 import type { Host } from '../guard/host.ts';
 import { realExec, runEngineer, runReviewer, WORKSHOP_DEFAULTS } from './workshop.ts';
 import type { Exec, WorkshopConfig } from './workshop.ts';
-import type { Mission } from './prompts.ts';
-import type { DeployAnswer, GuardResult, GuardStep, HistoryEntry, MissionCli, RunnerEffects, WriteResult } from './loop.ts';
+import type { IdeaInfo, Mission } from './prompts.ts';
+import type { CliConfig, DeployAnswer, GuardResult, GuardStep, HistoryEntry, MissionCli, RunnerEffects, WriteResult } from './loop.ts';
+import type { ChurnEntry } from './churn.ts';
+import { QUOTA } from './config.ts';
 import { CAPS, CLI_ENV_DIR, CONTAINER_PREFIXES, DB_USER, WORKER_USER, GUARD_BIN, GUARD_LOG_DIR, WORKER_PREFIXES, HISTORY_KEEP, MAX_DIFF_BYTES, REF_PREFIX, SOCKET_DIR, TIMING } from './config.ts';
 import type { RunnerPaths } from './config.ts';
 
@@ -104,6 +106,28 @@ const UIDGID_RE = /^\d{1,10}:\d{1,10}$/;
 const tail = (s: string, n = 400) => (s.length > n ? `…${s.slice(-n)}` : s).trim();
 const msg = (e: unknown) => (e instanceof Error ? e.message : String(e));
 const hex = (n: number) => randomBytes(n).toString('hex');
+/** step 3: the one pause-reason cap (EVOLVE_PAUSE_REASON_MAX, D9) */
+const PAUSE_REASON_MAX = 200;
+/** step 3: the scorecard reads this much of the end of the Guard's history.jsonl */
+const GUARD_LINES_MAX = 4 * 1024 * 1024;
+const ORIGINS = ['owner', 'idea', 'revert'] as const;
+const CHURN_KINDS = ['rejected', 'rolled_back', 'reverted'];
+const isStr = (v: unknown): v is string => typeof v === 'string';
+
+/** step 3: the GM's idea of a mission, field for field (every field a string, area a string array); anything else → undefined */
+function ideaOf(v: unknown): IdeaInfo | undefined {
+  if (!v || typeof v !== 'object' || Array.isArray(v)) return undefined;
+  const o = v as Record<string, unknown>;
+  if (![o.title, o.goal, o.check, o.why].every(isStr) || !Array.isArray(o.area) || !o.area.every(isStr)) return undefined;
+  return { title: o.title as string, goal: o.goal as string, check: o.check as string, area: [...(o.area as string[])], why: o.why as string };
+}
+/** step 3: a revert's target {M-<n>, 40-hex}; anything else → undefined (the loop refuses the mission as an unusable revert) */
+function revertOfOf(v: unknown): { mission: string; commit: string } | undefined {
+  if (!v || typeof v !== 'object' || Array.isArray(v)) return undefined;
+  const o = v as Record<string, unknown>;
+  if (!isStr(o.mission) || !/^M-\d{1,9}$/.test(o.mission) || !isStr(o.commit) || !/^[0-9a-f]{40}$/.test(o.commit)) return undefined;
+  return { mission: o.mission, commit: o.commit };
+}
 
 /** git options for every call on runner-owned or engineer-written data */
 const GIT_SAFE = ['-c', 'core.hooksPath=/dev/null', '-c', 'core.fsmonitor=false', '-c', 'core.autocrlf=false', '-c', 'core.quotePath=false',
@@ -430,8 +454,18 @@ export function makeEffects(o: EffectsOptions): RunnerEffects {
       if (typeof m.id !== 'string' || typeof m.title !== 'string' || typeof m.text !== 'string' || !Array.isArray(m.criteria)) {
         throw new Error(`evolve-missions next: unexpected mission shape ${JSON.stringify(Object.keys(m))}`);
       }
-      const mission: Mission = { id: m.id, title: m.title, text: m.text, criteria: m.criteria.map(String) };
+      // step 3: origin is an enum (none → owner; anything else is an error); idea and revertOf are rebuilt field by field
+      if (m.origin !== undefined && !(ORIGINS as readonly unknown[]).includes(m.origin)) {
+        throw new Error(`evolve-missions next: unknown mission origin ${JSON.stringify(m.origin).slice(0, 40)}`);
+      }
+      const origin = (m.origin ?? 'owner') as Mission['origin'];
+      const mission: Mission = { id: m.id, title: m.title, text: m.text, criteria: m.criteria.map(String), origin };
       if (typeof m.owner === 'string') mission.owner = m.owner;
+      const idea = ideaOf(m.idea);
+      if (idea) mission.idea = idea;
+      const revertOf = revertOfOf(m.revertOf);
+      if (revertOf) mission.revertOf = revertOf;
+      else if (m.revertOf !== undefined) log(`mission ${m.id}: revertOf ${JSON.stringify(m.revertOf).slice(0, 120)} is not usable; dropped`);
       return { mission };
     },
     async file(owner, text) {
@@ -442,6 +476,37 @@ export function makeEffects(o: EffectsOptions): RunnerEffects {
     progress: (id, body) => write('progress', id, body),
     finish: (id, body) => write('finish', id, body),
     approved: (id) => write('approved', id),
+    async config() {
+      const { code, out } = await cli('config');
+      const bad = (why: string) => new Error(`evolve-missions config: ${why} (exit ${code} ${JSON.stringify(out).slice(0, 200)})`);
+      if (code !== 0) throw bad('failed');
+      const st = out.settings;
+      if (st !== null && (typeof st !== 'object' || Array.isArray(st))) throw bad('settings is not an object or null');
+      if (!Array.isArray(out.revertRequests)) throw bad('revertRequests is not a list');
+      if (typeof out.queuedIdeas !== 'number' || !Number.isInteger(out.queuedIdeas) || out.queuedIdeas < 0) throw bad('queuedIdeas is not a count');
+      const revertRequests = out.revertRequests
+        .filter((r): r is Record<string, unknown> => !!r && typeof r === 'object' && !Array.isArray(r))
+        .filter((r) => isStr(r.mission) && isStr(r.commit) && isStr(r.by))
+        .map((r) => ({ mission: r.mission as string, commit: r.commit as string, by: r.by as string }));
+      // the numbers' types are checked by effectiveLimits (loop.ts: a ConfigError keeps the runner paused)
+      return { settings: st as CliConfig['settings'], revertRequests, queuedIdeas: out.queuedIdeas };
+    },
+    async sync(p) {
+      const { code, out } = await cli('sync', [], JSON.stringify(p));
+      if (code !== 0 || out.ok !== true) throw new Error(`evolve-missions sync: exit ${code} ${JSON.stringify(out).slice(0, 300)}`);
+      log(`sync: ${JSON.stringify(out)}`);
+    },
+    async settingsPause(reason) {
+      // the reason on stdin (never argv), ≤ 200; no --by: the CLI acts as the first approved administrator
+      const r = reason.replace(/\s+/g, ' ').trim();
+      const body = { reason: (r === '' ? 'paused from the host' : r).slice(0, PAUSE_REASON_MAX) };
+      const { code, out } = await cli('settings-pause', [], JSON.stringify(body));
+      if (code !== 0 || out.ok !== true) throw new Error(`evolve-missions settings-pause: exit ${code} ${JSON.stringify(out).slice(0, 300)}`);
+    },
+    async settingsResume() {
+      const { code, out } = await cli('settings-resume');
+      if (code !== 0 || out.ok !== true) throw new Error(`evolve-missions settings-resume: exit ${code} ${JSON.stringify(out).slice(0, 300)}`);
+    },
   };
 
   async function readSecrets(): Promise<string[]> {
@@ -454,7 +519,8 @@ export function makeEffects(o: EffectsOptions): RunnerEffects {
     const commit = (await readFile(P.guardCommitFile, 'utf8')).trim();
     if (!/^[0-9a-f]{40}$/.test(commit)) throw new Error(`${P.guardCommitFile} holds no commit sha`);
     const secrets = await readSecrets();
-    // the caps come from config.ts (single source), not from the Workshop's defaults
+    // the caps come from config.ts (single source), not from the Workshop's defaults; CAPS.engineerMs is only the ceiling:
+    // each engineer run gets its effective cap (capMs) from the loop
     return { ...WORKSHOP_DEFAULTS, engineerCapMs: CAPS.engineerMs, reviewerCapMs: CAPS.reviewerMs, envFile: P.workshopEnv, image: `axion-workshop:${commit.slice(0, 12)}`, secrets, user: await workerIds() };
   }
 
@@ -830,5 +896,81 @@ export function makeEffects(o: EffectsOptions): RunnerEffects {
     sleep,
     log,
     stopping: o.stopping ?? (() => false),
+
+    // ---- step 3 ----
+    async quotaPause() {
+      let text: string;
+      try { text = await readFile(P.quota, 'utf8'); } catch (e) {
+        if ((e as NodeJS.ErrnoException).code === 'ENOENT') return null;
+        return { until: Date.now() + QUOTA.maxMs, reason: `QUOTA-PAUSE.json cannot be read (${msg(e).slice(0, 100)}); remove it with axion-evolve resume` };
+      }
+      try {
+        const v = JSON.parse(text) as Record<string, unknown>;
+        if (typeof v.until === 'number' && Number.isFinite(v.until)) return { until: v.until, reason: isStr(v.reason) ? v.reason : 'usage limit' };
+      } catch { /* below */ }
+      // fail closed: a file that exists but cannot be understood pauses (re-read every time: always 6 h ahead until removed)
+      return { until: Date.now() + QUOTA.maxMs, reason: 'QUOTA-PAUSE.json cannot be read; remove it with axion-evolve resume' };
+    },
+    async writeQuotaPause(until, reason) {
+      await mkdir(P.root, { recursive: true });
+      const tmp = `${P.quota}.${process.pid}.tmp`;
+      await writeFile(tmp, `${JSON.stringify({ until, untilIso: new Date(until).toISOString(), reason: reason.slice(0, 300), at: new Date().toISOString() })}\n`, { mode: 0o600 });
+      await chmod(tmp, 0o600);
+      await rename(tmp, P.quota);
+    },
+    async clearQuotaPause() {
+      await rm(P.quota, { force: true });
+    },
+
+    async readChurn() {
+      let text: string;
+      try { text = await readFile(P.churn, 'utf8'); } catch { return []; }
+      const out: ChurnEntry[] = [];
+      for (const l of text.split('\n')) {
+        if (!l.trim()) continue;
+        try {
+          const v = JSON.parse(l) as Record<string, unknown>;
+          if (isStr(v.at) && isStr(v.kind) && CHURN_KINDS.includes(v.kind) && isStr(v.mission) && isStr(v.commit) && isStr(v.patchId)
+            && Array.isArray(v.areas) && v.areas.every(isStr)) {
+            out.push({ at: v.at, kind: v.kind as ChurnEntry['kind'], mission: v.mission, commit: v.commit, patchId: v.patchId, areas: v.areas as string[] });
+          }
+        } catch { /* a torn line */ }
+      }
+      return out;
+    },
+    async appendChurn(e) {
+      await mkdir(P.root, { recursive: true });
+      // append-only, never trimmed (anti-churn must outlive the runner-history trim)
+      await appendFile(P.churn, `${JSON.stringify({ at: new Date().toISOString(), kind: e.kind, mission: e.mission, commit: e.commit, patchId: e.patchId, areas: e.areas })}\n`, { mode: 0o600 });
+      await chmod(P.churn, 0o600);
+    },
+
+    async patchId(diff) {
+      const r = await git(['patch-id', '--stable'], { input: diff });
+      const id = r.stdout.trim().split(/\s+/)[0] ?? '';
+      if (r.code !== 0 || !/^[0-9a-f]{40}$/.test(id)) throw new Error(`git patch-id: no id (exit ${r.code}${r.stderr ? `: ${tail(r.stderr, 200)}` : ''})`);
+      return id;
+    },
+
+    async guardLines() {
+      const size = await sizeOf(P.guardHistory);
+      const text = await readPart(P.guardHistory, 'tail', GUARD_LINES_MAX);
+      const lines = text.split('\n');
+      if (size > GUARD_LINES_MAX) lines.shift(); // the first line may be cut
+      const out: unknown[] = [];
+      for (const l of lines) {
+        if (!l.trim()) continue;
+        try { out.push(JSON.parse(l)); } catch { /* a torn line */ }
+      }
+      return out;
+    },
+
+    async writeScorecard(p) {
+      await mkdir(P.root, { recursive: true });
+      const tmp = `${P.scorecard}.${process.pid}.tmp`;
+      await writeFile(tmp, `${JSON.stringify(p, null, 1)}\n`, { mode: 0o600 });
+      await chmod(tmp, 0o600);
+      await rename(tmp, P.scorecard);
+    },
   };
 }

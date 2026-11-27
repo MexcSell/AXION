@@ -5,9 +5,13 @@
 //   axion-evolve once [--inject-failure]  startup and at most one change, then exit; --inject-failure (Claude Code's exit demo
 //                                         only) adds the failure commit the Guard's watch must roll back. Never from `run`.
 //   axion-evolve approve <mission>        deploy the change held for the owner (Claude Code / the owner only)
-//   axion-evolve status                   PAUSED, locks, day count, rollback streak, the last history lines
-//   axion-evolve pause [reason…]          write PAUSED (a running change stops at its next step, `failed`)
-//   axion-evolve resume                   remove PAUSED (also ends a rollback streak)
+//   axion-evolve status                   PAUSED, the quota pause, locks, the limits in force, day count, rollback streak,
+//                                         blocked areas, the last history lines
+//   axion-evolve pause [reason…]          write PAUSED (a running change stops at its next step, `failed`); reason ≤ 200
+//   axion-evolve pause --settings [reason…]  the Settings › Evolution pause from the host (the mission CLI's settings-pause, the
+//                                         reason on stdin, as the first approved administrator); PAUSED is not touched
+//   axion-evolve resume                   remove PAUSED and QUOTA-PAUSE.json (also ends a rollback streak)
+//   axion-evolve resume --settings        lift the Settings › Evolution pause (settings-resume); PAUSED is not touched
 //   axion-evolve sweep                    remove the Workshop and typecheck containers (the unit's ExecStopPost); skipped while
 //                                         a live runner holds runner.lock; never touches the Guard
 //   axion-evolve file --owner <name> --text <text>   file an owner request (an `improve` mission of that administrator,
@@ -25,7 +29,10 @@ import { fileURLToPath } from 'node:url';
 import { approve, claimsToday, once, rollbackStreak, runForever } from './loop.ts';
 import type { RunnerEffects, TickResult } from './loop.ts';
 import { makeEffects } from './effects.ts';
-import { CAPS, runnerPaths } from './config.ts';
+import { runnerPaths } from './config.ts';
+import { effectiveLimits } from './limits.ts';
+import type { Limits } from './limits.ts';
+import { blockedAreas } from './churn.ts';
 import type { RunnerPaths } from './config.ts';
 
 export const USAGE = `usage: axion-evolve <command>
@@ -34,16 +41,20 @@ export const USAGE = `usage: axion-evolve <command>
   axion-evolve approve <mission>        (deploy the change held for the owner's approval)
   axion-evolve status
   axion-evolve pause [reason…]
+  axion-evolve pause --settings [reason…]   (the Settings › Evolution pause, from the host)
   axion-evolve resume
+  axion-evolve resume --settings        (lift the Settings › Evolution pause)
   axion-evolve sweep                    (remove the Workshop/typecheck containers; the unit's ExecStopPost)
   axion-evolve file --owner <name> --text <text>   (file an owner request: an improve mission; prints its id)
 exit codes: 0 live/done, 1 failed/refused/error, 2 usage, 3 needs the owner's approval, 4 busy, 5 nothing claimed`;
 
 export type Command =
   | { cmd: 'help' } | { cmd: 'run' } | { cmd: 'once'; inject: boolean } | { cmd: 'approve'; mission: string }
-  | { cmd: 'status' } | { cmd: 'pause'; reason: string } | { cmd: 'resume' } | { cmd: 'sweep' }
+  | { cmd: 'status' } | { cmd: 'pause'; reason: string; settings?: true } | { cmd: 'resume'; settings?: true } | { cmd: 'sweep' }
   | { cmd: 'file'; owner: string; text: string };
 
+/** D9: the one pause-reason cap (EVOLVE_PAUSE_REASON_MAX) */
+export const PAUSE_REASON_MAX = 200;
 /** M6: the mission CLI's own cap (server CAPS.missionText) */
 export const FILE_TEXT_MAX = 20_000;
 const OWNER_RE = /^[^\s\-\p{Cc}][^\p{Cc}]{0,63}$/u;
@@ -64,8 +75,14 @@ export function parseArgs(argv: string[]): Command {
       if (rest.length !== 1) throw new UsageError('approve takes one mission id');
       return { cmd: 'approve', mission: rest[0] };
     case 'status': none(); return { cmd: 'status' };
-    case 'pause': return { cmd: 'pause', reason: rest.join(' ').replace(/\s+/g, ' ').trim().slice(0, 300) };
-    case 'resume': none(); return { cmd: 'resume' };
+    case 'pause': {
+      const settings = rest[0] === '--settings';
+      const reason = (settings ? rest.slice(1) : rest).join(' ').replace(/\s+/g, ' ').trim().slice(0, PAUSE_REASON_MAX);
+      return settings ? { cmd: 'pause', reason, settings: true } : { cmd: 'pause', reason };
+    }
+    case 'resume':
+      if (rest.length === 1 && rest[0] === '--settings') return { cmd: 'resume', settings: true };
+      none(); return { cmd: 'resume' };
     case 'sweep': none(); return { cmd: 'sweep' };
     case 'file': {
       const o: Record<string, string> = {};
@@ -95,12 +112,23 @@ async function status(fx: RunnerEffects, paths: RunnerPaths): Promise<string> {
   const h = await fx.readHistory();
   const paused = await fx.paused();
   const lock = await readFile(paths.lock, 'utf8').then((t) => t.split('\n')[0].trim(), () => null);
+  let limits: Limits | null = null;
+  let why = '';
+  try { limits = effectiveLimits((await fx.missions.config()).settings); } catch (e) { why = e instanceof Error ? e.message : String(e); }
+  const q = await fx.quotaPause();
+  const blocked = blockedAreas(await fx.readChurn());
   const lines = [
     `paused: ${paused === null ? 'no' : `YES (${paused})`}`,
+    `quota pause: ${q === null ? 'no' : q.until > fx.now() ? `until ${new Date(q.until).toISOString()} (${q.reason})` : `ended at ${new Date(q.until).toISOString()} (removed at the next tick)`}`,
     `runner lock: ${lock ? `held by pid ${lock}` : 'free'}`,
     `guard: ${(await fx.guardBusy()) ? 'deploying (its lock is held)' : 'idle'}`,
-    `changes today (UTC): ${claimsToday(h, fx.now())} of ${CAPS.changesPerDay}`,
-    `rolled back in a row: ${rollbackStreak(h)} (pauses at ${CAPS.rollbacksToPause})`,
+    limits
+      ? `limits in force: ${limits.changesPerDay} changes/day, wall ${Math.round(limits.wallMs / 60_000)} min, engineer ${Math.round(limits.engineerMs / 60_000)} min, `
+        + `pause after ${limits.rollbacksToPause} rolled back, ideas ${limits.ideasEnabled ? 'on' : 'off'}`
+      : `limits in force: the Evolution settings cannot be read (${why.slice(0, 200)}); the runner stays paused until they can`,
+    `changes today (UTC): ${claimsToday(h, fx.now())} of ${limits ? limits.changesPerDay : '?'}`,
+    `rolled back in a row: ${rollbackStreak(h)} (pauses at ${limits ? limits.rollbacksToPause : '?'})`,
+    `blocked areas (anti-churn): ${blocked.length ? blocked.join(', ') : 'none'}`,
     'last entries of runner-history.jsonl:',
     ...h.slice(-12).map((e) => `  ${e.at} ${e.event}${e.mission ? ` ${e.mission}` : ''}${e.attempt ? ` a${e.attempt}` : ''}${e.outcome ? ` ${e.outcome}` : ''}${e.commit ? ` ${e.commit.slice(0, 12)}` : ''}${e.reason ? ` — ${e.reason}` : ''}`),
   ];
@@ -176,6 +204,12 @@ export async function main(argv: string[], deps: MainDeps = {}): Promise<number>
       out(await status(fx, paths));
       return 0;
     case 'pause': {
+      if (c.settings) {
+        // the Settings › Evolution pause (the DB); PAUSED is not touched
+        await fx.missions.settingsPause(c.reason || 'paused from the host');
+        out('axion-evolve: Settings › Evolution paused (a running change stops at its next step; lift it with: axion-evolve resume --settings)');
+        return 0;
+      }
       const why = `paused by the owner at ${new Date(fx.now()).toISOString()}${c.reason ? `: ${c.reason}` : ''}`;
       await fx.writePaused(why);
       await fx.appendHistory({ event: 'pause', reason: why });
@@ -198,9 +232,17 @@ export async function main(argv: string[], deps: MainDeps = {}): Promise<number>
       return 0;
     }
     case 'resume': {
+      if (c.settings) {
+        await fx.missions.settingsResume();
+        out('axion-evolve: the Settings › Evolution pause is lifted (PAUSED and the quota pause are not touched)');
+        return 0;
+      }
       const was = await fx.clearPaused();
-      await fx.appendHistory({ event: 'resume', reason: was ? 'PAUSED removed' : 'nothing was paused' });
-      out(`axion-evolve: ${was ? 'resumed (PAUSED removed; the rollback streak starts over)' : 'was not paused'}`);
+      const quota = (await fx.quotaPause()) !== null;
+      if (quota) await fx.clearQuotaPause();
+      const what = [was ? 'PAUSED removed' : '', quota ? 'QUOTA-PAUSE.json removed' : ''].filter(Boolean).join(', ');
+      await fx.appendHistory({ event: 'resume', reason: what || 'nothing was paused' });
+      out(`axion-evolve: ${what ? `resumed (${what}; the rollback streak starts over)` : 'was not paused'}`);
       return 0;
     }
   }

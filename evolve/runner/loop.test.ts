@@ -4,7 +4,10 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { randomBytes } from 'node:crypto';
 import { approve, claimsToday, once, rollbackStreak, runForever, startup, StillDeploying } from './loop.ts';
-import type { DeployAnswer, GuardStep, HistoryEntry, RunnerEffects, WriteResult } from './loop.ts';
+import type { ChangeRow, CliConfig, DeployAnswer, EvolveRunnerStatus, GuardStep, HistoryEntry, RunnerEffects, WriteResult } from './loop.ts';
+import type { ChurnEntry } from './churn.ts';
+import type { DbSettings } from './limits.ts';
+import { createHash } from 'node:crypto';
 import type { Mission } from './prompts.ts';
 import type { EngineerResult } from './workshop.ts';
 import type { ClassifyInput } from '../guard/classify.ts';
@@ -21,7 +24,7 @@ const diffOf = (file: string, added: string[]) =>
     `@@ -1,1 +1,${added.length + 1} @@`, ' ctx', ...added.map((l) => `+${l}`), ''].join('\n');
 const CLEAN = { text: diffOf('web/src/a.ts', ['export const a = 1;']), files: [{ path: 'web/src/a.ts', status: 'M' }] as ClassifyInput[], stat: ' web/src/a.ts | 1 +' };
 
-const mission = (id = 'M-1'): Mission => ({ id, title: 'Make the button blue', text: 'Please make it blue.', criteria: ['blue'], owner: 'Luca' });
+const mission = (id = 'M-1'): Mission => ({ id, title: 'Make the button blue', text: 'Please make it blue.', criteria: ['blue'], owner: 'Luca', origin: 'owner' });
 const live = (): DeployAnswer => ({ code: 0, result: { outcome: 'live', image: 'axion-app:x' }, stderr: '' });
 const rejected = (step: string, reason: string): DeployAnswer => ({ code: 1, result: { outcome: 'rejected', failedStep: step, reason }, stderr: '' });
 const rolledBack = (): DeployAnswer => ({ code: 1, result: { outcome: 'rolled_back', failedStep: 'watch', reason: 'watch failed: 3 consecutive bad polls' }, stderr: '' });
@@ -57,21 +60,45 @@ type Script = {
   liveShaFn: (deploys: number) => string;
   recovered: () => string[];
   wentLive: { mission: string; commit: string }[];
+  // ---- step 3 ----
+  /** the mission CLI's `config` (throw = unreadable); default: no settings row */
+  config: () => CliConfig;
+  /** the mission CLI's `sync` (throw = a failing sync) */
+  sync: (p: { changes: ChangeRow[]; runner: EvolveRunnerStatus }) => void;
+  /** `git patch-id --stable` of a diff (default: sha1 of the text) */
+  patchId: (diff: string) => string;
+  churn: ChurnEntry[];
+  quota: { until: number; reason: string } | null;
+  /** the Guard's history.jsonl lines before this run (each deploy appends its outcome line) */
+  guardLines: unknown[];
+  /** runs inside fx.deploy, before it answers */
+  onDeploy: () => void;
 };
+
+const settings = (o: Partial<DbSettings> = {}): DbSettings => ({ changesPerDay: 12, wallMinutes: 45, engineerMinutes: 30, rollbacksToPause: 2,
+  ideasEnabled: false, paused: false, pauseReason: null, updatedAt: '2026-11-27T09:00:00.000Z', updatedBy: 'u-1', ...o });
+const cfgOf = (o: Partial<DbSettings> | null = null): CliConfig => ({ settings: o === null ? null : settings(o), revertRequests: [], queuedIdeas: 0 });
 
 function fake(s: Partial<Script> = {}) {
   const calls: string[] = [];
   const writes: Write[] = [];
   const history: HistoryEntry[] = [...(s.history ?? [])];
   const queue = [...(s.missions ?? [mission()])];
+  const claimed: Record<string, Mission> = {};
   const deploys = [...(s.deploys ?? [live()])];
   const refs: Record<string, string> = { ...(s.refs ?? {}) };
   const wentLive: { mission: string; commit: string }[] = [...(s.wentLive ?? [])];
   const recorded: Record<string, DeployAnswer['result']> = {};
+  const churn: ChurnEntry[] = [...(s.churn ?? [])];
+  const guard: unknown[] = [...(s.guardLines ?? [])];
+  const syncs: { changes: ChangeRow[]; runner: EvolveRunnerStatus }[] = [];
+  const logs: string[] = [];
+  let quota: { until: number; reason: string } | null = s.quota ?? null;
+  let patchN = 0;
   let now = T0;
   let paused: string | null = null;
   let progressN = 0;
-  const engineerInputs: { attempt: number; feedback?: string }[] = [];
+  const engineerInputs: { attempt: number; feedback?: string; capMs?: number }[] = [];
   const reviewerDiffs: string[] = [];
   const deployInputs: { ref: string; sha: string; approve?: { sha: string; base: string } }[] = [];
   let attemptNow = 0;
@@ -83,7 +110,9 @@ function fake(s: Partial<Script> = {}) {
         calls.push('next');
         const h = s.halted?.();
         if (h?.halted) return { mission: null, halted: h.reason ?? 'halted' };
-        return { mission: queue.shift() ?? null };
+        const m = queue.shift() ?? null;
+        if (m) claimed[m.id] = m;
+        return { mission: m };
       },
       async file(owner, text) { calls.push(`file:${owner}`); return { id: `M-${text.length}` }; },
       async progress(id, body) {
@@ -91,8 +120,19 @@ function fake(s: Partial<Script> = {}) {
         writes.push({ kind: 'progress', id, body });
         return s.progress?.(body, ++progressN) ?? { ok: true };
       },
-      async finish(id, body) { calls.push(`finish:${body.outcome}`); writes.push({ kind: 'finish', id, body }); return s.finish?.(body) ?? { ok: true }; },
+      async finish(id, body) {
+        calls.push(`finish:${body.outcome}`);
+        writes.push({ kind: 'finish', id, body });
+        const r = s.finish?.(body) ?? { ok: true };
+        // a requeued mission stays running and is claimed again
+        if (r.ok && body.outcome === 'requeue') queue.unshift({ ...(claimed[id] ?? mission(id)) });
+        return r;
+      },
       async approved(id) { calls.push('approved'); writes.push({ kind: 'approved', id, body: {} }); return s.approved?.() ?? { ok: true }; },
+      async config() { calls.push('config'); return s.config ? s.config() : cfgOf(); },
+      async sync(p) { calls.push('sync'); s.sync?.(p); syncs.push(JSON.parse(JSON.stringify(p))); },
+      async settingsPause(reason) { calls.push(`settingsPause:${reason}`); },
+      async settingsResume() { calls.push('settingsResume'); },
     },
     async secrets() { return s.secrets?.() ?? [SECRET, 'pw-' + 'x'.repeat(20)]; },
     async paused() { return s.paused?.() ?? paused; },
@@ -115,7 +155,7 @@ function fake(s: Partial<Script> = {}) {
     async exportTree(id, attempt, base) { calls.push(`export:a${attempt}`); attemptNow = attempt; assert.equal(base, s.liveSha ?? BASE); return `/changes/${id}/a${attempt}`; },
     async engineer(o) {
       calls.push(`engineer:a${o.attempt}`);
-      engineerInputs.push({ attempt: o.attempt, feedback: o.feedback });
+      engineerInputs.push({ attempt: o.attempt, feedback: o.feedback, capMs: o.capMs });
       return s.engineer?.(o) ?? { ok: true, report: `{"goal":"blue","changed":"a.ts"}`, timedOut: false };
     },
     async commit(o) {
@@ -142,8 +182,11 @@ function fake(s: Partial<Script> = {}) {
       const { history, ...a }: DeployAnswer & { history?: DeployAnswer['result'] } = deploys.shift() ?? live();
       if (a.code !== 4) {
         for (const st of s.steps ?? []) onStep(st);
-        recorded[o.sha] = history !== undefined ? history : a.result;
+        const rec = history !== undefined ? history : a.result;
+        recorded[o.sha] = rec;
+        if (rec) guard.push({ at: new Date(now).toISOString(), sha: o.sha, step: 'record', event: 'outcome', ...rec });
       }
+      s.onDeploy?.();
       return a;
     },
     async guardOutcome(sha) { return s.guardOutcome?.(sha) ?? recorded[sha] ?? null; },
@@ -152,11 +195,22 @@ function fake(s: Partial<Script> = {}) {
     async guardDeploying() { return s.guardDeploying?.() ?? null; },
     now: () => now,
     async sleep(ms) { calls.push(`sleep:${ms}`); now += ms; },
-    log() {},
+    log(m) { logs.push(m); },
     stopping: () => s.stopping?.() ?? false,
+    // ---- step 3 ----
+    async quotaPause() { return quota; },
+    async writeQuotaPause(until, reason) { calls.push('writeQuota'); quota = { until, reason }; },
+    async clearQuotaPause() { calls.push('clearQuota'); quota = null; },
+    async readChurn() { return churn.map((e) => ({ ...e })); },
+    async appendChurn(e) { calls.push(`churn:${e.kind}`); churn.push({ at: new Date(now).toISOString(), ...e }); },
+    // default: a new id per call (the fake engineer's diff is always the same text); the anti-churn tests script it
+    async patchId(diff) { calls.push('patchId'); return s.patchId ? s.patchId(diff) : createHash('sha1').update(`${diff}#${++patchN}`).digest('hex'); },
+    async guardLines() { return guard.map((l) => ({ ...(l as object) })); },
+    async writeScorecard() { calls.push('writeScorecard'); },
   };
   const finish = () => writes.filter((w) => w.kind === 'finish');
-  return { fx, calls, writes, history, refs, engineerInputs, reviewerDiffs, deployInputs, finish, isPaused: () => paused };
+  return { fx, calls, writes, history, refs, engineerInputs, reviewerDiffs, deployInputs, finish, isPaused: () => paused,
+    churn, syncs, logs, guard, quota: () => quota, advance: (ms: number) => { now += ms; }, now: () => now };
 }
 
 /** `want` appears in `calls` in this order (other calls may sit between) */
@@ -469,7 +523,8 @@ test('once --inject-failure: the injected commit is gated, typechecked and deplo
     deploys: [rolledBack()],
   });
   const r = await once(f.fx, { inject: true });
-  inOrder(f.calls, ['commit', 'inject', 'diff:f', 'typecheck', 'diff:1', 'reviewer', 'deploy']);
+  // step 3: the engineer's own diff (diff:1) is read before the typecheck (its git patch-id is the anti-churn check)
+  inOrder(f.calls, ['commit', 'inject', 'diff:f', 'diff:1', 'patchId', 'typecheck', 'reviewer', 'deploy']);
   assert.equal(f.reviewerDiffs[0], CLEAN.text);
   assert.equal(f.deployInputs[0].sha, 'f'.repeat(40));
   assert.equal(r.kind === 'change' && r.outcome.outcome, 'rolled_back');
@@ -698,13 +753,13 @@ test('a forged needs_owner with exit 1 is not held; exit 0 with a rolled_back re
 
 // ---- step 2 fix wave (final review): I3, I4/R34, M1–M5, M7 ----
 
-const missionCliCalls = (calls: string[]) => calls.filter((c) => ['halted', 'recover', 'next', 'approved'].includes(c) || /^(progress|finish|file)/.test(c));
+const missionCliCalls = (calls: string[]) => calls.filter((c) => ['halted', 'recover', 'next', 'approved', 'config', 'sync'].includes(c) || /^(progress|finish|file|settings)/.test(c));
 
-test('M7 + M1: an idle tick runs one mission CLI call (next); nothing open → the reconcile reads the history only', async () => {
+test('M7 + M1: an idle tick runs config and next (step 3), plus one sync when the payload changed; nothing open → the reconcile reads the history only', async () => {
   const f = fake({ missions: [] });
   await runForever(f.fx, { maxTicks: 3 });
   const afterStart = f.calls.slice(f.calls.indexOf('recover') + 1);
-  assert.deepEqual(missionCliCalls(afterStart), ['next', 'next', 'next']);
+  assert.deepEqual(missionCliCalls(afterStart), ['config', 'next', 'sync', 'config', 'next', 'config', 'next']);
 });
 
 test('I3: a refused write (Gone) is followed at once by recover (under the lock), so the mission does not stay working', async () => {
@@ -941,4 +996,248 @@ test('N4: a recover that throws after a change is owed: a recover_pending note (
   assert.deepEqual(notes, ['recover_pending', 'recovered'], 'owed in tick 1, run at the start of tick 2 (no restart)');
   assert.equal(f.calls.filter((c) => c === 'recover').length, 3 + 1, 'startup, the throwing one, the owed one, and after M-2');
   assert.equal(f.history.filter((h) => h.event === 'note' && h.outcome === 'recover_pending').length, 1);
+});
+
+// ---- step 3 (Task 5): DB limits, pause sources, quota pause, anti-churn, scorecard sync ----
+
+const DB_PAUSE = 'paused in Settings › Evolution by Luca: x';
+const iso = (t: number) => new Date(t).toISOString();
+const churnOf = (kind: ChurnEntry['kind'], commit: string, patchId: string, areas = ['web/src'], m = 'M-0'): ChurnEntry =>
+  ({ at: '2026-11-26T10:00:00.000Z', kind, mission: m, commit, patchId, areas });
+
+test('config unreadable → paused: no next, no idea, no engineer (DB down, an old CLI exiting 2 "usage", a bad type)', async () => {
+  for (const bad of [() => { throw new Error('evolve-missions config: exit 1 {"error":"failed","code":"ECONNREFUSED"}'); },
+    () => { throw new Error('evolve-missions config: exit 2 {"error":"usage"}'); },
+    () => ({ settings: settings({ changesPerDay: '12' as unknown as number }), revertRequests: [], queuedIdeas: 0 })]) {
+    const f = fake({ config: bad });
+    const r = await once(f.fx, { inject: false });
+    assert.equal(r.kind, 'paused');
+    assert.match(r.kind === 'paused' ? r.reason : '', /^the Evolution settings cannot be read/);
+    assert.ok(!f.calls.includes('next'));
+    assert.ok(!f.calls.some((c) => c.startsWith('engineer')));
+    assert.ok(f.calls.includes('sync'), 'the pause still reaches the runner card');
+    assert.match(f.syncs.at(-1)!.runner.paused ?? '', /Evolution settings cannot be read/);
+  }
+});
+
+test('the DB limits tighten: changesPerDay 3 with 3 claims today → cap; DB 50 → still 12', async () => {
+  const claims = (n: number): HistoryEntry[] => Array.from({ length: n }, (_, i) => ({ at: `2026-11-27T0${i % 9}:00:00Z`, event: 'claim', mission: `M-${90 + i}` }));
+  const a = fake({ history: claims(3), config: () => cfgOf({ changesPerDay: 3 }) });
+  assert.deepEqual(await once(a.fx, { inject: false }), { kind: 'cap', count: 3 });
+  assert.ok(!a.calls.includes('next'));
+  const b = fake({ history: claims(12), config: () => cfgOf({ changesPerDay: 50 }) });
+  assert.deepEqual(await once(b.fx, { inject: false }), { kind: 'cap', count: 12 });
+  const c = fake({ history: claims(11), config: () => cfgOf({ changesPerDay: 50 }) });
+  assert.equal((await once(c.fx, { inject: false })).kind, 'change');
+  assert.ok(a.calls.includes('sync') && b.calls.includes('sync'), 'a cap tick syncs too');
+});
+
+test('a DB pause between the engineer and the typecheck → finish failed "Stopped before the typecheck: … Settings › Evolution …"; no typecheck, no deploy', async () => {
+  let f: ReturnType<typeof fake>;
+  f = fake({ halted: () => (f.calls.includes('import') ? { halted: true, reason: DB_PAUSE } : { halted: false }) });
+  const r = await once(f.fx, { inject: false });
+  assert.equal(r.kind === 'change' && r.outcome.outcome, 'stopped');
+  const [fin] = f.finish();
+  assert.equal(fin.body.outcome, 'failed');
+  assert.match(fin.body.text, /^Stopped before the typecheck: .*Settings › Evolution/);
+  assert.ok(!f.calls.includes('typecheck'));
+  assert.ok(!f.calls.includes('deploy'));
+});
+
+test('a DB pause during the Guard deploy: the deploy answer is used (completed live), the end line is live, the next tick claims nothing (halted)', async () => {
+  let dbPaused = false;
+  const f = fake({ missions: [mission('M-1'), mission('M-2')], onDeploy: () => { dbPaused = true; },
+    halted: () => (dbPaused ? { halted: true, reason: DB_PAUSE } : { halted: false }) });
+  await runForever(f.fx, { maxTicks: 2 });
+  assert.deepEqual(f.finish().map((w) => [w.id, w.body.outcome]), [['M-1', 'completed']]);
+  const ends = f.history.filter((h) => h.event === 'end');
+  assert.deepEqual(ends.map((h) => [h.mission, h.outcome]), [['M-1', 'live']]);
+  assert.equal(f.history.filter((h) => h.event === 'claim').length, 1, 'M-2 is never claimed');
+  assert.ok(f.logs.some((m) => m.includes(`halted: ${DB_PAUSE}`)), f.logs.join(' | '));
+});
+
+test('the wall cap: 45 min passed at the review checkpoint → Stop "the change hit its wall cap of 45 min before the review"; engineer capMs = min(DB engineer, remaining wall), ≥ 60 s', async () => {
+  let f: ReturnType<typeof fake>;
+  f = fake({ typecheck: () => { f.advance(46 * 60_000); return { ok: true, log: '' }; } });
+  await once(f.fx, { inject: false });
+  const [fin] = f.finish();
+  assert.equal(fin.body.outcome, 'failed');
+  assert.match(fin.body.text, /the change hit its wall cap of 45 min before the review/);
+  assert.ok(!f.calls.includes('reviewer') && !f.calls.includes('deploy'));
+  assert.equal(f.engineerInputs[0].capMs, 30 * 60_000);
+  // DB engineer 10 min, wall 20 min: attempt 1 gets 10 min; attempt 2 (after 19.5 min) gets the 60 s floor
+  let g: ReturnType<typeof fake>;
+  g = fake({ config: () => cfgOf({ engineerMinutes: 10, wallMinutes: 20 }),
+    typecheck: (a) => { if (a === 1) g.advance(19.5 * 60_000); return { ok: a > 1, log: 'TS1' }; } });
+  await once(g.fx, { inject: false });
+  assert.deepEqual(g.engineerInputs.map((e) => e.capMs), [10 * 60_000, 60_000]);
+  // the R29 text names the cap of that run
+  let h: ReturnType<typeof fake>;
+  h = fake({ config: () => cfgOf({ engineerMinutes: 7 }), engineer: () => ({ ok: false, report: '', timedOut: true }) });
+  await once(h.fx, { inject: false });
+  assert.match(h.engineerInputs[1].feedback!, /hit the 7 min wall cap/);
+});
+
+test('quota during the engineer: QUOTA-PAUSE until that time, finish requeue, end requeued; paused before until; after it the file goes (a note) and the mission is claimed again; the 4th requeue → failed', async () => {
+  const until = T0 + 2 * 3_600_000;
+  const f = fake({ engineer: () => ({ ok: false, report: '', timedOut: false, error: 'CLI error', quota: { until } }) });
+  const r = await once(f.fx, { inject: false });
+  assert.equal(r.kind === 'change' && r.outcome.outcome, 'requeued');
+  assert.deepEqual(f.quota()?.until, until);
+  assert.deepEqual(f.finish().map((w) => w.body.outcome), ['requeue']);
+  assert.equal(f.history.filter((h) => h.event === 'end').at(-1)!.outcome, 'requeued');
+  assert.equal(f.engineerInputs.length, 1, 'no next attempt');
+  // before until: paused, nothing claimed
+  const p = await once(f.fx, { inject: false });
+  assert.equal(p.kind, 'paused');
+  assert.match(p.kind === 'paused' ? p.reason : '', /usage limit/);
+  assert.equal(f.history.filter((h) => h.event === 'claim').length, 1);
+  // after until: the file goes, one note, the mission is claimed again (and requeued again: 2, 3, then the 4th fails)
+  for (let n = 2; n <= 4; n++) {
+    f.advance(f.quota()!.until - f.now() + 1000);
+    await once(f.fx, { inject: false });
+  }
+  assert.equal(f.history.filter((h) => h.event === 'note' && h.reason === 'quota pause ended').length, 3);
+  assert.equal(f.history.filter((h) => h.event === 'claim').length, 4);
+  assert.deepEqual(f.finish().map((w) => w.body.outcome), ['requeue', 'requeue', 'requeue', 'failed']);
+  assert.match(f.finish().at(-1)!.body.text, /Claude 1's usage limit was reached 4 times/);
+});
+
+test('quota pause does not touch PAUSED and writes no resume line (rollbackStreak unchanged)', async () => {
+  const prior: HistoryEntry = { at: '2026-11-27T08:00:00Z', event: 'end', mission: 'M-0', outcome: 'rolled_back' };
+  const f = fake({ history: [prior], missions: [mission('M-1')], engineer: () => ({ ok: false, report: '', timedOut: false, quota: { until: T0 + 600_000 } }) });
+  await once(f.fx, { inject: false });
+  f.advance(700_000);
+  await once(f.fx, { inject: false });
+  assert.ok(!f.calls.includes('writePaused'));
+  assert.equal(f.isPaused(), null);
+  assert.ok(!f.history.some((h) => h.event === 'resume'));
+  assert.equal(rollbackStreak(f.history), 1);
+});
+
+test('quota during the review: QUOTA-PAUSE written, finish requeue; no next attempt, no deploy', async () => {
+  const f = fake({ reviewer: () => ({ ok: false, concerns: ['review did not complete'], quota: { until: T0 + 3_600_000 } }) });
+  await once(f.fx, { inject: false });
+  assert.equal(f.quota()?.until, T0 + 3_600_000);
+  assert.deepEqual(f.finish().map((w) => w.body.outcome), ['requeue']);
+  assert.equal(f.engineerInputs.length, 1);
+  assert.ok(!f.calls.includes('deploy'));
+});
+
+test('anti-churn: an engineer diff whose patchId matches a churn entry → no typecheck, feedback "identical (git patch-id) to the rolled_back change <sha12> of M-…", next attempt', async () => {
+  const P = 'e'.repeat(40);
+  const f = fake({ churn: [churnOf('rolled_back', shaOf(7), P, ['web/src'], 'M-77')], patchId: () => (f.engineerInputs.length === 1 ? P : 'd'.repeat(40)) });
+  await once(f.fx, { inject: false });
+  assert.equal(f.calls.filter((c) => c === 'typecheck').length, 1, 'attempt 1 never reaches the typecheck');
+  assert.match(f.engineerInputs[1].feedback!, new RegExp(`identical \\(git patch-id\\) to the rolled_back change ${shaOf(7).slice(0, 12)} of M-77; make a different change`));
+  assert.equal(f.finish()[0].body.outcome, 'completed');
+  const dep = f.history.find((h) => h.event === 'deploy')!;
+  assert.equal(dep.patchId, 'd'.repeat(40));
+  assert.deepEqual(dep.areas, ['web/src']);
+  assert.equal(dep.origin, 'owner');
+  assert.equal(f.history.find((h) => h.event === 'claim')!.origin, 'owner');
+});
+
+test('churn recorded: rejected at checks (with patchId and areas); at backup → nothing; rolled_back; an injected run → nothing; a reconcile of an open deploy that rolled back', async () => {
+  const P = 'c'.repeat(40);
+  const a = fake({ patchId: () => P, deploys: [rejected('checks', 'checks failed'), live()] });
+  await once(a.fx, { inject: false });
+  assert.deepEqual(a.churn.map((e) => [e.kind, e.patchId, e.areas, e.mission, e.commit]), [['rejected', P, ['web/src'], 'M-1', shaOf(1)]]);
+  const b = fake({ deploys: [rejected('backup', 'backup failed: runuser not found')] });
+  await once(b.fx, { inject: false });
+  assert.deepEqual(b.churn, []);
+  const c = fake({ deploys: [rolledBack()] });
+  await once(c.fx, { inject: false });
+  assert.deepEqual(c.churn.map((e) => e.kind), ['rolled_back']);
+  const d = fake({ deploys: [rolledBack()] });
+  await once(d.fx, { inject: true });
+  assert.deepEqual(d.churn, [], 'an injected run blocks nothing');
+  const open: HistoryEntry = { at: '2026-11-27T09:30:00Z', event: 'deploy', mission: 'M-5', attempt: 1, commit: shaOf(5), base: BASE, ref: 'incoming/evolve-M-5-a1',
+    since: '2026-11-27T09:30:00Z', patchId: P, areas: ['web/src/x'], origin: 'idea' };
+  const e = fake({ history: [open], missions: [], guardOutcome: () => ({ outcome: 'rolled_back', failedStep: 'watch', reason: 'r' }) });
+  await once(e.fx, { inject: false });
+  assert.deepEqual(e.churn.map((x) => [x.kind, x.mission, x.commit, x.patchId, x.areas]), [['rolled_back', 'M-5', shaOf(5), P, ['web/src/x']]]);
+});
+
+test('rollbacks-to-pause from the DB: 1 → PAUSED after the first rolled-back change', async () => {
+  const f = fake({ deploys: [rolledBack()], config: () => cfgOf({ rollbacksToPause: 1 }) });
+  await once(f.fx, { inject: false });
+  assert.match(f.isPaused() ?? '', /^1 consecutive changes were rolled back/);
+  const g = fake({ deploys: [rolledBack()], config: () => cfgOf({ rollbacksToPause: 2 }) });
+  await once(g.fx, { inject: false });
+  assert.equal(g.isPaused(), null);
+});
+
+test('scorecard sync: once after a Guard outcome, skipped when unchanged, a failing sync is logged and retried; a 900-character Guard reason reaches sync redacted and cut to 300', async () => {
+  let fail = 0;
+  const reason = `checks failed: ${SECRET} ${'z'.repeat(900)}`;
+  const f = fake({ missions: [mission('M-1')], deploys: [{ code: 1, result: { outcome: 'rejected', failedStep: 'smoke', reason }, stderr: '' }],
+    sync: () => { if (fail-- > 0) throw new Error('sync: exit 1'); } });
+  await runForever(f.fx, { maxTicks: 1 });
+  assert.equal(f.syncs.length, 1);
+  const row = f.syncs[0].changes.find((c) => c.commit === shaOf(1))!;
+  assert.equal(row.outcome, 'rejected');
+  assert.equal(row.mission, 'M-1');
+  assert.ok(row.reason!.length <= 300);
+  noSecret(f.syncs);
+  assert.ok(f.calls.includes('writeScorecard'));
+  // unchanged → no sync
+  await runForever(f.fx, { maxTicks: 1 });
+  assert.equal(f.syncs.length, 1);
+  // a failing sync is logged, never changes the tick, and is retried at the next tick
+  const g = fake({ missions: [], sync: () => { if (fail-- > 0) throw new Error('sync: exit 1'); } });
+  fail = 1;
+  await runForever(g.fx, { maxTicks: 2 });
+  assert.equal(g.syncs.length, 1);
+  assert.equal(g.calls.filter((c) => c === 'sync').length, 2);
+  assert.ok(g.logs.some((m) => /sync failed/.test(m)), g.logs.join(' | '));
+});
+
+test('sync while paused: a second rollback settled at the start of a tick writes PAUSED, the tick returns paused and still syncs (reason + the rolled-back row); halted and cap ticks sync too', async () => {
+  const prior: HistoryEntry = { at: '2026-11-27T08:00:00Z', event: 'end', mission: 'M-0', outcome: 'rolled_back' };
+  const open: HistoryEntry = { at: '2026-11-27T09:30:00Z', event: 'deploy', mission: 'M-5', attempt: 1, commit: shaOf(5), base: BASE, ref: 'incoming/evolve-M-5-a1', since: '2026-11-27T09:30:00Z', patchId: 'f'.repeat(40), areas: ['web'] };
+  const gl = [{ at: '2026-11-27T09:40:00.000Z', sha: shaOf(5), step: 'record', event: 'outcome', outcome: 'rolled_back', failedStep: 'watch', reason: 'watch failed' }];
+  let f: ReturnType<typeof fake>;
+  f = fake({ history: [prior], missions: [], guardLines: gl, guardOutcome: () => ({ outcome: 'rolled_back', failedStep: 'watch', reason: 'watch failed' }) });
+  await runForever(f.fx, { maxTicks: 0 });
+  f.history.push({ ...open });
+  await runForever(f.fx, { maxTicks: 1 });
+  assert.match(f.isPaused() ?? '', /2 consecutive changes were rolled back/);
+  assert.ok(f.logs.some((m) => /^paused: /.test(m)));
+  const last = f.syncs.at(-1)!;
+  assert.match(last.runner.paused ?? '', /2 consecutive changes were rolled back/);
+  assert.equal(last.runner.streak, 2);
+  assert.ok(last.changes.some((c) => c.commit === shaOf(5) && c.outcome === 'rolled_back' && c.mission === 'M-5'));
+  const h = fake({ halted: () => ({ halted: true, reason: DB_PAUSE }) });
+  await once(h.fx, { inject: false });
+  assert.match(h.syncs.at(-1)!.runner.paused ?? '', /Settings › Evolution/);
+});
+
+test('approve: a held change rolled back → churn rolled_back from the held line\'s patchId/areas; DB rollbacksToPause 1 → PAUSED; config unreadable → refused, nothing deployed', async () => {
+  const held: HistoryEntry = { at: '2026-11-27T09:00:00Z', event: 'held', mission: 'M-1', attempt: 1, ref: 'incoming/evolve-M-1-a1', commit: shaOf(1), base: BASE,
+    patchId: 'a'.repeat(40), areas: ['evolve/guard'], origin: 'owner' };
+  const f = fake({ history: [held], refs: { 'incoming/evolve-M-1-a1': shaOf(1) }, deploys: [rolledBack()], config: () => cfgOf({ rollbacksToPause: 1 }) });
+  const r = await approve(f.fx, 'M-1');
+  assert.equal(r.code, 1);
+  assert.deepEqual(f.churn.map((e) => [e.kind, e.patchId, e.areas]), [['rolled_back', 'a'.repeat(40), ['evolve/guard']]]);
+  const dep = f.history.find((h) => h.event === 'deploy')!;
+  assert.deepEqual([dep.patchId, dep.areas, dep.origin], ['a'.repeat(40), ['evolve/guard'], 'owner']);
+  assert.match(f.isPaused() ?? '', /^1 consecutive/);
+  const g = fake({ history: [held], refs: { 'incoming/evolve-M-1-a1': shaOf(1) }, config: () => { throw new Error('exit 2 usage'); } });
+  const x = await approve(g.fx, 'M-1');
+  assert.equal(x.code, 1);
+  assert.match(x.message, /the Evolution settings cannot be read/);
+  assert.ok(!g.calls.includes('approved') && !g.calls.includes('deploy'));
+});
+
+test('a revert mission without a usable revertOf is refused as "unusable revert" (no engineer); an idea mission runs as a change', async () => {
+  const f = fake({ missions: [{ ...mission('M-8'), origin: 'revert' }] });
+  const r = await once(f.fx, { inject: false });
+  assert.equal(r.kind, 'idle');
+  assert.equal(f.finish()[0].body.outcome, 'failed');
+  assert.match(f.finish()[0].body.text, /unusable revert/);
+  assert.ok(!f.calls.some((c) => c.startsWith('engineer')));
+  const g = fake({ missions: [{ ...mission('M-9'), origin: 'idea' }] });
+  await once(g.fx, { inject: false });
+  assert.equal(g.history.find((h) => h.event === 'claim')!.origin, 'idea');
 });

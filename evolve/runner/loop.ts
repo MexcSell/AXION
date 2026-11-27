@@ -31,10 +31,14 @@
 
 import { gates, redactSecrets } from './gates.ts';
 import type { Mission } from './prompts.ts';
-import type { EngineerResult } from './workshop.ts';
+import type { EngineerResult, ReviewResult } from './workshop.ts';
 import type { ClassifyInput } from '../guard/classify.ts';
-import { AGENTS, CAPS, FEEDBACK_LINES, REF_PREFIX, TIMING } from './config.ts';
-import type { DbSettings } from './limits.ts';
+import { AGENTS, CAPS, FEEDBACK_LINES, QUOTA, REF_PREFIX, TIMING } from './config.ts';
+import { effectiveLimits, HOST_LIMITS } from './limits.ts';
+import type { DbSettings, Limits } from './limits.ts';
+import { areasOf, blockedPatch, churnKind } from './churn.ts';
+import type { ChurnEntry } from './churn.ts';
+import { payloadHash, runnerStatus, scorecardRows } from './scorecard.ts';
 
 export type Refusal = { error: string; [k: string]: unknown };
 export type WriteResult = { ok: true } | { ok: false; refusal: Refusal };
@@ -141,7 +145,8 @@ export interface RunnerEffects {
   liveSha(): Promise<string>;
   /** `git archive <base>` into <changeDir>/tree, owned by the Workshop user axion-ws (R31); returns changeDir */
   exportTree(id: string, attempt: number, base: string): Promise<string>;
-  engineer(o: { changeDir: string; mission: Mission; attempt: number; feedback?: string }): Promise<EngineerResult>;
+  /** `capMs` (step 3): the effective cap of this run: min(the DB's engineer minutes, the change's remaining wall time), ≥ 60 s */
+  engineer(o: { changeDir: string; mission: Mission; attempt: number; feedback?: string; capMs: number }): Promise<EngineerResult>;
   /** the tree as a commit on `parent` (scratch objects, hooks off); null when the tree equals the parent's */
   commit(o: { changeDir: string; parent: string; message: string }): Promise<string | null>;
   /** `once --inject-failure` only: a commit on `parent` that fails the Guard's watch */
@@ -150,7 +155,7 @@ export interface RunnerEffects {
   /** after the secret gate passed: the scratch objects into the Guard's repository */
   importObjects(changeDir: string, base: string, sha: string): Promise<void>;
   typecheck(o: { changeDir: string; sha: string; name: string }): Promise<{ ok: boolean; log: string }>;
-  reviewer(o: { mission: Mission; diff: string; attempt: number }): Promise<{ ok: boolean; concerns: string[] }>;
+  reviewer(o: { mission: Mission; diff: string; attempt: number }): Promise<ReviewResult>;
   resolveRef(ref: string): Promise<string | null>;
   setRef(ref: string, sha: string): Promise<void>;
   deleteRef(ref: string): Promise<void>;
@@ -173,12 +178,28 @@ export interface RunnerEffects {
   log(msg: string): void;
   /** SIGTERM/SIGINT seen */
   stopping(): boolean;
+  // ---- step 3 ----
+  /** QUOTA-PAUSE.json (B8): Claude 1's usage limit pauses the runner until `until`; null = none. An unreadable file is a pause. */
+  quotaPause(): Promise<{ until: number; reason: string } | null>;
+  writeQuotaPause(until: number, reason: string): Promise<void>;
+  clearQuotaPause(): Promise<void>;
+  /** churn.jsonl (append-only, never trimmed) */
+  readChurn(): Promise<ChurnEntry[]>;
+  appendChurn(e: Omit<ChurnEntry, 'at'>): Promise<void>;
+  /** `git patch-id --stable` of a diff (on stdin): its first field, 40 hex */
+  patchId(diff: string): Promise<string>;
+  /** the Guard's history.jsonl lines (the last 4 MB), parsed; for the scorecard */
+  guardLines(): Promise<unknown[]>;
+  /** scorecard.json (mode 600): the payload the runner syncs */
+  writeScorecard(p: { changes: ChangeRow[]; runner: EvolveRunnerStatus }): Promise<void>;
 }
 
 export type ChangeOutcome = {
   mission: string;
   /** inject_live: the injected failure went live (an alarm, never a success) */
-  outcome: 'live' | 'needs_owner' | 'rejected' | 'rolled_back' | 'failed' | 'stopped' | 'gone' | 'error' | 'inject_live';
+  outcome: 'live' | 'needs_owner' | 'rejected' | 'rolled_back' | 'failed' | 'stopped' | 'gone' | 'error' | 'inject_live'
+    /** step 3 (B8): Claude 1's usage limit; the mission was requeued and the runner paused until the limit resets */
+    | 'requeued';
   attempt: number; commit?: string; reason: string;
   /** the mission may still show the change in flight (a refused write, a finish that threw, a runner error): settle it now */
   settle?: true;
@@ -259,13 +280,48 @@ function writer(fx: RunnerEffects, id: string, secrets: string[]) {
   return w;
 }
 
+const isoOf = (t: number) => { try { return new Date(t).toISOString(); } catch { return String(t); } };
+
+/**
+ * Step 3 (B8): the quota pause's reason while it lasts. An expired one is removed with one `note` line ("quota pause ended"),
+ * never a `resume` line (a quota pause is not the owner's resume: the rollback streak goes on) and never touching PAUSED.
+ */
+async function quotaReason(fx: RunnerEffects): Promise<string | null> {
+  const q = await fx.quotaPause();
+  if (q === null) return null;
+  if (q.until > fx.now()) return `Claude 1's usage limit was reached: paused until ${isoOf(q.until)} (${q.reason.slice(0, 120)})`;
+  await fx.clearQuotaPause();
+  await fx.appendHistory({ event: 'note', reason: 'quota pause ended' });
+  fx.log(`the quota pause ended (it lasted until ${isoOf(q.until)})`);
+  return null;
+}
+
+/** Every pause source, in order (C2): stopping → PAUSED → the quota pause → the run halt or the Settings › Evolution pause (`halted`) */
 async function stopReason(fx: RunnerEffects): Promise<string | null> {
   if (fx.stopping()) return 'the runner is stopping';
   const p = await fx.paused();
   if (p !== null) return `the runner is paused (PAUSED: ${p.trim().slice(0, 200)})`;
+  const q = await quotaReason(fx);
+  if (q !== null) return q;
   const h = await fx.missions.halted();
   if (h.halted) return `a run halt is active (${h.reason ?? 'halted'})`;
   return null;
+}
+
+/**
+ * Step 3: a churn entry for a Guard answer that is the change's own fault (churn.ts), never for an injected run, never twice for
+ * the same commit and kind, never without a patch id (an old history line). A failure here is logged; the change goes on.
+ */
+async function recordChurn(fx: RunnerEffects, e: { outcome: string; failedStep?: string; mission: string; commit: string; patchId?: string; areas?: string[]; injected?: boolean }): Promise<void> {
+  if (e.injected) return;
+  const kind = churnKind(e.outcome, e.failedStep);
+  if (kind === null || !e.patchId) return;
+  try {
+    if ((await fx.readChurn()).some((x) => x.commit === e.commit && x.kind === kind)) return;
+    await fx.appendChurn({ kind, mission: e.mission, commit: e.commit, patchId: e.patchId, areas: e.areas ?? [] });
+  } catch (x) {
+    fx.log(`churn entry for ${e.mission} (${short(e.commit)}) not written: ${msg(x).slice(0, 200)}`);
+  }
 }
 
 type DeployCtx = { fx: RunnerEffects; w: ReturnType<typeof writer>; id: string; attempt: number };
@@ -364,9 +420,10 @@ async function pauseUnclear(fx: RunnerEffects, id: string, a: DeployAnswer, red:
   fx.log(why);
 }
 
-async function pauseOnStreak(fx: RunnerEffects, id: string): Promise<void> {
-  if (rollbackStreak(await fx.readHistory()) < CAPS.rollbacksToPause) return;
-  const why = `${CAPS.rollbacksToPause} consecutive changes were rolled back (last: ${id}); paused by the runner at ${new Date(fx.now()).toISOString()}. `
+/** `limit` (step 3): the rollbacks in a row before the pause in force (Settings › Evolution min()'d with the ceiling) */
+async function pauseOnStreak(fx: RunnerEffects, id: string, limit: number): Promise<void> {
+  if (rollbackStreak(await fx.readHistory()) < limit) return;
+  const why = `${limit} consecutive changes were rolled back (last: ${id}); paused by the runner at ${new Date(fx.now()).toISOString()}. `
     + 'Remove with: axion-evolve resume';
   await fx.writePaused(why);
   await fx.appendHistory({ event: 'pause', reason: why });
@@ -375,8 +432,15 @@ async function pauseOnStreak(fx: RunnerEffects, id: string): Promise<void> {
 
 type Deployed = { ref: string; sha: string; base: string; since: string };
 
-/** One claimed mission, start to end. Never throws (a runner error ends the mission `failed`, unless the Guard had answered). */
-export async function runChange(fx: RunnerEffects, m: Mission, opts: { inject: boolean }): Promise<ChangeOutcome> {
+/**
+ * One claimed mission, start to end. Never throws (a runner error ends the mission `failed`, unless the Guard had answered).
+ * Step 3: `limits` are the limits in force for this tick: the wall cap (claim → Guard handoff) is checked at every checkpoint,
+ * the engineer gets min(engineer minutes, remaining wall) (≥ 60 s); Claude 1's usage limit requeues the mission (B8); an
+ * engineer diff identical (git patch-id) to a churn entry goes back to the engineer; the Guard's answer records churn.
+ */
+export async function runChange(fx: RunnerEffects, m: Mission, opts: { inject: boolean; limits: Limits }): Promise<ChangeOutcome> {
+  const t0 = fx.now();
+  const lim = opts.limits;
   const secrets = await fx.secrets().catch(() => [] as string[]);
   const w = writer(fx, m.id, secrets);
   const red = w.red;
@@ -393,7 +457,7 @@ export async function runChange(fx: RunnerEffects, m: Mission, opts: { inject: b
   const done = async (o: ChangeOutcome): Promise<ChangeOutcome> => {
     const reason = red(o.reason).slice(0, 300);
     await hist({ event: 'end', attempt: o.attempt, outcome: o.outcome, ...(o.commit ? { commit: o.commit } : {}), reason });
-    if (o.outcome === 'rolled_back') await pauseOnStreak(fx, m.id);
+    if (o.outcome === 'rolled_back') await pauseOnStreak(fx, m.id, lim.rollbacksToPause);
     return { ...o, reason };
   };
   /** the end line first, then the mission's finish; after a Guard answer a finish that throws leaves an `unsettled` line */
@@ -412,6 +476,23 @@ export async function runChange(fx: RunnerEffects, m: Mission, opts: { inject: b
   const checkpoint = async (before: string) => {
     const why = await stopReason(fx);
     if (why) throw new Stop(`Stopped before ${before}: ${why}.`);
+    if (fx.now() - t0 >= lim.wallMs) throw new Stop(`Stopped: the change hit its wall cap of ${Math.round(lim.wallMs / 60_000)} min before ${before}.`);
+  };
+  /**
+   * B8: Claude 1's usage limit. The quota pause is written first (the next tick is paused until `until`), then the mission is
+   * requeued (finish requeue: it stays running and is claimed again), at most QUOTA.maxRequeues times; the next one fails it.
+   */
+  const requeue = async (who: string, until: number): Promise<ChangeOutcome> => {
+    const why = `Claude 1's usage limit was reached (${who}, ${m.id} attempt ${attempt})`;
+    await fx.writeQuotaPause(until, why);
+    fx.log(`${why}; the runner pauses until ${isoOf(until)}`);
+    const n = (await fx.readHistory()).filter((e) => e.event === 'end' && e.mission === m.id && e.outcome === 'requeued').length + 1;
+    if (n > QUOTA.maxRequeues) {
+      return await end('failed', 'failed', `Claude 1's usage limit was reached ${n} times while this mission ran; it is not requeued again. `
+        + 'Nothing was deployed. Retry the mission once the limit has reset.', { state: 'failed' });
+    }
+    return await end('requeue', 'requeued', `${why}. Nothing was committed or deployed; the runner pauses until ${isoOf(until)} and this mission `
+      + `is claimed again then (requeue ${n} of ${QUOTA.maxRequeues}).`, {});
   };
 
   try {
@@ -428,14 +509,18 @@ export async function runChange(fx: RunnerEffects, m: Mission, opts: { inject: b
       const changeDir = await fx.exportTree(m.id, attempt, base);
 
       // ---- engineer (nothing it produced is shown before the gates) ----
-      const eng = await fx.engineer({ changeDir, mission: m, attempt, ...(feedback !== undefined ? { feedback } : {}) });
+      const capMs = Math.max(60_000, Math.min(lim.engineerMs, lim.wallMs - (fx.now() - t0)));
+      const eng = await fx.engineer({ changeDir, mission: m, attempt, capMs, ...(feedback !== undefined ? { feedback } : {}) });
       if (eng.containerAlive) {
+        if (eng.quota) await fx.writeQuotaPause(eng.quota.until, `Claude 1's usage limit was reached (the engineer, ${m.id} attempt ${attempt})`);
         return await end('failed', 'failed', `The engineer's container could not be confirmed gone, so its tree was not used (nothing committed): ${eng.error ?? ''}`, { state: 'failed' });
       }
+      // B8: before R29 and before any checkpoint (which would see the quota pause and stop the change instead)
+      if (eng.quota) return await requeue('the engineer', eng.quota.until);
       if (!eng.ok) {
         // R29: a timeout, a CLI error or a missing report is retried within the attempt cap, with the reason as feedback
         const why = eng.timedOut
-          ? `The engineer's run of attempt ${attempt} hit the ${Math.round(CAPS.engineerMs / 60_000)} min wall cap and was stopped; nothing was committed.`
+          ? `The engineer's run of attempt ${attempt} hit the ${Math.round(capMs / 60_000)} min wall cap and was stopped; nothing was committed.`
           : `The engineer's run of attempt ${attempt} did not finish properly (${red(eng.error ?? 'no report')}); nothing was committed.`;
         feedback = `${why} Start again on a fresh tree: make a smaller, focused change and end your answer with the <report> block.`;
         lastRejected = { text: why, evolve: { state: 'failed' } };
@@ -457,6 +542,20 @@ export async function runChange(fx: RunnerEffects, m: Mission, opts: { inject: b
         fx.log(`${m.id}: secret gate hit (${g.secretHits.length}); tree and scratch objects deleted`);
         return await end('failed', 'failed', SECRET_TEXT, { state: 'failed' });
       }
+      // ---- anti-churn: the engineer's diff must not be a patch the Guard already refused, rolled back or that was reverted ----
+      const engDiff = sha === engSha ? d.text : (await fx.diff(changeDir, base, engSha)).text;
+      let patchId = '';
+      try { patchId = await fx.patchId(engDiff); } catch (e) { fx.log(`${m.id}: git patch-id failed (${red(msg(e)).slice(0, 200)}); the anti-churn check is skipped for this attempt`); }
+      const areas = areasOf(d.files);
+      const same = blockedPatch(await fx.readChurn().catch(() => [] as ChurnEntry[]), patchId);
+      if (same) {
+        const text = `The engineer's change of attempt ${attempt} is identical (git patch-id) to the ${same.kind} change ${short(same.commit)} of ${same.mission}; make a different change.`;
+        feedback = text;
+        lastRejected = { text, evolve: { state: 'rejected', base } };
+        if (attempt < CAPS.attempts) { await w.say(AGENTS.reviewer, `${text} Back to the engineer.`, { state: 'working', attempt }); continue; }
+        break;
+      }
+      const tags = { ...(patchId ? { patchId } : {}), areas, origin: m.origin };
       await fx.importObjects(changeDir, base, sha);
       commit = sha;
       const files = d.files.map((f) => (f.oldPath ? `${f.status} ${f.oldPath} -> ${f.path}` : `${f.status} ${f.path}`));
@@ -487,8 +586,8 @@ export async function runChange(fx: RunnerEffects, m: Mission, opts: { inject: b
 
       // ---- reviewer (the engineer's diff; an injected failure commit is not the engineer's work) ----
       await checkpoint('the review');
-      const reviewDiff = sha === engSha ? d.text : (await fx.diff(changeDir, base, engSha)).text;
-      const rv = await fx.reviewer({ mission: m, diff: reviewDiff, attempt });
+      const rv = await fx.reviewer({ mission: m, diff: engDiff, attempt });
+      if (rv.quota) return await requeue('the reviewer', rv.quota.until);
       if (!rv.ok) {
         const concerns = rv.concerns.length ? rv.concerns : ['(no reason given)'];
         const text = `The reviewer (${AGENTS.reviewer}) did not accept attempt ${attempt}:\n${concerns.map((x) => `- ${x}`).join('\n')}`;
@@ -505,7 +604,7 @@ export async function runChange(fx: RunnerEffects, m: Mission, opts: { inject: b
         const ref = refName(m.id, attempt);
         await fx.setRef(ref, sha);
         heldRef = ref;
-        await hist({ event: 'held', attempt, ref, commit: sha, base });
+        await hist({ event: 'held', attempt, ref, commit: sha, base, ...tags });
         const text = [
           `This change needs the owner's approval: it touches protected paths or raised flags (${hits.length}):`,
           ...hits.slice(0, 40).map((h) => `- ${h}`),
@@ -522,7 +621,7 @@ export async function runChange(fx: RunnerEffects, m: Mission, opts: { inject: b
       await fx.setRef(ref, sha);
       pushed.push(ref);
       const since = new Date(fx.now()).toISOString();
-      await hist({ event: 'deploy', attempt, ref, commit: sha, base, since });
+      await hist({ event: 'deploy', attempt, ref, commit: sha, base, since, ...tags });
       await w.say(AGENTS.release, `Handed ${ref} (${short(sha)}) to the Guard: axion-guard deploy ${ref}.`, { state: 'deploying', attempt });
       const a = await deployMirrored({ fx, w, id: m.id, attempt }, { ref, sha });
       answered = true;
@@ -531,6 +630,8 @@ export async function runChange(fx: RunnerEffects, m: Mission, opts: { inject: b
       const gi = guardInfo(a);
       // decisions and the fields they use come from the Guard's history record only
       const r = a.recorded ?? null;
+      // step 3: a rejection at a step of the change's own (build, checks, boot, start, smoke) or a rollback is churn
+      await recordChurn(fx, { outcome: kind, failedStep: r?.failedStep, mission: m.id, commit: sha, patchId, areas, injected: opts.inject });
       if (w.gone) {
         // the mission refused a write while the Guard ran: record what the Guard really did, write nothing more
         const real: ChangeOutcome['outcome'] = kind === 'live' && opts.inject ? 'inject_live' : kind === 'busy' || kind === 'unclear' ? 'failed' : kind;
@@ -555,7 +656,7 @@ export async function runChange(fx: RunnerEffects, m: Mission, opts: { inject: b
         }
         pushed.pop();
         heldRef = ref;
-        await hist({ event: 'held', attempt, ref, commit: sha, base });
+        await hist({ event: 'held', attempt, ref, commit: sha, base, ...tags });
         return await end('needs_owner', 'needs_owner', [`The Guard asks for the owner's approval (protected paths: ${gh.join(', ') || '?'}). Nothing was deployed.`,
           `The commit ${short(sha)} is kept at ${ref}. To deploy it (Claude Code or the owner only): axion-evolve approve ${m.id}`].join('\n'),
         { ...shown, hits: gh.map((h) => `protected: ${h}`), guard: gi }, deployed);
@@ -632,7 +733,7 @@ type Settled = { pending: boolean; settled: number; stopped: boolean };
  * pending at once (a tick). Then, with `recover`, `recover` fails whatever is still in flight, but only when no deploy is
  * left open (the mission must not be failed while the Guard's answer is still to be written).
  */
-async function settle(fx: RunnerEffects, o: { wait: boolean; recover: boolean }): Promise<Settled> {
+async function settle(fx: RunnerEffects, o: { wait: boolean; recover: boolean; /** step 3: the rollbacks-to-pause in force, read only when needed */ limit: () => Promise<number> }): Promise<Settled> {
   const res: Settled = { pending: false, settled: 0, stopped: false };
   const open = openDeploys(await fx.readHistory());
   let secrets: string[] = [];
@@ -700,9 +801,14 @@ async function settle(fx: RunnerEffects, o: { wait: boolean; recover: boolean })
         closed = false;
       }
     }
-    if (outcome === 'needs_owner') await fx.appendHistory({ event: 'held', mission: d.mission, attempt: d.attempt, ref: d.ref, commit: d.commit, base: d.base });
+    const tags = { ...(d.patchId ? { patchId: d.patchId } : {}), ...(d.areas ? { areas: d.areas } : {}), ...(d.origin ? { origin: d.origin } : {}) };
+    if (outcome === 'needs_owner') await fx.appendHistory({ event: 'held', mission: d.mission, attempt: d.attempt, ref: d.ref, commit: d.commit, base: d.base, ...tags });
     else if (d.ref) await fx.deleteRef(d.ref).catch(() => {});
-    if (outcome === 'rolled_back') await pauseOnStreak(fx, d.mission);
+    // step 3: churn from the deploy line's patch id and areas (a deploy line only: an unsettled one was recorded when it ended)
+    if (out && (outcome === 'rolled_back' || outcome === 'rejected')) {
+      await recordChurn(fx, { outcome, failedStep: out.failedStep, mission: d.mission, commit: d.commit, patchId: d.patchId, areas: d.areas, injected: d.injected });
+    }
+    if (outcome === 'rolled_back') await pauseOnStreak(fx, d.mission, await o.limit());
     if (outcome === 'inject_live') await raiseAlarm(fx, d.commit, d.mission);
     // N3: counted only when really closed (a finish that threw leaves it open as unsettled)
     if (closed) res.settled++;
@@ -736,10 +842,10 @@ function recoverPending(h: HistoryEntry[]): boolean {
  * I3: settle now (reconcile, then recover when nothing is left open), while the caller still holds runner.lock. A settle that
  * throws leaves a `recover_pending` note (once), so the next tick recovers even when nothing is open then (N4).
  */
-async function settleNow(fx: RunnerEffects, id: string): Promise<void> {
+async function settleNow(fx: RunnerEffects, id: string, limit: () => Promise<number>): Promise<void> {
   if (fx.stopping()) return;
   try {
-    await settle(fx, { wait: false, recover: true });
+    await settle(fx, { wait: false, recover: true, limit });
   } catch (e) {
     fx.log(`settling after ${id} failed: ${msg(e).slice(0, 300)}; recover is owed and the next tick runs it`);
     const h = await fx.readHistory().catch(() => [] as HistoryEntry[]);
@@ -752,25 +858,93 @@ function lastEnd(h: HistoryEntry[], id: string): HistoryEntry | undefined {
   return [...h].reverse().find((e) => e.mission === id && e.event === 'end' && e.outcome !== 'settled');
 }
 
+/** the last successful sync's payload hash and the last limits read, per runner (F10; never a module global) */
+const syncState = new WeakMap<RunnerEffects, { hash?: string; limits?: Limits }>();
+
 /**
- * M1 reconcile, PAUSED, M2 unfinished Guard deploy, day cap, claim (with the run halt, M7), one change, then I3 settle.
- * The caller holds the runner lock.
+ * F10: the scorecard rows (the Guard's history) and the runner status, sent with the mission CLI's `sync` only when the payload
+ * (without `runner.at`) changed since the last successful sync. `reason`: the tick's pause or halt (a halt is never read again
+ * here: no extra container per tick); PAUSED and the quota pause are read now, so a change that tripped either reports it at
+ * once. A sync failure is logged and retried at the next tick; it never changes the tick's result. No secrets: no sync.
+ */
+async function syncIfChanged(fx: RunnerEffects, limits: Limits | null, reason: string | null): Promise<void> {
+  const st = syncState.get(fx) ?? {};
+  syncState.set(fx, st);
+  if (limits) st.limits = limits;
+  let secrets: string[] = [];
+  try {
+    secrets = await fx.secrets().catch(() => [] as string[]);
+    if (secrets.length === 0) { fx.log('scorecard sync skipped: the secrets cannot be read, so nothing could be redacted'); return; }
+    const now = fx.now();
+    const history = await fx.readHistory();
+    const q = await fx.quotaPause();
+    const quotaUntil = q !== null && q.until > now ? q.until : null;
+    const hostPause = await fx.paused();
+    const paused = reason ?? (hostPause !== null ? `the runner is paused (PAUSED: ${hostPause.trim()})` : null)
+      ?? (quotaUntil !== null ? `Claude 1's usage limit was reached: paused until ${isoOf(quotaUntil)}` : null);
+    const payload = {
+      changes: scorecardRows(await fx.guardLines(), history, secrets),
+      runner: runnerStatus({ now, paused, quotaUntil, history, limits: st.limits ?? HOST_LIMITS, churn: await fx.readChurn(), secrets }),
+    };
+    const hash = payloadHash(payload);
+    if (hash === st.hash) return;
+    await fx.writeScorecard(payload);
+    await fx.missions.sync(payload);
+    st.hash = hash;
+  } catch (e) {
+    fx.log(`scorecard sync failed (retried at the next tick): ${storable(redactSecrets(msg(e), secrets)).slice(0, 300)}`);
+  }
+}
+
+/** a promise memo: one `config` call per tick at most, whoever asks first (settle's streak limit or the claim) */
+function once_<T>(f: () => Promise<T>): () => Promise<T> {
+  let p: Promise<T> | null = null;
+  return () => (p ??= f());
+}
+
+/**
+ * M1 reconcile, PAUSED, the quota pause, M2 unfinished Guard deploy, Settings › Evolution (`config`: unreadable → paused, C2),
+ * the day cap in force, claim (with the run halt and the Settings pause, M7), one change, then I3 settle. Every result ends
+ * with the scorecard sync (syncIfChanged). The caller holds the runner lock.
  */
 async function tickLocked(fx: RunnerEffects, inject: boolean): Promise<TickResult> {
+  const t: { limits: Limits | null } = { limits: null };
+  const r = await tickBody(fx, inject, t);
+  if (!fx.stopping()) await syncIfChanged(fx, t.limits, r.kind === 'paused' || r.kind === 'halted' ? r.reason : null);
+  return r;
+}
+
+async function tickBody(fx: RunnerEffects, inject: boolean, t: { limits: Limits | null }): Promise<TickResult> {
+  const config = once_(() => fx.missions.config());
+  // a rollback settled before the settings were read uses their limit; unreadable → the host ceiling (as at startup)
+  const limit = async () => {
+    try { return effectiveLimits((await config()).settings).rollbacksToPause; } catch { return HOST_LIMITS.rollbacksToPause; }
+  };
   // M1: deploys left open (an earlier runner error, a finish that threw) are settled at the start of every tick, also
   // while PAUSED (the paths that leave one often write PAUSED too: unclear outcome, rollback streak, inject alarm)
-  const s0 = await settle(fx, { wait: false, recover: false });
+  const s0 = await settle(fx, { wait: false, recover: false, limit });
   if (s0.stopped || fx.stopping()) return { kind: 'idle' };
-  if (s0.settled > 0 || recoverPending(await fx.readHistory())) await settle(fx, { wait: false, recover: true });
+  if (s0.settled > 0 || recoverPending(await fx.readHistory())) await settle(fx, { wait: false, recover: true, limit });
   const p = await fx.paused();
   if (p !== null) return { kind: 'paused', reason: p.trim() };
+  const q = await quotaReason(fx);
+  if (q !== null) return { kind: 'paused', reason: q };
   if (s0.pending) return { kind: 'halted', reason: 'a Guard deploy of an earlier change still runs; it is settled once the Guard ends' };
   // M2: an unfinished Guard deploy (state.json `deploying`, e.g. a killed Guard): never claim on top of it
   const dep = await fx.guardDeploying();
   if (dep !== null) return { kind: 'halted', reason: `the Guard has an unfinished deploy (${dep}); see axion-guard status (axion-guard rollback if no Guard runs)` };
+  // C2: Settings › Evolution can only tighten the ceilings; settings that cannot be read (the DB is down, an older image's
+  // CLI has no `config`, a value of the wrong type) keep the runner paused (fail closed)
+  let limits: Limits;
+  try {
+    limits = effectiveLimits((await config()).settings);
+  } catch (e) {
+    return { kind: 'paused', reason: `the Evolution settings cannot be read (${msg(e).slice(0, 200)}); the runner stays paused until they can be read` };
+  }
+  t.limits = limits;
   const h = await fx.readHistory();
   const count = claimsToday(h, fx.now());
-  if (count >= CAPS.changesPerDay) return { kind: 'cap', count };
+  if (count >= limits.changesPerDay) return { kind: 'cap', count };
   const n = await fx.missions.next();
   if (n.halted !== undefined) return { kind: 'halted', reason: n.halted };
   const m = n.mission;
@@ -780,7 +954,13 @@ async function tickLocked(fx: RunnerEffects, inject: boolean): Promise<TickResul
     await fx.missions.finish(m.id, { outcome: 'failed', text: 'The runner cannot use this mission id.', evolve: { state: 'failed' } }).catch(() => null);
     return { kind: 'idle' };
   }
-  await fx.appendHistory({ event: 'claim', mission: m.id });
+  if (m.origin === 'revert' && !m.revertOf) {
+    // effects.ts dropped a revertOf that is not {M-<n>, 40-hex}: the claimed revert cannot be made (never an engineer guess)
+    fx.log(`claimed the revert mission ${m.id} without a usable revertOf; ending it`);
+    await fx.missions.finish(m.id, { outcome: 'failed', text: 'The runner cannot use this revert request (unusable revert: no valid mission and commit to undo).', evolve: { state: 'failed' } }).catch(() => null);
+    return { kind: 'idle' };
+  }
+  await fx.appendHistory({ event: 'claim', mission: m.id, origin: m.origin });
   const prev = lastEnd(h, m.id);
   const liveSha = prev?.outcome === 'live' && prev.commit ? prev.commit : await fx.wentLive(m.id);
   let out: ChangeOutcome;
@@ -796,11 +976,11 @@ async function tickLocked(fx: RunnerEffects, inject: boolean): Promise<TickResul
     out = { mission: m.id, outcome: 'live', attempt, commit: liveSha, reason: text.slice(0, 300), ...(okFin ? {} : { settle: true as const }) };
     await fx.appendHistory({ event: 'end', mission: m.id, attempt, commit: liveSha, outcome: 'settled', reason: `claimed again after live: ${okFin ? 'finished completed' : 'finish failed'}` });
   } else {
-    out = await runChange(fx, m, { inject });
+    out = await runChange(fx, m, { inject, limits });
   }
   // I3: a refused write, a finish that threw or a runner error: settle now (reconcile, then recover when nothing is open); N1:
   // also after the "Already live" finish failed
-  if (out.settle) await settleNow(fx, m.id);
+  if (out.settle) await settleNow(fx, m.id, async () => limits.rollbacksToPause);
   return { kind: 'change', outcome: out };
 }
 
@@ -815,7 +995,7 @@ export async function startup(fx: RunnerEffects): Promise<void> {
   if (swept.length) fx.log(`removed leftovers of an earlier run: ${swept.join(', ')}`);
   const secrets = await fx.secrets().catch(() => [] as string[]);
   if (secrets.length === 0) throw new Error('startup: the secrets (secrets/*.env) cannot be read; the runner refuses to write anything unredacted');
-  await settle(fx, { wait: true, recover: true });
+  await settle(fx, { wait: true, recover: true, limit: async () => HOST_LIMITS.rollbacksToPause });
 }
 
 /** `axion-evolve once`: startup and one tick under one hold of the lock */
@@ -878,6 +1058,8 @@ export async function approve(fx: RunnerEffects, id: string): Promise<{ code: nu
   if (!release) return { code: 4, message: 'the runner lock is held (a change or another approve is running); try again later' };
   /** I3/N2 (R41): a refused write or a finish that failed or was refused: settle and recover before the lock goes */
   let needSettle = false;
+  /** step 3: the limits in force (read before anything changes; unreadable → refused) */
+  let limits: Limits | null = null;
   try {
     const h = await fx.readHistory();
     const held = [...h].reverse().find((e) => e.event === 'held' && e.mission === id);
@@ -895,6 +1077,11 @@ export async function approve(fx: RunnerEffects, id: string): Promise<{ code: nu
     }
     const why = await stopReason(fx);
     if (why) return { code: 1, message: `refused: ${why}` };
+    try {
+      limits = effectiveLimits((await fx.missions.config()).settings);
+    } catch (e) {
+      return { code: 1, message: `refused: the Evolution settings cannot be read (${msg(e).slice(0, 200)}); nothing deployed` };
+    }
     const secrets = await fx.secrets().catch(() => [] as string[]);
     if (secrets.length === 0) return { code: 1, message: 'refused: the secrets (secrets/*.env) cannot be read, so nothing could be redacted; nothing deployed' };
     // M5: a busy Guard changes nothing (the mission stays waiting, the change stays held): exit 4, try again later
@@ -909,7 +1096,8 @@ export async function approve(fx: RunnerEffects, id: string): Promise<{ code: nu
     const attempt = held.attempt ?? 1;
     const w = writer(fx, id, secrets);
     const since = new Date(fx.now()).toISOString();
-    await fx.appendHistory({ event: 'deploy', mission: id, attempt, ref: held.ref, commit: held.commit, base: held.base, by: 'approve', since });
+    const tags = { ...(held.patchId ? { patchId: held.patchId } : {}), ...(held.areas ? { areas: held.areas } : {}), ...(held.origin ? { origin: held.origin } : {}) };
+    await fx.appendHistory({ event: 'deploy', mission: id, attempt, ref: held.ref, commit: held.commit, base: held.base, by: 'approve', since, ...tags });
     let a: DeployAnswer;
     // a refusal here (the mission left running right after `approved`) means: deploy nothing
     await w.say(AGENTS.release, `The owner approved ${short(held.commit)}; the Guard deploys it: axion-guard deploy ${held.ref} --approve ${held.commit} --approve-base ${live}.`, { state: 'deploying', attempt })
@@ -932,13 +1120,14 @@ export async function approve(fx: RunnerEffects, id: string): Promise<{ code: nu
     const r = a.recorded ?? null;
     const kind = guardKind(a);
     const evolve = { attempt, commit: held.commit, base: held.base, guard: gi };
+    await recordChurn(fx, { outcome: kind, failedStep: r?.failedStep, mission: id, commit: held.commit, patchId: held.patchId, areas: held.areas });
     if (kind === 'busy') {
       // M5: the Guard stayed busy for the whole wait: nothing was deployed. The change stays held (its ref, a new held
       // entry after this end line) and the mission goes back to waiting for the approval, so the same command works again.
       const text = `The Guard stayed busy (another deploy held its lock for ${Math.round(TIMING.busyMaxMs / 60_000)} min); nothing was deployed. `
         + `The change ${short(held.commit)} stays held at ${held.ref}. To try again: axion-evolve approve ${id}`;
       await fx.appendHistory({ event: 'end', mission: id, attempt, ref: held.ref, commit: held.commit, outcome: 'busy', reason: text.slice(0, 300), by: 'approve' });
-      await fx.appendHistory({ event: 'held', mission: id, attempt, ref: held.ref, commit: held.commit, base: held.base });
+      await fx.appendHistory({ event: 'held', mission: id, attempt, ref: held.ref, commit: held.commit, base: held.base, ...tags });
       const fok = await w.finish('needs_owner', text, { attempt, commit: held.commit, base: held.base, guard: gi }).catch((e) => { fx.log(`${id}: finish needs_owner failed (${w.red(msg(e)).slice(0, 200)})`); return false; });
       if (!fok) needSettle = true; // N2
       return { code: 4, message: w.red(text) };
@@ -967,14 +1156,14 @@ export async function approve(fx: RunnerEffects, id: string): Promise<{ code: nu
       needSettle = true;
     }
     // still held (after the end line, so a later approve finds it as the newest held entry)
-    if (outcome === 'needs_owner') await fx.appendHistory({ event: 'held', mission: id, attempt, ref: held.ref, commit: held.commit, base: live });
+    if (outcome === 'needs_owner') await fx.appendHistory({ event: 'held', mission: id, attempt, ref: held.ref, commit: held.commit, base: live, ...tags });
     else await fx.deleteRef(held.ref).catch(() => {});
-    if (outcome === 'rolled_back') await pauseOnStreak(fx, id);
+    if (outcome === 'rolled_back') await pauseOnStreak(fx, id, limits.rollbacksToPause);
     if (kind === 'unclear') await pauseUnclear(fx, id, a, w.red);
     return { code, message: w.red(fin[1].split('\n')[0]) };
   } finally {
     // still under runner.lock: reconcile, then recover when nothing is open (I3 in approve, N2)
-    if (needSettle) await settleNow(fx, id);
+    if (needSettle) await settleNow(fx, id, async () => limits?.rollbacksToPause ?? HOST_LIMITS.rollbacksToPause);
     await release();
   }
 }
