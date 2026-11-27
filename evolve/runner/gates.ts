@@ -4,7 +4,7 @@
 //   secretHits:    any secret value (length ≥ 12; also base64/base64url at every alignment, hex, reversed, split over added
 //                  lines) or the markers sk-ant- / CLAUDE_CODE_OAUTH / -----BEGIN in an added line, a file name, the commit
 //                  message or the report; a binary change (cannot be scanned) counts too. A hit names the place, never the value,
-//                  and every output list (hits, flags, protected paths) has all secret forms replaced by [redacted] (C1).
+//                  (also in the C-quoted form git writes in headers, --stat and errors: C5), and every output list (hits, flags, protected paths) has all secret forms replaced by [redacted] (C1).
 //   flags:         a static scan of added lines (B1b): network calls, absolute/protocol-relative URLs, environment reads,
 //                  Node network/process module imports (not fs: R35), child processes, file writes/deletes, destructive SQL, eval. A flag → the mission
 //                  waits for the owner. A best-effort tripwire, not a sandbox: the checks run no-network, and the reviewer reads too.
@@ -49,23 +49,35 @@ const SQL_CI = /\bdrop\s+(?:table|schema|database|index|view|materialized|column
 // fs_write flag below
 const NODE_IO = /(?:\bfrom\s*|\brequire\s*\(\s*|\bimport\s*\(\s*|\bimport\s+)['"`](?:node:)?(?:http|https|http2|net|dgram|tls|dns|dns\/promises|child_process|worker_threads|cluster|vm|inspector)['"`]/;
 
+// fetch called (also optionally: fetch?.(u)), by name in a bracket, or new WebSocket/EventSource/XMLHttpRequest, sendBeacon(
+const FETCH_CALL = /\bfetch\s*(?:\?\.\s*)?\(|\[\s*['"`]fetch['"`]\s*\]|\bnew\s+(?:WebSocket|EventSource|XMLHttpRequest)\b|\bsendBeacon\s*\(/;
+// a bare `fetch` (or globalThis./window./self.fetch, not a property of something else) taken as a value: assigned, passed,
+// in an array, a property value (not prose: `mode: fetch and follow`), returned, an operand, bound/called through .bind/.call/.apply, or destructured from the global
+const FETCH = String.raw`(?:\b(?:globalThis|window|self)\s*\.\s*|(?<![\w$.]))fetch(?![\w$])`;
+const FETCH_ALIAS = new RegExp(
+  String.raw`(?:[=(\[,:?]|=>|&&|\|\||\?\?|\breturn\b)\s*${FETCH}(?!\s*\()(?!\s*\.(?!\s*(?:bind|call|apply)\b))(?!\s+(?!as\b|satisfies\b)[A-Za-z])`
+  + String.raw`|${FETCH}\s*\.\s*(?:bind|call|apply)\b`
+  + String.raw`|\{[^}]*(?<![\w$.])fetch(?![\w$])[^}]*\}\s*=\s*(?:globalThis|window|self)\b`,
+);
+
 export const FLAG_RULES: { id: string; label: string; test: (line: string) => boolean }[] = [
   {
     id: 'fetch',
     label: 'network call (fetch(, WebSocket, …)',
-    test: re(/\bfetch\s*\(|\[\s*['"`]fetch['"`]\s*\]|\bnew\s+(?:WebSocket|EventSource|XMLHttpRequest)\b|\bsendBeacon\s*\(/),
+    test: (s) => FETCH_CALL.test(s) || FETCH_ALIAS.test(s),
   },
-  // absolute URLs of any network scheme, and protocol-relative ones in a string ('//host.x/…', "//host:port");
+  // absolute URLs of any network scheme, and protocol-relative ones in a string ('//host.x/…', "//host:port", '//localhost/x',
+  // '//2130706433/', '//[::1]:80');
   // XML namespace URIs (svg markup) are identifiers, never fetched
   {
     id: 'url',
     label: 'absolute URL',
-    test: re(/\b(?:https?|wss?|ftp):\/\/(?!www\.w3\.org\/)[^\s'"`<>)]|['"`]\/\/(?!www\.w3\.org\/)[\w-]+[.:]/i),
+    test: re(/\b(?:https?|wss?|ftp):\/\/(?!www\.w3\.org\/)[^\s'"`<>)]|['"`]\/\/(?!www\.w3\.org\/)(?:\[[0-9A-Fa-f:.]+\]|[\w-]+)(?=[.:\/'"`?#]|$)/i),
   },
   {
     id: 'env',
     label: 'process.env',
-    test: re(/\bprocess\s*(?:\.\s*env\b|\[\s*['"`]env['"`]\s*\])|\{[^}]*\benv\b[^}]*\}\s*=\s*process\b|(?:\bfrom\s*|\brequire\s*\(\s*|\bimport\s*\(\s*|\bimport\s+)['"`](?:node:)?process['"`]/),
+    test: re(/\bprocess\s*(?:\??\.\s*env\b|(?:\?\.\s*)?\[\s*['"`]env['"`]\s*\])|\{[^}]*\benv\b[^}]*\}\s*=\s*process\b|(?:\bfrom\s*|\brequire\s*\(\s*|\bimport\s*\(\s*|\bimport\s+)['"`](?:node:)?process['"`]/),
   },
   { id: 'node_io', label: 'Node network/process module import', test: re(NODE_IO) },
   { id: 'child_process', label: 'child_process', test: re(/\bchild_process\b/) },
@@ -92,12 +104,56 @@ export type ParsedDiff = { added: DiffLine[]; headers: { file: string; text: str
 
 const HUNK = /^@@ -\d+(?:,(\d+))? \+(\d+)(?:,(\d+))? @@/;
 
+const C_ESCAPES: Record<string, number> = { a: 7, b: 8, t: 9, n: 10, v: 11, f: 12, r: 13, '"': 34, '\\': 92 };
+
+/**
+ * Reverses git's C-quoting of a path (`"…"` with \" \\ \a \b \t \n \v \f \r and \ooo octal bytes, decoded as UTF-8; git quotes a name
+ * with such characters unless core.quotePath=false keeps bytes >= 0x80 as they are). Anything else, including a malformed
+ * quoted string, is returned unchanged.
+ */
+export function unquoteGitPath(s: string): string {
+  if (s.length < 2 || !s.startsWith('"') || !s.endsWith('"')) return s;
+  const body = s.slice(1, -1);
+  const bytes: number[] = [];
+  for (let i = 0; i < body.length;) {
+    const c = body[i];
+    if (c === '"') return s;
+    if (c !== '\\') {
+      const ch = String.fromCodePoint(body.codePointAt(i)!);
+      bytes.push(...Buffer.from(ch));
+      i += ch.length;
+      continue;
+    }
+    const n = body[i + 1];
+    if (n !== undefined && Object.hasOwn(C_ESCAPES, n)) { bytes.push(C_ESCAPES[n]); i += 2; continue; }
+    const oct = /^[0-7]{3}/.exec(body.slice(i + 1, i + 4))?.[0];
+    if (oct === undefined || parseInt(oct, 8) > 255) return s;
+    bytes.push(parseInt(oct, 8));
+    i += 4;
+  }
+  return Buffer.from(bytes).toString('utf8');
+}
+
 function headerPath(line: string): string | null {
   if (line.startsWith('+++ ')) {
-    const p = line.slice(4).replace(/\t.*$/, '');
+    const raw = line.slice(4);
+    const p = raw.startsWith('"') ? unquoteGitPath(raw) : raw.replace(/\t.*$/, '');
     return p === '/dev/null' ? null : p.replace(/^b\//, '');
   }
   if (line.startsWith('diff --git ')) {
+    if (line.endsWith('"')) {
+      // the b-side name is C-quoted: its opening quote is the nearest unescaped one going back from the end
+      for (let j = line.length - 2; j > 'diff --git '.length; j--) {
+        if (line[j] !== '"') continue;
+        let k = j - 1;
+        while (line[k] === '\\') k--;
+        if ((j - 1 - k) % 2 === 0) {
+          const p = unquoteGitPath(line.slice(j));
+          if (p !== line.slice(j)) return p.replace(/^b\//, '');
+          break;
+        }
+      }
+    }
     const i = line.lastIndexOf(' b/');
     return i > 0 ? line.slice(i + 3) : line.slice('diff --git '.length);
   }
@@ -152,9 +208,25 @@ type Needle = { what: string; forms: string[]; ci: boolean };
 
 const secretValues = (secrets: string[]) => [...new Set(secrets.map((s) => s.trim()).filter((s) => s.length >= MIN_SECRET))];
 
-/** the forms a value is searched (and redacted) in: as is, reversed, hex (index 2; any case), base64 and base64url cores */
+/** `v` as git C-quotes it inside "…": `" \` and control characters escaped; with `quotePath` also every byte >= 0x80 as \ooo */
+function cEscape(v: string, quotePath: boolean): string {
+  let out = '';
+  for (const b of Buffer.from(v)) {
+    const named = Object.entries(C_ESCAPES).find(([, code]) => code === b)?.[0];
+    if (named !== undefined) out += `\\${named}`;
+    else if (b < 0x20 || b === 0x7f || (quotePath && b >= 0x80)) out += `\\${b.toString(8).padStart(3, '0')}`;
+    else out += String.fromCharCode(b);
+  }
+  // bytes >= 0x80 left as they are (quotePath=false) were copied as Latin-1 characters above: decode them back
+  return quotePath ? out : Buffer.from(out, 'latin1').toString('utf8');
+}
+
+/**
+ * the forms a value is searched (and redacted) in: as is, reversed, hex (index 2; any case), base64 and base64url cores, then
+ * the C-escaped forms git writes in diff headers, --stat and error texts (core.quotePath false and true) when they differ
+ */
 export function secretForms(v: string): string[] {
-  return [...new Set([v, [...v].reverse().join(''), Buffer.from(v).toString('hex'), ...b64Cores(v, false), ...b64Cores(v, true)])];
+  return [...new Set([v, [...v].reverse().join(''), Buffer.from(v).toString('hex'), ...b64Cores(v, false), ...b64Cores(v, true), cEscape(v, false), cEscape(v, true)])];
 }
 
 function needles(secrets: string[]): Needle[] {

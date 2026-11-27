@@ -10,8 +10,8 @@ export type Mission = { id: string; title: string; text: string; criteria: strin
 const quote = (v: unknown) => JSON.stringify(v, null, 1).replace(/</g, '\\u003c');
 
 // what gates.ts flags (FLAG_RULES plus symlinks and unusable new file names); keep in step with it
-const FLAG_LIST = 'network calls (fetch(, WebSocket, EventSource, XMLHttpRequest, sendBeacon), absolute or protocol-relative URLs '
-  + '(http://, https://, ws://, wss://, ftp://, \'//host\'), reading the environment (process.env, importing process), importing Node network '
+const FLAG_LIST = 'network calls (fetch(, fetch?.(, fetch taken as a value or bound, WebSocket, EventSource, XMLHttpRequest, sendBeacon), absolute or '
+  + 'protocol-relative URLs (http://, https://, ws://, wss://, ftp://, \'//host\', \'//localhost\', \'//[::1]\'), reading the environment (process.env, process?.env, importing process), importing Node network '
   + 'or process modules (http, https, http2, net, dgram, tls, dns, child_process, worker_threads, cluster, vm, inspector), file-system writes, '
   + 'renames or deletes (fs.write*, rm, rmSync, rename, unlink, copyFile), SQL DROP / TRUNCATE / DELETE FROM without WHERE, calling eval '
   + '(eval(, (0, eval)) or Function( (with or without new), symlinks, or new file names with characters outside A-Z a-z 0-9 _ . / @ + -';
