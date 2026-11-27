@@ -283,11 +283,15 @@ async function ideaRound(fx: RunnerEffects, secrets: string[], checkpoint?: () =
   }
 }
 
+/** the time the newest idea round of this runner started (per runner, never a module global, as loop.ts's syncState) */
+const lastRound = new WeakMap<RunnerEffects, number>();
+
 /**
  * Step 3 (S1): one GM idea, called by tickLocked when `next` found nothing. null (no call, no history line) unless ideas are on
  * (limits in force), no idea mission is queued, today's claims are under the day cap, it is not an inject run, and (only with
- * `cadence`: `run`) the last `idea` history line is at least IDEAS.everyMs old. Otherwise exactly one `idea` history line with
- * the outcome; Claude 1's usage limit writes the quota pause; a pause, halt or stop before filing files nothing.
+ * `cadence`: `run`) the last `idea` history line and the last round this runner started (in memory, m3) are at least
+ * IDEAS.everyMs old. Otherwise exactly one `idea` history line with the outcome; Claude 1's usage limit writes the quota pause;
+ * a pause, halt or stop before filing files nothing.
  */
 export async function ideaTick(fx: RunnerEffects, limits: Limits, config: CliConfig, o: { inject: boolean; cadence: boolean }): Promise<IdeaTickResult | null> {
   if (!limits.ideasEnabled || config.queuedIdeas !== 0 || o.inject) return null;
@@ -298,7 +302,13 @@ export async function ideaTick(fx: RunnerEffects, limits: Limits, config: CliCon
     const t = last ? Date.parse(last.at) : Number.NaN;
     // an unreadable time counts as just now (fail closed: no burst of idea calls)
     if (last && (!Number.isFinite(t) || fx.now() - t < IDEAS.everyMs)) return null;
+    // S3-R12 (m3): and the last round this runner started, kept in memory: a history line that could not be written (disk
+    // full, permission) must not make every tick an idea round
+    const mem = lastRound.get(fx);
+    if (mem !== undefined && fx.now() - mem < IDEAS.everyMs) return null;
   }
+  // stamped before the round (line() throws when the history append fails, so a stamp after it would never land)
+  lastRound.set(fx, fx.now());
   const secrets = await fx.secrets().catch(() => [] as string[]);
   const red = (s: string) => storable(secrets.length ? redactSecrets(s, secrets) : s).slice(0, 300);
   const line = async (outcome: IdeaOutcome, reason: string, mission?: string): Promise<IdeaTickResult> => {

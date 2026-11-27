@@ -1545,6 +1545,20 @@ test('m2 (S3-R12): a filing that stopped partway (staffing_unfinished) is an ide
   assert.ok(f.logs.some((l) => /idea: error M-95/.test(l)));
 });
 
+test('m3 (S3-R12): the idea cadence holds when the idea history line cannot be written (kept in memory too); once still ignores it', async () => {
+  const f = fake({ missions: [], config: ideasOn(), ideaRun: () => ({ ok: true, text: '<ideas>[]</ideas>', timedOut: false }) });
+  const append = f.fx.appendHistory.bind(f.fx);
+  f.fx.appendHistory = async (e) => { if ((e.event as string) === 'idea') throw new Error('ENOSPC: no space left on device'); return append(e); };
+  await runForever(f.fx, { maxTicks: 3 });
+  assert.equal(f.calls.filter((c) => c === 'idea').length, 1, 'one idea call in 30 min, although no idea line was written');
+  assert.deepEqual(ideaLines(f.history), []);
+  f.advance(31 * 60_000);
+  await runForever(f.fx, { maxTicks: 1 });
+  assert.equal(f.calls.filter((c) => c === 'idea').length, 2, '30 min later the next idea round runs');
+  await once(f.fx, { inject: false }).catch(() => null);
+  assert.equal(f.calls.filter((c) => c === 'idea').length, 3, 'once ignores the cadence (G5)');
+});
+
 test('a pause during the idea call stops before filing (the kill switch covers the idea and the judge)', async () => {
   let f: ReturnType<typeof fake>;
   let paused = false;
