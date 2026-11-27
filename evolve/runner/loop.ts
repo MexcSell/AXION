@@ -897,7 +897,7 @@ async function syncIfChanged(fx: RunnerEffects, limits: Limits | null, reason: s
 }
 
 /** a promise memo: one `config` call per tick at most, whoever asks first (settle's streak limit or the claim) */
-function once_<T>(f: () => Promise<T>): () => Promise<T> {
+function memo<T>(f: () => Promise<T>): () => Promise<T> {
   let p: Promise<T> | null = null;
   return () => (p ??= f());
 }
@@ -915,7 +915,7 @@ async function tickLocked(fx: RunnerEffects, inject: boolean): Promise<TickResul
 }
 
 async function tickBody(fx: RunnerEffects, inject: boolean, t: { limits: Limits | null }): Promise<TickResult> {
-  const config = once_(() => fx.missions.config());
+  const config = memo(() => fx.missions.config());
   // a rollback settled before the settings were read uses their limit; unreadable → the host ceiling (as at startup)
   const limit = async () => {
     try { return effectiveLimits((await config()).settings).rollbacksToPause; } catch { return HOST_LIMITS.rollbacksToPause; }

@@ -2,7 +2,18 @@ import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import { makeTestApp, withAdmin, type TestApp } from './helpers.ts';
 import { runCli } from '../src/cli/evolve-missions.ts';
 import { approve, once } from '../../evolve/runner/loop.ts';
-import type { DeployAnswer, HistoryEntry, MissionCli, RunnerEffects, WriteResult } from '../../evolve/runner/loop.ts';
+import type { ChangeRow as HostChangeRow, CliConfig, DeployAnswer, EvolveRunnerStatus as HostRunnerStatus, HistoryEntry, MissionCli, RunnerEffects, WriteResult } from '../../evolve/runner/loop.ts';
+import type { Mission } from '../../evolve/runner/prompts.ts';
+import type { DbSettings } from '../../evolve/runner/limits.ts';
+import type { ChurnEntry } from '../../evolve/runner/churn.ts';
+import type { EngineerResult } from '../../evolve/runner/workshop.ts';
+import type { ChangeRow } from '../src/evolve-loop/store.ts';
+import type { EvolveRunnerStatus, EvolveSettings } from '../../shared/contracts/src/evolve-loop.ts';
+
+// D7 (step 3): the runner's host copies of the CLI's shapes are the same types (tsc fails here when one side drifts)
+type Same<A, B> = [A] extends [B] ? ([B] extends [A] ? true : never) : never;
+const _pins: [Same<HostChangeRow, ChangeRow>, Same<HostRunnerStatus, EvolveRunnerStatus>, Same<DbSettings, EvolveSettings>] = [true, true, true];
+void _pins;
 
 // Evolution step 2 fix wave, M12: the runner's real loop (evolve/runner/loop.ts) writes every progress and finish body it
 // builds through the REAL mission CLI (runCli, its zod schemas, the state machine) against this file's schema. Everything
@@ -45,13 +56,32 @@ function realMissions(bodies: { cmd: string; body: unknown; code: number; out: u
     async next() {
       const r = await call(['next']);
       if (r.out.halted === true) return { mission: null, halted: String(r.out.reason) };
-      const m = r.out.mission as { id: string; title: string; text: string; criteria: string[]; owner: string } | null;
+      const m = r.out.mission as Mission | null;
       return { mission: m };
     },
     async file(owner, text) { const r = await call(['file', '--owner', owner, '--text', text]); return { id: String(r.out.id) }; },
     progress: (id, body) => write(['progress', id], body),
     finish: (id, body) => write(['finish', id], body),
     approved: (id) => write(['approved', id]),
+    async config() {
+      const r = await call(['config']);
+      if (r.code !== 0) throw new Error(`evolve-missions config: exit ${r.code} ${JSON.stringify(r.out)}`);
+      // the CLI's output has exactly the host CliConfig's keys
+      expect(Object.keys(r.out).sort()).toEqual(['queuedIdeas', 'revertRequests', 'settings']);
+      return r.out as unknown as CliConfig;
+    },
+    async sync(p) {
+      const r = await call(['sync'], p);
+      if (r.code !== 0 || r.out.ok !== true) throw new Error(`evolve-missions sync: exit ${r.code} ${JSON.stringify(r.out)}`);
+    },
+    async settingsPause(reason) {
+      const r = await call(['settings-pause'], { reason });
+      if (r.code !== 0) throw new Error(`evolve-missions settings-pause: exit ${r.code} ${JSON.stringify(r.out)}`);
+    },
+    async settingsResume() {
+      const r = await call(['settings-resume']);
+      if (r.code !== 0) throw new Error(`evolve-missions settings-resume: exit ${r.code} ${JSON.stringify(r.out)}`);
+    },
   };
 }
 
@@ -61,6 +91,7 @@ type Plan = {
   deploys?: DeployAnswer[];
   /** runs after each mission write (e.g. to pause the mission through the API) */
   afterWrite?: (cmd: string, body: any) => Promise<void>;
+  engineer?: (attempt: number) => EngineerResult;
 };
 
 function fakeRunner(plan: Plan = {}) {
@@ -78,6 +109,11 @@ function fakeRunner(plan: Plan = {}) {
   let attemptNow = 0;
   let now = Date.parse('2026-11-27T10:00:00Z');
   let paused: string | null = null;
+  let quota: { until: number; reason: string } | null = null;
+  const churn: ChurnEntry[] = [];
+  /** the Guard's history.jsonl: each deploy adds its checks and outcome lines */
+  const guard: unknown[] = [];
+  let pid = 0;
   const fx: RunnerEffects = {
     missions: wrapped,
     async secrets() { return [SECRET]; },
@@ -92,7 +128,7 @@ function fakeRunner(plan: Plan = {}) {
     holdsLock: () => true,
     async liveSha() { return BASE; },
     async exportTree(id, attempt) { attemptNow = attempt; return `/changes/${id}/a${attempt}`; },
-    async engineer(o) { return { ok: true, report: `{"goal":"denser rows","changed":"web/src/a.ts","attempt":${o.attempt}}`, timedOut: false }; },
+    async engineer(o) { return plan.engineer?.(o.attempt) ?? { ok: true, report: `{"goal":"denser rows","changed":"web/src/a.ts","attempt":${o.attempt}}`, timedOut: false }; },
     async commit() { return shaOf(attemptNow); },
     async injectFailure() { throw new Error('not in this test'); },
     async diff() { return plan.diff?.(attemptNow) ?? { text: diffOf('web/src/a.ts', [`export const rows = ${attemptNow};`]), files: [{ path: 'web/src/a.ts', status: 'M' }], stat: ' web/src/a.ts | 1 +' }; },
@@ -108,6 +144,9 @@ function fakeRunner(plan: Plan = {}) {
       onStep({ step: 'build', event: 'start' });
       onStep({ step: 'build', event: 'end', ok: true, detail: 'axion-app:x' });
       recorded[o.sha] = a.result;
+      const at = new Date(now).toISOString();
+      guard.push({ at, sha: o.sha, step: 'checks', event: 'end', ok: true, detail: 'passed 4878 (baseline 4822)' });
+      if (a.result) guard.push({ at, sha: o.sha, step: 'record', event: 'outcome', ...a.result });
       return a;
     },
     async guardOutcome(sha) { return recorded[sha] ?? null; },
@@ -118,8 +157,16 @@ function fakeRunner(plan: Plan = {}) {
     async sleep(ms) { now += ms; },
     log() {},
     stopping: () => false,
+    async quotaPause() { return quota; },
+    async writeQuotaPause(until, reason) { quota = { until, reason }; },
+    async clearQuotaPause() { quota = null; },
+    async readChurn() { return churn.map((e) => ({ ...e })); },
+    async appendChurn(e) { churn.push({ at: new Date(now).toISOString(), ...e }); },
+    async patchId() { return (++pid).toString(16).padStart(40, '0'); },
+    async guardLines() { return guard.map((l) => ({ ...(l as object) })); },
+    async writeScorecard() {},
   };
-  return { fx, bodies, history, refs };
+  return { fx, bodies, history, refs, advance: (ms: number) => { now += ms; }, quota: () => quota };
 }
 
 const pres = async (id: string) => (await t.pool.query('select status, presentation from missions where id=$1', [id])).rows[0] as { status: string; presentation: Record<string, any> };
@@ -210,6 +257,68 @@ describe('the runner loop through the real mission CLI (M12: bodies and schemas 
     expect(m.presentation.evolve.state).toBe('failed');
     expect(f.bodies.some((b) => b.cmd === 'progress' && b.code === 1)).toBe(true);
     expect(f.bodies.filter((b) => b.cmd === 'recover').length).toBe(2);
+  });
+
+  it('step 3: once and approve run against the real config/sync bodies (no settings row → host limits, ideas off); every synced row is accepted', async () => {
+    const id = await fileOne('Make the missions list denser.');
+    const f = fakeRunner();
+    const r = await once(f.fx, { inject: false });
+    expect(r.kind === 'change' && r.outcome.outcome, JSON.stringify(f.bodies.filter((b) => b.code !== 0))).toBe('live');
+    expect(f.bodies.filter((b) => b.code !== 0)).toEqual([]);
+    const cfg = f.bodies.find((b) => b.cmd === 'config')!;
+    expect(cfg.out).toMatchObject({ settings: null, revertRequests: [], queuedIdeas: 0 });
+    const sync = f.bodies.filter((b) => b.cmd === 'sync');
+    expect(sync).toHaveLength(1);
+    expect(sync[0].out).toEqual({ ok: true, upserted: 1, skipped: 0 });
+    const st = (await t.pool.query('select status from evolve_runner_status')).rows[0].status;
+    expect(st.limits).toEqual({ changesPerDay: 12, wallMinutes: 45, engineerMinutes: 30, rollbacksToPause: 2, ideasEnabled: false });
+    expect(st).toMatchObject({ paused: null, quotaUntil: null, changesToday: 1, streak: 0 });
+    const row = (await t.pool.query('select commit, outcome, mission_id, origin, tests_passed from evolve_changes')).rows;
+    expect(row).toEqual([{ commit: shaOf(1), outcome: 'live', mission_id: id, origin: 'owner', tests_passed: 4878 }]);
+    // approve: a held protected change, the settings read through the real config body
+    const id2 = await fileOne('Tighten the Guard check.');
+    const g = fakeRunner({ diff: () => ({ text: diffOf('evolve/guard/x.ts', ['export const x = 1;']), files: [{ path: 'evolve/guard/x.ts', status: 'A' }], stat: '' }) });
+    await once(g.fx, { inject: false });
+    const a = await approve(g.fx, id2);
+    expect(a.code, a.message).toBe(0);
+    expect(g.bodies.filter((b) => b.code !== 0)).toEqual([]);
+    expect(g.bodies.filter((b) => b.cmd === 'config').length).toBe(2);
+  });
+
+  it('step 3: finish requeue and noop bodies accept what the runner sends; a requeued mission is claimed again', async () => {
+    const id = await fileOne('Add a filter.');
+    const until = Date.parse('2026-11-27T12:00:00Z');
+    const f = fakeRunner({ engineer: () => ({ ok: false, report: '', timedOut: false, error: 'CLI error', quota: { until } }) });
+    const r = await once(f.fx, { inject: false });
+    expect(r.kind === 'change' && r.outcome.outcome, JSON.stringify(f.bodies.filter((b) => b.code !== 0))).toBe('requeued');
+    expect(f.bodies.filter((b) => b.code !== 0)).toEqual([]);
+    expect(f.quota()?.until).toBe(until);
+    let m = await pres(id);
+    expect(m.status).toBe('running');
+    expect(m.presentation.evolve.state).toBe('queued');
+    const n = await runCli(['next'], { pool: t.pool });
+    expect((n.out.mission as { id: string }).id).toBe(id);
+    const missions = realMissions([]);
+    expect(await missions.finish(id, { outcome: 'noop', text: 'Nothing to change: the revert target is already gone.', evolve: { attempt: 1 } })).toEqual({ ok: true });
+    m = await pres(id);
+    expect(m.status).toBe('completed');
+    expect(m.presentation.evolve.state).toBe('noop');
+  });
+
+  it('step 3: settings-pause from the host halts the claim (the reason on stdin, no --by); settings-resume lifts it', async () => {
+    await fileOne('Rename a label.');
+    const f = fakeRunner();
+    await f.fx.missions.settingsPause('C7 proof');
+    const h = await f.fx.missions.halted();
+    expect(h.halted).toBe(true);
+    expect(h.reason).toMatch(/^paused in Settings › Evolution by .+: C7 proof$/);
+    const r = await once(f.fx, { inject: false });
+    expect(r).toMatchObject({ kind: 'halted' });
+    expect(f.bodies.filter((b) => b.cmd === 'sync').at(-1)!.out).toMatchObject({ ok: true, skipped: 0 });
+    expect((await t.pool.query('select status from evolve_runner_status')).rows[0].status.paused).toMatch(/C7 proof/);
+    await f.fx.missions.settingsResume();
+    expect((await f.fx.missions.halted()).halted).toBe(false);
+    expect((await once(f.fx, { inject: false })).kind).toBe('change');
   });
 
   it('a body the CLI would refuse (an unknown evolve key) is exit 2, so drift is loud', async () => {
