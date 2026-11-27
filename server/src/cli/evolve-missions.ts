@@ -479,8 +479,13 @@ async function signals(io: CliIo) {
   return { halts, missions };
 }
 
-/** an ISO time exactly as toISOString writes it (Postgres parses it; anything else could fail the whole batch) */
-const isoTime = z.string().regex(/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z$/).refine((s) => !Number.isNaN(Date.parse(s)) && new Date(s).toISOString() === s, 'an ISO time');
+/**
+ * An ISO time exactly as toISOString writes it, in the years 1970..9999. Postgres timestamptz refuses some 4-digit years toISOString
+ * writes (year 0 → 22008), and one such row would fail the whole sync batch, so the bound is checked here (the round trip refuses
+ * impossible dates such as 02-30).
+ */
+const isoTime = z.string().regex(/^(?:19[7-9]\d|[2-9]\d{3})-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z$/)
+  .refine((s) => Date.parse(s) >= 0 && new Date(s).toISOString() === s, 'an ISO time in the years 1970..9999');
 const int4 = z.number().int().min(0).max(2 ** 31 - 1);
 const ChangeRowIn = z.object({
   commit: z.string().regex(/^[0-9a-f]{40}$/), at: isoTime, outcome: z.enum(EVOLVE_OUTCOMES),

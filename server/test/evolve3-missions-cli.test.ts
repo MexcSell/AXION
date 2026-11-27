@@ -365,13 +365,13 @@ describe('sync', () => {
     // every kind of bad row is skipped and counted
     const bad = [{ commit: sha('c'), at: 'yesterday', outcome: 'live' }, { commit: sha('c'), at: at(5), outcome: 'deployed' }, { commit: sha('c'), at: at(5), outcome: 'live', mission: 'X-1' },
       { commit: sha('c'), at: at(5), outcome: 'live', origin: 'boss' }, { commit: sha('c'), at: at(5), outcome: 'live', testsPassed: -1 }, { commit: sha('c'), at: at(5), outcome: 'live', testsPassed: 2 ** 31 },
-      { commit: sha('c'), at: at(5), outcome: 'live', reason: 'nul \u0000' }, { commit: sha('c'), at: at(5), outcome: 'live', colour: 'red' }, 'a string', null];
+      { commit: sha('c'), at: at(5), outcome: 'live', reason: 'nul \u0000' }, { commit: sha('c'), at: '0000-01-01T00:00:00.000Z', outcome: 'live' }, { commit: sha('c'), at: '1969-12-31T23:59:59.999Z', outcome: 'live' }, { commit: sha('c'), at: at(5), outcome: 'live', colour: 'red' }, 'a string', null];
     expect(await cli(['sync'], { changes: [...bad, { commit: sha('d'), at: at(6), outcome: 'rejected', failedStep: 'checks', reason: 'ok' }], runner: runner({ streak: 2 }) }))
       .toEqual({ code: 0, out: { ok: true, upserted: 1, skipped: bad.length } });
     expect(await count('select count(*)::int as n from evolve_changes')).toBe(3);
     // a malformed envelope writes nothing
     for (const env of ['not json', {}, { changes: 'x', runner: runner() }, { changes: [] }, { changes: [], runner: { ...runner(), streak: 'x' } }, { changes: [], runner: { ...runner(), extra: 1 } },
-      { changes: [], runner: runner({ at: 'now' }) }, { changes: Array.from({ length: 501 }, (_, i) => ({ commit: sha('e'), at: at(i % 60), outcome: 'live' })), runner: runner() },
+      { changes: [], runner: runner({ at: 'now' }) }, { changes: [], runner: runner({ at: '0000-01-01T00:00:00.000Z' }) }, { changes: [], runner: runner({ quotaUntil: '0000-01-01T00:00:00.000Z' }) }, { changes: Array.from({ length: 501 }, (_, i) => ({ commit: sha('e'), at: at(i % 60), outcome: 'live' })), runner: runner() },
       { changes: [{ commit: sha('f'), at: at(7), outcome: 'live' }], runner: runner(), extra: 1 }]) {
       expect((await cli(['sync'], env)).code, JSON.stringify(env).slice(0, 100)).toBe(2);
     }
