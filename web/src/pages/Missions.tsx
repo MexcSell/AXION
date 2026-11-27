@@ -32,6 +32,7 @@ import { MISSION_STATUS, TONE_VAR } from '@/data/roles';
 import type { Mission } from '@/data/types';
 import { ago, cx } from '@/lib/format';
 import { KindIcon, ProgressRing, KIND_META } from '@/features/mission/MissionBits';
+import { MissionOriginByline, addedByLabel } from '@/features/evolution/Scorecard';
 import { HierarchyGraph } from '@/features/mission/HierarchyGraph';
 import { Messenger } from '@/features/mission/Messenger';
 import { MissionAgents } from '@/features/mission/MissionAgents';
@@ -409,8 +410,8 @@ function MissionRow({ m, selected, pinned, onSelect, index }: {
 function OwnerBadge({ m, size = 18 }: { m: Mission; size?: number }) {
   const owner = useAuth((s) => s.accounts.find((a) => a.id === m.ownerId));
   return (
-    <Tip label={`Added by ${owner?.name ?? m.owner} · ${m.shared ? 'shared with all users' : 'private: owner and administrators'}`}>
-      <span className="mw-owner">{owner ? <UserAvatar account={owner} size={size} /> : <UserRound size={12} />}{m.shared ? <Share2 size={11} className="info" /> : <Lock size={11} className="dim" />}</span>
+    <Tip label={`${addedByLabel(m.origin, owner?.name ?? m.owner)} · ${m.shared ? 'shared with all users' : 'private: owner and administrators'}`}>
+      <span className="mw-owner">{m.origin === 'idea' ? <Sparkles size={12} className="info" /> : owner ? <UserAvatar account={owner} size={size} /> : <UserRound size={12} />}{m.shared ? <Share2 size={11} className="info" /> : <Lock size={11} className="dim" />}</span>
     </Tip>
   );
 }
@@ -495,7 +496,8 @@ function MissionHeader({ m }: { m: Mission }) {
         <div className="row wrap mw-header-meta">
           <span className="mono dim">{m.id} · rev {m.revision} · {m.version}</span>
           <Tip label="The General Manager appoints the mission's general executor"><span className="row" style={{ gap: 4 }}><Crown size={13} className="warn" /><b style={{ color: 'var(--text)' }}>{lead?.name}</b>{exec && exec.id !== lead?.id ? <><span className="dim">→</span><b style={{ color: 'var(--text)' }}>{exec.name}</b><span className="dim">executor</span></> : <span className="mono dim">{leadVersion}</span>}</span></Tip>
-          <span className="row" style={{ gap: 5 }}>{owner && <UserAvatar account={owner} size={16} />}by {owner?.name ?? m.owner}</span>
+          <MissionOriginByline origin={m.origin} owner={m.owner} revertOf={m.revertOf?.mission}
+            fallback={<span className="row" style={{ gap: 5 }}>{owner && <UserAvatar account={owner} size={16} />}by {owner?.name ?? m.owner}</span>} />
           {shareBtn}
           {staffing && <span className="row warn" style={{ gap: 4, fontWeight: 700 }}><Sparkles size={13} />staffing {staffing.joined}/{staffing.plan.length}</span>}
           <span className="row" style={{ gap: 4 }}><Clock3 size={13} />{m.elapsedH} h · due {m.dueInDays >= 0 ? `in ${m.dueInDays} d` : `${-m.dueInDays} d ago`}</span>

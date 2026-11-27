@@ -48,6 +48,31 @@ export function OriginBadge({ origin, owner, revertOf }: { origin: EvolveOrigin 
   return <Pill hue={210}><User size={12} aria-hidden />Owner request</Pill>;
 }
 
+/**
+ * The mission header's author line. An idea (or revert) mission was not authored by the administrator the runner files it under, so the
+ * origin badge replaces "by <admin>"; owner missions and legacy ones (no origin) keep `fallback`. Keys on the mission's own origin.
+ */
+export function MissionOriginByline({ origin, owner, revertOf, fallback }: { origin: EvolveOrigin | null | undefined; owner?: string | null; revertOf?: string | null; fallback: ReactNode }) {
+  if (origin === 'idea' || origin === 'revert') return <OriginBadge origin={origin} owner={owner} revertOf={revertOf} />;
+  return <>{fallback}</>;
+}
+
+/** The tip of the "added by" avatar: an idea was proposed by the GM, not added by the administrator the runner files it under. */
+export function addedByLabel(origin: EvolveOrigin | null | undefined, name: string): string {
+  if (origin === 'idea') return 'Proposed by GM';
+  if (origin === 'revert') return 'Requested as a revert of a live change';
+  return `Added by ${name}`;
+}
+
+/**
+ * The list after a vote. The answer describes one change: the mission's live commit. One mission can have several rows (a retried mission
+ * has its rejected attempt beside its live one), so only the row with the same mission, commit and outcome takes the new vote state,
+ * and only its thumb, revert and canVote.
+ */
+export function mergeVote(changes: EvolveChangeDto[], c: EvolveChangeDto): EvolveChangeDto[] {
+  return changes.map((o) => (o.mission !== null && o.mission === c.mission && o.commit === c.commit && o.outcome === c.outcome ? { ...o, thumb: c.thumb, revert: c.revert, canVote: c.canVote } : o));
+}
+
 /** Thumbs under a live change. Nothing at all unless the viewer can vote; pressing the pressed thumb takes the vote back. */
 export function ThumbButtons({ change, onVote, busy }: { change: EvolveChangeDto; onVote: (change: EvolveChangeDto, vote: EvolveVote | null) => void; busy?: boolean }) {
   if (!change.canVote) return null;

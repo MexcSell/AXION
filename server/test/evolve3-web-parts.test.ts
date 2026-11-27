@@ -8,7 +8,7 @@ import { renderToStaticMarkup } from '../../web/node_modules/react-dom/server.no
 // @ts-ignore the server's tsconfig has no jsx setting (it is a protected file); vitest compiles the files with the web's
 import { LimitsForm, PauseCard, IdeasSwitch, limitErrors, limitsPatch } from '../../web/src/features/evolution/EvolutionSettings.tsx';
 // @ts-ignore
-import { ScorecardView, ChangesList, ThumbButtons, OriginBadge, fmtDuration, fmtRate } from '../../web/src/features/evolution/Scorecard.tsx';
+import { ScorecardView, ChangesList, ThumbButtons, OriginBadge, MissionOriginByline, addedByLabel, mergeVote, fmtDuration, fmtRate } from '../../web/src/features/evolution/Scorecard.tsx';
 // @ts-ignore
 import { EvolveReport, EVOLVE_STATE } from '../../web/src/features/mission/EvolveReport.tsx';
 import { ROUTE_TABS, NAV } from '../../web/src/config/nav.ts';
@@ -219,5 +219,55 @@ describe('help keys', () => {
       const src = readFileSync(new URL(`../../web/src/help/pages/${f}`, import.meta.url), 'utf8');
       for (const k of want) expect(src.includes(`'${k}'`), `${f} redefines ${k}`).toBe(false);
     }
+  });
+});
+
+describe('mergeVote: a vote changes only the row it was given on', () => {
+  it('two rows for one mission: the live row takes the vote, the rejected attempt is untouched', () => {
+    const rejected = change({ commit: 'c'.repeat(40), outcome: 'rejected', canVote: false, failedStep: 'tests', title: 'Attempt 1', testsPassed: null });
+    const live = change({ commit: 'd'.repeat(40), outcome: 'live', canVote: true });
+    const voted = { ...live, thumb: 'down' as const, revert: { mission: 'M-150' } };
+    const out = mergeVote([rejected, live, change({ mission: 'M-141', commit: 'e'.repeat(40) })], voted);
+    expect(out[0]).toEqual(rejected);
+    expect(out[1]).toMatchObject({ commit: 'd'.repeat(40), outcome: 'live', thumb: 'down', revert: { mission: 'M-150' } });
+    expect(out[2].thumb).toBeNull();
+  });
+  it('a row with the same mission and commit but another outcome keeps its own state', () => {
+    const rolled = change({ outcome: 'rolled_back', canVote: false, rollbackSeconds: 130 });
+    const live = change({ outcome: 'live', canVote: true });
+    const out = mergeVote([rolled, live], { ...live, thumb: 'up' });
+    expect(out[0]).toEqual(rolled);
+    expect(out[1].thumb).toBe('up');
+  });
+  it('keeps the row\'s own fields (at, title, tests) and takes only thumb, revert and canVote', () => {
+    const live = change({ at: '2026-11-27T09:00:00.000Z', title: 'Row title' });
+    const out = mergeVote([live], { ...live, at: '2026-11-27T11:00:00.000Z', title: null, thumb: 'down', revert: { mission: 'M-9' }, canVote: true });
+    expect(out[0]).toMatchObject({ at: '2026-11-27T09:00:00.000Z', title: 'Row title', thumb: 'down', revert: { mission: 'M-9' } });
+  });
+});
+
+describe('the mission header and the Added-by tip never name the admin as author of an idea', () => {
+  const el = (origin: unknown, extra: Record<string, unknown> = {}) => html(createElement(MissionOriginByline, { origin, owner: 'Luca', fallback: createElement('span', null, 'by Luca'), ...extra }));
+  it('idea: the badge "Idea by GM" replaces "by <admin>"', () => {
+    const out = el('idea');
+    expect(out).toContain('Idea by GM · owner Luca');
+    expect(out).not.toContain('by Luca');
+  });
+  it('revert: the badge replaces it too; owner or no origin: the plain byline stays', () => {
+    expect(el('revert', { revertOf: 'M-140' })).toContain('Revert of M-140');
+    expect(el('revert', { revertOf: 'M-140' })).not.toContain('by Luca');
+    expect(el('owner')).toBe('<span>by Luca</span>');
+    expect(el(undefined)).toBe('<span>by Luca</span>');
+  });
+  it('addedByLabel', () => {
+    expect(addedByLabel('idea', 'Luca')).toBe('Proposed by GM');
+    expect(addedByLabel('revert', 'Luca')).toBe('Requested as a revert of a live change');
+    expect(addedByLabel(undefined, 'Luca')).toBe('Added by Luca');
+    expect(addedByLabel('owner', 'Luca')).toBe('Added by Luca');
+  });
+  it('Missions.tsx uses them at both places', () => {
+    const src = readFileSync(new URL('../../web/src/pages/Missions.tsx', import.meta.url), 'utf8');
+    expect(src).toContain('<MissionOriginByline');
+    expect(src).toContain('addedByLabel(m.origin');
   });
 });

@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from 'react';
 import type { EvolveChangeDto, EvolveScorecardDto, EvolveSettingsDto, EvolveSettingsPatch, EvolveVote } from '@contracts';
 import { api } from '@/api/client';
 import { plainError } from '@/lib/plainError';
+import { mergeVote } from './Scorecard';
 
 /**
  * Evolution step 3: the admin API of the autonomous loop (/evolve/*) for the Evolution page and Settings › Evolution.
@@ -43,7 +44,7 @@ export function useEvolveScorecard(days: number) {
       .catch((e) => { if (live) setSt((x) => ({ data: x.data, error: plainError(e) })); });
     return () => { live = false; };
   }, [days, n]);
-  /** a vote returns the changed row: replace it in the list */
-  const patchChange = useCallback((c: EvolveChangeDto) => setSt((x) => (x.data ? { ...x, data: { ...x.data, changes: x.data.changes.map((o) => (o.mission && o.mission === c.mission ? c : o)) } } : x)), []);
+  /** a vote returns the changed row: only the row of that mission, commit and outcome takes it (one mission can have several rows) */
+  const patchChange = useCallback((c: EvolveChangeDto) => setSt((x) => (x.data ? { ...x, data: { ...x.data, changes: mergeVote(x.data.changes, c) } } : x)), []);
   return { ...st, patchChange, refresh: useCallback(() => setN((x) => x + 1), []) };
 }
