@@ -56,15 +56,27 @@ export function blockedAreas(entries: ChurnEntry[]): string[] {
   return [...commits].filter(([, s]) => s.size >= 2).map(([a]) => a).sort();
 }
 
+/** an idea area entry as a repo directory or file: leading `./` and `/`, trailing `/**`, `/*`, `/` stripped; '' = the repo root */
+function normalArea(raw: string): string {
+  let a = raw.trim();
+  for (let prev = ''; prev !== a;) {
+    prev = a;
+    a = a.replace(/^(?:\.\/|\/)+/, '').replace(/\/\*\*$/, '').replace(/\/\*$/, '').replace(/\/+$/, '');
+  }
+  return a === '.' || a === '*' || a === '**' ? '' : a;
+}
+
 /**
- * The blocked directory an idea's area overlaps, or null. An area entry `a` (trailing `/**`, `/*`, `/` stripped) overlaps a
- * blocked directory `d` when it is `d`, inside `d`, or a parent of `d`; a sibling (`web/src/ab` vs `web/src/a`) does not.
+ * The blocked directory an idea's area overlaps, or null. An area entry `a` (normalArea) overlaps a blocked directory `d` when
+ * it is `d`, inside `d`, or a parent of `d`; a sibling (`web/src/ab` vs `web/src/a`) does not. M4 (Task 5 review): a whole-repo
+ * entry (`**`, `*`, `.`, `/`, `./`, empty) is the repo root, the parent of every directory, so it overlaps every blocked one.
+ * The mission CLI's isCanonicalArea (and parseIdeas) refuse such entries anyway; this keeps the check fail-closed on its own.
  */
 export function areaBlocked(entries: ChurnEntry[], area: string[]): string | null {
   const blocked = blockedAreas(entries);
   for (const raw of area) {
-    const a = raw.replace(/\/\*\*$/, '').replace(/\/\*$/, '').replace(/\/+$/, '');
-    const d = blocked.find((x) => a === x || a.startsWith(`${x}/`) || x.startsWith(`${a}/`));
+    const a = normalArea(raw);
+    const d = blocked.find((x) => a === '' || a === x || a.startsWith(`${x}/`) || x.startsWith(`${a}/`));
     if (d !== undefined) return d;
   }
   return null;

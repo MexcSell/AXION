@@ -625,3 +625,70 @@ test('guardLines: the parsed lines of the last 4 MB of the Guard history (a cut 
   assert.equal(statSync(w.paths.scorecard).mode & 0o777, 0o600);
   assert.deepEqual(JSON.parse(readFileSync(w.paths.scorecard, 'utf8')).changes, []);
 });
+
+// ---- step 3 (Task 6) ----
+
+test('mission CLI step 3: signals (shape checked, no text kept), file --origin idea (the idea on stdin only), settings-set (the patch on stdin, no --by)', async () => {
+  const idea = { title: 'Collapse the files list', goal: 'g'.repeat(20), check: 'a test checks it', area: ['web/src/features/mission'], why: 'signals' };
+  const answers: Record<string, { code: number; stdout: string }> = {
+    signals: { code: 0, stdout: `${JSON.stringify({ halts: [{ scope: 'global', target: '*', halted: true, reason: 'r', at: '2026-11-27T09:00:00.000Z' }, { scope: 3 }],
+      missions: [{ id: 'M-1', title: 't', origin: 'idea', state: null, status: 'running', updatedAt: '2026-11-27T09:00:00.000Z', text: 'MEMBER TEXT' },
+        { id: 'M-2', title: 'u', origin: 'revert', state: 'live', status: 'completed', updatedAt: '2026-11-27T09:00:00.000Z', revertOf: { mission: 'M-1', commit: 'a'.repeat(40) } }, { id: 4 }] })}\n` },
+    file: { code: 0, stdout: '{"id":"M-12"}\n' },
+    'settings-set': { code: 0, stdout: '{"ok":true,"settings":{"ideasEnabled":true}}\n' },
+  };
+  const f = dockerFake((args) => answers[args[args.indexOf('src/cli/evolve-missions.ts') + 1]] ?? { code: 1, stdout: '' });
+  const w = world({ proc: f.proc });
+  const s = await w.fx.missions.signals();
+  assert.deepEqual(s.halts, [{ scope: 'global', target: '*', halted: true, reason: 'r', at: '2026-11-27T09:00:00.000Z' }]);
+  assert.deepEqual(s.missions, [{ id: 'M-1', title: 't', origin: 'idea', state: null, status: 'running', updatedAt: '2026-11-27T09:00:00.000Z' },
+    { id: 'M-2', title: 'u', origin: 'revert', state: 'live', status: 'completed', updatedAt: '2026-11-27T09:00:00.000Z', revertOf: { mission: 'M-1', commit: 'a'.repeat(40) } }]);
+  assert.ok(!JSON.stringify(s).includes('MEMBER TEXT'));
+  const args = (c: { args: string[] }) => c.args.slice(c.args.indexOf('src/cli/evolve-missions.ts') + 1);
+  assert.deepEqual(await w.fx.missions.fileIdea(idea), { id: 'M-12' });
+  assert.deepEqual(args(f.calls.at(-1)!), ['file', '--origin', 'idea']);
+  assert.deepEqual(JSON.parse(f.calls.at(-1)!.input), idea);
+  await w.fx.missions.settingsSet({ ideasEnabled: false });
+  assert.deepEqual(args(f.calls.at(-1)!), ['settings-set']);
+  assert.equal(f.calls.at(-1)!.input, '{"ideasEnabled":false}');
+  for (const [cmd, bad] of [['signals', { code: 0, stdout: '{"halts":{},"missions":[]}\n' }], ['signals', { code: 1, stdout: '{"error":"failed"}\n' }],
+    ['file', { code: 2, stdout: '{"error":"bad_input"}\n' }], ['file', { code: 0, stdout: '{"id":"x y"}\n' }], ['settings-set', { code: 2, stdout: '{"error":"bad_input"}\n' }]] as const) {
+    answers[cmd] = bad;
+    const p = cmd === 'signals' ? w.fx.missions.signals() : cmd === 'file' ? w.fx.missions.fileIdea(idea) : w.fx.missions.settingsSet({ ideasEnabled: true });
+    await assert.rejects(p, new RegExp(cmd), `${cmd} ${bad.stdout}`);
+  }
+});
+
+test('rawSignals: docker logs --tail 2000 of the active slot (no secret in argv), the Guard and runner history, BACKLOG.md from the exported tree (a regular file only), the CLI signals', async () => {
+  const f = dockerFake((args) => {
+    if (args[0] === 'logs') return { code: 0, stdout: '{"level":50,"msg":"boom"}\n', stderr: '{"level":60,"msg":"fatal"}\n' };
+    if (args.includes('signals')) return { code: 0, stdout: '{"halts":[],"missions":[]}\n' };
+    return { code: 1, stdout: '' };
+  });
+  const w = world({ proc: f.proc });
+  writeFileSync(w.paths.guardHistory, `${JSON.stringify({ at: '2026-11-27T10:00:00.000Z', sha: 'a'.repeat(40), event: 'outcome', outcome: 'live' })}\n`);
+  await w.fx.appendHistory({ event: 'note', reason: 'n' });
+  const dir = join(w.paths.changes, 'idea-20261127100000', 'a1');
+  mkdirSync(join(dir, 'tree', 'web', 'docs', 'improve'), { recursive: true });
+  writeFileSync(join(dir, 'tree', 'web', 'docs', 'improve', 'BACKLOG.md'), '# Backlog\n- collapse long lists\n');
+  const r = await w.fx.rawSignals(dir);
+  const logs = f.calls.find((c) => c.args[0] === 'logs')!;
+  assert.deepEqual(logs.args, ['logs', '--tail', '2000', 'axion-blue']);
+  for (const c of f.calls) assert.ok(!c.args.join(' ').includes(SECRET));
+  assert.match(r.logs, /"msg":"boom"/);
+  assert.match(r.logs, /"msg":"fatal"/);
+  assert.deepEqual(r.guard, [{ at: '2026-11-27T10:00:00.000Z', sha: 'a'.repeat(40), event: 'outcome', outcome: 'live' }]);
+  assert.equal(r.runner.at(-1)!.reason, 'n');
+  assert.equal(r.backlog, '# Backlog\n- collapse long lists\n');
+  assert.deepEqual(r.cli, { halts: [], missions: [] });
+  // a symlinked BACKLOG.md is not followed; a failing docker logs leaves the logs empty (its output never reaches a log line)
+  const g = dockerFake((args) => (args[0] === 'logs' ? { code: 1, stdout: '', stderr: `Error: ${SECRET}` } : { code: 0, stdout: '{"halts":[],"missions":[]}\n' }));
+  const w2 = world({ proc: g.proc });
+  const dir2 = join(w2.paths.changes, 'idea-20261127100000', 'a1');
+  mkdirSync(join(dir2, 'tree', 'web', 'docs', 'improve'), { recursive: true });
+  symlinkSync(join(w2.root, 'secrets', 'workshop.env'), join(dir2, 'tree', 'web', 'docs', 'improve', 'BACKLOG.md'));
+  const r2 = await w2.fx.rawSignals(dir2);
+  assert.equal(r2.backlog, '');
+  assert.equal(r2.logs, '');
+  assert.ok(!w2.logs.join('\n').includes(SECRET), 'the docker logs error text is never logged');
+});

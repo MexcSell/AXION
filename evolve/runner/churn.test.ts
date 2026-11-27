@@ -40,6 +40,17 @@ test('areaBlocked matches parent, child and equal paths, not siblings', () => {
   assert.equal(areaBlocked([e('rejected', sha('1'), ['web/src/a']), e('rejected', sha('2'), ['web/src/a'])], ['web/src/a']), null);
 });
 
+test('M4 (Task 5 review): a whole-repo area (**, *, ., /, ./, empty) is the repo root and overlaps every blocked directory; a leading ./ is normalised', () => {
+  const ent = [e('rolled_back', sha('1'), ['web/src/a']), e('reverted', sha('2'), ['web/src/a'])];
+  for (const a of ['**', '*', '.', '/', './', '', './**', '/**', './/']) assert.equal(areaBlocked(ent, [a]), 'web/src/a', JSON.stringify(a));
+  assert.equal(areaBlocked(ent, ['./web/src/a/x.tsx']), 'web/src/a', 'a leading ./ is stripped');
+  assert.equal(areaBlocked(ent, ['./web/src/ab']), null, 'still not a sibling');
+  // a blocked root ('.': root files reverted twice) is overlapped by a whole-repo area
+  const root = [e('rolled_back', sha('1'), ['.']), e('reverted', sha('2'), ['.'])];
+  assert.equal(areaBlocked(root, ['**']), '.');
+  assert.equal(areaBlocked([], ['**']), null, 'nothing blocked → nothing to overlap');
+});
+
 test('blockedPatch: the newest entry with the same patch id (any kind); an empty id never matches', () => {
   const ent = [e('rejected', sha('1'), ['x'], pid('a'), 'M-1'), e('rolled_back', sha('2'), ['x'], pid('a'), 'M-2'), e('rejected', sha('3'), ['x'], '', 'M-3')];
   assert.equal(blockedPatch(ent, pid('a'))?.mission, 'M-2');

@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { mkdirSync, mkdtempSync, writeFileSync, symlinkSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { cliSettings, engineerArgs, reviewerArgs, runEngineer, runReviewer, WORKSHOP_DEFAULTS, ENGINEER_TOOLS, existingModifyFiles } from './workshop.ts';
+import { cliSettings, engineerArgs, ideaArgs, ideaSettings, reviewerArgs, runEngineer, runIdea, runJudge, runReviewer, WORKSHOP_DEFAULTS, ENGINEER_TOOLS, existingModifyFiles } from './workshop.ts';
 import type { Exec, ExecOpts, RunResult } from './workshop.ts';
 import { loadRules } from './gates.ts';
 import { LOG_OPTS } from '../guard/effects-docker.ts';
@@ -401,4 +401,74 @@ test('runEngineer: the effective cap (capMs) is used when it is below the ceilin
   const b = fakeExec({ runAnswer: { stdout: envelope('<report>{}</report>') } });
   await runEngineer({ changeDir: CHANGE, mission, attempt: 1, capMs: 99 * 60_000 }, b.exec, cfg);
   assert.ok(b.sleeps.includes(cfg.engineerCapMs) && !b.sleeps.includes(99 * 60_000), String(b.sleeps));
+});
+
+// ---- step 3 (Task 6): the GM's idea call and the idea judge ----
+
+test('runIdea: read-only mount, tools Read,Glob,Grep, no Edit/Write allowed, exact argv; runJudge: no tools, no mount', async () => {
+  const d = mkdtempSync(join(tmpdir(), 'axion-ws-idea-'));
+  const ideaDir = join(d, 'idea-20261127120000', 'a1');
+  mkdirSync(join(ideaDir, 'tree'), { recursive: true });
+  const settings = ideaSettings() as { permissions: { allow: string[]; deny: string[] } };
+  assert.deepEqual(settings.permissions.allow, ['Read(//work/**)', 'Glob(//work/**)', 'Grep(//work/**)']);
+  assert.ok(settings.permissions.deny.includes('Edit(//**)') && settings.permissions.deny.includes('Write(//**)'));
+  for (const dd of ['proc', 'etc', 'srv', 'root', 'home/w', 'tmp']) assert.ok(settings.permissions.deny.includes(`Read(//${dd}/**)`), dd);
+  assert.ok(!settings.permissions.allow.some((a) => /^(Edit|Write|Bash)/.test(a)));
+  assert.deepEqual(ideaArgs({ model: MODEL, settings }), [...CONSTRAINT_FLAGS, '--settings', JSON.stringify(settings), '--tools', 'Read,Glob,Grep']);
+
+  const { exec, calls, sleeps } = fakeExec({ runAnswer: { stdout: envelope(`<ideas>[]</ideas> ${FAKE_SECRET}`) } });
+  const r = await runIdea({ changeDir: ideaDir, prompt: 'the GM prompt' }, exec, cfg);
+  assert.equal(r.ok, true);
+  assert.equal(r.timedOut, false);
+  assert.match(r.text, /<ideas>\[\]<\/ideas> \[redacted\]/, 'the answer is redacted');
+  assert.deepEqual(calls[0].args, ['rm', '-f', 'axion-workshop-idea-20261127120000']);
+  assert.deepEqual(calls[1].args, [
+    'run', '--rm', '-i', '--name', 'axion-workshop-idea-20261127120000', '--network', 'axion-workshop', ...LOG_OPTS,
+    '--user', '987:982', '--read-only', '--tmpfs', '/tmp', '--tmpfs', '/home/w', '--cap-drop', 'ALL',
+    '--security-opt', 'no-new-privileges', '--pids-limit', '512', '--memory', '4g',
+    '-v', `${ideaDir}/tree:/work:ro`, '--env-file', '/srv/axion-evolve/secrets/workshop.env',
+    '-e', 'HOME=/home/w', '-e', 'HTTPS_PROXY=http://axion-egress:3128', '-e', 'NO_PROXY=', '-e', 'CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1',
+    '-w', '/work', 'axion-workshop:abc123def456', 'claude', ...ideaArgs({ model: MODEL, settings: ideaSettings() }),
+  ]);
+  assert.equal(calls[1].opts?.input, 'the GM prompt');
+  assert.ok(sleeps.includes(10 * 60_000), `the idea call's cap is 10 min: ${sleeps}`);
+  assert.equal(WORKSHOP_DEFAULTS.ideaCapMs, 10 * 60_000);
+  assert.equal(WORKSHOP_DEFAULTS.judgeCapMs, 5 * 60_000);
+  // the tree path must be <changes>/idea-<yyyymmddhhmmss>/a1 (F12); anything else is refused before docker
+  const bad = fakeExec();
+  for (const cd of [join(d, 'M-1', 'a1'), join(d, 'idea-2026', 'a1'), 'rel/idea-20261127120000/a1', `${ideaDir}:/etc`, join(d, 'idea-20261127120000', 'a2')]) {
+    await assert.rejects(runIdea({ changeDir: cd, prompt: 'p' }, bad.exec, cfg), /changeDir/, cd);
+  }
+  assert.equal(bad.calls.length, 0);
+
+  const j = fakeExec({ runAnswer: { stdout: envelope('{"ok": true, "concerns": []}') } });
+  const jr = await runJudge({ prompt: 'judge this', name: 'idea-20261127120000-judge' }, j.exec, cfg);
+  assert.deepEqual(jr, { ok: true, text: '{"ok": true, "concerns": []}', timedOut: false });
+  const run = j.calls.find((c) => c.args[0] === 'run')!;
+  assert.ok(!run.args.includes('-v'), 'no mount');
+  assert.equal(run.args[run.args.indexOf('--name') + 1], 'axion-workshop-idea-20261127120000-judge');
+  assert.equal(run.args[run.args.indexOf('-w') + 1], '/home/w');
+  assert.deepEqual(run.args.slice(run.args.indexOf('claude') + 1), [...CONSTRAINT_FLAGS, '--settings', JSON.stringify(ideaSettings()), '--tools', '']);
+  assert.equal(run.opts?.input, 'judge this');
+  assert.ok(j.sleeps.includes(5 * 60_000), `the judge's cap is 5 min: ${j.sleeps}`);
+  await assert.rejects(runJudge({ prompt: 'p', name: '../x' }, fakeExec().exec, cfg), /name/);
+  // quota and a container that will not go away are reported; secrets are required
+  const epoch = Math.floor(Date.now() / 1000) + 3600;
+  const q = await runIdea({ changeDir: ideaDir, prompt: 'p' }, fakeExec({ runAnswer: { code: 1, stderr: `usage limit reached|${epoch}` } }).exec, cfg);
+  assert.deepEqual([q.ok, q.quota], [false, { until: epoch * 1000 }]);
+  const alive = await runJudge({ prompt: 'p', name: 'idea-20261127120000-judge' }, fakeExec({ hang: true, alive: true }).exec, cfg);
+  assert.equal(alive.containerAlive, true);
+  await assert.rejects(runIdea({ changeDir: ideaDir, prompt: 'p' }, fakeExec().exec, { ...cfg, secrets: [] }), /secrets/);
+});
+
+test('runReviewer: an idea mission\'s prompt carries the idea rule and the idea (the reviewer judges the idea too, C1)', async () => {
+  const idea = { title: 'Collapse the files list', goal: 'Long file lists push the report off the screen.', check: 'a web test', area: ['web/src/features/mission'], why: 'backlog' };
+  const { exec, calls } = fakeExec({ runAnswer: { stdout: envelope('{"ok": true}') } });
+  await runReviewer({ mission: { ...mission, origin: 'idea' as const, idea }, diff: '+x\n' }, exec, cfg);
+  const input = calls.find((c) => c.args[0] === 'run')!.opts?.input ?? '';
+  assert.match(input, /GM's own idea, not the owner's request/);
+  assert.match(input, /web\/src\/features\/mission/);
+  const o = fakeExec({ runAnswer: { stdout: envelope('{"ok": true}') } });
+  await runReviewer({ mission: { ...mission, origin: 'owner' as const }, diff: '+x\n' }, o.exec, cfg);
+  assert.doesNotMatch(o.calls.find((c) => c.args[0] === 'run')!.opts?.input ?? '', /GM's own idea/);
 });

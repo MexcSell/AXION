@@ -1,9 +1,12 @@
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import { makeTestApp, withAdmin, type TestApp } from './helpers.ts';
-import { runCli } from '../src/cli/evolve-missions.ts';
+import { runCli, IDEA_LIMITS as CLI_IDEA_LIMITS, isCanonicalArea as cliIsCanonicalArea } from '../src/cli/evolve-missions.ts';
 import { approve, once } from '../../evolve/runner/loop.ts';
-import type { ChangeRow as HostChangeRow, CliConfig, DeployAnswer, EvolveRunnerStatus as HostRunnerStatus, HistoryEntry, MissionCli, RunnerEffects, WriteResult } from '../../evolve/runner/loop.ts';
-import type { Mission } from '../../evolve/runner/prompts.ts';
+import type { ChangeRow as HostChangeRow, CliConfig, CliSignals, DeployAnswer, EvolveRunnerStatus as HostRunnerStatus, HistoryEntry, MissionCli, RunnerEffects, WriteResult } from '../../evolve/runner/loop.ts';
+import type { IdeaInfo as HostIdeaInfo, Mission } from '../../evolve/runner/prompts.ts';
+import { IDEA_LIMITS as HOST_IDEA_LIMITS, isCanonicalArea as hostIsCanonicalArea } from '../../evolve/runner/ideas.ts';
+import type { WorkshopRun } from '../../evolve/runner/workshop.ts';
+import type { IdeaInfo } from '../../web/src/data/types.ts';
 import type { DbSettings } from '../../evolve/runner/limits.ts';
 import type { ChurnEntry } from '../../evolve/runner/churn.ts';
 import type { EngineerResult } from '../../evolve/runner/workshop.ts';
@@ -12,7 +15,7 @@ import type { EvolveRunnerStatus, EvolveSettings } from '../../shared/contracts/
 
 // D7 (step 3): the runner's host copies of the CLI's shapes are the same types (tsc fails here when one side drifts)
 type Same<A, B> = [A] extends [B] ? ([B] extends [A] ? true : never) : never;
-const _pins: [Same<HostChangeRow, ChangeRow>, Same<HostRunnerStatus, EvolveRunnerStatus>, Same<DbSettings, EvolveSettings>] = [true, true, true];
+const _pins: [Same<HostChangeRow, ChangeRow>, Same<HostRunnerStatus, EvolveRunnerStatus>, Same<DbSettings, EvolveSettings>, Same<HostIdeaInfo, IdeaInfo>] = [true, true, true, true];
 void _pins;
 
 // Evolution step 2 fix wave, M12: the runner's real loop (evolve/runner/loop.ts) writes every progress and finish body it
@@ -82,6 +85,21 @@ function realMissions(bodies: { cmd: string; body: unknown; code: number; out: u
       const r = await call(['settings-resume']);
       if (r.code !== 0) throw new Error(`evolve-missions settings-resume: exit ${r.code} ${JSON.stringify(r.out)}`);
     },
+    async signals() {
+      const r = await call(['signals']);
+      if (r.code !== 0) throw new Error(`evolve-missions signals: exit ${r.code} ${JSON.stringify(r.out)}`);
+      expect(Object.keys(r.out).sort()).toEqual(['halts', 'missions']);
+      return r.out as unknown as CliSignals;
+    },
+    async fileIdea(idea) {
+      const r = await call(['file', '--origin', 'idea'], idea);
+      if (r.code !== 0 || typeof r.out.id !== 'string') throw new Error(`evolve-missions file --origin idea: exit ${r.code} ${JSON.stringify(r.out)}`);
+      return { id: r.out.id };
+    },
+    async settingsSet(patch) {
+      const r = await call(['settings-set'], patch);
+      if (r.code !== 0) throw new Error(`evolve-missions settings-set: exit ${r.code} ${JSON.stringify(r.out)}`);
+    },
   };
 }
 
@@ -92,6 +110,8 @@ type Plan = {
   /** runs after each mission write (e.g. to pause the mission through the API) */
   afterWrite?: (cmd: string, body: any) => Promise<void>;
   engineer?: (attempt: number) => EngineerResult;
+  /** the GM's idea call (step 3, Task 6) */
+  idea?: () => WorkshopRun;
 };
 
 function fakeRunner(plan: Plan = {}) {
@@ -166,6 +186,9 @@ function fakeRunner(plan: Plan = {}) {
     async patchId() { return (++pid).toString(16).padStart(40, '0'); },
     async guardLines() { return guard.map((l) => ({ ...(l as object) })); },
     async writeScorecard() {},
+    async rawSignals() { return { guard: guard.map((l) => ({ ...(l as object) })), runner: history.map((e) => ({ ...e })), logs: '', backlog: '', cli: await wrapped.signals() }; },
+    async idea() { return plan.idea?.() ?? { ok: true, text: '<ideas>[]</ideas>', timedOut: false }; },
+    async judge() { return { ok: true, text: '{"ok": true, "concerns": []}', timedOut: false }; },
   };
   return { fx, bodies, history, refs, advance: (ms: number) => { now += ms; }, quota: () => quota };
 }
@@ -328,6 +351,43 @@ describe('the runner loop through the real mission CLI (M12: bodies and schemas 
     await f.fx.missions.settingsResume();
     expect((await f.fx.missions.halted()).halted).toBe(false);
     expect((await once(f.fx, { inject: false })).kind).toBe('change');
+  });
+
+  it('step 3 (Task 6, D7): the host IDEA_LIMITS (and isCanonicalArea) equal the CLI\'s; an idea at the maximum lengths is filed by the real body', async () => {
+    expect(HOST_IDEA_LIMITS).toEqual(CLI_IDEA_LIMITS);
+    for (const a of ['**', '*', '.', '/', './x', 'a//b', 'a/../b', 'web/src/', 'web src', 'x'.repeat(121), '', 'web', 'web/src/features/mission', '@x/y+z_w-v.ts']) {
+      expect(hostIsCanonicalArea(a), a).toBe(cliIsCanonicalArea(a));
+    }
+    // an idea at the maximum lengths is accepted by the real `file --origin idea`
+    const L = HOST_IDEA_LIMITS;
+    const max: HostIdeaInfo = { title: 'T'.repeat(L.title.max), goal: 'G'.repeat(L.goal.max), check: 'C'.repeat(L.check.max), why: 'W'.repeat(L.why.max),
+      area: Array.from({ length: L.area.max }, (_, i) => `web/src/a${i}/${'p'.repeat(L.area.entryMax - 12)}`) };
+    expect(max.area.every((a) => a.length <= L.area.entryMax && hostIsCanonicalArea(a))).toBe(true);
+    const { id: maxId } = await realMissions([]).fileIdea(max);
+    expect((await pres(maxId)).presentation).toMatchObject({ origin: 'idea', idea: max, filedBy: 'gm' });
+  });
+
+  it('step 3 (Task 6): fileIdea and signals run against the real bodies: once with ideas on and no owner mission files the GM\'s idea, then claims and runs it', async () => {
+    const m = realMissions([]);
+    // ideas on through the real settings-set; once: no owner mission → signals → the GM's idea → filed → claimed and live
+    await m.settingsSet({ ideasEnabled: true });
+    const idea: HostIdeaInfo = { title: 'Collapse the files list after 20 files', goal: 'Long file lists push the change report off the screen; collapse them.',
+      check: 'a web test renders 25 files and sees 20 plus a show-more button', area: ['web/src/features/mission'], why: 'the backlog asks for it' };
+    const f = fakeRunner({ idea: () => ({ ok: true, text: `<ideas>${JSON.stringify([idea])}</ideas>`, timedOut: false }) });
+    const r = await once(f.fx, { inject: false });
+    expect(r.kind === 'change' && r.outcome.outcome, JSON.stringify(f.bodies.filter((b) => b.code !== 0))).toBe('live');
+    expect(f.bodies.filter((b) => b.code !== 0)).toEqual([]);
+    const cmds = f.bodies.map((b) => b.cmd);
+    expect(cmds.indexOf('signals')).toBeGreaterThan(-1);
+    expect(cmds.indexOf('file')).toBeGreaterThan(cmds.indexOf('signals'));
+    const sig = f.bodies.find((b) => b.cmd === 'signals')!.out as CliSignals;
+    for (const x of sig.missions) expect(Object.keys(x).every((k) => ['id', 'title', 'origin', 'state', 'status', 'updatedAt', 'revertOf'].includes(k))).toBe(true);
+    const id = r.kind === 'change' ? r.outcome.mission : '';
+    const p = await pres(id);
+    expect(p.status).toBe('completed');
+    expect(p.presentation).toMatchObject({ origin: 'idea', idea, filedBy: 'gm', evolve: { state: 'live' } });
+    expect(f.history.find((h) => (h.event as string) === 'idea')).toMatchObject({ outcome: 'filed', mission: id });
+    expect(f.history.find((h) => h.event === 'claim')).toMatchObject({ mission: id, origin: 'idea' });
   });
 
   it('a body the CLI would refuse (an unknown evolve key) is exit 2, so drift is loud', async () => {

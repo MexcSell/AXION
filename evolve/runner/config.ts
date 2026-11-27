@@ -32,6 +32,13 @@ export const CAPS = {
  */
 export const QUOTA = { defaultMs: 60 * 60_000, minMs: 5 * 60_000, maxMs: 6 * 60 * 60_000, maxRequeues: 3 } as const;
 
+/**
+ * Evolution step 3 (S1): the GM's idea call (host ceilings, Global Constraints). At most one idea per tick, one idea call per
+ * `everyMs` under `run` (`once` ignores the cadence, G5); the idea call (Workshop, read-only) and the judge each have a wall
+ * cap. `recentDays`: how far back a rolled-back, rejected, failed or reverted mission blocks a similar idea.
+ */
+export const IDEAS = { perTick: 1, everyMs: 30 * 60_000, ideaMs: 10 * 60_000, judgeMs: 5 * 60_000, recentDays: 14 } as const;
+
 export const TIMING = {
   /** the service polls for work (and for a lifted kill switch) this often */
   pollMs: 30_000,

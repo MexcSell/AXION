@@ -185,3 +185,80 @@ test('pause cuts its reason to 200 characters', () => {
   const s = parseArgs(['pause', '--settings', 'y'.repeat(500)]);
   assert.equal(s.cmd === 'pause' && s.reason.length, 200);
 });
+
+// ---- step 3 (Task 6): ideas ----
+
+test('ideas --dry-run writes nothing (history, PAUSED, quota file and missions unchanged) and prints one JSON line; ideas --on / --off → one settings-set call with stdin {"ideasEnabled":true|false}; ideas with no flag or two flags is a usage error', async () => {
+  assert.deepEqual(parseArgs(['ideas', '--dry-run']), { cmd: 'ideas', mode: 'dry-run' });
+  assert.deepEqual(parseArgs(['ideas', '--on']), { cmd: 'ideas', mode: 'on' });
+  assert.deepEqual(parseArgs(['ideas', '--off']), { cmd: 'ideas', mode: 'off' });
+  for (const bad of [['ideas'], ['ideas', '--on', '--off'], ['ideas', '--dry-run', '--on'], ['ideas', 'on'], ['ideas', '--dry-run', 'x']]) assert.throws(() => parseArgs(bad), UsageError, bad.join(' '));
+
+  const idea = { title: 'Collapse the files list after 20 files', goal: 'Long file lists push the change report off the screen.', check: 'a web test with 25 files', area: ['web/src/features/mission'], why: 'backlog' };
+  const writes: string[] = [];
+  const mk = (o: { idea?: () => unknown; judge?: () => unknown; lockFree?: boolean } = {}) => {
+    const f = fakeFx();
+    Object.assign(f.fx, {
+      lockFree: o.lockFree ?? true,
+      async secrets() { return ['s'.repeat(20)]; },
+      async liveSha() { return 'b'.repeat(40); },
+      async exportTree(id: string, n: number) { writes.push(`export:${id}`); return `/changes/${id}/a${n}`; },
+      async removeChange(id: string) { writes.push(`remove:${id}`); },
+      async rawSignals() { return { guard: [], runner: [], logs: '', backlog: '', cli: { halts: [], missions: [] } }; },
+      async idea() { return o.idea ? o.idea() : { ok: true, text: `<ideas>[${JSON.stringify(idea)}, ${JSON.stringify({ ...idea, title: 'Touch the Guard itself', area: ['evolve'] })}]</ideas>`, timedOut: false }; },
+      async judge() { return o.judge ? o.judge() : { ok: true, text: '{"ok": true, "concerns": ["small"]}', timedOut: false }; },
+      async writeQuotaPause() { writes.push('quota'); },
+      async appendHistory() { writes.push('history'); },
+      async writePaused() { writes.push('PAUSED'); },
+    });
+    Object.assign(f.fx.missions, {
+      async fileIdea() { writes.push('fileIdea'); return { id: 'M-1' }; },
+      async settingsSet(p: unknown) { f.cliCalls.push({ cmd: 'settings-set', reason: JSON.stringify(p) }); },
+    });
+    return f;
+  };
+  const out: string[] = [];
+  const errs: string[] = [];
+  const deps = (f: ReturnType<typeof mk>) => ({ env: { AXION_GUARD_ROOT: '/nonexistent-root' }, out: (s: string) => out.push(s), err: (s: string) => errs.push(s), effects: () => f.fx, noSignals: true });
+  // the dry run: one JSON line, the pick, the judge's verdict, wouldFile; nothing written (only the idea's own tree, removed)
+  const f = mk();
+  assert.equal(await main(['ideas', '--dry-run'], deps(f)), 0);
+  assert.equal(out.length, 1);
+  const j = JSON.parse(out[0]);
+  assert.deepEqual(Object.keys(j).sort(), ['dropped', 'ideas', 'judged', 'picked', 'signalsBytes', 'wouldFile']);
+  assert.equal(j.ideas.length, 2);
+  assert.equal(j.picked.title, idea.title);
+  assert.deepEqual(j.dropped.map((d: { title: string }) => d.title), []);
+  assert.deepEqual(j.judged, { ok: true, concerns: ['small'] });
+  assert.equal(j.wouldFile, true);
+  assert.ok(typeof j.signalsBytes === 'number' && j.signalsBytes > 0);
+  assert.deepEqual(writes.filter((w) => !w.startsWith('export:') && !w.startsWith('remove:')), [], 'no history, PAUSED, quota or mission');
+  assert.deepEqual(writes.filter((w) => w.startsWith('export:')).map((w) => w.slice(7)), writes.filter((w) => w.startsWith('remove:')).map((w) => w.slice(7)));
+  assert.equal(f.isPaused(), null);
+  // ideas off in the DB does not matter for the dry run; a dropped pick, a judged-out pick and a quota answer write nothing either
+  for (const o of [{ idea: () => ({ ok: true, text: `<ideas>[${JSON.stringify({ ...idea, area: ['evolve'] })}]</ideas>`, timedOut: false }) },
+    { judge: () => ({ ok: true, text: '{"ok": false, "concerns": ["cosmetic"]}', timedOut: false }) }]) {
+    out.length = 0; writes.length = 0;
+    assert.equal(await main(['ideas', '--dry-run'], deps(mk(o))), 0);
+    assert.equal(JSON.parse(out[0]).wouldFile, false);
+    assert.deepEqual(writes.filter((w) => !w.startsWith('export:') && !w.startsWith('remove:')), []);
+  }
+  out.length = 0; writes.length = 0;
+  assert.equal(await main(['ideas', '--dry-run'], deps(mk({ idea: () => ({ ok: false, text: '', timedOut: false, error: 'CLI error', quota: { until: Date.now() + 3_600_000 } }) }))), 1);
+  assert.deepEqual(writes.filter((w) => !w.startsWith('export:') && !w.startsWith('remove:')), [], 'no quota pause from a dry run');
+  assert.equal(out.length, 1);
+  assert.match(JSON.parse(out[0]).error, /usage limit/);
+  // busy: the runner lock is held → exit 4, nothing run
+  out.length = 0; writes.length = 0;
+  assert.equal(await main(['ideas', '--dry-run'], deps(mk({ lockFree: false }))), 4);
+  assert.deepEqual(writes, []);
+  // --on / --off: one settings-set call each, then the stored settings line
+  const g = mk();
+  out.length = 0;
+  assert.equal(await main(['ideas', '--on'], deps(g)), 0);
+  assert.equal(await main(['ideas', '--off'], deps(g)), 0);
+  assert.deepEqual(g.cliCalls.filter((c) => c.cmd === 'settings-set'), [{ cmd: 'settings-set', reason: '{"ideasEnabled":true}' }, { cmd: 'settings-set', reason: '{"ideasEnabled":false}' }]);
+  assert.match(out[0], /ideas on/);
+  assert.match(out[1], /ideas off/);
+  assert.deepEqual(writes.filter((w) => w === 'history' || w === 'PAUSED'), [], 'setting up is not a runner event');
+});

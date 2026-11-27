@@ -23,12 +23,13 @@ import { LOG_OPTS } from '../guard/effects-docker.ts';
 import { resolveRunAs } from '../guard/effects-util.ts';
 import { realHost } from '../guard/host.ts';
 import type { Host } from '../guard/host.ts';
-import { realExec, runEngineer, runReviewer, WORKSHOP_DEFAULTS } from './workshop.ts';
+import { realExec, runEngineer, runIdea, runJudge, runReviewer, WORKSHOP_DEFAULTS } from './workshop.ts';
 import type { Exec, WorkshopConfig } from './workshop.ts';
 import type { IdeaInfo, Mission } from './prompts.ts';
-import type { CliConfig, DeployAnswer, GuardResult, GuardStep, HistoryEntry, MissionCli, RunnerEffects, WriteResult } from './loop.ts';
+import type { CliConfig, CliSignals, DeployAnswer, GuardResult, GuardStep, HistoryEntry, MissionCli, RunnerEffects, WriteResult } from './loop.ts';
 import type { ChurnEntry } from './churn.ts';
-import { QUOTA } from './config.ts';
+import { IDEAS, QUOTA } from './config.ts';
+import { SIGNAL_BOUNDS } from './signals.ts';
 import { CAPS, CLI_ENV_DIR, CONTAINER_PREFIXES, DB_USER, WORKER_USER, GUARD_BIN, GUARD_LOG_DIR, WORKER_PREFIXES, HISTORY_KEEP, MAX_DIFF_BYTES, REF_PREFIX, SOCKET_DIR, TIMING } from './config.ts';
 import type { RunnerPaths } from './config.ts';
 
@@ -127,6 +128,22 @@ function revertOfOf(v: unknown): { mission: string; commit: string } | undefined
   const o = v as Record<string, unknown>;
   if (!isStr(o.mission) || !/^M-\d{1,9}$/.test(o.mission) || !isStr(o.commit) || !/^[0-9a-f]{40}$/.test(o.commit)) return undefined;
   return { mission: o.mission, commit: o.commit };
+}
+
+/** step 3 (Task 6): the CLI's `signals`, field by field (no mission text can pass even if the CLI ever sent one); bad rows dropped */
+function signalsOf(out: Record<string, unknown>): CliSignals {
+  const rec = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v);
+  const halts = (out.halts as unknown[]).filter(rec)
+    .filter((h) => isStr(h.scope) && isStr(h.target) && typeof h.halted === 'boolean' && isStr(h.reason) && isStr(h.at))
+    .map((h) => ({ scope: h.scope as string, target: h.target as string, halted: h.halted as boolean, reason: h.reason as string, at: h.at as string }));
+  const missions = (out.missions as unknown[]).filter(rec)
+    .filter((m) => isStr(m.id) && isStr(m.title) && isStr(m.origin) && (m.state === null || isStr(m.state)) && isStr(m.status) && isStr(m.updatedAt))
+    .map((m) => {
+      const revertOf = revertOfOf(m.revertOf);
+      return { id: m.id as string, title: m.title as string, origin: m.origin as string, state: m.state as string | null, status: m.status as string,
+        updatedAt: m.updatedAt as string, ...(revertOf ? { revertOf } : {}) };
+    });
+  return { halts, missions };
 }
 
 /** git options for every call on runner-owned or engineer-written data */
@@ -507,6 +524,24 @@ export function makeEffects(o: EffectsOptions): RunnerEffects {
       const { code, out } = await cli('settings-resume');
       if (code !== 0 || out.ok !== true) throw new Error(`evolve-missions settings-resume: exit ${code} ${JSON.stringify(out).slice(0, 300)}`);
     },
+    async signals() {
+      const { code, out } = await cli('signals');
+      if (code !== 0 || !Array.isArray(out.halts) || !Array.isArray(out.missions)) throw new Error(`evolve-missions signals: exit ${code} ${JSON.stringify(out).slice(0, 200)}`);
+      return signalsOf(out);
+    },
+    async fileIdea(idea) {
+      // the idea on stdin only (never argv); the CLI validates it (IDEA_LIMITS) and sets origin 'idea' itself
+      const body = { title: idea.title, goal: idea.goal, check: idea.check, area: [...idea.area], why: idea.why };
+      const { code, out } = await cli('file', ['--origin', 'idea'], JSON.stringify(body));
+      if (code !== 0 || typeof out.id !== 'string' || !ID_RE.test(out.id)) throw new Error(`evolve-missions file --origin idea: exit ${code} ${JSON.stringify(out).slice(0, 300)}`);
+      return { id: out.id };
+    },
+    async settingsSet(patch) {
+      // the patch on stdin; no --by: the CLI acts as the first approved administrator (audited "set from the host by Claude Code")
+      const body = typeof patch.ideasEnabled === 'boolean' ? { ideasEnabled: patch.ideasEnabled } : {};
+      const { code, out } = await cli('settings-set', [], JSON.stringify(body));
+      if (code !== 0 || out.ok !== true) throw new Error(`evolve-missions settings-set: exit ${code} ${JSON.stringify(out).slice(0, 300)}`);
+    },
   };
 
   async function readSecrets(): Promise<string[]> {
@@ -521,7 +556,8 @@ export function makeEffects(o: EffectsOptions): RunnerEffects {
     const secrets = await readSecrets();
     // the caps come from config.ts (single source), not from the Workshop's defaults; CAPS.engineerMs is only the ceiling:
     // each engineer run gets its effective cap (capMs) from the loop
-    return { ...WORKSHOP_DEFAULTS, engineerCapMs: CAPS.engineerMs, reviewerCapMs: CAPS.reviewerMs, envFile: P.workshopEnv, image: `axion-workshop:${commit.slice(0, 12)}`, secrets, user: await workerIds() };
+    return { ...WORKSHOP_DEFAULTS, engineerCapMs: CAPS.engineerMs, reviewerCapMs: CAPS.reviewerMs, ideaCapMs: IDEAS.ideaMs, judgeCapMs: IDEAS.judgeMs,
+      envFile: P.workshopEnv, image: `axion-workshop:${commit.slice(0, 12)}`, secrets, user: await workerIds() };
   }
 
   async function readFrom(file: string, offset: number): Promise<{ text: string; size: number }> {
@@ -569,7 +605,7 @@ export function makeEffects(o: EffectsOptions): RunnerEffects {
     o.signal?.addEventListener('abort', () => { clearTimeout(t); resolve(); }, { once: true });
   });
 
-  return {
+  const self: RunnerEffects = {
     missions,
     secrets: readSecrets,
 
@@ -972,5 +1008,37 @@ export function makeEffects(o: EffectsOptions): RunnerEffects {
       await chmod(tmp, 0o600);
       await rename(tmp, P.scorecard);
     },
+
+    // ---- step 3 (Task 6): the GM's idea call ----
+    async rawSignals(changeDir) {
+      const guard = await self.guardLines();
+      const runner = await self.readHistory();
+      // the active slot's log: `docker logs --tail 2000 <prefix>-<active>`; any failure leaves it empty. Its error text is
+      // container output: never logged (only the exit code)
+      let logs = '';
+      try {
+        const st = await readState(P.root);
+        if (st && (st.active === 'blue' || st.active === 'green')) {
+          const r = await proc('docker', ['logs', '--tail', String(SIGNAL_BOUNDS.logTail), `${prefix}-${st.active}`], { timeoutMs: 60_000, maxBytes: 8 * 1024 * 1024 });
+          if (r.code === 0) logs = `${r.stdout}\n${r.stderr}`;
+          else log(`signals: docker logs of the ${st.active} slot exited ${r.code}; no log lines this time`);
+        }
+      } catch {
+        log('signals: the active slot\'s log could not be read; no log lines this time');
+      }
+      // web/docs/improve/BACKLOG.md of the exported tree: a regular file only (never through a symlink), a bounded head
+      let backlog = '';
+      const file = join(changeDir, 'tree', 'web', 'docs', 'improve', 'BACKLOG.md');
+      const st = await lstat(file).catch(() => null);
+      if (st?.isFile()) backlog = await readPart(file, 'head', SIGNAL_BOUNDS.backlogBytes * 4);
+      return { guard, runner, logs, backlog, cli: await missions.signals() };
+    },
+    async idea(i) {
+      return runIdea(i, exec, await workshopCfg());
+    },
+    async judge(j) {
+      return runJudge(j, exec, await workshopCfg());
+    },
   };
+  return self;
 }

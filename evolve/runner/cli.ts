@@ -17,6 +17,11 @@
 //   axion-evolve file --owner <name> --text <text>   file an owner request (an `improve` mission of that administrator,
 //                                         staffed to the end) through the mission CLI in the live image; prints its id (M6).
 //                                         The text is not secret (argv is fine), at most 20000 characters
+//   axion-evolve ideas --dry-run          step 3 (C7): one GM idea round (signals → idea call → pick → judge) under runner.lock,
+//                                         ignoring ideas on/off and the cadence; prints one JSON line {signalsBytes, ideas, dropped,
+//                                         picked, judged, wouldFile}; writes nothing (no history, pause, quota pause or mission)
+//   axion-evolve ideas --on | --off       step 3 (G3): Settings › Evolution ideas on/off from the host (the mission CLI's
+//                                         settings-set, as the first approved administrator); prints the stored settings
 // run, once and approve: the first SIGTERM/SIGINT stops after the current step and removes the Workshop and typecheck
 // containers at once (the Workshop holds TOKEN1; its 30 min wall lives in the runner); a second one exits now. A Guard
 // deploy runs detached in its own session and is never signalled.
@@ -27,6 +32,8 @@ import { realpathSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import { approve, claimsToday, once, rollbackStreak, runForever } from './loop.ts';
+import { ideasDryRun } from './ideas.ts';
+import { redactSecrets } from './gates.ts';
 import type { RunnerEffects, TickResult } from './loop.ts';
 import { makeEffects } from './effects.ts';
 import { runnerPaths } from './config.ts';
@@ -46,12 +53,14 @@ export const USAGE = `usage: axion-evolve <command>
   axion-evolve resume --settings        (lift the Settings › Evolution pause)
   axion-evolve sweep                    (remove the Workshop/typecheck containers; the unit's ExecStopPost)
   axion-evolve file --owner <name> --text <text>   (file an owner request: an improve mission; prints its id)
+  axion-evolve ideas --dry-run          (one GM idea round, nothing filed or written; prints one JSON line)
+  axion-evolve ideas --on | --off       (Settings › Evolution: the GM's ideas on or off)
 exit codes: 0 live/done, 1 failed/refused/error, 2 usage, 3 needs the owner's approval, 4 busy, 5 nothing claimed`;
 
 export type Command =
   | { cmd: 'help' } | { cmd: 'run' } | { cmd: 'once'; inject: boolean } | { cmd: 'approve'; mission: string }
   | { cmd: 'status' } | { cmd: 'pause'; reason: string; settings?: true } | { cmd: 'resume'; settings?: true } | { cmd: 'sweep' }
-  | { cmd: 'file'; owner: string; text: string };
+  | { cmd: 'file'; owner: string; text: string } | { cmd: 'ideas'; mode: 'dry-run' | 'on' | 'off' };
 
 /** D9: the one pause-reason cap (EVOLVE_PAUSE_REASON_MAX) */
 export const PAUSE_REASON_MAX = 200;
@@ -97,6 +106,11 @@ export function parseArgs(argv: string[]): Command {
       if (o.text.length > FILE_TEXT_MAX) throw new UsageError(`file: --text is longer than ${FILE_TEXT_MAX} characters`);
       if (o.text.includes('\u0000')) throw new UsageError('file: --text contains a NUL character');
       return { cmd: 'file', owner: o.owner, text: o.text };
+    }
+    case 'ideas': {
+      const modes = { '--dry-run': 'dry-run', '--on': 'on', '--off': 'off' } as const;
+      if (rest.length !== 1 || !Object.hasOwn(modes, rest[0])) throw new UsageError('ideas takes exactly one of --dry-run, --on, --off');
+      return { cmd: 'ideas', mode: modes[rest[0] as keyof typeof modes] };
     }
     default: throw new UsageError(`unknown command ${JSON.stringify(cmd)}`);
   }
@@ -169,7 +183,8 @@ export async function main(argv: string[], deps: MainDeps = {}): Promise<number>
   const fx = deps.effects
     ? deps.effects({ paths, stopping: stopping_, signal: ac.signal })
     : makeEffects({ paths, stopping: stopping_, signal: ac.signal, prefix: env.AXION_GUARD_PREFIX?.trim() || 'axion' });
-  if ((c.cmd === 'run' || c.cmd === 'once' || c.cmd === 'approve') && !deps.noSignals) {
+  // the idea dry run runs Workshop containers (TOKEN1) too: a stop signal removes them
+  if ((c.cmd === 'run' || c.cmd === 'once' || c.cmd === 'approve' || (c.cmd === 'ideas' && c.mode === 'dry-run')) && !deps.noSignals) {
     let seen = 0;
     const stop = (sig: string) => {
       if (++seen > 1) { err(`axion-evolve: ${sig} again: exiting now (a running Guard deploy goes on by itself)`); (deps.exit ?? process.exit)(130); return; }
@@ -230,6 +245,28 @@ export async function main(argv: string[], deps: MainDeps = {}): Promise<number>
       const r = await fx.missions.file(c.owner, c.text);
       out(JSON.stringify({ id: r.id }));
       return 0;
+    }
+    case 'ideas': {
+      if (c.mode !== 'dry-run') {
+        const on = c.mode === 'on';
+        await fx.missions.settingsSet({ ideasEnabled: on });
+        // setting up before the 24 h clock is not intervention (G3); the stored settings, read back
+        const st = (await fx.missions.config()).settings;
+        out(`axion-evolve: ideas ${on ? 'on' : 'off'} in Settings › Evolution; stored settings: ${JSON.stringify(st)}`);
+        return 0;
+      }
+      const release = await fx.lock();
+      if (!release) { err('axion-evolve ideas --dry-run: the runner lock is held (a change or an approve is running); try again later'); return 4; }
+      try {
+        const r = await ideasDryRun(fx);
+        out(JSON.stringify(r));
+        return r.error ? 1 : 0;
+      } catch (e) {
+        const s = await fx.secrets().catch(() => [] as string[]);
+        const m = e instanceof Error ? e.message : String(e);
+        err(`axion-evolve ideas --dry-run: ${s.length ? redactSecrets(m, s).slice(0, 500) : 'failed (details withheld: the secrets to redact them with cannot be read)'}`);
+        return 1;
+      } finally { await release(); }
     }
     case 'resume': {
       if (c.settings) {

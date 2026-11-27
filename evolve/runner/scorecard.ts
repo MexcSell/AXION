@@ -105,7 +105,7 @@ export function runnerStatus(o: {
   now: number; paused: string | null; quotaUntil: number | null; history: HistoryEntry[]; limits: Limits; churn: ChurnEntry[]; secrets: string[];
 }): EvolveRunnerStatus {
   const at = iso(o.now) ?? new Date(0).toISOString();
-  const lastIdea = [...o.history].reverse().find((e) => (e.event as string) === 'idea');
+  const lastIdea = [...o.history].reverse().find((e) => e.event === 'idea');
   return {
     at,
     paused: o.paused === null ? null : clean(o.paused.trim(), o.secrets, PAUSE_MAX),

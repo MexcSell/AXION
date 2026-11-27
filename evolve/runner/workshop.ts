@@ -3,8 +3,8 @@
 //   - the uid:gid of axion-ws (cfg.user, looked up by the runner; R31: a non-login system user, never 1000 = a login account),
 //     read-only root, tmpfs /tmp and HOME=/home/w, no capabilities, no-new-privileges, pids/memory limits;
 //   - network axion-workshop (internal, inhibit_ipv4) whose only way out is axion-egress (api.anthropic.com:443);
-//   - the only host mount: the engineer's exported tree <changeDir>/tree at /work (the reviewer gets none); never a git
-//     directory, the Docker socket or the DB;
+//   - the only host mount: the engineer's exported tree <changeDir>/tree at /work (the reviewer and the idea judge get none;
+//     the GM's idea call gets the exported live tree read-only, step 3); never a git directory, the Docker socket or the DB;
 //   - the token reaches the container only through the root-only --env-file (CLAUDE_CODE_OAUTH_TOKEN=<TOKEN1>), never argv;
 //   - the CLI: the Global Constraints flag set, tools Read,Edit,Write,Glob,Grep (engineer) or none (reviewer), dontAsk, and
 //     the settings below (allow scoped to /work, deny protected paths and git files for Edit/Write, deny Read — which also
@@ -21,6 +21,7 @@ import { engineerPrompt, parseReport, parseReview, reviewerPrompt } from './prom
 import type { Mission } from './prompts.ts';
 import { loadRules, redactSecrets, SAFE_PATH } from './gates.ts';
 import { isQuotaError, quotaUntil } from './limits.ts';
+import { IDEAS } from './config.ts';
 
 export type RunResult = { code: number; stdout: string; stderr: string };
 export type ExecOpts = { input?: string; timeoutMs?: number };
@@ -32,6 +33,8 @@ export interface Exec {
 }
 
 export const ENGINEER_TOOLS = 'Read,Edit,Write,Glob,Grep';
+/** step 3: the GM's idea call reads the code only */
+export const IDEA_TOOLS = 'Read,Glob,Grep';
 export const WORK = '/work';
 export const HOME = '/home/w';
 const MODEL_RE = /^claude-[a-z0-9-]{1,60}$/;
@@ -55,6 +58,9 @@ export type WorkshopConfig = {
   model: string;
   engineerCapMs: number;
   reviewerCapMs: number;
+  /** step 3: the GM's idea call and the idea judge (host ceilings: 10 and 5 min) */
+  ideaCapMs: number;
+  judgeCapMs: number;
   /** a larger diff is not sent to the reviewer (not ok) */
   maxReviewDiff: number;
   /** protected rules (the runner's installed evolve/protected.txt) */
@@ -76,6 +82,8 @@ export const WORKSHOP_DEFAULTS: Omit<WorkshopConfig, 'secrets' | 'user'> = {
   model: 'claude-opus-5-5',
   engineerCapMs: 30 * 60_000,
   reviewerCapMs: 5 * 60_000,
+  ideaCapMs: IDEAS.ideaMs,
+  judgeCapMs: IDEAS.judgeMs,
   maxReviewDiff: 400_000,
   get rules() { return loadRules(); },
 };
@@ -141,6 +149,19 @@ export function cliSettings(protectedPatterns: string[], existingModify: string[
   };
 }
 
+/**
+ * Step 3: the --settings of the GM's idea call and the idea judge: Read, Glob and Grep allowed on /work only; Edit and Write
+ * denied everywhere; Read denied on /proc, /etc, /srv, /root, HOME and /tmp (as for every Workshop run).
+ */
+export function ideaSettings(): object {
+  return {
+    permissions: {
+      allow: ['Read', 'Glob', 'Grep'].map((t) => `${t}(/${WORK}/**)`),
+      deny: ['Edit(//**)', 'Write(//**)', ...NO_READ.flatMap((d) => [`Read(/${d})`, `Read(/${d}/**)`])],
+    },
+  };
+}
+
 function baseArgs(model: string, settings: object): string[] {
   if (!MODEL_RE.test(model)) throw new Error('invalid model id');
   return ['-p', '--model', model, '--output-format', 'json', '--setting-sources', '', '--strict-mcp-config', '--disable-slash-commands',
@@ -157,12 +178,18 @@ export function reviewerArgs(o: { model: string; settings: object }): string[] {
   return [...baseArgs(o.model, o.settings), '--tools', ''];
 }
 
-function dockerRun(cfg: WorkshopConfig, name: string, mount: string | null, claudeArgs: string[]): string[] {
+/** step 3: the claude argv of the GM's idea call: Read, Glob and Grep only (the prompt goes on stdin) */
+export function ideaArgs(o: { model: string; settings: object }): string[] {
+  return [...baseArgs(o.model, o.settings), '--tools', IDEA_TOOLS];
+}
+
+/** `readOnly` (step 3, the GM's idea call): the tree is mounted `:ro` */
+function dockerRun(cfg: WorkshopConfig, name: string, mount: string | null, claudeArgs: string[], readOnly = false): string[] {
   return [
     'run', '--rm', '-i', '--name', name, '--network', cfg.network, ...LOG_OPTS,
     '--user', cfg.user, '--read-only', '--tmpfs', '/tmp', '--tmpfs', HOME, '--cap-drop', 'ALL',
     '--security-opt', 'no-new-privileges', '--pids-limit', '512', '--memory', '4g',
-    ...(mount ? ['-v', `${mount}:${WORK}`] : []),
+    ...(mount ? ['-v', `${mount}:${WORK}${readOnly ? ':ro' : ''}`] : []),
     '--env-file', cfg.envFile,
     '-e', `HOME=${HOME}`, '-e', `HTTPS_PROXY=${cfg.proxyUrl}`, '-e', 'NO_PROXY=', '-e', 'CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1',
     '-w', mount ? WORK : HOME, cfg.image, 'claude', ...claudeArgs,
@@ -322,10 +349,56 @@ export async function runReviewer(
   if (o.diff.length > cfg.maxReviewDiff) return { ok: false, concerns: [`the diff is too large to review (${o.diff.length} characters)`] };
   const name = `${cfg.namePrefix}-${o.mission.id}-a${attempt}-review`;
   const args = dockerRun(cfg, name, null, reviewerArgs({ model: cfg.model, settings: cliSettings(cfg.rules) }));
-  const r = await cliRun(x, name, args, reviewerPrompt({ mission: o.mission, diff: o.diff }), cfg.reviewerCapMs, cfg.secrets);
+  // step 3 (C1): an idea mission's review also judges the idea (reviewerPrompt keys the rule on the origin)
+  const prompt = reviewerPrompt({ mission: o.mission, diff: o.diff, ...(o.mission.idea ? { idea: o.mission.idea } : {}) });
+  const r = await cliRun(x, name, args, prompt, cfg.reviewerCapMs, cfg.secrets);
   if (!r.ok) return { ok: false, concerns: [redactSecrets(`review did not complete: ${r.error}`, cfg.secrets)], ...(r.quota ? { quota: r.quota } : {}) };
   const v = parseReview(r.result);
   return { ok: v.ok, concerns: v.concerns.map((c) => redactSecrets(c, cfg.secrets)) };
+}
+
+/**
+ * Step 3: a run of the GM's idea call or of the idea judge. `text` is the agent's answer with every secret form redacted;
+ * `quota` and `containerAlive` as in EngineerResult.
+ */
+export type WorkshopRun = { ok: boolean; text: string; timedOut: boolean; error?: string; quota?: { until: number }; containerAlive?: true };
+
+async function plainRun(x: Exec, cfg: WorkshopConfig, name: string, args: string[], prompt: string, capMs: number): Promise<WorkshopRun> {
+  const r = await cliRun(x, name, args, prompt, capMs, cfg.secrets);
+  if (!r.ok) {
+    return { ok: false, text: '', timedOut: r.timedOut, error: redactSecrets(r.error, cfg.secrets), ...(r.quota ? { quota: r.quota } : {}),
+      ...(r.containerAlive ? { containerAlive: true as const } : {}) };
+  }
+  return { ok: true, text: redactSecrets(r.result, cfg.secrets), timedOut: false };
+}
+
+/** the idea call's tree: exportTree's <changes>/idea-<yyyymmddhhmmss>/a1 (F12) */
+const IDEA_DIR_RE = /\/(idea-\d{14})\/a1\/?$/;
+
+/**
+ * Step 3 (S1): the GM's idea call. The exported live tree <changeDir>/tree is mounted read-only at /work; tools Read, Glob,
+ * Grep (ideaSettings: Edit and Write denied everywhere); the prompt (bounded, redacted signals) on stdin; cfg.ideaCapMs wall.
+ * The container is <namePrefix>-idea-<yyyymmddhhmmss>, named after the tree. Throws on a changeDir of another shape.
+ */
+export async function runIdea(o: { changeDir: string; prompt: string }, x: Exec, cfg: WorkshopConfig): Promise<WorkshopRun> {
+  checkSecrets(cfg);
+  const m = IDEA_DIR_RE.exec(o.changeDir);
+  if (!isAbsolute(o.changeDir) || /[:,\0\n]/.test(o.changeDir) || o.changeDir.split('/').includes('..') || !m) {
+    throw new Error(`invalid changeDir for the idea call (want <changes>/idea-<yyyymmddhhmmss>/a1): ${JSON.stringify(o.changeDir)}`);
+  }
+  const name = `${cfg.namePrefix}-${m[1]}`;
+  const tree = `${o.changeDir.replace(/\/+$/, '')}/tree`;
+  const args = dockerRun(cfg, name, tree, ideaArgs({ model: cfg.model, settings: ideaSettings() }), true);
+  return plainRun(x, cfg, name, args, o.prompt, cfg.ideaCapMs);
+}
+
+/** Step 3 (C1): the idea judge (tester-01): no tools, no mount; the container <namePrefix>-<name>; cfg.judgeCapMs wall. */
+export async function runJudge(o: { prompt: string; name: string }, x: Exec, cfg: WorkshopConfig): Promise<WorkshopRun> {
+  checkSecrets(cfg);
+  if (!ID_RE.test(o.name)) throw new Error(`invalid judge run name: ${JSON.stringify(o.name)}`);
+  const name = `${cfg.namePrefix}-${o.name}`;
+  const args = dockerRun(cfg, name, null, reviewerArgs({ model: cfg.model, settings: ideaSettings() }));
+  return plainRun(x, cfg, name, args, o.prompt, cfg.judgeCapMs);
 }
 
 function collector() {

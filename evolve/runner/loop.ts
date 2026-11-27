@@ -39,6 +39,10 @@ import type { DbSettings, Limits } from './limits.ts';
 import { areasOf, blockedPatch, churnKind } from './churn.ts';
 import type { ChurnEntry } from './churn.ts';
 import { payloadHash, runnerStatus, scorecardRows } from './scorecard.ts';
+import { ideaTick } from './ideas.ts';
+import type { IdeaInfo } from './prompts.ts';
+import type { WorkshopRun } from './workshop.ts';
+import type { RawSignals } from './signals.ts';
 
 export type Refusal = { error: string; [k: string]: unknown };
 export type WriteResult = { ok: true } | { ok: false; refusal: Refusal };
@@ -96,6 +100,12 @@ export interface MissionCli {
   /** step 3: the Settings › Evolution pause from the host (`settings-pause`, the reason ≤ 200 on stdin as {reason}, never argv; no --by) */
   settingsPause(reason: string): Promise<void>;
   settingsResume(): Promise<void>;
+  /** step 3 (Task 6): what the GM's idea call may see: run halts and the newest improve missions (no text; throws on failure) */
+  signals(): Promise<CliSignals>;
+  /** step 3: `file --origin idea`, the idea on stdin (the only way to set origin 'idea'); throws on failure */
+  fileIdea(idea: IdeaInfo): Promise<{ id: string }>;
+  /** step 3 (G3): `settings-set`, the patch on stdin, no --by (the first approved administrator); throws on failure */
+  settingsSet(patch: { ideasEnabled?: boolean }): Promise<void>;
 }
 
 /** one line of runner-history.jsonl: outcomes and pointers only, never a diff, a report or a secret */
@@ -104,7 +114,9 @@ export type HistoryEntry = {
   /** retry: the Guard rejected an attempt at build/checks and the change goes on (closes that attempt's deploy line);
    *  unsettled: the Guard answered and the end line was written, but the mission's finish threw: reopens the deploy for
    *  the next start's reconcile (`since` = when that deploy started) */
-  event: 'claim' | 'deploy' | 'retry' | 'held' | 'end' | 'unsettled' | 'pause' | 'resume' | 'note';
+  event: 'claim' | 'deploy' | 'retry' | 'held' | 'end' | 'unsettled' | 'pause' | 'resume' | 'note'
+    /** step 3: one GM idea call (ideas.ts), its outcome (filed, none, dropped, judged_out, error, quota) and the filed mission */
+    | 'idea';
   mission?: string; attempt?: number; commit?: string; base?: string; ref?: string;
   /** an end's outcome (live, rolled_back, rejected, failed, needs_owner, stopped, gone, error, inject_live, requeued, settled, …) */
   outcome?: string; reason?: string; injected?: boolean; by?: string; since?: string;
@@ -192,6 +204,13 @@ export interface RunnerEffects {
   guardLines(): Promise<unknown[]>;
   /** scorecard.json (mode 600): the payload the runner syncs */
   writeScorecard(p: { changes: ChangeRow[]; runner: EvolveRunnerStatus }): Promise<void>;
+  // ---- step 3 (Task 6): the GM's idea call ----
+  /** the raw signals (signals.ts): the Guard's and the runner's history, the active slot's log, BACKLOG.md of the tree, the CLI's `signals` */
+  rawSignals(changeDir: string): Promise<RawSignals>;
+  /** the GM's idea call: a read-only Workshop run on <changeDir>/tree (workshop.ts runIdea) */
+  idea(o: { changeDir: string; prompt: string }): Promise<WorkshopRun>;
+  /** the idea judge (tester-01): no tools, no mount (workshop.ts runJudge) */
+  judge(o: { prompt: string; name: string }): Promise<WorkshopRun>;
 }
 
 export type ChangeOutcome = {
@@ -297,7 +316,7 @@ async function quotaReason(fx: RunnerEffects): Promise<string | null> {
 }
 
 /** Every pause source, in order (C2): stopping → PAUSED → the quota pause → the run halt or the Settings › Evolution pause (`halted`) */
-async function stopReason(fx: RunnerEffects): Promise<string | null> {
+export async function stopReason(fx: RunnerEffects): Promise<string | null> {
   if (fx.stopping()) return 'the runner is stopping';
   const p = await fx.paused();
   if (p !== null) return `the runner is paused (PAUSED: ${p.trim().slice(0, 200)})`;
@@ -931,17 +950,18 @@ function memo<T>(f: () => Promise<T>): () => Promise<T> {
 
 /**
  * M1 reconcile, PAUSED, the quota pause, M2 unfinished Guard deploy, Settings › Evolution (`config`: unreadable → paused, C2),
- * the day cap in force, claim (with the run halt and the Settings pause, M7), one change, then I3 settle. Every result ends
- * with the scorecard sync (syncIfChanged). The caller holds the runner lock.
+ * the day cap in force, claim (with the run halt and the Settings pause, M7), [nothing claimed: one GM idea (ideas.ts), a filed
+ * one claimed at once], one change, then I3 settle. Every result ends with the scorecard sync (syncIfChanged). The caller holds
+ * the runner lock. `cadence`: the 30-min idea cadence applies (`run`; `once` ignores it, G5).
  */
-async function tickLocked(fx: RunnerEffects, inject: boolean): Promise<TickResult> {
+async function tickLocked(fx: RunnerEffects, inject: boolean, cadence: boolean): Promise<TickResult> {
   const t: { limits: Limits | null } = { limits: null };
-  const r = await tickBody(fx, inject, t);
+  const r = await tickBody(fx, inject, cadence, t);
   if (!fx.stopping()) await syncIfChanged(fx, t.limits, r.kind === 'paused' || r.kind === 'halted' ? r.reason : null);
   return r;
 }
 
-async function tickBody(fx: RunnerEffects, inject: boolean, t: { limits: Limits | null }): Promise<TickResult> {
+async function tickBody(fx: RunnerEffects, inject: boolean, cadence: boolean, t: { limits: Limits | null }): Promise<TickResult> {
   const config = memo(() => fx.missions.config());
   // a rollback settled before the settings were read uses their limit; unreadable → the host ceiling (as at startup)
   const limit = async () => {
@@ -974,8 +994,16 @@ async function tickBody(fx: RunnerEffects, inject: boolean, t: { limits: Limits 
   if (streak !== null) return { kind: 'paused', reason: streak };
   const count = claimsToday(h, fx.now());
   if (count >= limits.changesPerDay) return { kind: 'cap', count };
-  const n = await fx.missions.next();
+  let n = await fx.missions.next();
   if (n.halted !== undefined) return { kind: 'halted', reason: n.halted };
+  if (!n.mission) {
+    // step 3 (S1): nothing queued → at most one GM idea (ideas.ts); a filed idea is claimed in the same tick. An idea tick that
+    // files nothing is an idle tick (F13: TickResult gains no kind; `once` exits 5)
+    const idea = await ideaTick(fx, limits, await config(), { inject, cadence });
+    if (idea?.outcome !== 'filed') return { kind: 'idle' };
+    n = await fx.missions.next();
+    if (n.halted !== undefined) return { kind: 'halted', reason: n.halted };
+  }
   const m = n.mission;
   if (!m) return { kind: 'idle' };
   if (!ID_RE.test(m.id)) {
@@ -1034,7 +1062,8 @@ export async function once(fx: RunnerEffects, o: { inject: boolean }): Promise<T
   try {
     await startup(fx);
     if (fx.stopping()) return { kind: 'idle' };
-    return await tickLocked(fx, o.inject);
+    // G5: `once` ignores the idea cadence (back-to-back watched runs each get an idea)
+    return await tickLocked(fx, o.inject, false);
   } finally {
     await release();
   }
@@ -1060,7 +1089,7 @@ export async function runForever(fx: RunnerEffects, o: { maxTicks?: number } = {
     if (!release) r = { kind: 'busy' };
     else {
       try {
-        r = await tickLocked(fx, false);
+        r = await tickLocked(fx, false, true);
       } catch (e) {
         const s = await fx.secrets().catch(() => [] as string[]);
         fx.log(s.length ? `tick failed: ${storable(redactSecrets(msg(e), s)).slice(0, 500)}` : 'tick failed (details withheld: the secrets to redact them with cannot be read)');

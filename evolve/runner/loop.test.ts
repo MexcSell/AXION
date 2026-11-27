@@ -4,15 +4,19 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { randomBytes } from 'node:crypto';
 import { approve, claimsToday, once, rollbackStreak, runForever, startup, StillDeploying } from './loop.ts';
-import type { ChangeRow, CliConfig, DeployAnswer, EvolveRunnerStatus, GuardStep, HistoryEntry, RunnerEffects, WriteResult } from './loop.ts';
+import type { ChangeRow, CliConfig, CliSignals, DeployAnswer, EvolveRunnerStatus, GuardStep, HistoryEntry, RunnerEffects, WriteResult } from './loop.ts';
 import type { ChurnEntry } from './churn.ts';
 import type { DbSettings } from './limits.ts';
 import { createHash } from 'node:crypto';
-import type { Mission } from './prompts.ts';
-import type { EngineerResult } from './workshop.ts';
+import type { IdeaInfo, Mission } from './prompts.ts';
+import { reviewerPrompt } from './prompts.ts';
+import type { EngineerResult, WorkshopRun } from './workshop.ts';
+import type { RawSignals } from './signals.ts';
 import type { ClassifyInput } from '../guard/classify.ts';
 import { secretForms } from './gates.ts';
 import { AGENTS, CAPS, TIMING } from './config.ts';
+import { HOST_LIMITS } from './limits.ts';
+import { ideaTick } from './ideas.ts';
 
 const SECRET = ['sk', 'ant', 'oat01', randomBytes(24).toString('base64url')].join('-');
 const BASE = 'b'.repeat(40);
@@ -73,7 +77,17 @@ type Script = {
   guardLines: unknown[];
   /** runs inside fx.deploy, before it answers */
   onDeploy: () => void;
+  // ---- step 3 (Task 6): the GM's idea call ----
+  /** the GM's idea run (default: one valid idea) */
+  ideaRun: () => WorkshopRun;
+  /** the judge's run (default: ok) */
+  judgeRun: () => WorkshopRun;
+  cliSignals: () => CliSignals;
 };
+
+const IDEA: IdeaInfo = { title: 'Collapse the files list after 20 files', goal: 'Long file lists push the change report off the screen; collapse them.',
+  check: 'a web test renders 25 files and sees 20 plus a "show 5 more" button', area: ['web/src/features/mission'], why: 'BACKLOG.md asks for it' };
+const ideasText = (...ideas: IdeaInfo[]) => `I read the code.\n<ideas>${JSON.stringify(ideas.length ? ideas : [IDEA])}</ideas>`;
 
 const settings = (o: Partial<DbSettings> = {}): DbSettings => ({ changesPerDay: 12, wallMinutes: 45, engineerMinutes: 30, rollbacksToPause: 2,
   ideasEnabled: false, paused: false, pauseReason: null, updatedAt: '2026-11-27T09:00:00.000Z', updatedBy: 'u-1', ...o });
@@ -101,6 +115,10 @@ function fake(s: Partial<Script> = {}) {
   const engineerInputs: { attempt: number; feedback?: string; capMs?: number }[] = [];
   const reviewerDiffs: string[] = [];
   const deployInputs: { ref: string; sha: string; approve?: { sha: string; base: string } }[] = [];
+  const ideaInputs: { changeDir: string; prompt: string }[] = [];
+  const judgeInputs: { prompt: string; name: string }[] = [];
+  const filed: IdeaInfo[] = [];
+  const reviewerMissions: Mission[] = [];
   let attemptNow = 0;
   const fx: RunnerEffects = {
     missions: {
@@ -133,6 +151,15 @@ function fake(s: Partial<Script> = {}) {
       async sync(p) { calls.push('sync'); s.sync?.(p); syncs.push(JSON.parse(JSON.stringify(p))); },
       async settingsPause(reason) { calls.push(`settingsPause:${reason}`); },
       async settingsResume() { calls.push('settingsResume'); },
+      async signals() { calls.push('signals'); return s.cliSignals?.() ?? { halts: [], missions: [] }; },
+      async fileIdea(idea) {
+        calls.push('fileIdea');
+        filed.push(idea);
+        const id = `M-${90 + filed.length}`;
+        queue.push({ id, title: idea.title, text: idea.goal, criteria: [idea.check], owner: 'Luca', origin: 'idea', idea });
+        return { id };
+      },
+      async settingsSet(p) { calls.push(`settingsSet:${JSON.stringify(p)}`); },
     },
     async secrets() { return s.secrets?.() ?? [SECRET, 'pw-' + 'x'.repeat(20)]; },
     async paused() { return s.paused?.() ?? paused; },
@@ -171,7 +198,7 @@ function fake(s: Partial<Script> = {}) {
     },
     async importObjects() { calls.push('import'); },
     async typecheck() { calls.push('typecheck'); return s.typecheck?.(attemptNow) ?? { ok: true, log: '' }; },
-    async reviewer(o) { calls.push('reviewer'); reviewerDiffs.push(o.diff); return s.reviewer?.(attemptNow) ?? { ok: true, concerns: [] }; },
+    async reviewer(o) { calls.push('reviewer'); reviewerDiffs.push(o.diff); reviewerMissions.push(o.mission); return s.reviewer?.(attemptNow) ?? { ok: true, concerns: [] }; },
     async resolveRef(ref) { return refs[ref] ?? null; },
     async setRef(ref, sha) { calls.push(`setRef:${ref}`); refs[ref] = sha; },
     async deleteRef(ref) { calls.push(`deleteRef:${ref}`); delete refs[ref]; },
@@ -207,9 +234,16 @@ function fake(s: Partial<Script> = {}) {
     async patchId(diff) { calls.push('patchId'); return s.patchId ? s.patchId(diff) : createHash('sha1').update(`${diff}#${++patchN}`).digest('hex'); },
     async guardLines() { return guard.map((l) => ({ ...(l as object) })); },
     async writeScorecard() { calls.push('writeScorecard'); },
+    async rawSignals(changeDir) {
+      calls.push('rawSignals');
+      const r: RawSignals = { guard: guard.map((l) => ({ ...(l as object) })), runner: history.map((e) => ({ ...e })), logs: '', backlog: `# Backlog (${changeDir})`, cli: await fx.missions.signals() };
+      return r;
+    },
+    async idea(o) { calls.push('idea'); ideaInputs.push(o); return s.ideaRun?.() ?? { ok: true, text: ideasText(), timedOut: false }; },
+    async judge(o) { calls.push('judge'); judgeInputs.push(o); return s.judgeRun?.() ?? { ok: true, text: '{"ok": true, "concerns": []}', timedOut: false }; },
   };
   const finish = () => writes.filter((w) => w.kind === 'finish');
-  return { fx, calls, writes, history, refs, engineerInputs, reviewerDiffs, deployInputs, finish, isPaused: () => paused,
+  return { fx, calls, writes, history, refs, engineerInputs, reviewerDiffs, deployInputs, finish, isPaused: () => paused, ideaInputs, judgeInputs, filed, reviewerMissions,
     churn, syncs, logs, guard, quota: () => quota, advance: (ms: number) => { now += ms; }, now: () => now,
     /** the owner's Retry (or any re-queue): the mission is claimable again */
     requeue: (m: Mission) => { queue.push(m); } };
@@ -1294,4 +1328,155 @@ test('M3: Guard deploy and busy-wait time do not count against the wall cap (a 4
     assert.equal(f.finish()[0].body.outcome, 'completed', `wall ${wall}: ${f.finish()[0].body.text}`);
     assert.equal(f.engineerInputs[1].capMs, Math.min(30, wall) * 60_000, 'the Guard time is not taken from the engineer\'s cap');
   }
+});
+
+// ---- step 3 (Task 6): the GM's ideas ----
+
+const ideasOn = (o: Partial<DbSettings> = {}) => () => cfgOf({ ideasEnabled: true, ...o });
+const ideaLines = (h: HistoryEntry[]) => h.filter((e) => (e.event as string) === 'idea');
+
+test('idea tick: ideas off → no idea call; on → one idea call, judge ok → fileIdea with the pick, then next claims it in the same tick', async () => {
+  const off = fake({ missions: [] });
+  assert.deepEqual(await once(off.fx, { inject: false }), { kind: 'idle' });
+  for (const c of ['idea', 'judge', 'signals', 'rawSignals', 'fileIdea']) assert.ok(!off.calls.includes(c), c);
+  assert.deepEqual(ideaLines(off.history), []);
+
+  const f = fake({ missions: [], config: ideasOn() });
+  const r = await once(f.fx, { inject: false });
+  assert.equal(r.kind, 'change');
+  assert.equal(r.kind === 'change' && r.outcome.mission, 'M-91');
+  assert.equal(r.kind === 'change' && r.outcome.outcome, 'live');
+  inOrder(f.calls, ['next', 'export:a1', 'rawSignals', 'signals', 'idea', 'judge', 'remove:idea-20261127100000', 'fileIdea', 'next', 'export:a1', 'engineer:a1', 'deploy', 'finish:completed']);
+  assert.equal(f.calls.filter((c) => c === 'idea').length, 1);
+  assert.deepEqual(f.filed, [IDEA]);
+  // the tree of the idea call fits exportTree's layout (F12); the judge is named after it
+  assert.equal(f.ideaInputs[0].changeDir, '/changes/idea-20261127100000/a1');
+  assert.equal(f.judgeInputs[0].name, 'idea-20261127100000-judge');
+  assert.match(f.judgeInputs[0].prompt, /Collapse the files list after 20 files/);
+  // the prompt carries the signals as untrusted data (here the backlog from the exported tree)
+  assert.match(f.ideaInputs[0].prompt, /<signals_untrusted[^>]*>[\s\S]*# Backlog \(\/changes\/idea-20261127100000\/a1\)/);
+  const lines = ideaLines(f.history);
+  assert.equal(lines.length, 1);
+  assert.equal(lines[0].outcome, 'filed');
+  assert.equal(lines[0].mission, 'M-91');
+  // the idea line comes before the claim of the filed mission
+  assert.deepEqual(f.history.map((h) => h.event), ['idea', 'claim', 'deploy', 'end']);
+  assert.equal(f.history[1].origin, 'idea');
+});
+
+test('idea cadence: a filed idea 10 min ago → no call in run (cadence true); once (cadence false) still calls', async () => {
+  const recent: HistoryEntry = { at: new Date(T0 - 10 * 60_000).toISOString(), event: 'idea' as HistoryEntry['event'], outcome: 'filed', mission: 'M-80' };
+  const r = fake({ missions: [], config: ideasOn(), history: [recent] });
+  await runForever(r.fx, { maxTicks: 1 });
+  assert.ok(!r.calls.includes('idea'), 'run: within 30 min of the last idea line → no call');
+  const r2 = fake({ missions: [], config: ideasOn(), history: [{ ...recent, at: new Date(T0 - 31 * 60_000).toISOString() }] });
+  await runForever(r2.fx, { maxTicks: 1 });
+  assert.equal(r2.calls.filter((c) => c === 'idea').length, 1, 'run: 31 min later → one call');
+  const o = fake({ missions: [], config: ideasOn(), history: [recent] });
+  await once(o.fx, { inject: false });
+  assert.equal(o.calls.filter((c) => c === 'idea').length, 1, 'once ignores the cadence (G5)');
+  // a run tick right after an idea line of its own (any outcome) waits again
+  const r3 = fake({ missions: [], config: ideasOn(), ideaRun: () => ({ ok: true, text: 'nothing worth doing', timedOut: false }) });
+  await runForever(r3.fx, { maxTicks: 3 });
+  assert.equal(r3.calls.filter((c) => c === 'idea').length, 1, 'one idea call per 30 min under run');
+});
+
+test('an idea tick that files nothing returns {kind:\'idle\'}', async () => {
+  for (const [name, plan, outcome] of [
+    ['no ideas', { ideaRun: () => ({ ok: true, text: 'Nothing stands out. <ideas>[]</ideas>', timedOut: false }) }, 'none'],
+    ['all dropped', { ideaRun: () => ({ ok: true, text: ideasText({ ...IDEA, area: ['evolve/guard'] }), timedOut: false }) }, 'dropped'],
+    ['idea call failed', { ideaRun: () => ({ ok: false, text: '', timedOut: true, error: 'killed at the wall cap (600 s)' }) }, 'error'],
+  ] as const) {
+    const f = fake({ missions: [], config: ideasOn(), ...plan });
+    const r = await once(f.fx, { inject: false });
+    assert.deepEqual(r, { kind: 'idle' }, name);
+    assert.ok(!f.calls.includes('fileIdea'), name);
+    const lines = ideaLines(f.history);
+    assert.equal(lines.length, 1, name);
+    assert.equal(lines[0].outcome, outcome, name);
+    assert.ok(f.calls.includes('remove:idea-20261127100000'), `${name}: the idea tree is removed`);
+    if (outcome === 'dropped') assert.match(lines[0].reason ?? '', /protected/);
+  }
+  // an effect that throws (the export) → an error line, idle, the tree removed
+  const g = fake({ missions: [], config: ideasOn() });
+  g.fx.exportTree = async () => { throw new Error('git archive failed'); };
+  assert.deepEqual(await once(g.fx, { inject: false }), { kind: 'idle' });
+  assert.equal(ideaLines(g.history)[0].outcome, 'error');
+  assert.match(ideaLines(g.history)[0].reason ?? '', /git archive failed/);
+});
+
+test('queuedIdeas 1 → no call; day cap reached → no call; inject → no call', async () => {
+  const q = fake({ missions: [], config: () => ({ ...cfgOf({ ideasEnabled: true }), queuedIdeas: 1 }) });
+  await once(q.fx, { inject: false });
+  assert.ok(!q.calls.includes('idea'));
+  const claims = Array.from({ length: 3 }, (_, i): HistoryEntry => ({ at: new Date(T0 - (i + 1) * 60_000).toISOString(), event: 'claim', mission: `M-${i}` }));
+  // the tick stops at the cap before next; ideaTick checks the cap itself too
+  const cap = fake({ missions: [], config: ideasOn({ changesPerDay: 3 }), history: claims });
+  assert.equal((await once(cap.fx, { inject: false })).kind, 'cap');
+  assert.ok(!cap.calls.includes('idea'));
+  const lim = { ...HOST_LIMITS, ideasEnabled: true, changesPerDay: 3 };
+  assert.equal(await ideaTick(cap.fx, lim, cfgOf({ ideasEnabled: true }), { inject: false, cadence: false }), null);
+  assert.equal(await ideaTick(cap.fx, { ...lim, changesPerDay: 4 }, cfgOf({ ideasEnabled: true }), { inject: true, cadence: false }), null);
+  assert.equal(await ideaTick(cap.fx, { ...lim, changesPerDay: 4, ideasEnabled: false }, cfgOf(), { inject: false, cadence: false }), null);
+  assert.ok(!cap.calls.includes('idea'));
+  const ok = await ideaTick(cap.fx, { ...lim, changesPerDay: 4 }, cfgOf({ ideasEnabled: true }), { inject: false, cadence: false });
+  assert.deepEqual(ok, { kind: 'idea', outcome: 'filed', mission: 'M-91' });
+  const inj = fake({ missions: [], config: ideasOn() });
+  await once(inj.fx, { inject: true });
+  assert.ok(!inj.calls.includes('idea'), 'an inject run never calls the GM');
+  for (const f of [q, inj]) assert.deepEqual(ideaLines(f.history), []);
+  assert.deepEqual(ideaLines(cap.history).map((e) => e.outcome), ['filed'], 'only the call that ran wrote a line');
+});
+
+test('judge not ok → judged_out line with the concerns, nothing filed', async () => {
+  const f = fake({ missions: [], config: ideasOn(), judgeRun: () => ({ ok: true, text: '{"ok": false, "concerns": ["cosmetic churn: no signal supports it"]}', timedOut: false }) });
+  const r = await once(f.fx, { inject: false });
+  assert.deepEqual(r, { kind: 'idle' });
+  assert.ok(!f.calls.includes('fileIdea'));
+  const [line] = ideaLines(f.history);
+  assert.equal(line.outcome, 'judged_out');
+  assert.match(line.reason ?? '', /cosmetic churn: no signal supports it/);
+  // a judge run that fails is not an ok either (fail closed)
+  const g = fake({ missions: [], config: ideasOn(), judgeRun: () => ({ ok: false, text: '', timedOut: false, error: 'CLI error' }) });
+  await once(g.fx, { inject: false });
+  assert.ok(!g.calls.includes('fileIdea'));
+  assert.equal(ideaLines(g.history)[0].outcome, 'error');
+});
+
+test('quota in the idea call → quota pause, outcome quota', async () => {
+  const until = T0 + 2 * 3_600_000;
+  const f = fake({ missions: [], config: ideasOn(), ideaRun: () => ({ ok: false, text: '', timedOut: false, error: 'CLI error', quota: { until } }) });
+  assert.deepEqual(await once(f.fx, { inject: false }), { kind: 'idle' });
+  assert.equal(f.quota()?.until, until);
+  assert.match(f.quota()?.reason ?? '', /GM/);
+  assert.equal(ideaLines(f.history)[0].outcome, 'quota');
+  assert.ok(!f.calls.includes('judge') && !f.calls.includes('fileIdea'));
+  // the next tick is paused by it
+  assert.equal((await once(f.fx, { inject: false })).kind, 'paused');
+  // the judge's quota too
+  const g = fake({ missions: [], config: ideasOn(), judgeRun: () => ({ ok: false, text: '', timedOut: false, quota: { until } }) });
+  await once(g.fx, { inject: false });
+  assert.equal(g.quota()?.until, until);
+  assert.equal(ideaLines(g.history)[0].outcome, 'quota');
+  assert.ok(!g.calls.includes('fileIdea'));
+});
+
+test('a pause during the idea call stops before filing (the kill switch covers the idea and the judge)', async () => {
+  let f: ReturnType<typeof fake>;
+  let paused = false;
+  f = fake({ missions: [], config: ideasOn(), paused: () => (paused ? 'paused by the owner' : null),
+    ideaRun: () => { paused = true; return { ok: true, text: ideasText(), timedOut: false }; } });
+  assert.deepEqual(await once(f.fx, { inject: false }), { kind: 'idle' });
+  assert.ok(!f.calls.includes('judge') && !f.calls.includes('fileIdea'));
+  assert.match(ideaLines(f.history)[0].reason ?? '', /paused/);
+});
+
+test('an idea mission\'s diff review uses the idea rule', async () => {
+  const f = fake({ missions: [], config: ideasOn() });
+  await once(f.fx, { inject: false });
+  const m = f.reviewerMissions[0];
+  assert.equal(m.origin, 'idea');
+  assert.deepEqual(m.idea, IDEA);
+  const p = reviewerPrompt({ mission: m, diff: f.reviewerDiffs[0], idea: m.idea });
+  assert.match(p, /This mission is the GM's own idea, not the owner's request/);
 });

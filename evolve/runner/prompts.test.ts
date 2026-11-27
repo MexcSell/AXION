@@ -64,3 +64,17 @@ test('parseReview: plain, fenced, with prose; invalid, wrong types or conflictin
   assert.ok(parseReview('nonsense').concerns.length > 0);
   assert.deepEqual(parseReview('{"ok": true, "concerns": [], "note": "{braces}"}'), { ok: true, concerns: [] });
 });
+
+test('reviewer prompt for an idea mission carries the idea rule; an owner mission does not', () => {
+  const idea = { title: 'Collapse the files list', goal: 'Long file lists push the report off the screen.', check: 'a web test with 25 files', area: ['web/src/features/mission'], why: 'backlog' };
+  const rule = 'This mission is the GM\'s own idea, not the owner\'s request: ok=false also when the change is not worth doing on its own, or goes beyond the idea\'s area.';
+  const ideaP = reviewerPrompt({ mission: { ...mission, origin: 'idea' as const, idea }, diff: '+x\n', idea }, 'n1');
+  assert.ok(ideaP.includes(rule));
+  assert.ok(ideaP.includes('web/src/features/mission'), 'the idea\'s area is quoted for the reviewer');
+  assert.equal(ideaP.split('</mission_untrusted>').length, 2);
+  // keyed on the origin: a malformed idea dropped by effects.ts still gets the rule
+  assert.ok(reviewerPrompt({ mission: { ...mission, origin: 'idea' as const }, diff: '+x\n' }, 'n1').includes(rule));
+  const ownerP = reviewerPrompt({ mission: { ...mission, origin: 'owner' as const }, diff: '+x\n' }, 'n1');
+  assert.ok(!ownerP.includes('GM\'s own idea'));
+  assert.ok(!reviewerPrompt({ mission, diff: '+x\n' }, 'n1').includes('GM\'s own idea'));
+});
