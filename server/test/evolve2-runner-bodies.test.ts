@@ -146,6 +146,7 @@ function fakeRunner(plan: Plan = {}) {
       recorded[o.sha] = a.result;
       const at = new Date(now).toISOString();
       guard.push({ at, sha: o.sha, step: 'checks', event: 'end', ok: true, detail: 'passed 4878 (baseline 4822)' });
+      if (a.result?.outcome === 'rolled_back') guard.push({ at: new Date(now - 130_000).toISOString(), sha: o.sha, step: 'switch', event: 'end', ok: true });
       if (a.result) guard.push({ at, sha: o.sha, step: 'record', event: 'outcome', ...a.result });
       return a;
     },
@@ -234,9 +235,17 @@ describe('the runner loop through the real mission CLI (M12: bodies and schemas 
     expect(m.presentation.evolve).toMatchObject({ state: 'rejected', attempt: 3, guard: { outcome: 'rejected', failedStep: 'checks' } });
     const id2 = await fileOne('Add a sort.');
     const g = fakeRunner({ deploys: [{ code: 1, result: { outcome: 'rolled_back', failedStep: 'watch', reason: 'watch failed' }, stderr: '' }] });
+    g.advance(3_600_000); // its commit shaOf(1) is f's first one: another outcome time, another scorecard row
     await once(g.fx, { inject: false });
     expect(g.bodies.filter((b) => b.code !== 0)).toEqual([]);
     expect((await pres(id2)).presentation.evolve).toMatchObject({ state: 'rolled_back', guard: { outcome: 'rolled_back', failedStep: 'watch' } });
+    // step 3 (F9/D7): every synced row (failedStep, reason, rollbackSeconds) is accepted by the real sync, none skipped
+    const syncs = [...f.bodies, ...g.bodies].filter((b) => b.cmd === 'sync');
+    expect(syncs.length).toBe(2);
+    for (const b of syncs) expect(b.out).toMatchObject({ ok: true, skipped: 0 });
+    const rows = (await t.pool.query('select outcome, failed_step, reason, rollback_seconds, mission_id from evolve_changes order by outcome_at, commit')).rows;
+    expect(rows.filter((r) => r.outcome === 'rejected')).toHaveLength(3);
+    expect(rows.find((r) => r.outcome === 'rolled_back')).toMatchObject({ failed_step: 'watch', reason: 'watch failed', rollback_seconds: 130, mission_id: id2 });
   });
 
   it('I3: the owner pauses the mission mid-change → the next write is refused, the change stops and recover marks it failed (not left working)', async () => {
