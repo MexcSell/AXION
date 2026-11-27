@@ -46,7 +46,7 @@ describe('/evolve/settings', () => {
 
   it('PUT settings out of range → 400', async () => {
     const { A } = await setup();
-    for (const body of [{ changesPerDay: 13 }, { changesPerDay: 0 }, { wallMinutes: 46 }, { rollbacksToPause: 3 }, { engineerMinutes: 4 }, { changesPerDay: 2.5 }, { ideasEnabled: 'yes' }, { paused: true }, { nope: 1 }]) {
+    for (const body of [{ changesPerDay: 13 }, { changesPerDay: 0 }, { wallMinutes: 46 }, { rollbacksToPause: 3 }, { engineerMinutes: 4 }, { changesPerDay: 2.5 }, { ideasEnabled: 'yes' }, { paused: true }, { nope: 1 }, {}]) { // {} changes nothing: refused, so no settings row and no empty audit row appear
       const r = await A.admin.req('PUT', '/evolve/settings', body);
       expect(r.status, JSON.stringify(body)).toBe(400);
       expect(r.body.code).toBe('VALIDATION');
