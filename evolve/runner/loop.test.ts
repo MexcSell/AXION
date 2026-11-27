@@ -210,7 +210,9 @@ function fake(s: Partial<Script> = {}) {
   };
   const finish = () => writes.filter((w) => w.kind === 'finish');
   return { fx, calls, writes, history, refs, engineerInputs, reviewerDiffs, deployInputs, finish, isPaused: () => paused,
-    churn, syncs, logs, guard, quota: () => quota, advance: (ms: number) => { now += ms; }, now: () => now };
+    churn, syncs, logs, guard, quota: () => quota, advance: (ms: number) => { now += ms; }, now: () => now,
+    /** the owner's Retry (or any re-queue): the mission is claimable again */
+    requeue: (m: Mission) => { queue.push(m); } };
 }
 
 /** `want` appears in `calls` in this order (other calls may sit between) */
@@ -1240,4 +1242,56 @@ test('a revert mission without a usable revertOf is refused as "unusable revert"
   const g = fake({ missions: [{ ...mission('M-9'), origin: 'idea' }] });
   await once(g.fx, { inject: false });
   assert.equal(g.history.find((h) => h.event === 'claim')!.origin, 'idea');
+});
+
+// ---- Task 5 fix round 1: I1, I2, M3 ----
+
+test('I1 (C2): DB rollbacksToPause 1 and startup reconciles one rollback (with the host value 2) → the first tick writes PAUSED, returns paused and runs no next; approve refuses the same way', async () => {
+  const open: HistoryEntry = { at: '2026-11-27T09:30:00Z', event: 'deploy', mission: 'M-5', attempt: 1, commit: shaOf(5), base: BASE, ref: 'incoming/evolve-M-5-a1', since: '2026-11-27T09:30:00Z', patchId: 'f'.repeat(40), areas: ['web'] };
+  const f = fake({ history: [open], config: () => cfgOf({ rollbacksToPause: 1 }), guardOutcome: (sha) => (sha === shaOf(5) ? { outcome: 'rolled_back', failedStep: 'watch', reason: 'r' } : null) });
+  const r = await once(f.fx, { inject: false });
+  assert.equal(r.kind, 'paused');
+  assert.match(r.kind === 'paused' ? r.reason : '', /^1 consecutive changes were rolled back/);
+  assert.match(f.isPaused() ?? '', /^1 consecutive/);
+  assert.ok(!f.calls.includes('next'));
+  // the owner lowers the setting to 1 while the streak is 1: approve is refused, nothing deployed
+  const held: HistoryEntry = { at: '2026-11-27T09:40:00Z', event: 'held', mission: 'M-1', attempt: 1, ref: 'incoming/evolve-M-1-a1', commit: shaOf(1), base: BASE };
+  const prior: HistoryEntry = { at: '2026-11-27T09:00:00Z', event: 'end', mission: 'M-0', outcome: 'rolled_back' };
+  const g = fake({ history: [prior, held], refs: { 'incoming/evolve-M-1-a1': shaOf(1) }, config: () => cfgOf({ rollbacksToPause: 1 }) });
+  const a = await approve(g.fx, 'M-1');
+  assert.equal(a.code, 1);
+  assert.match(a.message, /1 consecutive changes were rolled back/);
+  assert.ok(!g.calls.includes('approved') && !g.calls.includes('deploy'));
+  assert.match(g.isPaused() ?? '', /^1 consecutive/);
+  // a streak under the limit claims as before
+  const h = fake({ history: [prior], config: () => cfgOf({ rollbacksToPause: 2 }) });
+  assert.equal((await once(h.fx, { inject: false })).kind, 'change');
+});
+
+test('I2: the quota requeue budget restarts after a non-requeued end (a Retry): the first hit after it requeues again', async () => {
+  const f = fake({ engineer: () => ({ ok: false, report: '', timedOut: false, quota: { until: T0 + 600_000 } }) });
+  for (let n = 1; n <= 4; n++) {
+    if (n > 1) f.advance(f.quota()!.until - f.now() + 1000);
+    await once(f.fx, { inject: false });
+  }
+  assert.deepEqual(f.finish().map((w) => w.body.outcome), ['requeue', 'requeue', 'requeue', 'failed']);
+  // the owner presses Retry: the mission is claimed again; the next hit is requeue 1 of 3, not a failure
+  f.advance(f.quota()!.until - f.now() + 1000);
+  f.requeue(mission('M-1'));
+  await once(f.fx, { inject: false });
+  assert.equal(f.finish().at(-1)!.body.outcome, 'requeue');
+  assert.match(f.finish().at(-1)!.body.text, /requeue 1 of 3/);
+});
+
+test('M3: Guard deploy and busy-wait time do not count against the wall cap (a 40-min deploy, then a 6-min attempt 2 under a 45-min wall; also under a 10-min DB wall)', async () => {
+  for (const wall of [45, 10]) {
+    let f: ReturnType<typeof fake>;
+    let deploys = 0;
+    f = fake({ config: () => cfgOf({ wallMinutes: wall }), deploys: [busy(), rejected('checks', 'checks failed'), live()],
+      onDeploy: () => { if (++deploys === 2) f.advance(40 * 60_000); },
+      engineer: (o) => { if (o.attempt === 2) f.advance(6 * 60_000); return { ok: true, report: '{}', timedOut: false }; } });
+    await once(f.fx, { inject: false });
+    assert.equal(f.finish()[0].body.outcome, 'completed', `wall ${wall}: ${f.finish()[0].body.text}`);
+    assert.equal(f.engineerInputs[1].capMs, Math.min(30, wall) * 60_000, 'the Guard time is not taken from the engineer\'s cap');
+  }
 });

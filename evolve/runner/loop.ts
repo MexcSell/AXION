@@ -420,14 +420,28 @@ async function pauseUnclear(fx: RunnerEffects, id: string, a: DeployAnswer, red:
   fx.log(why);
 }
 
-/** `limit` (step 3): the rollbacks in a row before the pause in force (Settings › Evolution min()'d with the ceiling) */
-async function pauseOnStreak(fx: RunnerEffects, id: string, limit: number): Promise<void> {
-  if (rollbackStreak(await fx.readHistory()) < limit) return;
+/**
+ * `limit` (step 3): the rollbacks in a row before the pause in force (Settings › Evolution min()'d with the ceiling). Returns the
+ * reason when it wrote PAUSED, else null.
+ */
+async function pauseOnStreak(fx: RunnerEffects, id: string, limit: number): Promise<string | null> {
+  if (rollbackStreak(await fx.readHistory()) < limit) return null;
   const why = `${limit} consecutive changes were rolled back (last: ${id}); paused by the runner at ${new Date(fx.now()).toISOString()}. `
     + 'Remove with: axion-evolve resume';
   await fx.writePaused(why);
   await fx.appendHistory({ event: 'pause', reason: why });
   fx.log(why);
+  return why;
+}
+
+/**
+ * Fix round 1, I1 (C2): before a claim or an approve, the streak is compared with the limit in force. A rollback settled with a
+ * looser limit (startup's host value, unreadable settings) or a setting lowered meanwhile must not let the next change start.
+ */
+async function streakPause(fx: RunnerEffects, h: HistoryEntry[], limit: number): Promise<string | null> {
+  if (rollbackStreak(h) < limit) return null;
+  const last = [...h].reverse().find((e) => e.event === 'end' && e.outcome === 'rolled_back');
+  return pauseOnStreak(fx, last?.mission ?? '?', limit);
 }
 
 type Deployed = { ref: string; sha: string; base: string; since: string };
@@ -441,6 +455,9 @@ type Deployed = { ref: string; sha: string; base: string; since: string };
 export async function runChange(fx: RunnerEffects, m: Mission, opts: { inject: boolean; limits: Limits }): Promise<ChangeOutcome> {
   const t0 = fx.now();
   const lim = opts.limits;
+  /** M3: the Guard's time (deploys and busy waits) is not the runner's work: excluded from the wall clock */
+  let guardMs = 0;
+  const elapsed = () => fx.now() - t0 - guardMs;
   const secrets = await fx.secrets().catch(() => [] as string[]);
   const w = writer(fx, m.id, secrets);
   const red = w.red;
@@ -476,7 +493,7 @@ export async function runChange(fx: RunnerEffects, m: Mission, opts: { inject: b
   const checkpoint = async (before: string) => {
     const why = await stopReason(fx);
     if (why) throw new Stop(`Stopped before ${before}: ${why}.`);
-    if (fx.now() - t0 >= lim.wallMs) throw new Stop(`Stopped: the change hit its wall cap of ${Math.round(lim.wallMs / 60_000)} min before ${before}.`);
+    if (elapsed() >= lim.wallMs) throw new Stop(`Stopped: the change hit its wall cap of ${Math.round(lim.wallMs / 60_000)} min before ${before}.`);
   };
   /**
    * B8: Claude 1's usage limit. The quota pause is written first (the next tick is paused until `until`), then the mission is
@@ -486,7 +503,15 @@ export async function runChange(fx: RunnerEffects, m: Mission, opts: { inject: b
     const why = `Claude 1's usage limit was reached (${who}, ${m.id} attempt ${attempt})`;
     await fx.writeQuotaPause(until, why);
     fx.log(`${why}; the runner pauses until ${isoOf(until)}`);
-    const n = (await fx.readHistory()).filter((e) => e.event === 'end' && e.mission === m.id && e.outcome === 'requeued').length + 1;
+    // I2: the budget restarts after the mission's newest other end (e.g. a Retry after "reached 4 times"); a settled line is no end
+    let n = 1;
+    const h = await fx.readHistory();
+    for (let i = h.length - 1; i >= 0; i--) {
+      const e = h[i];
+      if (e.event !== 'end' || e.mission !== m.id || e.outcome === 'settled') continue;
+      if (e.outcome !== 'requeued') break;
+      n++;
+    }
     if (n > QUOTA.maxRequeues) {
       return await end('failed', 'failed', `Claude 1's usage limit was reached ${n} times while this mission ran; it is not requeued again. `
         + 'Nothing was deployed. Retry the mission once the limit has reset.', { state: 'failed' });
@@ -509,7 +534,7 @@ export async function runChange(fx: RunnerEffects, m: Mission, opts: { inject: b
       const changeDir = await fx.exportTree(m.id, attempt, base);
 
       // ---- engineer (nothing it produced is shown before the gates) ----
-      const capMs = Math.max(60_000, Math.min(lim.engineerMs, lim.wallMs - (fx.now() - t0)));
+      const capMs = Math.max(60_000, Math.min(lim.engineerMs, lim.wallMs - elapsed()));
       const eng = await fx.engineer({ changeDir, mission: m, attempt, capMs, ...(feedback !== undefined ? { feedback } : {}) });
       if (eng.containerAlive) {
         if (eng.quota) await fx.writeQuotaPause(eng.quota.until, `Claude 1's usage limit was reached (the engineer, ${m.id} attempt ${attempt})`);
@@ -623,7 +648,9 @@ export async function runChange(fx: RunnerEffects, m: Mission, opts: { inject: b
       const since = new Date(fx.now()).toISOString();
       await hist({ event: 'deploy', attempt, ref, commit: sha, base, since, ...tags });
       await w.say(AGENTS.release, `Handed ${ref} (${short(sha)}) to the Guard: axion-guard deploy ${ref}.`, { state: 'deploying', attempt });
-      const a = await deployMirrored({ fx, w, id: m.id, attempt }, { ref, sha });
+      const g0 = fx.now();
+      let a: DeployAnswer;
+      try { a = await deployMirrored({ fx, w, id: m.id, attempt }, { ref, sha }); } finally { guardMs += fx.now() - g0; }
       answered = true;
       const deployed: Deployed = { ref, sha, base, since };
       const kind = guardKind(a);
@@ -943,6 +970,8 @@ async function tickBody(fx: RunnerEffects, inject: boolean, t: { limits: Limits 
   }
   t.limits = limits;
   const h = await fx.readHistory();
+  const streak = await streakPause(fx, h, limits.rollbacksToPause);
+  if (streak !== null) return { kind: 'paused', reason: streak };
   const count = claimsToday(h, fx.now());
   if (count >= limits.changesPerDay) return { kind: 'cap', count };
   const n = await fx.missions.next();
@@ -1082,6 +1111,8 @@ export async function approve(fx: RunnerEffects, id: string): Promise<{ code: nu
     } catch (e) {
       return { code: 1, message: `refused: the Evolution settings cannot be read (${msg(e).slice(0, 200)}); nothing deployed` };
     }
+    const streak = await streakPause(fx, h, limits.rollbacksToPause);
+    if (streak !== null) return { code: 1, message: `refused: ${streak}; nothing deployed` };
     const secrets = await fx.secrets().catch(() => [] as string[]);
     if (secrets.length === 0) return { code: 1, message: 'refused: the secrets (secrets/*.env) cannot be read, so nothing could be redacted; nothing deployed' };
     // M5: a busy Guard changes nothing (the mission stays waiting, the change stays held): exit 4, try again later
