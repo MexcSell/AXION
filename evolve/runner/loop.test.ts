@@ -1584,6 +1584,10 @@ test('an invalid first revert request does not block a valid second one', async 
   assert.deepEqual(f.revertsFiled, [good]);
   assert.equal(r.kind === 'change' && r.outcome.outcome, 'noop');
   assert.equal(f.history.filter((h) => h.event === 'note' && /revert request skipped/.test(h.reason ?? '')).length, 3);
+  // the raw values of a bad request (DB data) are never copied into the history or the log, only named
+  assert.ok(!JSON.stringify(f.history).includes('M-1; x') && !f.logs.join('\n').includes('M-1; x'));
+  assert.ok(f.history.some((h) => h.event === 'note' && /bad mission \(M-<n>\)/.test(h.reason ?? '')));
+  assert.ok(!JSON.stringify(f.history).includes('u-2'), 'the voter id is not in the history');
   assert.ok(f.history.some((h) => h.event === 'note' && /revert request filed: M-71 undoes dddddddddddd of M-4/.test(h.reason ?? '')));
 });
 
@@ -1606,6 +1610,19 @@ test('a staffing_unfinished filing is surfaced once (log and note with the missi
   assert.equal(notes.length, 1);
   assert.match(notes[0].reason!, /M-40/);
   assert.ok(f.logs.some((l) => /staffing_unfinished/.test(l)));
+});
+
+test('a failing filing (not staffing) is noted once, tried at most 3 times over the ticks, then parked; the CLI text is redacted', async () => {
+  let n = 0;
+  const f = fake({ missions: [], wentLive: [{ mission: 'M-1', commit: TARGET }], config: revertCfg(),
+    fileRevert: () => { n++; throw new Error(`evolve-missions file --origin revert: exit 1 docker hiccup ${SECRET}`); } });
+  for (let i = 0; i < 5; i++) await once(f.fx, { inject: false });
+  assert.equal(n, 3);
+  const notes = f.history.filter((h) => h.event === 'note' && /could not be filed/.test(h.reason ?? ''));
+  assert.equal(notes.length, 1);
+  noSecret(f.history);
+  noSecret(f.logs);
+  assert.ok(f.logs.some((l) => /parked until the runner restarts/.test(l)));
 });
 
 test('revert of a commit later commits depend on', async () => {

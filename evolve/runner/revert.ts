@@ -15,7 +15,7 @@
 //   protected path or a flag is held for the owner (R34). The deploy and held lines carry `revertOf`, so whoever sees the
 //   revert go live (runChange, approve, settle) writes the `reverted` churn entry (recordReverted, once per commit).
 
-import { gates } from './gates.ts';
+import { gates, redactSecrets } from './gates.ts';
 import type { GateResult } from './gates.ts';
 import { areasOf } from './churn.ts';
 import { AGENTS } from './config.ts';
@@ -41,45 +41,73 @@ export function validRequest(r: unknown): r is RevertRequest {
     && typeof o.by === 'string' && BY_RE.test(o.by);
 }
 
-/** per runner (never a module global, as syncState): the request keys already skipped or filed, so each gets one note */
-const seen = new WeakMap<RunnerEffects, Set<string>>();
+/** per runner (never a module global, as syncState): the request keys parked (skipped, filed, given up) and the failed tries */
+const seen = new WeakMap<RunnerEffects, { parked: Set<string>; tries: Map<string, number> }>();
+/** a failing filing (a CLI or docker error, a refusal) is tried at most this often per process, then parked until a restart */
+export const REVERT_FILE_TRIES = 3;
 
 async function note(fx: RunnerEffects, reason: string): Promise<void> {
   fx.log(reason);
   await fx.appendHistory({ event: 'note', reason: reason.slice(0, 300) }).catch((e) => fx.log(`history note failed: ${msg(e).slice(0, 200)}`));
 }
 
+/** what is wrong with a request (its raw values are DB data: never copied into a note, only named) */
+function badFields(r: unknown): string {
+  const o = (r && typeof r === 'object' ? r : {}) as Record<string, unknown>;
+  const bad = [
+    ...(typeof o.mission === 'string' && MISSION_RE.test(o.mission) ? [] : ['mission (M-<n>)']),
+    ...(typeof o.commit === 'string' && SHA_RE.test(o.commit) ? [] : ['commit (40 hex)']),
+    ...(typeof o.by === 'string' && BY_RE.test(o.by) ? [] : ['by (a user id)']),
+  ];
+  const of = typeof o.mission === 'string' && MISSION_RE.test(o.mission) ? ` of ${o.mission}` : '';
+  return `${bad.join(', ')}${of}`;
+}
+
 /**
- * F16/F17/M10: one revert request filed per tick (the caller checked the pauses). Never throws: a failure is surfaced once
- * (log and `note`) and the request is not tried again by this process (a runner restart tries it again).
+ * F16/F17/M10: one revert request filed per tick (the caller checked the pauses). Never throws. An invalid request, one that
+ * is not this runner's went-live record, a filed one or one that already has a revert is parked for the process with one
+ * note. A failing filing is noted once and tried again at later ticks, at most REVERT_FILE_TRIES times, then parked (a
+ * runner restart tries it again); staffing_unfinished is parked at once (the mission exists; `next` never claims it).
  */
 export async function fileRevertRequest(fx: RunnerEffects, cfg: CliConfig): Promise<{ id: string } | null> {
-  let done = seen.get(fx);
-  if (!done) { done = new Set(); seen.set(fx, done); }
+  let st = seen.get(fx);
+  if (!st) { st = { parked: new Set(), tries: new Map() }; seen.set(fx, st); }
   for (const r of cfg.revertRequests.slice(0, 5)) {
     const key = validRequest(r) ? `${r.mission}:${r.commit}` : `bad:${JSON.stringify(r).slice(0, 200)}`;
-    if (done.has(key)) continue;
-    done.add(key);
+    if (st.parked.has(key)) continue;
     if (!validRequest(r)) {
-      await note(fx, `revert request skipped: not a valid request (mission M-<n>, a 40-hex commit, a user id): ${JSON.stringify(r).slice(0, 160)}`);
+      st.parked.add(key);
+      await note(fx, `revert request skipped: not a valid request (bad ${badFields(r)})`);
       continue;
     }
     const wl = await fx.wentLive(r.mission).catch(() => null);
     if (wl !== r.commit) {
+      st.parked.add(key);
       await note(fx, `revert request skipped: ${short(r.commit)} of ${r.mission} is not the change this runner made live for that mission (went-live record: ${wl ? short(wl) : 'none'})`);
       continue;
     }
     try {
       const res = await fx.missions.fileRevert(r);
+      st.parked.add(key);
       if ('id' in res) {
-        await note(fx, `revert request filed: ${res.id} undoes ${short(r.commit)} of ${r.mission} (thumbs-down by ${r.by})`);
+        await note(fx, `revert request filed: ${res.id} undoes ${short(r.commit)} of ${r.mission} (an owner's thumbs-down)`);
         return res;
       }
       await note(fx, `revert request of ${short(r.commit)} (${r.mission}): a revert was already filed (${res.exists})`);
     } catch (e) {
-      // staffing_unfinished: the mission exists but its staffing did not finish, so `next` never claims it (the owner must
-      // look at it); any other failure is surfaced the same way. Either is noted once, never retried in a loop.
-      await note(fx, `revert request of ${short(r.commit)} (${r.mission}) could not be filed: ${msg(e).slice(0, 200)}`);
+      const n = (st.tries.get(key) ?? 0) + 1;
+      st.tries.set(key, n);
+      const text = msg(e);
+      const staffing = /staffing_unfinished/.test(text);
+      const last = staffing || n >= REVERT_FILE_TRIES;
+      if (last) st.parked.add(key);
+      // the CLI's answer is redacted like every other runner text; without the secrets nothing of it is shown
+      const secrets = await fx.secrets().catch(() => [] as string[]);
+      const why = secrets.length ? redactSecrets(text, secrets).slice(0, 200) : '(details withheld: the secrets cannot be read)';
+      // staffing_unfinished: the mission exists but its staffing did not finish, so `next` never claims it (the owner must look
+      // at it). Noted once (the first failure), never retried in a loop.
+      if (n === 1) await note(fx, `revert request of ${short(r.commit)} (${r.mission}) could not be filed${last ? '' : ` (tried again at the next ticks, at most ${REVERT_FILE_TRIES} times)`}: ${why}`);
+      else if (last) fx.log(`revert request of ${short(r.commit)} (${r.mission}): filing failed ${n} times; parked until the runner restarts`);
     }
     return null;
   }
