@@ -13,7 +13,7 @@ test('protected.txt parses to exactly the agreed rule list', () => {
     'server/src/cloud/claude-cli.ts', '**/.env*', '**/.env*/**',
     'server/src/main.ts', 'server/src/migrate.ts', 'server/src/migrate-cli.ts', 'server/src/leader.ts', 'server/src/locks.ts', 'server/src/health.ts',
     'server/src/cli/evolve-missions.ts', 'server/src/jobs/run-halts.ts', 'server/src/db.ts', 'server/src/missions/machine.ts', 'server/src/events/log.ts',
-    'server/src/evolve-loop/**', 'shared/contracts/src/evolve-loop.ts',
+    'server/src/evolve-loop/**', 'shared/contracts/src/evolve-loop.ts', 'web/src/features/evolution/**',
     'evolve/**', '.dockerignore', '**/Dockerfile*', '**/*.Dockerfile', '**/docker-compose*', '**/.gitattributes',
     '.claude/**', '**/.claude/**', '**/CLAUDE.md', '**/CLAUDE.local.md', '**/AGENTS.md', '**/.mcp.json',
     '**/.vscode/**', '**/.cursor/**', '**/.idea/**', '**/*.code-workspace', '**/.devcontainer/**', '**/.devcontainer.json',

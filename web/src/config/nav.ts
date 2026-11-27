@@ -1,5 +1,5 @@
 import {
-  Home, Target, Package, Bell, Settings, Activity, LifeBuoy, type LucideIcon } from 'lucide-react';
+  Home, Target, Package, Bell, Settings, Activity, LifeBuoy, Sparkles, type LucideIcon } from 'lucide-react';
 
 export interface NavItem {
   key: string; label: string; path: string; icon: LucideIcon;
@@ -24,6 +24,7 @@ export const NAV: NavItem[] = [
   { key: 'overview', label: 'Overview', path: '/overview', icon: Home, shown: false, note: 'Company pulse, portfolio and health at a glance' },
   { key: 'results', label: 'Results & Versions', path: '/results', icon: Package, shown: false, note: 'Verified outputs and their versions' },
   { key: 'operations', label: 'System Operations', path: '/operations', icon: Activity, shown: false, also: ['/agents', '/models'], note: 'Server health, agents, models and queues' },
+  { key: 'evolve', label: 'Evolution', path: '/evolve', icon: Sparkles, shown: false, note: 'What AXION changed in itself, its scorecard and thumbs' },
   { key: 'help', label: 'Help Center', path: '/help', icon: LifeBuoy, shown: false, note: 'Guides, context help and shortcuts' },
 ];
 
@@ -40,8 +41,9 @@ export const ROUTE_TABS: Record<string, string[]> = {
   results: ['Library', 'Releases'],
   models: ['Providers', 'Playground'],
   notifications: ['Inbox', 'Pending', 'Resolved'],
-  settings: ['General', 'Users', 'AI Chat', 'Forecasts', 'Navigation', 'Appearance', 'Avatars & Faces', 'Accessibility', 'Browser'],
+  settings: ['General', 'Users', 'AI Chat', 'Evolution', 'Forecasts', 'Navigation', 'Appearance', 'Avatars & Faces', 'Accessibility', 'Browser'],
   operations: ['Services', 'Agents', 'Models', 'Queues'],
+  evolve: ['Scorecard', 'Changes'],
   help: ['New Features', 'Guides', 'Context Help', 'Shortcuts', 'Troubleshooting', 'Glossary'],
 };
 

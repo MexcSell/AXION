@@ -1,0 +1,77 @@
+import { useMemo, useState } from 'react';
+import { useNavigate } from 'react-router-dom';
+import { Sparkles, CircleCheck, Undo2, CircleX, Timer, Activity, ListChecks } from 'lucide-react';
+import { TopBoard, FrameBody, type KpiItem } from '@/components/layout/PageFrame';
+import { Panel } from '@/components/ui/Panel';
+import { EmptyState } from '@/components/ui/EmptyState';
+import { LiveStatus } from '@/components/ui/LiveStatus';
+import { HelpTrigger } from '@/components/ui/HelpTrigger';
+import { useTab } from '@/hooks/useTab';
+import { isAdmin, useMe } from '@/store/auth';
+import { useUI } from '@/store/ui';
+import { plainError } from '@/lib/plainError';
+import type { EvolveChangeDto, EvolveVote } from '@contracts';
+import { useEvolveScorecard, vote } from './api';
+import { ScorecardView, ChangesList, fmtDuration } from './Scorecard';
+import '@/theme/pages/evolve.css';
+
+const DAYS = 14;
+
+/** The Evolution page (/evolve): what AXION changed in itself, the scorecard and the thumbs. Administrators only. Protected (evolve/protected.txt). */
+export default function EvolvePage() {
+  const admin = isAdmin(useMe());
+  return admin ? <EvolveBody /> : <Denied />;
+}
+
+function Denied() {
+  return (
+    <div className="page">
+      <TopBoard icon={Sparkles} title="Evolution" help="evolve.page" sub="What AXION changed in itself, its scorecard and thumbs." />
+      <FrameBody tab="Evolution" panel={false}>
+        <Panel title="Evolution">Administrator access is required to see what AXION changed in itself.</Panel>
+      </FrameBody>
+    </div>
+  );
+}
+
+function EvolveBody() {
+  const [tab, setTab, tabs] = useTab('evolve');
+  const { data, error, patchChange } = useEvolveScorecard(DAYS);
+  const toast = useUI((s) => s.toast);
+  const navigate = useNavigate();
+  const [busyId, setBusyId] = useState<string | null>(null);
+
+  const kpis = useMemo<KpiItem[]>(() => {
+    const sum = (k: 'live' | 'rolledBack' | 'rejected') => (data ? data.perDay.slice(-7).reduce((n, d) => n + d[k], 0) : 0);
+    const wait = data ? undefined : (error ? 'unavailable' : 'Loading…');
+    return [
+      { key: 'live', icon: CircleCheck, value: sum('live'), label: 'Live, 7 days', color: 'var(--good)', text: wait },
+      { key: 'rb', icon: Undo2, value: sum('rolledBack'), label: 'Rolled back, 7 days', color: 'var(--warn)', text: wait },
+      { key: 'rej', icon: CircleX, value: sum('rejected'), label: 'Rejected, 7 days', color: 'var(--bad)', text: wait },
+      { key: 'med', icon: Timer, value: 0, label: 'Median time to rollback', color: 'var(--info)', text: data ? fmtDuration(data.rollback.medianS) : wait },
+    ];
+  }, [data, error]);
+
+  const onVote = async (c: EvolveChangeDto, v: EvolveVote | null) => {
+    if (!c.mission) return;
+    setBusyId(c.mission);
+    try { const r = await vote(c.mission, v); patchChange(r.change); }
+    catch (e) { toast({ tone: 'error', title: 'Vote not saved', body: plainError(e) }); }
+    finally { setBusyId(null); }
+  };
+
+  return (
+    <div className="page">
+      <TopBoard icon={Sparkles} title="Evolution" help="evolve.page" sub="What AXION changed in itself: the last 14 days, the runner and every change with its thumbs." kpis={kpis}
+        tabs={{ tabs, value: tab, onChange: setTab, icons: [Activity, ListChecks], ariaLabel: 'Evolution sections' }}
+        toolbar={<span className="evo-help-tab">{tab === 'Changes' ? <HelpTrigger k="evolve.changes" /> : <HelpTrigger k="evolve.scorecard" />}{tab === 'Changes' && <HelpTrigger k="evolve.thumbs" />}</span>} />
+      <FrameBody tab={tab} panel={false}>
+        {!data
+          ? (error ? <EmptyState icon={Sparkles} title="Could not load the scorecard" body={error} /> : <LiveStatus className="dim">Loading…</LiveStatus>)
+          : tab === 'Changes'
+            ? <ChangesList changes={data.changes} onVote={(c, v) => { void onVote(c, v); }} onOpen={(m) => navigate(`/missions/${m}`)} busyId={busyId} />
+            : <ScorecardView data={data} />}
+      </FrameBody>
+    </div>
+  );
+}

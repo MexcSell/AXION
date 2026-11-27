@@ -15,6 +15,7 @@ const Notifications = lazy(() => import('@/pages/Notifications'));
 const Settings = lazy(() => import('@/pages/Settings'));
 const Operations = lazy(() => import('@/pages/Operations'));
 const Help = lazy(() => import('@/pages/Help'));
+const Evolve = lazy(() => import('@/features/evolution/EvolvePage'));
 
 /** Old Mission Control links (/control[/:id]) land on the merged Missions page, keeping ?tab=&agent=. */
 function ControlRedirect() {
@@ -59,6 +60,7 @@ export default function App() {
             <Route path="/notifications" element={<Notifications />} />
             <Route path="/settings" element={<Settings />} />
             <Route path="/operations" element={<Operations />} />
+            <Route path="/evolve" element={<Evolve />} />
             <Route path="/help" element={<Help />} />
             <Route path="*" element={<NotFound />} />
           </Route>

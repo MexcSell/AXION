@@ -1,6 +1,7 @@
-import { Sparkles, GitCommitHorizontal, FileDiff, ShieldAlert, ClipboardCheck, Hourglass } from 'lucide-react';
+import { Sparkles, GitCommitHorizontal, FileDiff, ShieldAlert, ClipboardCheck, Hourglass, Lightbulb } from 'lucide-react';
 import { useState, type ReactNode } from 'react';
-import type { EvolveInfo, EvolveState } from '../../data/types';
+import type { EvolveInfo, EvolveState, IdeaInfo } from '../../data/types';
+import { OriginBadge } from '../evolution/Scorecard';
 
 /**
  * Evolution step 2: what an `improve` mission shows once the host runner has written `presentation.evolve`.
@@ -27,7 +28,10 @@ function Chip({ hue, children }: { hue: number; children: ReactNode }) {
   return <span className="chip" style={{ ['--h' as string]: hue }}>{children}</span>;
 }
 
-function StateHeader({ e }: { e: EvolveInfo }) {
+/** Who asked for this change (evolution step 3). Keys on the mission's own origin, never on the staffing log. */
+interface OriginProps { origin?: 'owner' | 'idea' | 'revert'; idea?: IdeaInfo; revertOf?: { mission: string; commit: string }; owner?: string }
+
+function StateHeader({ e, o }: { e: EvolveInfo; o: OriginProps }) {
   const s = EVOLVE_STATE[e.state] ?? { label: e.state, hue: 225, note: '' };
   const updated = e.updatedAt ? new Date(e.updatedAt) : null;
   const validUpdated = updated && !Number.isNaN(updated.getTime()) ? updated : null;
@@ -37,11 +41,18 @@ function StateHeader({ e }: { e: EvolveInfo }) {
         <Sparkles size={16} className="info" />
         <b>Change to AXION</b>
         <Chip hue={s.hue}><span className="dot sm" />{s.label}</Chip>
+        {o.origin && <OriginBadge origin={o.origin} owner={o.owner} revertOf={o.revertOf?.mission} />}
         {e.attempt > 1 && <span className="dim">attempt {e.attempt}</span>}
         <span className="spacer" />
         <time className="dim" dateTime={validUpdated ? e.updatedAt : undefined} style={{ fontSize: 12 }}>updated {validUpdated ? validUpdated.toLocaleString() : '—'}</time>
       </div>
       {s.note && <p className="dim" style={{ margin: '6px 0 0', fontSize: 12.5 }}>{s.note}</p>}
+      {o.origin === 'idea' && o.idea && (
+        <div className="evo-idea" style={{ marginTop: 8, padding: '6px 8px', borderRadius: 8, border: '1px dashed rgba(167, 139, 250, .5)' }}>
+          <div className="row" style={{ gap: 6 }}><Lightbulb size={14} className="info" aria-hidden /><b>{o.idea.title}</b></div>
+          <p style={{ margin: '4px 0 0', fontSize: 12.5 }}><span className="dim">Check: </span>{o.idea.check}</p>
+        </div>
+      )}
     </div>
   );
 }
@@ -127,10 +138,10 @@ function ChecksPanel({ e }: { e: EvolveInfo }) {
 }
 
 /** `results`: what changed. `reports`: how it was checked. The report text is on both. */
-export function EvolveReport({ evolve, view }: { evolve: EvolveInfo; view: 'results' | 'reports' }) {
+export function EvolveReport({ evolve, view, origin, idea, revertOf, owner }: { evolve: EvolveInfo; view: 'results' | 'reports' } & OriginProps) {
   return (
     <div className="col evo" style={{ gap: 10 }} data-evolve-state={evolve.state}>
-      <StateHeader e={evolve} />
+      <StateHeader e={evolve} o={{ origin, idea, revertOf, owner }} />
       {view === 'results' ? <ChangePanel e={evolve} /> : <ChecksPanel e={evolve} />}
       <ReportPanel e={evolve} />
     </div>

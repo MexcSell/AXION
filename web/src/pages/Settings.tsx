@@ -2,7 +2,7 @@ import { motion } from 'motion/react';
 import { useState } from 'react';
 import { Link } from 'react-router-dom';
 import {
-  Settings as SettingsIcon, Crosshair, SlidersHorizontal, PanelLeft, UsersRound, Palette, ScanFace, Accessibility, Globe,
+  Settings as SettingsIcon, SlidersHorizontal, Palette, ScanFace, Accessibility,
   Building2, Languages, Check, Keyboard, Cpu, Eye, RotateCcw } from 'lucide-react';
 import { TopBoard, FrameBody } from '@/components/layout/PageFrame';
 import { Panel } from '@/components/ui/Panel';
@@ -25,10 +25,11 @@ import { UsersSettings } from '@/features/settings/UsersSettings';
 import { MyForecasts } from '@/features/settings/MyForecasts';
 import { ChatModelSettings } from '@/features/settings/ChatModelSettings';
 import { SiteGrants } from '@/features/settings/SiteGrants';
+import { EvolutionSettingsTab } from '@/features/evolution/EvolutionSettingsTab';
+import { SETTINGS_ICONS } from '@/config/settings-icons';
 import { isAdmin, useMe } from '@/store/auth';
 import '@/theme/pages/users-settings.css';
 
-const ICONS = [SlidersHorizontal, UsersRound, Crosshair, PanelLeft, Palette, ScanFace, Accessibility, Globe];
 
 export default function SettingsPage() {
   const admin = isAdmin(useMe());
@@ -44,12 +45,13 @@ export default function SettingsPage() {
   return (
     <div className="page">
       <TopBoard icon={SettingsIcon} title="Settings" help="settings.general" sub="Configure your workspace, users and devices, navigation, appearance, avatars, accessibility, browser, integrations and security."
-        tabs={{ tabs, value: tab, onChange: change, icons: ICONS, ariaLabel: 'Settings sections' }}
+        tabs={{ tabs, value: tab, onChange: change, icons: SETTINGS_ICONS, ariaLabel: 'Settings sections' }}
         toolbar={dirty.length ? <span className="warn">{dirty.length} unsaved change{dirty.length > 1 ? 's' : ''}</span> : undefined} />
       <FrameBody tab={tab} panel={false}>
         {tab === 'General' && <General setDirty={setDirty} />}
         {tab === 'Users' && <UsersSettings />}
         {tab === 'AI Chat' && <ChatModelSettings admin={admin} />}
+        {tab === 'Evolution' && (admin ? <EvolutionSettingsTab /> : <Panel title="Evolution">Administrator access is required to change how AXION improves itself.</Panel>)}
         {tab === 'Forecasts' && <MyForecasts />}
         {tab === 'Navigation' && <NavigationSettings />}
         {tab === 'Appearance' && <Appearance />}

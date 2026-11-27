@@ -1,0 +1,223 @@
+import { describe, it, expect } from 'vitest';
+import { readFileSync, readdirSync } from 'node:fs';
+// the web has no test runner of its own: its pure parts render here with the react and react-dom the web ships (no types from this side)
+// @ts-ignore
+import { createElement } from '../../web/node_modules/react/index.js';
+// @ts-ignore
+import { renderToStaticMarkup } from '../../web/node_modules/react-dom/server.node.js';
+// @ts-ignore the server's tsconfig has no jsx setting (it is a protected file); vitest compiles the files with the web's
+import { LimitsForm, PauseCard, IdeasSwitch, limitErrors, limitsPatch } from '../../web/src/features/evolution/EvolutionSettings.tsx';
+// @ts-ignore
+import { ScorecardView, ChangesList, ThumbButtons, OriginBadge, fmtDuration, fmtRate } from '../../web/src/features/evolution/Scorecard.tsx';
+// @ts-ignore
+import { EvolveReport, EVOLVE_STATE } from '../../web/src/features/mission/EvolveReport.tsx';
+import { ROUTE_TABS, NAV } from '../../web/src/config/nav.ts';
+import { SETTINGS_ICONS } from '../../web/src/config/settings-icons.ts';
+import { EVOLVE_LIMITS, EVOLVE_PAUSE_REASON_MAX } from '../../shared/contracts/src/index.ts';
+import type { EvolveSettings, EvolveRunnerStatus, EvolveScorecardDto, EvolveChangeDto } from '../../shared/contracts/src/index.ts';
+import type { EvolveInfo } from '../../web/src/data/types.ts';
+
+const html = (el: unknown): string => renderToStaticMarkup(el);
+const settings = (o: Partial<EvolveSettings> = {}): EvolveSettings => ({
+  changesPerDay: 12, wallMinutes: 45, engineerMinutes: 30, rollbacksToPause: 2, ideasEnabled: false, paused: false, pauseReason: null, updatedAt: null, updatedBy: null, ...o,
+});
+const runner = (o: Partial<EvolveRunnerStatus> = {}): EvolveRunnerStatus => ({
+  at: '2026-11-27T10:00:00.000Z', paused: null, quotaUntil: null, streak: 1, changesToday: 3,
+  limits: { changesPerDay: 12, wallMinutes: 45, engineerMinutes: 30, rollbacksToPause: 2, ideasEnabled: false }, blockedAreas: ['server', 'evolve'], lastIdeaAt: null, ...o,
+});
+const noop = () => undefined;
+
+describe('LimitsForm', () => {
+  it('shows each value with "max <ceiling>"', () => {
+    const out = html(createElement(LimitsForm, { value: settings(), limits: EVOLVE_LIMITS, onSave: noop, busy: false }));
+    for (const k of ['changesPerDay', 'wallMinutes', 'engineerMinutes', 'rollbacksToPause'] as const) expect(out).toContain(`max ${EVOLVE_LIMITS[k].max}`);
+    expect(out).toContain('value="12"');
+    expect(out).toContain('value="45"');
+    expect(out).toContain('value="30"');
+    expect(out).toContain('value="2"');
+    // nothing changed: Save is disabled (an empty patch is a 400)
+    expect(out).toMatch(/<button[^>]*disabled=""[^>]*>[^<]*(<svg.*?<\/svg>)?\s*Save/);
+  });
+  it('refuses 13 changes/day: Save is disabled and an error text shows', () => {
+    const out = html(createElement(LimitsForm, { value: settings({ changesPerDay: 13 }), limits: EVOLVE_LIMITS, onSave: noop, busy: false }));
+    expect(out).toContain('max 12');
+    expect(out).toMatch(/role="alert"[^>]*>[^<]*whole number from 1 to 12/);
+    expect(out).toMatch(/<button[^>]*disabled=""[^>]*>[^<]*(<svg.*?<\/svg>)?\s*Save/);
+  });
+  it('limitErrors and limitsPatch: only changed fields are sent, never an empty patch', () => {
+    const v = settings();
+    expect(limitErrors({ changesPerDay: '13', wallMinutes: '45', engineerMinutes: '30', rollbacksToPause: '2' }, EVOLVE_LIMITS).changesPerDay).toMatch(/1 to 12/);
+    expect(limitErrors({ changesPerDay: '2.5', wallMinutes: '9', engineerMinutes: '', rollbacksToPause: '3' }, EVOLVE_LIMITS)).toMatchObject({
+      changesPerDay: expect.any(String), wallMinutes: expect.any(String), engineerMinutes: expect.any(String), rollbacksToPause: expect.any(String) });
+    expect(limitErrors({ changesPerDay: '12', wallMinutes: '45', engineerMinutes: '30', rollbacksToPause: '2' }, EVOLVE_LIMITS)).toEqual({});
+    expect(limitsPatch(v, { changesPerDay: '12', wallMinutes: '45', engineerMinutes: '30', rollbacksToPause: '2' })).toEqual({});
+    expect(limitsPatch(v, { changesPerDay: '5', wallMinutes: '45', engineerMinutes: '30', rollbacksToPause: '1' })).toEqual({ changesPerDay: 5, rollbacksToPause: 1 });
+  });
+});
+
+describe('PauseCard', () => {
+  const NOTE = 'Pause stops the runner before its next step. A change already handed to the Guard finishes its deploy (it is never cut off mid-switch); nothing new starts.';
+  it('paused shows the reason and Resume', () => {
+    const out = html(createElement(PauseCard, { settings: settings({ paused: true, pauseReason: 'Checking the last rollback' }), runner: runner(), onPause: noop, onResume: noop }));
+    expect(out).toContain('Checking the last rollback');
+    expect(out).toContain('Resume');
+    expect(out).not.toContain('placeholder=');
+  });
+  it('not paused shows the Pause note copy exactly; Pause needs a reason', () => {
+    const out = html(createElement(PauseCard, { settings: settings(), runner: runner(), onPause: noop, onResume: noop }));
+    expect(out).toContain(NOTE);
+    expect(out).not.toContain('Resume');
+    expect(out).toContain(`maxLength="${EVOLVE_PAUSE_REASON_MAX}"`);
+    expect(out).toMatch(/<button[^>]*disabled=""[^>]*>[^<]*(<svg.*?<\/svg>)?\s*Pause/);
+  });
+  it('a runner paused by something else (host file, quota) is said, with its reason', () => {
+    const out = html(createElement(PauseCard, { settings: settings(), runner: runner({ paused: 'quota until 12:00' }), onPause: noop, onResume: noop }));
+    expect(out).toContain('quota until 12:00');
+  });
+});
+
+describe('IdeasSwitch', () => {
+  it('is a switch reflecting the value', () => {
+    expect(html(createElement(IdeasSwitch, { value: true, onChange: noop }))).toContain('aria-checked="true"');
+    expect(html(createElement(IdeasSwitch, { value: false, onChange: noop }))).toContain('aria-checked="false"');
+  });
+});
+
+const day = (i: number) => new Date(Date.UTC(2026, 10, 14 + i)).toISOString().slice(0, 10);
+const change = (o: Partial<EvolveChangeDto> = {}): EvolveChangeDto => ({
+  commit: 'a'.repeat(40), at: '2026-11-27T09:00:00.000Z', outcome: 'live', failedStep: null, mission: 'M-140', title: 'Denser list', owner: 'Mina', origin: 'owner',
+  testsPassed: 4800, rollbackSeconds: null, thumb: null, revert: null, canVote: true, ...o,
+});
+const card = (o: Partial<EvolveScorecardDto> = {}): EvolveScorecardDto => ({
+  days: 14, perDay: Array.from({ length: 14 }, (_, i) => ({ day: day(i), live: i % 3, rolledBack: i % 5 === 0 ? 1 : 0, rejected: 0, needsOwner: 0 })),
+  rollback: { count: 2, medianS: 130, maxS: 200 }, tests: [{ at: '2026-11-26T10:00:00.000Z', passed: 4700 }, { at: '2026-11-27T10:00:00.000Z', passed: 4800 }],
+  liveRate7d: 0.6, thumbs: { up: 3, down: 1 }, changes: [change()], runner: runner(), ...o,
+});
+
+describe('ScorecardView', () => {
+  it('14 day rows; liveRate as "60 %"; median rollback "2 min 10 s"', () => {
+    const out = html(createElement(ScorecardView, { data: card() }));
+    expect((out.match(/data-day="/g) ?? []).length).toBe(14);
+    expect(out).toContain('60 %');
+    expect(out).toContain('2 min 10 s');
+    expect(out).toContain('<svg');
+    expect(out).toContain('server, evolve');
+  });
+  it('no runner → "runner has not reported yet"; no rate and no rollback → dashes', () => {
+    const out = html(createElement(ScorecardView, { data: card({ runner: null, liveRate7d: null, rollback: { count: 0, medianS: null, maxS: null } }) }));
+    expect(out).toContain('runner has not reported yet');
+    expect(out).not.toContain(' %');
+    expect(out).toContain('—');
+  });
+  it('formatters', () => {
+    expect(fmtDuration(130)).toBe('2 min 10 s');
+    expect(fmtDuration(45)).toBe('45 s');
+    expect(fmtDuration(120)).toBe('2 min');
+    expect(fmtDuration(3900)).toBe('1 h 5 min');
+    expect(fmtDuration(null)).toBe('—');
+    expect(fmtRate(0.6)).toBe('60 %');
+    expect(fmtRate(null)).toBe('—');
+  });
+  it('the runner card: paused reason, quota, streak and changes today against the limit', () => {
+    const out = html(createElement(ScorecardView, { data: card({ runner: runner({ paused: 'Settings: checking', quotaUntil: '2026-11-27T12:00:00.000Z', streak: 2, changesToday: 5 }) }) }));
+    expect(out).toContain('Settings: checking');
+    expect(out).toContain('5 of 12');
+    expect(out).toContain('2 of 2');
+  });
+});
+
+describe('ThumbButtons', () => {
+  it('only when canVote', () => {
+    expect(html(createElement(ThumbButtons, { change: change({ canVote: false }), onVote: noop }))).toBe('');
+    const out = html(createElement(ThumbButtons, { change: change(), onVote: noop }));
+    expect(out).toContain('aria-label="Thumbs up"');
+    expect(out).toContain('aria-label="Thumbs down"');
+    expect(out).toContain('Thumbs down asks the runner to undo this change: it makes a revert change that goes through the same checks. Cancel the revert mission to stop it.');
+  });
+  it('pressed state from thumb', () => {
+    const up = html(createElement(ThumbButtons, { change: change({ thumb: 'up' }), onVote: noop }));
+    expect(up).toMatch(/aria-label="Thumbs up"[^>]*aria-pressed="true"|aria-pressed="true"[^>]*aria-label="Thumbs up"/);
+    expect(up).toMatch(/aria-label="Thumbs down"[^>]*aria-pressed="false"|aria-pressed="false"[^>]*aria-label="Thumbs down"/);
+    const down = html(createElement(ThumbButtons, { change: change({ thumb: 'down' }), onVote: noop }));
+    expect(down).toMatch(/aria-label="Thumbs down"[^>]*aria-pressed="true"|aria-pressed="true"[^>]*aria-label="Thumbs down"/);
+  });
+  it('a down vote with a revert shows "Revert requested as M-…"', () => {
+    const out = html(createElement(ThumbButtons, { change: change({ thumb: 'down', revert: { mission: 'M-150' } }), onVote: noop }));
+    expect(out).toContain('Revert requested as M-150');
+  });
+});
+
+describe('ChangesList', () => {
+  it('rows with origin badge, outcome chip, short commit and a mission link; thumbs only where canVote', () => {
+    const out = html(createElement(ChangesList, { changes: [change(), change({ commit: 'b'.repeat(40), mission: 'M-141', outcome: 'rolled_back', canVote: false, origin: 'idea' })], onVote: noop }));
+    expect(out).toContain('Owner request');
+    expect(out).toContain('Idea by GM · owner Mina');
+    expect(out).toContain(' aaaaaaa</code>');
+    expect(out).not.toMatch(/>[^<]*a{8}/); // the short commit, not the full sha, is the text
+    expect(out).toContain('href="/missions/M-141"');
+    expect(out).toContain('Rolled back');
+    expect((out.match(/aria-label="Thumbs up"/g) ?? []).length).toBe(1);
+  });
+  it('empty list says so', () => expect(html(createElement(ChangesList, { changes: [], onVote: noop }))).toContain('No changes yet'));
+});
+
+describe('OriginBadge', () => {
+  it('copy for owner, idea, revert', () => {
+    expect(html(createElement(OriginBadge, { origin: 'owner', owner: 'Mina' }))).toContain('Owner request');
+    expect(html(createElement(OriginBadge, { origin: null, owner: 'Mina' }))).toContain('Owner request');
+    expect(html(createElement(OriginBadge, { origin: 'idea', owner: 'Mina' }))).toContain('Idea by GM · owner Mina');
+    expect(html(createElement(OriginBadge, { origin: 'idea', owner: null }))).toContain('Idea by GM');
+    expect(html(createElement(OriginBadge, { origin: 'revert', owner: 'Mina', revertOf: 'M-140' }))).toContain('Revert of M-140');
+  });
+});
+
+describe('EvolveReport', () => {
+  const base: EvolveInfo = { state: 'live', attempt: 1, updatedAt: '2026-11-27T10:00:00.000Z' };
+  it('noop state label "Nothing to do"', () => {
+    expect(EVOLVE_STATE.noop.label).toBe('Nothing to do');
+    expect(html(createElement(EvolveReport, { evolve: { ...base, state: 'noop' }, view: 'results' }))).toContain('Nothing to do');
+  });
+  it('an idea mission shows "Idea by GM" and its check', () => {
+    const idea = { title: 'Denser list', goal: 'g', check: 'The list shows 12 rows without scrolling', area: ['web'], why: 'w' };
+    const out = html(createElement(EvolveReport, { evolve: base, view: 'results', origin: 'idea', idea, owner: 'Mina' }));
+    expect(out).toContain('Idea by GM');
+    expect(out).toContain('The list shows 12 rows without scrolling');
+  });
+  it('a revert mission shows what it undoes; no origin shows no badge text for an idea', () => {
+    const out = html(createElement(EvolveReport, { evolve: base, view: 'results', origin: 'revert', revertOf: { mission: 'M-140', commit: 'a'.repeat(40) } }));
+    expect(out).toContain('Revert of M-140');
+    expect(html(createElement(EvolveReport, { evolve: base, view: 'results' }))).not.toContain('Idea by GM');
+  });
+});
+
+describe('Settings and nav', () => {
+  it('ROUTE_TABS.settings contains Evolution and SETTINGS_ICONS has one icon per tab (10)', () => {
+    expect(ROUTE_TABS.settings).toContain('Evolution');
+    expect(ROUTE_TABS.settings.indexOf('Evolution')).toBe(ROUTE_TABS.settings.indexOf('AI Chat') + 1);
+    expect(ROUTE_TABS.settings.length).toBe(10);
+    expect(SETTINGS_ICONS.length).toBe(ROUTE_TABS.settings.length);
+    expect(ROUTE_TABS.evolve).toEqual(['Scorecard', 'Changes']);
+    const n = NAV.find((x) => x.key === 'evolve');
+    expect(n).toMatchObject({ label: 'Evolution', path: '/evolve', shown: false, note: 'What AXION changed in itself, its scorecard and thumbs' });
+  });
+});
+
+describe('help keys', () => {
+  it('every help key used by the new files exists in the registry', () => {
+    const dir = new URL('../../web/src/features/evolution/', import.meta.url);
+    const files = readdirSync(dir).filter((f) => f.endsWith('.tsx')).map((f) => readFileSync(new URL(f, dir), 'utf8'));
+    files.push(readFileSync(new URL('../../web/src/pages/Settings.tsx', import.meta.url), 'utf8'));
+    const used = new Set<string>();
+    for (const src of files) for (const m of src.matchAll(/\b(?:help|k)=["'{]+\s*['"]?((?:settings\.evolution|evolve)[\w.]*)/g)) used.add(m[1]);
+    // the registry (and any file that imports it, even for a type) is out of reach of the server's compiler: the page file is read as text
+    const HELP: Record<string, boolean> = {};
+    for (const m of readFileSync(new URL('../../web/src/help/pages/evolve-loop.ts', import.meta.url), 'utf8').matchAll(/^  '([\w.]+)': h\(/gm)) HELP[m[1]] = true;
+    const want = ['settings.evolution', 'settings.evolution.limits', 'settings.evolution.pause', 'settings.evolution.ideas', 'evolve.page', 'evolve.scorecard', 'evolve.changes', 'evolve.thumbs'];
+    for (const k of want) { expect(used.has(k), `${k} is used`).toBe(true); expect(HELP[k], `${k} is in the registry`).toBeTruthy(); }
+    for (const k of used) expect(HELP[k], k).toBeTruthy();
+    for (const f of readdirSync(new URL('../../web/src/help/pages/', import.meta.url)).filter((x) => x !== 'evolve-loop.ts')) {
+      const src = readFileSync(new URL(`../../web/src/help/pages/${f}`, import.meta.url), 'utf8');
+      for (const k of want) expect(src.includes(`'${k}'`), `${f} redefines ${k}`).toBe(false);
+    }
+  });
+});

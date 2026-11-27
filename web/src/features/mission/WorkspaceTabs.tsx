@@ -111,7 +111,7 @@ export function OverviewTab({ m, onSelectAgent }: { m: Mission; onSelectAgent: (
 }
 
 export function ResultsTab({ m }: { m: Mission }) {
-  if (m.evolve) return <EvolveReport evolve={m.evolve} view="results" />;
+  if (m.evolve) return <EvolveReport evolve={m.evolve} view="results" origin={m.origin} idea={m.idea} revertOf={m.revertOf} owner={m.owner} />;
   return <EmptyState icon={Package} title="No mission results" body={`No output has been recorded for ${m.id}.`} />;
 }
 
@@ -131,7 +131,7 @@ export function ApprovalsTab({ m }: { m: Mission }) {
 }
 
 export function ReportsTab({ m }: { m: Mission }) {
-  if (m.evolve) return <EvolveReport evolve={m.evolve} view="reports" />;
+  if (m.evolve) return <EvolveReport evolve={m.evolve} view="reports" origin={m.origin} idea={m.idea} revertOf={m.revertOf} owner={m.owner} />;
   return <EmptyState icon={FileText} title="No report yet" body={`No report has been recorded for ${m.id}.`} />;
 }
 

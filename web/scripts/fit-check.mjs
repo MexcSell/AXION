@@ -11,7 +11,7 @@ const nav = readFileSync(new URL('../src/config/nav.ts', import.meta.url), 'utf8
 const tabs = {};
 for (const m of nav.slice(nav.indexOf('ROUTE_TABS')).matchAll(/^\s+(\w+): \[(.*?)\],?$/gm)) tabs[m[1]] = [...m[2].matchAll(/'([^']+)'/g)].map((x) => x[1]);
 const slug = (s) => s.toLowerCase().replace(/&/g, 'and').replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '');
-const routes = Object.entries({ overview: '/overview', missions: '/missions/M-126', agentProfile: '/agents/coder-01', jobSearch: '/plugins/job-search', results: '/results', notifications: '/notifications', settings: '/settings', operations: '/operations', help: '/help' });
+const routes = Object.entries({ overview: '/overview', missions: '/missions/M-126', agentProfile: '/agents/coder-01', jobSearch: '/plugins/job-search', results: '/results', notifications: '/notifications', settings: '/settings', operations: '/operations', help: '/help', evolve: '/evolve' });
 const only = process.env.ONLY;
 const b = await chromium.launch({ executablePath: process.env.PW_CHROME || '/root/.cache/ms-playwright/chromium-1255/chrome-linux64/chrome' });
 const ctx = await b.newContext({ viewport: { width: +w, height: +h } });
