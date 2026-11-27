@@ -1,5 +1,15 @@
 # Improvement loop state (resume from here)
 
+## Evolution step 3 (autonomous loop): 24 h unattended run 2026-11-27 ~20:50Z → 2026-11-28 ~20:50Z
+- Live since 20:00Z (owner-approved deploy of `6260773b`, schema 66). Ideas ON: the GM proposes changes from AXION's own signals
+  when no owner request is waiting; Settings › Evolution (limits, Pause) and the Evolution page (scorecard, thumbs) are live.
+- **During the run do not write anything** (no resume, approve, systemctl, git, DB writes): that would fail criterion 1.
+  Pass criteria, abort conditions and the close-out steps: `web/docs/evolve/step3-report.md`.
+- Probe: systemd timer `axion-probe` → `/srv/axion-evolve/probe.log`. Ledger: `.superpowers/sdd/2026-11-27-step3-plan/progress.md`
+  in `/home/luca/AXION-evolve` (git-ignored).
+- Approving protected changes: Claude Code's permission check blocks it from running `axion-guard deploy --approve`; the
+  owner runs approvals.
+
 ## Evolution step 2 (Workshop) live since 2026-11-27 (report: `web/docs/evolve/step2-report.md`)
 - **Runner** `axion-evolve.service` (enabled; `axion-evolve status | pause | resume | approve <mission> | file --owner <name>
   --text … | once | sweep`) claims admin `improve` missions, has the engineer (Claude 1, Workshop container as `axion-ws`, network
