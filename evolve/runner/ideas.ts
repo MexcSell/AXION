@@ -325,6 +325,12 @@ export async function ideaTick(fx: RunnerEffects, limits: Limits, config: CliCon
   try {
     ({ id } = await fx.missions.fileIdea(idea));
   } catch (e) {
+    // S3-R12 (m2): a filing that stopped partway left a mission behind (staffing_unfinished): said in the idea line with its id.
+    // The CLI's queuedIdeas counts only claimable idea missions, so it does not stop later idea rounds
+    const left = (e as { mission?: unknown }).mission;
+    if (typeof left === 'string' && /^M-\d{1,38}$/.test(left)) {
+      return line('error', `${left} was filed but its staffing did not finish, so it cannot be claimed until it does ("${idea.title}"; later idea rounds go on): ${msg(e)}`, left);
+    }
     return line('error', `filing "${idea.title}" failed: ${msg(e)}`);
   }
   return line('filed', `${id}: ${idea.title}`, id);

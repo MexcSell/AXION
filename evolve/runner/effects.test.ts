@@ -657,6 +657,14 @@ test('mission CLI step 3: signals (shape checked, no text kept), file --origin i
     const p = cmd === 'signals' ? w.fx.missions.signals() : cmd === 'file' ? w.fx.missions.fileIdea(idea) : w.fx.missions.settingsSet({ ideasEnabled: true });
     await assert.rejects(p, new RegExp(cmd), `${cmd} ${bad.stdout}`);
   }
+  // S3-R12 (m2): a filing that stopped partway names the mission that now exists (the error carries it for the idea line)
+  answers.file = { code: 1, stdout: '{"error":"staffing_unfinished","id":"M-13","code":"ERROR"}\n' };
+  const e = await w.fx.missions.fileIdea(idea).then(() => null, (x: unknown) => x as Error & { mission?: string });
+  assert.match(e?.message ?? '', /staffing_unfinished \(mission M-13\)/);
+  assert.equal(e?.mission, 'M-13');
+  answers.file = { code: 1, stdout: '{"error":"staffing_unfinished","id":"--x"}\n' };
+  const e2 = await w.fx.missions.fileIdea(idea).then(() => null, (x: unknown) => x as Error & { mission?: string });
+  assert.equal(e2?.mission, undefined, 'only a mission id is carried');
 });
 
 test('rawSignals: docker logs --tail 2000 of the active slot (no secret in argv), the Guard and runner history, BACKLOG.md from the exported tree (a regular file only), the CLI signals', async () => {

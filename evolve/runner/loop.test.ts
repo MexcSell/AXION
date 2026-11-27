@@ -1534,6 +1534,17 @@ test('quota in the idea call → quota pause, outcome quota', async () => {
   assert.ok(!g.calls.includes('fileIdea'));
 });
 
+test('m2 (S3-R12): a filing that stopped partway (staffing_unfinished) is an idea line naming the mission that exists; it is said, not silent', async () => {
+  const f = fake({ missions: [], config: ideasOn() });
+  f.fx.missions.fileIdea = async () => { throw Object.assign(new Error('evolve-missions file --origin idea: staffing_unfinished (mission M-95) {"error":"staffing_unfinished","id":"M-95"}'), { mission: 'M-95' }); };
+  assert.deepEqual(await once(f.fx, { inject: false }), { kind: 'idle' });
+  const [line] = ideaLines(f.history);
+  assert.equal(line.outcome, 'error');
+  assert.equal(line.mission, 'M-95');
+  assert.match(line.reason ?? '', /M-95 was filed but its staffing did not finish/);
+  assert.ok(f.logs.some((l) => /idea: error M-95/.test(l)));
+});
+
 test('a pause during the idea call stops before filing (the kill switch covers the idea and the judge)', async () => {
   let f: ReturnType<typeof fake>;
   let paused = false;

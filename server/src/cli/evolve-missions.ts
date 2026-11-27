@@ -456,10 +456,13 @@ async function settingsSet(argv: string[], io: CliIo) {
 
 async function config(io: CliIo) {
   const s = await readSettings(io.pool, TENANT);
+  // queuedIdeas: the idea missions `next` could claim (S3-R12 m2: one whose staffing did not finish, a filing that stopped
+  // partway, is not counted: it would stop every later idea round while `next` cannot claim it)
   const queued = (await io.pool.query(`select count(*)::int as n from missions m
       join mission_revisions r on r.mission_id = m.id and r.revision = m.current_revision
      where m.tenant_id = $1 and m.deleted_at is null and m.status = 'running' and r.kind = 'improve' and m.presentation->>'origin' = 'idea'
-       and (not (m.presentation ? 'evolve') or m.presentation->'evolve'->>'state' = 'queued')`, [TENANT])).rows[0].n as number;
+       and (not (m.presentation ? 'evolve') or m.presentation->'evolve'->>'state' = 'queued')
+       and m.presentation->'staffing'->>'stage' = 'working'`, [TENANT])).rows[0].n as number;
   // readSettings gives the defaults with updatedAt null when no row exists (a stored row always has its time)
   return { settings: s.updatedAt === null ? null : s, revertRequests: await revertRequests(io.pool, TENANT, 5), queuedIdeas: queued };
 }

@@ -536,8 +536,12 @@ export function makeEffects(o: EffectsOptions): RunnerEffects {
       // the idea on stdin only (never argv); the CLI validates it (IDEA_LIMITS) and sets origin 'idea' itself
       const body = { title: idea.title, goal: idea.goal, check: idea.check, area: [...idea.area], why: idea.why };
       const { code, out } = await cli('file', ['--origin', 'idea'], JSON.stringify(body));
-      if (code !== 0 || typeof out.id !== 'string' || !ID_RE.test(out.id)) throw new Error(`evolve-missions file --origin idea: exit ${code} ${JSON.stringify(out).slice(0, 300)}`);
-      return { id: out.id };
+      if (code === 0 && typeof out.id === 'string' && ID_RE.test(out.id)) return { id: out.id };
+      // S3-R12 (m2): staffing_unfinished names the mission that now exists (`next` cannot claim it until its staffing finishes);
+      // the error carries that id, so the idea line says which mission it is
+      const left = out.error === 'staffing_unfinished' && typeof out.id === 'string' && ID_RE.test(out.id) ? out.id : null;
+      const what = left ? `staffing_unfinished (mission ${left}) ` : `exit ${code} `;
+      throw Object.assign(new Error(`evolve-missions file --origin idea: ${what}${JSON.stringify(out).slice(0, 300)}`), left ? { mission: left } : {});
     },
     async fileRevert(r) {
       // M10: checked again here (argv values: never an option, never a revision expression)

@@ -109,6 +109,16 @@ describe('config', () => {
     expect(ok(await cli(['finish', i1], { outcome: 'requeue', text: 'Claude 1 hit its usage limit; the mission waits.', evolve: {} }))).toMatchObject({ state: 'queued' });
     expect(ok(await cli(['config'])).queuedIdeas).toBe(2);
   });
+
+  it('S3-R12 (m2): an idea mission whose staffing did not finish (next cannot claim it) is not counted, so it never stops later idea rounds', async () => {
+    const i1 = await fileIdea();
+    expect(ok(await cli(['config'])).queuedIdeas).toBe(1);
+    // a filing that failed in staffToEnd after planning → running: running, no evolve, staffing not at 'working'
+    await t.pool.query(`update missions set presentation = jsonb_set(presentation, '{staffing,stage}', '"assembling"') where id=$1`, [i1]);
+    expect(ok(await cli(['config'])).queuedIdeas).toBe(0);
+    await ideas(true);
+    expect((await next()).mission).toBeNull();
+  });
 });
 
 describe('next: order and ideas on/off', () => {
