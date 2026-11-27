@@ -5,6 +5,17 @@
 
 import { isAbsolute, join } from 'node:path';
 
+/**
+ * Evolution step 3 (C2): the host ceilings. Settings › Evolution (the DB) can only tighten them: every stored number is min()'d with
+ * its ceiling here. `EVOLVE_LIMITS.*.max` in shared/contracts/src/evolve-loop.ts equals these (server/test/evolve3-api.test.ts).
+ */
+export const CEILINGS = {
+  changesPerDay: 12,
+  wallMinutes: 45,
+  engineerMinutes: 30,
+  rollbacksToPause: 2,
+} as const;
+
 export const CAPS = {
   attempts: 3,
   engineerMs: 30 * 60_000,

@@ -31,3 +31,4 @@ export * from './exec-plan.ts';
 export * from './cloud-model.ts';
 export * from './run-halts.ts';
 export * from './trajectory.ts';
+export * from './evolve-loop.ts';

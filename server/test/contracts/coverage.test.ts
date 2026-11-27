@@ -34,6 +34,7 @@ import { insertMissionRefs } from '../c83-refs.ts';
 import { saveTrajectory } from '../../src/trajectory/recorder.ts';
 import { TRAJECTORIES } from '../phaseA/trajectory-fixtures.ts';
 import { runFixture } from '../phaseA/trajectory-executor.ts';
+import { upsertChanges, writeRunnerStatus, recordRevert } from '../../src/evolve-loop/store.ts';
 const ST = { baseline: 'No change: keep the current chart as it is.', expectedCost: 'No added cost is expected in this test.' }; // c64: every proposal states a baseline and its expected cost
 
 /**
@@ -229,6 +230,15 @@ describe('API coverage run', () => {
     await call(mina, 'GET', '/chat-model', '/chat-model');
     await t.app.chatResponder.idle();
     await call(admin, 'GET', '/chat-model/usage', '/chat-model/usage', { query: '?days=7' });
+    // ---- evolution step 3: Settings › Evolution, the scorecard, thumbs (administrators). The runner's sync is played by the store, as the CLI will.
+    await call(admin, 'GET', '/evolve/settings', '/evolve/settings'); // no row yet: the defaults
+    await call(admin, 'PUT', '/evolve/settings', '/evolve/settings', { body: { ideasEnabled: true, wallMinutes: 30 } });
+    await tx(t.app.db, (c) => writeRunnerStatus(c, 't-1', { at: new Date().toISOString(), paused: 'settings: Coverage pause', quotaUntil: dayIso(1), streak: 1, changesToday: 2,
+      limits: { changesPerDay: 12, wallMinutes: 30, engineerMinutes: 30, rollbacksToPause: 2, ideasEnabled: true }, blockedAreas: ['web/src/features/x'], lastIdeaAt: dayIso(-1) }));
+    await call(admin, 'POST', '/evolve/pause', '/evolve/pause', { body: { paused: true, reason: 'Coverage pause' } });
+    await call(admin, 'PUT', '/evolve/settings', '/evolve/settings', { body: { changesPerDay: 6 } });
+    await call(admin, 'GET', '/evolve/settings', '/evolve/settings');
+    await call(admin, 'POST', '/evolve/pause', '/evolve/pause', { body: { paused: false } });
     await call(mina, 'GET', '/channels', '/channels');
 
     // ---- approvals and notifications
@@ -646,6 +656,24 @@ describe('API coverage run', () => {
     await call(admin, 'GET', '/site-grants', '/site-grants');
     await call(admin, 'GET', '/operations/health', '/operations/health');
     await call(admin, 'GET', '/channels', '/channels');
+
+    // evolution step 3: the scorecard and thumbs, after the last mission-list read (two more missions would change that list's order)
+    {
+      const evOwner = (await admin.req('POST', '/missions', { text: 'Make the missions list denser.', files: [], shared: false, improve: true }, key())).body.mission.id as string;
+      const evIdea = (await admin.req('POST', '/missions', { text: 'Calm the dashboard colours.', files: [], shared: false, improve: true }, key())).body.mission.id as string;
+      const evolve = (state: string, commit: string) => JSON.stringify({ evolve: { state, attempt: 1, updatedAt: new Date().toISOString(), commit } });
+      await t.pool.query(`update missions set presentation = presentation || $2::jsonb where id = $1`, [evOwner, evolve('live', 'e'.repeat(40))]);
+      await t.pool.query(`update missions set presentation = presentation || $2::jsonb || '{"origin":"idea"}'::jsonb where id = $1`, [evIdea, evolve('rolled_back', 'f'.repeat(40))]);
+      await tx(t.app.db, (c) => upsertChanges(c, 't-1', [
+        // a fixture row with every nullable field filled (a real live row has no failed step or rollback time), so the thumb answer's validator sees them non-null
+        { commit: 'e'.repeat(40), at: dayIso(-1), outcome: 'live', mission: evOwner, testsPassed: 4900, failedStep: 'smoke', rollbackSeconds: 0 },
+        { commit: 'f'.repeat(40), at: dayIso(-2), outcome: 'rolled_back', mission: evIdea, origin: 'idea', failedStep: 'watch', rollbackSeconds: 120, testsPassed: 4890, reason: 'health check failed' },
+      ]));
+      await call(admin, 'PUT', '/evolve/changes/:id/thumb', `/evolve/changes/${evOwner}/thumb`, { body: { vote: 'up' } });
+      await tx(t.app.db, (c) => recordRevert(c, 't-1', { commit: 'e'.repeat(40), ofMission: evOwner, missionId: evIdea, by: A.adminId }));
+      await call(admin, 'PUT', '/evolve/changes/:id/thumb', `/evolve/changes/${evOwner}/thumb`, { body: { vote: 'down' } });
+      await call(admin, 'GET', '/evolve/scorecard', '/evolve/scorecard', { query: '?days=14' });
+    }
 
     // ---- member sweep: EVERY checked route is replayed as a member, with the real ids and bodies of its happy call.
     // Flagged administrator routes must answer 403 FORBIDDEN (and only they); any other 403 must be explained in allowlists.ts.

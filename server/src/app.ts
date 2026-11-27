@@ -58,6 +58,7 @@ import releaseRoutes from './releases/routes.ts';
 import artifactRoutes from './artifacts/routes.ts';
 import attentionRoutes from './attention/routes.ts';
 import cloudModelRoutes from './cloud/routes.ts';
+import evolveLoopRoutes from './evolve-loop/routes.ts';
 import { startLeader, type Leader } from './leader.ts';
 import { registerHealth } from './health.ts';
 
@@ -168,6 +169,7 @@ export async function buildApp(cfg: Config): Promise<FastifyInstance> {
   await app.register(staffingRetryRoutes, { prefix: '/api/v1' });
   await app.register(cloudModelRoutes, { prefix: '/api/v1' }); // owner 2026-11-24: the live cloud model (admin prompts only)
   await app.register(chatModelRoutes, { prefix: '/api/v1' }); // owner 2026-11-25: Settings › AI Chat (chat model order, usage)
+  await app.register(evolveLoopRoutes, { prefix: '/api/v1' }); // evolution step 3: Settings › Evolution, the scorecard, thumbs (administrators)
   await tx(db, (c) => seedCompany(c, app.cfg.tenantId)); // decision E1: company data, idempotent, independent of DEMO_SEED
   await tx(db, (c) => backfillMissionControl(c, app.cfg.tenantId, app.log)); // Stage 6: instances, delegations and tasks for missions that predate them (idempotent)
 

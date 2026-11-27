@@ -61,6 +61,7 @@ export const WRITE_CASES: Record<string, Builder> = {
   'POST /users/:id/reject': (t) => ({ url: `/users/${t.ids.memberId}/reject` }),
   'POST /version-proposals/:pid/decision': (t) => ({ url: `/version-proposals/${t.ids.versionProposal}/decision`, body: { decision: 'promote', sha: D64, evaluationSha: D64, note: 'planted' } }),
   'POST /version-proposals/:pid/withdraw': (t) => ({ url: `/version-proposals/${t.ids.versionProposal}/withdraw`, body: {} }),
+  'PUT /evolve/changes/:id/thumb': (t) => ({ url: `/evolve/changes/${t.ids.mission}/thumb`, body: { vote: 'down' } }), // evolution step 3: a foreign mission id must be 404 (scoped to the caller's tenant)
 };
 /** Write routes with an id that have no foreign-id case, with the reason. */
 export const WRITE_EXCEPTIONS: Record<string, string> = {

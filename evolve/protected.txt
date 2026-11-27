@@ -34,6 +34,10 @@ server/src/jobs/run-halts.ts
 server/src/db.ts
 server/src/missions/machine.ts
 server/src/events/log.ts
+# Evolution step 3: the kill switch and the limits the runner trusts (the Settings pause, the caps, the thumbs and reverts
+# store) and their contracts
+server/src/evolve-loop/**
+shared/contracts/src/evolve-loop.ts
 
 # The Guard, deploy and Docker files
 evolve/**

@@ -25,7 +25,8 @@ import {
   type ForecastDto, type ForecastBaseline, type ForecastLedgerDto, type ForecastRecordDto, type ForecastRecorded, type CalibrationBin, type ForecastSkill, type ForecastClassRow, type ForecastCounts, FORECAST_QUESTION,
   type ReleaseDto, type ReleaseMarkDto, type LastGoodDto, type ReleasesDto, RELEASE_MARK_KINDS,
   type ArtifactDto, type ArtifactVersionDto, type ArtifactsDto, type ArtifactDetailDto, ARTIFACT_PRODUCER_KINDS,
-  type CloudModelCheck, type CloudUsageWindow, type CloudModelStatusDto, type CloudModelsDto, type CloudCompletionDto, ChatRouteEntryDto, ChatModelRouteDto, ChatUsageDto } from '../../../shared/contracts/src/index.ts';
+  type CloudModelCheck, type CloudUsageWindow, type CloudModelStatusDto, type CloudModelsDto, type CloudCompletionDto, ChatRouteEntryDto, ChatModelRouteDto, ChatUsageDto,
+  EVOLVE_LIMITS, EVOLVE_ORIGINS, EVOLVE_OUTCOMES, type EvolveSettings, type EvolveRunnerStatus, type EvolveSettingsDto, type EvolveChangeDto, type EvolveScorecardDto } from '../../../shared/contracts/src/index.ts';
 
 export const errorEnvelope: V<ErrorEnvelope> = obj<ErrorEnvelope>({ code: oneOf(ERROR_CODES), message: str, correlationId: str, retryable: bool, fieldErrors: opt(dict(str)) });
 export const okBody: V<{ ok: boolean }> = obj({ ok: lit(true) });
@@ -569,3 +570,21 @@ const trajStep: V<TrajectoryStepDto> = obj<TrajectoryStepDto>({
 const chainCheck: V<ChainCheck> = obj<ChainCheck>({ ok: bool, status: oneOf(CHAIN_STATUSES), checked: int, firstBadSeq: nullable(int), reason: nullable(oneOf(CHAIN_REASONS)), anchor: oneOf(ANCHOR_STATES) });
 export const trajectoryList: V<TrajectoryListDto> = obj<TrajectoryListDto>({ runs: arr(trajRun) });
 export const trajectoryDetail: V<TrajectoryDetailDto> = obj<TrajectoryDetailDto>({ run: trajRun, envCheck: unknownV, steps: arr(trajStep), chain: chainCheck });
+
+// ---- evolution step 3: the admin API /evolve/* (Settings › Evolution, the scorecard, thumbs)
+const evolveSettings: V<EvolveSettings> = obj<EvolveSettings>({ changesPerDay: int, wallMinutes: int, engineerMinutes: int, rollbacksToPause: int, ideasEnabled: bool, paused: bool,
+  pauseReason: nullable(str), updatedAt: nullable(iso), updatedBy: nullable(str) });
+const limitV = (l: { min: number; max: number; default: number }) => obj({ min: lit(l.min), max: lit(l.max), default: lit(l.default) });
+const evolveLimits = obj({ changesPerDay: limitV(EVOLVE_LIMITS.changesPerDay), wallMinutes: limitV(EVOLVE_LIMITS.wallMinutes), engineerMinutes: limitV(EVOLVE_LIMITS.engineerMinutes),
+  rollbacksToPause: limitV(EVOLVE_LIMITS.rollbacksToPause) }) as unknown as V<typeof EVOLVE_LIMITS>;
+const evolveRunner: V<EvolveRunnerStatus> = obj<EvolveRunnerStatus>({ at: iso, paused: nullable(str), quotaUntil: nullable(iso), streak: int, changesToday: int,
+  limits: obj<EvolveRunnerStatus['limits']>({ changesPerDay: int, wallMinutes: int, engineerMinutes: int, rollbacksToPause: int, ideasEnabled: bool }), blockedAreas: arr(str), lastIdeaAt: nullable(iso) });
+export const evolveSettingsBody: V<EvolveSettingsDto> = obj<EvolveSettingsDto>({ settings: evolveSettings, limits: evolveLimits, runner: nullable(evolveRunner) });
+const evolveChange: V<EvolveChangeDto> = obj<EvolveChangeDto>({ commit: str, at: iso, outcome: oneOf(EVOLVE_OUTCOMES), failedStep: nullable(str), mission: nullable(str), title: nullable(str),
+  owner: nullable(str), origin: nullable(oneOf(EVOLVE_ORIGINS)), testsPassed: nullable(int), rollbackSeconds: nullable(int), thumb: nullable(oneOf(['up', 'down'] as const)),
+  revert: nullable(obj<{ mission: string }>({ mission: str })), canVote: bool });
+export const evolveChangeBody = obj<{ change: EvolveChangeDto }>({ change: evolveChange });
+export const evolveScorecard: V<EvolveScorecardDto> = obj<EvolveScorecardDto>({ days: int,
+  perDay: arr(obj<EvolveScorecardDto['perDay'][number]>({ day: str, live: int, rolledBack: int, rejected: int, needsOwner: int })),
+  rollback: obj<EvolveScorecardDto['rollback']>({ count: int, medianS: nullable(num), maxS: nullable(int) }), tests: arr(obj<EvolveScorecardDto['tests'][number]>({ at: iso, passed: int })),
+  liveRate7d: nullable(num), thumbs: obj<EvolveScorecardDto['thumbs']>({ up: int, down: int }), changes: arr(evolveChange), runner: nullable(evolveRunner) });
