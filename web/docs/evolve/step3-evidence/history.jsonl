@@ -1,0 +1,814 @@
+{"at":"2026-11-26T16:57:48.130Z","sha":"43ebf7ae9017cb03736bae7ec6e422ad6cf0aa70","step":"lock","event":"start"}
+{"at":"2026-11-26T16:57:48.131Z","sha":"43ebf7ae9017cb03736bae7ec6e422ad6cf0aa70","step":"lock","event":"end","ok":true}
+{"at":"2026-11-26T16:57:48.131Z","sha":"43ebf7ae9017cb03736bae7ec6e422ad6cf0aa70","step":"classify","event":"start"}
+{"at":"2026-11-26T16:57:48.139Z","sha":"43ebf7ae9017cb03736bae7ec6e422ad6cf0aa70","step":"classify","event":"end","ok":true,"detail":"0 changed paths, none protected"}
+{"at":"2026-11-26T16:57:48.139Z","sha":"43ebf7ae9017cb03736bae7ec6e422ad6cf0aa70","step":"base","event":"start"}
+{"at":"2026-11-26T16:57:48.143Z","sha":"43ebf7ae9017cb03736bae7ec6e422ad6cf0aa70","step":"base","event":"end","ok":true}
+{"at":"2026-11-26T16:57:48.143Z","sha":"43ebf7ae9017cb03736bae7ec6e422ad6cf0aa70","step":"build","event":"start"}
+{"at":"2026-11-26T16:59:55.772Z","sha":"43ebf7ae9017cb03736bae7ec6e422ad6cf0aa70","step":"build","event":"end","ok":true,"detail":"43ebf7ae9017-20261126T165748Z"}
+{"at":"2026-11-26T16:59:55.778Z","sha":"43ebf7ae9017cb03736bae7ec6e422ad6cf0aa70","step":"checks","event":"start"}
+{"at":"2026-11-26T17:04:57.528Z","sha":"43ebf7ae9017cb03736bae7ec6e422ad6cf0aa70","step":"checks","event":"end","ok":true,"detail":"passed 4836 (baseline 4836)"}
+{"at":"2026-11-26T17:04:57.529Z","sha":"43ebf7ae9017cb03736bae7ec6e422ad6cf0aa70","step":"boot","event":"start"}
+{"at":"2026-11-26T17:05:01.637Z","sha":"43ebf7ae9017cb03736bae7ec6e422ad6cf0aa70","step":"boot","event":"end","ok":true}
+{"at":"2026-11-26T17:05:01.638Z","sha":"43ebf7ae9017cb03736bae7ec6e422ad6cf0aa70","step":"backup","event":"start"}
+{"at":"2026-11-26T17:05:01.806Z","sha":"43ebf7ae9017cb03736bae7ec6e422ad6cf0aa70","step":"backup","event":"end","ok":true,"detail":"/srv/axion-evolve/backups/axion-20261126T170501Z.dump"}
+{"at":"2026-11-26T17:05:01.807Z","sha":"43ebf7ae9017cb03736bae7ec6e422ad6cf0aa70","step":"migrate","event":"start"}
+{"at":"2026-11-26T17:05:01.807Z","sha":"43ebf7ae9017cb03736bae7ec6e422ad6cf0aa70","step":"migrate","event":"end","ok":true,"detail":"skipped: no migrations in the diff"}
+{"at":"2026-11-26T17:05:01.808Z","sha":"43ebf7ae9017cb03736bae7ec6e422ad6cf0aa70","step":"start","event":"start"}
+{"at":"2026-11-26T17:05:01.980Z","sha":"43ebf7ae9017cb03736bae7ec6e422ad6cf0aa70","step":"start","event":"end","ok":true}
+{"at":"2026-11-26T17:05:01.981Z","sha":"43ebf7ae9017cb03736bae7ec6e422ad6cf0aa70","step":"smoke","event":"start"}
+{"at":"2026-11-26T17:05:04.195Z","sha":"43ebf7ae9017cb03736bae7ec6e422ad6cf0aa70","step":"smoke","event":"end","ok":true}
+{"at":"2026-11-26T17:05:04.196Z","sha":"43ebf7ae9017cb03736bae7ec6e422ad6cf0aa70","step":"drain","event":"start"}
+{"at":"2026-11-26T17:05:04.196Z","sha":"43ebf7ae9017cb03736bae7ec6e422ad6cf0aa70","step":"drain","event":"end","ok":true,"detail":"skipped: nothing live (first deploy)"}
+{"at":"2026-11-26T17:05:04.197Z","sha":"43ebf7ae9017cb03736bae7ec6e422ad6cf0aa70","step":"switch","event":"start"}
+{"at":"2026-11-26T17:05:04.589Z","sha":"43ebf7ae9017cb03736bae7ec6e422ad6cf0aa70","step":"switch","event":"end","ok":true}
+{"at":"2026-11-26T17:05:04.590Z","sha":"43ebf7ae9017cb03736bae7ec6e422ad6cf0aa70","step":"watch","event":"start"}
+{"at":"2026-11-26T17:07:04.633Z","sha":"43ebf7ae9017cb03736bae7ec6e422ad6cf0aa70","step":"watch","event":"end","ok":true}
+{"at":"2026-11-26T17:07:04.633Z","sha":"43ebf7ae9017cb03736bae7ec6e422ad6cf0aa70","step":"record","event":"start"}
+{"at":"2026-11-26T17:07:04.637Z","sha":"43ebf7ae9017cb03736bae7ec6e422ad6cf0aa70","step":"record","event":"end","ok":true}
+{"at":"2026-11-26T17:07:04.638Z","sha":"43ebf7ae9017cb03736bae7ec6e422ad6cf0aa70","step":"record","event":"outcome","outcome":"live","image":"43ebf7ae9017-20261126T165748Z"}
+{"at":"2026-11-26T18:07:56.280Z","sha":"b3e0f01587571fe2b92e079e8e7ec696619c31ef","step":"lock","event":"start"}
+{"at":"2026-11-26T18:07:56.280Z","sha":"b3e0f01587571fe2b92e079e8e7ec696619c31ef","step":"lock","event":"end","ok":true}
+{"at":"2026-11-26T18:07:56.281Z","sha":"b3e0f01587571fe2b92e079e8e7ec696619c31ef","step":"classify","event":"start"}
+{"at":"2026-11-26T18:07:56.287Z","sha":"b3e0f01587571fe2b92e079e8e7ec696619c31ef","step":"classify","event":"end","ok":true,"detail":"1 changed paths, none protected"}
+{"at":"2026-11-26T18:07:56.288Z","sha":"b3e0f01587571fe2b92e079e8e7ec696619c31ef","step":"base","event":"start"}
+{"at":"2026-11-26T18:07:56.291Z","sha":"b3e0f01587571fe2b92e079e8e7ec696619c31ef","step":"base","event":"end","ok":true}
+{"at":"2026-11-26T18:07:56.291Z","sha":"b3e0f01587571fe2b92e079e8e7ec696619c31ef","step":"build","event":"start"}
+{"at":"2026-11-26T18:08:01.187Z","sha":"b3e0f01587571fe2b92e079e8e7ec696619c31ef","step":"build","event":"end","ok":false,"detail":"build: docker build: Step 12/16 : RUN cd web && npm run build  && mkdir -p node_modules/.vite-temp && chmod 1777 node_modules/.vite-temp | ---> Running in 5d303db2d9fb | > axion-web@0.1.0 build | > tsc --noEmit -p . && vite build | src/config/brand.ts(9,14): error TS2322: Type 'string' is not assignable to type 'number'."}
+{"at":"2026-11-26T18:08:01.193Z","sha":"b3e0f01587571fe2b92e079e8e7ec696619c31ef","step":"record","event":"outcome","outcome":"rejected","failedStep":"build","reason":"build: docker build: Step 12/16 : RUN cd web && npm run build  && mkdir -p node_modules/.vite-temp && chmod 1777 node_modules/.vite-temp | ---> Running in 5d303db2d9fb | > axion-web@0.1.0 build | > tsc --noEmit -p . && vite build | src/config/brand.ts(9,14): error TS2322: Type 'string' is not assignable to type 'number'."}
+{"at":"2026-11-26T18:08:01.393Z","sha":"2ccd095cae1ebbee8b33660e2533d6583518dec0","step":"lock","event":"start"}
+{"at":"2026-11-26T18:08:01.394Z","sha":"2ccd095cae1ebbee8b33660e2533d6583518dec0","step":"lock","event":"end","ok":true}
+{"at":"2026-11-26T18:08:01.394Z","sha":"2ccd095cae1ebbee8b33660e2533d6583518dec0","step":"classify","event":"start"}
+{"at":"2026-11-26T18:08:01.400Z","sha":"2ccd095cae1ebbee8b33660e2533d6583518dec0","step":"classify","event":"end","ok":true,"detail":"protected: server/src/auth/names.ts"}
+{"at":"2026-11-26T18:08:01.401Z","sha":"2ccd095cae1ebbee8b33660e2533d6583518dec0","step":"record","event":"outcome","outcome":"needs_owner","reason":"protected paths changed (server/src/auth/names.ts); needs the owner's approval of commit 2ccd095cae1ebbee8b33660e2533d6583518dec0 on base 43ebf7ae9017cb03736bae7ec6e422ad6cf0aa70","hits":["server/src/auth/names.ts"],"base":"43ebf7ae9017cb03736bae7ec6e422ad6cf0aa70"}
+{"at":"2026-11-26T18:08:10.863Z","sha":"791272f5d111307bd69d20ca0efb9fdfa52613f7","step":"lock","event":"start"}
+{"at":"2026-11-26T18:08:10.864Z","sha":"791272f5d111307bd69d20ca0efb9fdfa52613f7","step":"lock","event":"end","ok":true}
+{"at":"2026-11-26T18:08:10.864Z","sha":"791272f5d111307bd69d20ca0efb9fdfa52613f7","step":"classify","event":"start"}
+{"at":"2026-11-26T18:08:10.872Z","sha":"791272f5d111307bd69d20ca0efb9fdfa52613f7","step":"classify","event":"end","ok":true,"detail":"1 changed paths, none protected"}
+{"at":"2026-11-26T18:08:10.872Z","sha":"791272f5d111307bd69d20ca0efb9fdfa52613f7","step":"base","event":"start"}
+{"at":"2026-11-26T18:08:10.875Z","sha":"791272f5d111307bd69d20ca0efb9fdfa52613f7","step":"base","event":"end","ok":true}
+{"at":"2026-11-26T18:08:10.876Z","sha":"791272f5d111307bd69d20ca0efb9fdfa52613f7","step":"build","event":"start"}
+{"at":"2026-11-26T18:09:28.821Z","sha":"791272f5d111307bd69d20ca0efb9fdfa52613f7","step":"build","event":"end","ok":true,"detail":"791272f5d111-20261126T180810Z"}
+{"at":"2026-11-26T18:09:28.826Z","sha":"791272f5d111307bd69d20ca0efb9fdfa52613f7","step":"checks","event":"start"}
+{"at":"2026-11-26T18:14:10.522Z","sha":"791272f5d111307bd69d20ca0efb9fdfa52613f7","step":"checks","event":"end","ok":true,"detail":"passed 4836 (baseline 4836)"}
+{"at":"2026-11-26T18:14:10.525Z","sha":"791272f5d111307bd69d20ca0efb9fdfa52613f7","step":"boot","event":"start"}
+{"at":"2026-11-26T18:17:13.533Z","sha":"791272f5d111307bd69d20ca0efb9fdfa52613f7","step":"boot","event":"end","ok":false,"detail":"offline boot failed (no healthy /api/v1/health without network)"}
+{"at":"2026-11-26T18:17:13.536Z","sha":"791272f5d111307bd69d20ca0efb9fdfa52613f7","step":"record","event":"outcome","outcome":"rejected","failedStep":"boot","reason":"offline boot failed (no healthy /api/v1/health without network)","image":"791272f5d111-20261126T180810Z"}
+{"at":"2026-11-26T19:38:00.923Z","sha":"dbff56480ac442d6b5f2e92145fed3258691a395","step":"lock","event":"start"}
+{"at":"2026-11-26T19:38:00.924Z","sha":"dbff56480ac442d6b5f2e92145fed3258691a395","step":"lock","event":"end","ok":true}
+{"at":"2026-11-26T19:38:00.925Z","sha":"dbff56480ac442d6b5f2e92145fed3258691a395","step":"classify","event":"start"}
+{"at":"2026-11-26T19:38:00.932Z","sha":"dbff56480ac442d6b5f2e92145fed3258691a395","step":"classify","event":"end","ok":true,"detail":"1 changed paths, none protected"}
+{"at":"2026-11-26T19:38:00.933Z","sha":"dbff56480ac442d6b5f2e92145fed3258691a395","step":"base","event":"start"}
+{"at":"2026-11-26T19:38:00.936Z","sha":"dbff56480ac442d6b5f2e92145fed3258691a395","step":"base","event":"end","ok":true}
+{"at":"2026-11-26T19:38:00.936Z","sha":"dbff56480ac442d6b5f2e92145fed3258691a395","step":"build","event":"start"}
+{"at":"2026-11-26T19:39:22.499Z","sha":"dbff56480ac442d6b5f2e92145fed3258691a395","step":"build","event":"end","ok":true,"detail":"dbff56480ac4-20261126T193800Z"}
+{"at":"2026-11-26T19:39:22.504Z","sha":"dbff56480ac442d6b5f2e92145fed3258691a395","step":"checks","event":"start"}
+{"at":"2026-11-26T19:44:10.503Z","sha":"dbff56480ac442d6b5f2e92145fed3258691a395","step":"checks","event":"end","ok":true,"detail":"passed 4836 (baseline 4836)"}
+{"at":"2026-11-26T19:44:10.506Z","sha":"dbff56480ac442d6b5f2e92145fed3258691a395","step":"boot","event":"start"}
+{"at":"2026-11-26T19:44:14.598Z","sha":"dbff56480ac442d6b5f2e92145fed3258691a395","step":"boot","event":"end","ok":true}
+{"at":"2026-11-26T19:44:14.600Z","sha":"dbff56480ac442d6b5f2e92145fed3258691a395","step":"backup","event":"start"}
+{"at":"2026-11-26T19:44:14.779Z","sha":"dbff56480ac442d6b5f2e92145fed3258691a395","step":"backup","event":"end","ok":true,"detail":"/srv/axion-evolve/backups/axion-20261126T194414Z.dump"}
+{"at":"2026-11-26T19:44:14.780Z","sha":"dbff56480ac442d6b5f2e92145fed3258691a395","step":"migrate","event":"start"}
+{"at":"2026-11-26T19:44:14.780Z","sha":"dbff56480ac442d6b5f2e92145fed3258691a395","step":"migrate","event":"end","ok":true,"detail":"skipped: no migrations in the diff"}
+{"at":"2026-11-26T19:44:14.781Z","sha":"dbff56480ac442d6b5f2e92145fed3258691a395","step":"start","event":"start"}
+{"at":"2026-11-26T19:44:14.951Z","sha":"dbff56480ac442d6b5f2e92145fed3258691a395","step":"start","event":"end","ok":true}
+{"at":"2026-11-26T19:44:14.952Z","sha":"dbff56480ac442d6b5f2e92145fed3258691a395","step":"smoke","event":"start"}
+{"at":"2026-11-26T19:44:17.172Z","sha":"dbff56480ac442d6b5f2e92145fed3258691a395","step":"smoke","event":"end","ok":true}
+{"at":"2026-11-26T19:44:17.174Z","sha":"dbff56480ac442d6b5f2e92145fed3258691a395","step":"drain","event":"start"}
+{"at":"2026-11-26T19:44:22.193Z","sha":"dbff56480ac442d6b5f2e92145fed3258691a395","step":"drain","event":"end","ok":true}
+{"at":"2026-11-26T19:44:22.194Z","sha":"dbff56480ac442d6b5f2e92145fed3258691a395","step":"switch","event":"start"}
+{"at":"2026-11-26T19:44:23.649Z","sha":"dbff56480ac442d6b5f2e92145fed3258691a395","step":"switch","event":"end","ok":true}
+{"at":"2026-11-26T19:44:23.649Z","sha":"dbff56480ac442d6b5f2e92145fed3258691a395","step":"watch","event":"start"}
+{"at":"2026-11-26T19:45:43.869Z","sha":"dbff56480ac442d6b5f2e92145fed3258691a395","step":"watch","event":"end","ok":false,"detail":"watch failed: 3 consecutive bad polls (last: the front answered HTTP 503)"}
+{"at":"2026-11-26T19:45:47.582Z","sha":"dbff56480ac442d6b5f2e92145fed3258691a395","step":"record","event":"outcome","outcome":"rolled_back","failedStep":"watch","reason":"watch failed: 3 consecutive bad polls (last: the front answered HTTP 503)","image":"dbff56480ac4-20261126T193800Z"}
+{"at":"2026-11-26T23:10:03.437Z","sha":"298af32be93b6176e072c8b803ce3b55ad253097","step":"lock","event":"start"}
+{"at":"2026-11-26T23:10:03.438Z","sha":"298af32be93b6176e072c8b803ce3b55ad253097","step":"lock","event":"end","ok":true}
+{"at":"2026-11-26T23:10:03.438Z","sha":"298af32be93b6176e072c8b803ce3b55ad253097","step":"classify","event":"start"}
+{"at":"2026-11-26T23:10:03.446Z","sha":"298af32be93b6176e072c8b803ce3b55ad253097","step":"classify","event":"end","ok":true,"detail":"protected: evolve/backup.sh, evolve/docker/app.Dockerfile, evolve/docker/checks.Dockerfile, evolve/front/nginx.conf.tpl, evolve/guard/classify.test.ts, evolve/guard/cli.test.ts, evolve/guard/cli.ts, evolve/guard/config.ts, evolve/guard/deploy.test.ts, evolve/guard/deploy.ts, evolve/guard/effects-docker.ts, evolve/guard/effects.test.ts, evolve/guard/effects.ts, evolve/guard/install-lib.test.ts, evolve/guard/scripts.test.ts, evolve/guard/state.ts, evolve/guard/testing.ts, evolve/install-lib.sh, evolve/install.sh, evolve/protected.txt, evolve/slot/run-checks.sh, server/src/health.ts"}
+{"at":"2026-11-26T23:10:03.447Z","sha":"298af32be93b6176e072c8b803ce3b55ad253097","step":"record","event":"outcome","outcome":"needs_owner","reason":"protected paths changed (evolve/backup.sh, evolve/docker/app.Dockerfile, evolve/docker/checks.Dockerfile, evolve/front/nginx.conf.tpl, evolve/guard/classify.test.ts, evolve/guard/cli.test.ts, evolve/guard/cli.ts, evolve/guard/config.ts, evolve/guard/deploy.test.ts, evolve/guard/deploy.ts, evolve/guard/effects-docker.ts, evolve/guard/effects.test.ts, evolve/guard/effects.ts, evolve/guard/install-lib.test.ts, evolve/guard/scripts.test.ts, evolve/guard/state.ts, evolve/guard/testing.ts, evolve/install-lib.sh, evolve/install.sh, evolve/protected.txt, evolve/slot/run-checks.sh, server/src/health.ts); needs the owner's approval of commit 298af32be93b6176e072c8b803ce3b55ad253097 on base 43ebf7ae9017cb03736bae7ec6e422ad6cf0aa70","hits":["evolve/backup.sh","evolve/docker/app.Dockerfile","evolve/docker/checks.Dockerfile","evolve/front/nginx.conf.tpl","evolve/guard/classify.test.ts","evolve/guard/cli.test.ts","evolve/guard/cli.ts","evolve/guard/config.ts","evolve/guard/deploy.test.ts","evolve/guard/deploy.ts","evolve/guard/effects-docker.ts","evolve/guard/effects.test.ts","evolve/guard/effects.ts","evolve/guard/install-lib.test.ts","evolve/guard/scripts.test.ts","evolve/guard/state.ts","evolve/guard/testing.ts","evolve/install-lib.sh","evolve/install.sh","evolve/protected.txt","evolve/slot/run-checks.sh","server/src/health.ts"],"base":"43ebf7ae9017cb03736bae7ec6e422ad6cf0aa70"}
+{"at":"2026-11-26T23:10:15.844Z","sha":"298af32be93b6176e072c8b803ce3b55ad253097","step":"lock","event":"start"}
+{"at":"2026-11-26T23:10:15.845Z","sha":"298af32be93b6176e072c8b803ce3b55ad253097","step":"lock","event":"end","ok":true}
+{"at":"2026-11-26T23:10:15.845Z","sha":"298af32be93b6176e072c8b803ce3b55ad253097","step":"classify","event":"start"}
+{"at":"2026-11-26T23:10:15.853Z","sha":"298af32be93b6176e072c8b803ce3b55ad253097","step":"classify","event":"end","ok":true,"detail":"protected: evolve/backup.sh, evolve/docker/app.Dockerfile, evolve/docker/checks.Dockerfile, evolve/front/nginx.conf.tpl, evolve/guard/classify.test.ts, evolve/guard/cli.test.ts, evolve/guard/cli.ts, evolve/guard/config.ts, evolve/guard/deploy.test.ts, evolve/guard/deploy.ts, evolve/guard/effects-docker.ts, evolve/guard/effects.test.ts, evolve/guard/effects.ts, evolve/guard/install-lib.test.ts, evolve/guard/scripts.test.ts, evolve/guard/state.ts, evolve/guard/testing.ts, evolve/install-lib.sh, evolve/install.sh, evolve/protected.txt, evolve/slot/run-checks.sh, server/src/health.ts"}
+{"at":"2026-11-26T23:10:15.854Z","sha":"298af32be93b6176e072c8b803ce3b55ad253097","step":"base","event":"start"}
+{"at":"2026-11-26T23:10:15.857Z","sha":"298af32be93b6176e072c8b803ce3b55ad253097","step":"base","event":"end","ok":true}
+{"at":"2026-11-26T23:10:15.858Z","sha":"298af32be93b6176e072c8b803ce3b55ad253097","step":"build","event":"start"}
+{"at":"2026-11-26T23:12:40.438Z","sha":"298af32be93b6176e072c8b803ce3b55ad253097","step":"build","event":"end","ok":true,"detail":"298af32be93b-20261126T231015Z"}
+{"at":"2026-11-26T23:12:40.444Z","sha":"298af32be93b6176e072c8b803ce3b55ad253097","step":"checks","event":"start"}
+{"at":"2026-11-26T23:17:33.860Z","sha":"298af32be93b6176e072c8b803ce3b55ad253097","step":"checks","event":"end","ok":true,"detail":"passed 4836 (baseline 4836)"}
+{"at":"2026-11-26T23:17:33.876Z","sha":"298af32be93b6176e072c8b803ce3b55ad253097","step":"boot","event":"start"}
+{"at":"2026-11-26T23:17:38.956Z","sha":"298af32be93b6176e072c8b803ce3b55ad253097","step":"boot","event":"end","ok":true}
+{"at":"2026-11-26T23:17:38.958Z","sha":"298af32be93b6176e072c8b803ce3b55ad253097","step":"backup","event":"start"}
+{"at":"2026-11-26T23:17:39.155Z","sha":"298af32be93b6176e072c8b803ce3b55ad253097","step":"backup","event":"end","ok":true,"detail":"/srv/axion-evolve/backups/axion-20261126T231739Z.dump"}
+{"at":"2026-11-26T23:17:39.156Z","sha":"298af32be93b6176e072c8b803ce3b55ad253097","step":"migrate","event":"start"}
+{"at":"2026-11-26T23:17:39.156Z","sha":"298af32be93b6176e072c8b803ce3b55ad253097","step":"migrate","event":"end","ok":true,"detail":"skipped: no migrations in the diff"}
+{"at":"2026-11-26T23:17:39.157Z","sha":"298af32be93b6176e072c8b803ce3b55ad253097","step":"start","event":"start"}
+{"at":"2026-11-26T23:17:39.419Z","sha":"298af32be93b6176e072c8b803ce3b55ad253097","step":"start","event":"end","ok":true}
+{"at":"2026-11-26T23:17:39.420Z","sha":"298af32be93b6176e072c8b803ce3b55ad253097","step":"smoke","event":"start"}
+{"at":"2026-11-26T23:17:41.701Z","sha":"298af32be93b6176e072c8b803ce3b55ad253097","step":"smoke","event":"end","ok":true}
+{"at":"2026-11-26T23:17:41.702Z","sha":"298af32be93b6176e072c8b803ce3b55ad253097","step":"drain","event":"start"}
+{"at":"2026-11-26T23:17:46.722Z","sha":"298af32be93b6176e072c8b803ce3b55ad253097","step":"drain","event":"end","ok":true}
+{"at":"2026-11-26T23:17:46.723Z","sha":"298af32be93b6176e072c8b803ce3b55ad253097","step":"switch","event":"start"}
+{"at":"2026-11-26T23:17:52.689Z","sha":"298af32be93b6176e072c8b803ce3b55ad253097","step":"switch","event":"end","ok":true}
+{"at":"2026-11-26T23:17:52.690Z","sha":"298af32be93b6176e072c8b803ce3b55ad253097","step":"watch","event":"start"}
+{"at":"2026-11-26T23:27:52.761Z","sha":"298af32be93b6176e072c8b803ce3b55ad253097","step":"watch","event":"end","ok":true}
+{"at":"2026-11-26T23:27:52.763Z","sha":"298af32be93b6176e072c8b803ce3b55ad253097","step":"record","event":"start"}
+{"at":"2026-11-26T23:27:52.767Z","sha":"298af32be93b6176e072c8b803ce3b55ad253097","step":"record","event":"end","ok":true}
+{"at":"2026-11-26T23:27:52.768Z","sha":"298af32be93b6176e072c8b803ce3b55ad253097","step":"record","event":"outcome","outcome":"live","image":"298af32be93b-20261126T231015Z"}
+{"at":"2026-11-27T05:55:44.097Z","sha":"8e38ea1240108d689aa46b4bb5a992c33f2f6ca4","step":"lock","event":"start"}
+{"at":"2026-11-27T05:55:44.097Z","sha":"8e38ea1240108d689aa46b4bb5a992c33f2f6ca4","step":"lock","event":"end","ok":true}
+{"at":"2026-11-27T05:55:44.098Z","sha":"8e38ea1240108d689aa46b4bb5a992c33f2f6ca4","step":"classify","event":"start"}
+{"at":"2026-11-27T05:55:44.108Z","sha":"8e38ea1240108d689aa46b4bb5a992c33f2f6ca4","step":"classify","event":"end","ok":true,"detail":"protected: evolve/bin/axion-evolve, evolve/docker/app.Dockerfile, evolve/docker/checks.Dockerfile, evolve/docker/workshop.Dockerfile, evolve/guard/classify.test.ts, evolve/guard/config.ts, evolve/guard/effects-docker.ts, evolve/guard/effects-util.ts, evolve/guard/effects.test.ts, evolve/guard/install-lib.test.ts, evolve/install-lib.sh, evolve/install.sh, evolve/protected.txt, evolve/runner/axion-evolve.service, evolve/runner/cli.test.ts, evolve/runner/cli.ts, evolve/runner/config.ts, evolve/runner/effects.test.ts, evolve/runner/effects.ts, evolve/runner/gates.test.ts, evolve/runner/gates.ts, evolve/runner/loop.test.ts, evolve/runner/loop.ts, evolve/runner/prompts.test.ts, evolve/runner/prompts.ts, evolve/runner/workshop.test.ts, evolve/runner/workshop.ts, evolve/slot/run-checks.sh, server/src/cli/evolve-missions.ts, server/test/c11-staffing-org.test.ts, server/test/contracts/events.ts, web/docs/evolve/2026-11-26-step2-plan.md, web/docs/evolve/step1-report.md"}
+{"at":"2026-11-27T05:55:44.109Z","sha":"8e38ea1240108d689aa46b4bb5a992c33f2f6ca4","step":"record","event":"outcome","outcome":"needs_owner","reason":"protected paths changed (evolve/bin/axion-evolve, evolve/docker/app.Dockerfile, evolve/docker/checks.Dockerfile, evolve/docker/workshop.Dockerfile, evolve/guard/classify.test.ts, evolve/guard/config.ts, evolve/guard/effects-docker.ts, evolve/guard/effects-util.ts, evolve/guard/effects.test.ts, evolve/guard/install-lib.test.ts, evolve/install-lib.sh, evolve/install.sh, evolve/protected.txt, evolve/runner/axion-evolve.service, evolve/runner/cli.test.ts, evolve/runner/cli.ts, evolve/runner/config.ts, evolve/runner/effects.test.ts, evolve/runner/effects.ts, evolve/runner/gates.test.ts, evolve/runner/gates.ts, evolve/runner/loop.test.ts, evolve/runner/loop.ts, evolve/runner/prompts.test.ts, evolve/runner/prompts.ts, evolve/runner/workshop.test.ts, evolve/runner/workshop.ts, evolve/slot/run-checks.sh, server/src/cli/evolve-missions.ts, server/test/c11-staffing-org.test.ts, server/test/contracts/events.ts, web/docs/evolve/2026-11-26-step2-plan.md, web/docs/evolve/step1-report.md); needs the owner's approval of commit 8e38ea1240108d689aa46b4bb5a992c33f2f6ca4 on base 298af32be93b6176e072c8b803ce3b55ad253097","hits":["evolve/bin/axion-evolve","evolve/docker/app.Dockerfile","evolve/docker/checks.Dockerfile","evolve/docker/workshop.Dockerfile","evolve/guard/classify.test.ts","evolve/guard/config.ts","evolve/guard/effects-docker.ts","evolve/guard/effects-util.ts","evolve/guard/effects.test.ts","evolve/guard/install-lib.test.ts","evolve/install-lib.sh","evolve/install.sh","evolve/protected.txt","evolve/runner/axion-evolve.service","evolve/runner/cli.test.ts","evolve/runner/cli.ts","evolve/runner/config.ts","evolve/runner/effects.test.ts","evolve/runner/effects.ts","evolve/runner/gates.test.ts","evolve/runner/gates.ts","evolve/runner/loop.test.ts","evolve/runner/loop.ts","evolve/runner/prompts.test.ts","evolve/runner/prompts.ts","evolve/runner/workshop.test.ts","evolve/runner/workshop.ts","evolve/slot/run-checks.sh","server/src/cli/evolve-missions.ts","server/test/c11-staffing-org.test.ts","server/test/contracts/events.ts","web/docs/evolve/2026-11-26-step2-plan.md","web/docs/evolve/step1-report.md"],"base":"298af32be93b6176e072c8b803ce3b55ad253097"}
+{"at":"2026-11-27T05:55:58.924Z","sha":"8e38ea1240108d689aa46b4bb5a992c33f2f6ca4","step":"lock","event":"start"}
+{"at":"2026-11-27T05:55:58.925Z","sha":"8e38ea1240108d689aa46b4bb5a992c33f2f6ca4","step":"lock","event":"end","ok":true}
+{"at":"2026-11-27T05:55:58.925Z","sha":"8e38ea1240108d689aa46b4bb5a992c33f2f6ca4","step":"classify","event":"start"}
+{"at":"2026-11-27T05:55:58.934Z","sha":"8e38ea1240108d689aa46b4bb5a992c33f2f6ca4","step":"classify","event":"end","ok":true,"detail":"protected: evolve/bin/axion-evolve, evolve/docker/app.Dockerfile, evolve/docker/checks.Dockerfile, evolve/docker/workshop.Dockerfile, evolve/guard/classify.test.ts, evolve/guard/config.ts, evolve/guard/effects-docker.ts, evolve/guard/effects-util.ts, evolve/guard/effects.test.ts, evolve/guard/install-lib.test.ts, evolve/install-lib.sh, evolve/install.sh, evolve/protected.txt, evolve/runner/axion-evolve.service, evolve/runner/cli.test.ts, evolve/runner/cli.ts, evolve/runner/config.ts, evolve/runner/effects.test.ts, evolve/runner/effects.ts, evolve/runner/gates.test.ts, evolve/runner/gates.ts, evolve/runner/loop.test.ts, evolve/runner/loop.ts, evolve/runner/prompts.test.ts, evolve/runner/prompts.ts, evolve/runner/workshop.test.ts, evolve/runner/workshop.ts, evolve/slot/run-checks.sh, server/src/cli/evolve-missions.ts, server/test/c11-staffing-org.test.ts, server/test/contracts/events.ts, web/docs/evolve/2026-11-26-step2-plan.md, web/docs/evolve/step1-report.md"}
+{"at":"2026-11-27T05:55:58.935Z","sha":"8e38ea1240108d689aa46b4bb5a992c33f2f6ca4","step":"base","event":"start"}
+{"at":"2026-11-27T05:55:58.938Z","sha":"8e38ea1240108d689aa46b4bb5a992c33f2f6ca4","step":"base","event":"end","ok":true}
+{"at":"2026-11-27T05:55:58.939Z","sha":"8e38ea1240108d689aa46b4bb5a992c33f2f6ca4","step":"build","event":"start"}
+{"at":"2026-11-27T05:58:30.358Z","sha":"8e38ea1240108d689aa46b4bb5a992c33f2f6ca4","step":"build","event":"end","ok":true,"detail":"8e38ea124010-20261127T055558Z"}
+{"at":"2026-11-27T05:58:30.363Z","sha":"8e38ea1240108d689aa46b4bb5a992c33f2f6ca4","step":"checks","event":"start"}
+{"at":"2026-11-27T06:03:34.706Z","sha":"8e38ea1240108d689aa46b4bb5a992c33f2f6ca4","step":"checks","event":"end","ok":true,"detail":"passed 4878 (baseline 4836)"}
+{"at":"2026-11-27T06:03:34.731Z","sha":"8e38ea1240108d689aa46b4bb5a992c33f2f6ca4","step":"boot","event":"start"}
+{"at":"2026-11-27T06:03:38.850Z","sha":"8e38ea1240108d689aa46b4bb5a992c33f2f6ca4","step":"boot","event":"end","ok":true}
+{"at":"2026-11-27T06:03:38.853Z","sha":"8e38ea1240108d689aa46b4bb5a992c33f2f6ca4","step":"backup","event":"start"}
+{"at":"2026-11-27T06:03:39.064Z","sha":"8e38ea1240108d689aa46b4bb5a992c33f2f6ca4","step":"backup","event":"end","ok":true,"detail":"/srv/axion-evolve/backups/axion-20261127T060338Z.dump"}
+{"at":"2026-11-27T06:03:39.065Z","sha":"8e38ea1240108d689aa46b4bb5a992c33f2f6ca4","step":"migrate","event":"start"}
+{"at":"2026-11-27T06:03:39.065Z","sha":"8e38ea1240108d689aa46b4bb5a992c33f2f6ca4","step":"migrate","event":"end","ok":true,"detail":"skipped: no migrations in the diff"}
+{"at":"2026-11-27T06:03:39.066Z","sha":"8e38ea1240108d689aa46b4bb5a992c33f2f6ca4","step":"start","event":"start"}
+{"at":"2026-11-27T06:03:39.332Z","sha":"8e38ea1240108d689aa46b4bb5a992c33f2f6ca4","step":"start","event":"end","ok":true}
+{"at":"2026-11-27T06:03:39.333Z","sha":"8e38ea1240108d689aa46b4bb5a992c33f2f6ca4","step":"smoke","event":"start"}
+{"at":"2026-11-27T06:03:41.632Z","sha":"8e38ea1240108d689aa46b4bb5a992c33f2f6ca4","step":"smoke","event":"end","ok":true}
+{"at":"2026-11-27T06:03:41.633Z","sha":"8e38ea1240108d689aa46b4bb5a992c33f2f6ca4","step":"drain","event":"start"}
+{"at":"2026-11-27T06:03:46.653Z","sha":"8e38ea1240108d689aa46b4bb5a992c33f2f6ca4","step":"drain","event":"end","ok":true}
+{"at":"2026-11-27T06:03:46.655Z","sha":"8e38ea1240108d689aa46b4bb5a992c33f2f6ca4","step":"switch","event":"start"}
+{"at":"2026-11-27T06:03:48.148Z","sha":"8e38ea1240108d689aa46b4bb5a992c33f2f6ca4","step":"switch","event":"end","ok":true}
+{"at":"2026-11-27T06:03:48.149Z","sha":"8e38ea1240108d689aa46b4bb5a992c33f2f6ca4","step":"watch","event":"start"}
+{"at":"2026-11-27T06:13:48.225Z","sha":"8e38ea1240108d689aa46b4bb5a992c33f2f6ca4","step":"watch","event":"end","ok":true}
+{"at":"2026-11-27T06:13:48.226Z","sha":"8e38ea1240108d689aa46b4bb5a992c33f2f6ca4","step":"record","event":"start"}
+{"at":"2026-11-27T06:13:48.231Z","sha":"8e38ea1240108d689aa46b4bb5a992c33f2f6ca4","step":"record","event":"end","ok":true}
+{"at":"2026-11-27T06:13:48.231Z","sha":"8e38ea1240108d689aa46b4bb5a992c33f2f6ca4","step":"record","event":"outcome","outcome":"live","image":"8e38ea124010-20261127T055558Z"}
+{"at":"2026-11-27T06:15:51.856Z","sha":"a8aaf5a1090f776ad4a836a7cd19dd68f6aa3012","step":"lock","event":"start"}
+{"at":"2026-11-27T06:15:51.856Z","sha":"a8aaf5a1090f776ad4a836a7cd19dd68f6aa3012","step":"lock","event":"end","ok":true}
+{"at":"2026-11-27T06:15:51.857Z","sha":"a8aaf5a1090f776ad4a836a7cd19dd68f6aa3012","step":"classify","event":"start"}
+{"at":"2026-11-27T06:15:51.864Z","sha":"a8aaf5a1090f776ad4a836a7cd19dd68f6aa3012","step":"classify","event":"end","ok":true,"detail":"2 changed paths, none protected"}
+{"at":"2026-11-27T06:15:51.865Z","sha":"a8aaf5a1090f776ad4a836a7cd19dd68f6aa3012","step":"base","event":"start"}
+{"at":"2026-11-27T06:15:51.868Z","sha":"a8aaf5a1090f776ad4a836a7cd19dd68f6aa3012","step":"base","event":"end","ok":true}
+{"at":"2026-11-27T06:15:51.869Z","sha":"a8aaf5a1090f776ad4a836a7cd19dd68f6aa3012","step":"build","event":"start"}
+{"at":"2026-11-27T06:18:28.658Z","sha":"a8aaf5a1090f776ad4a836a7cd19dd68f6aa3012","step":"build","event":"end","ok":true,"detail":"a8aaf5a1090f-20261127T061551Z"}
+{"at":"2026-11-27T06:18:28.664Z","sha":"a8aaf5a1090f776ad4a836a7cd19dd68f6aa3012","step":"checks","event":"start"}
+{"at":"2026-11-27T06:23:26.324Z","sha":"a8aaf5a1090f776ad4a836a7cd19dd68f6aa3012","step":"checks","event":"end","ok":true,"detail":"passed 4882 (baseline 4878)"}
+{"at":"2026-11-27T06:23:26.348Z","sha":"a8aaf5a1090f776ad4a836a7cd19dd68f6aa3012","step":"boot","event":"start"}
+{"at":"2026-11-27T06:23:30.455Z","sha":"a8aaf5a1090f776ad4a836a7cd19dd68f6aa3012","step":"boot","event":"end","ok":true}
+{"at":"2026-11-27T06:23:30.457Z","sha":"a8aaf5a1090f776ad4a836a7cd19dd68f6aa3012","step":"backup","event":"start"}
+{"at":"2026-11-27T06:23:30.465Z","sha":"a8aaf5a1090f776ad4a836a7cd19dd68f6aa3012","step":"backup","event":"end","ok":false,"detail":"backup: backup failed: /srv/axion-evolve/guard/evolve/backup.sh: line 26: runuser: command not found | backup.sh: database axion"}
+{"at":"2026-11-27T06:23:30.466Z","sha":"a8aaf5a1090f776ad4a836a7cd19dd68f6aa3012","step":"record","event":"outcome","outcome":"rejected","failedStep":"backup","reason":"backup: backup failed: /srv/axion-evolve/guard/evolve/backup.sh: line 26: runuser: command not found | backup.sh: database axion","image":"a8aaf5a1090f-20261127T061551Z"}
+{"at":"2026-11-27T07:13:19.550Z","sha":"e556cd7a6257dd56bcc946f31ec2ee29a40faf4d","step":"lock","event":"start"}
+{"at":"2026-11-27T07:13:19.550Z","sha":"e556cd7a6257dd56bcc946f31ec2ee29a40faf4d","step":"lock","event":"end","ok":true}
+{"at":"2026-11-27T07:13:19.551Z","sha":"e556cd7a6257dd56bcc946f31ec2ee29a40faf4d","step":"classify","event":"start"}
+{"at":"2026-11-27T07:13:19.559Z","sha":"e556cd7a6257dd56bcc946f31ec2ee29a40faf4d","step":"classify","event":"end","ok":true,"detail":"protected: evolve/backup.sh, evolve/runner/axion-evolve.service, evolve/runner/cli.test.ts"}
+{"at":"2026-11-27T07:13:19.560Z","sha":"e556cd7a6257dd56bcc946f31ec2ee29a40faf4d","step":"base","event":"start"}
+{"at":"2026-11-27T07:13:19.563Z","sha":"e556cd7a6257dd56bcc946f31ec2ee29a40faf4d","step":"base","event":"end","ok":true}
+{"at":"2026-11-27T07:13:19.563Z","sha":"e556cd7a6257dd56bcc946f31ec2ee29a40faf4d","step":"build","event":"start"}
+{"at":"2026-11-27T07:15:53.116Z","sha":"e556cd7a6257dd56bcc946f31ec2ee29a40faf4d","step":"build","event":"end","ok":true,"detail":"e556cd7a6257-20261127T071319Z"}
+{"at":"2026-11-27T07:15:53.121Z","sha":"e556cd7a6257dd56bcc946f31ec2ee29a40faf4d","step":"checks","event":"start"}
+{"at":"2026-11-27T07:20:49.127Z","sha":"e556cd7a6257dd56bcc946f31ec2ee29a40faf4d","step":"checks","event":"end","ok":true,"detail":"passed 4878 (baseline 4878)"}
+{"at":"2026-11-27T07:20:49.142Z","sha":"e556cd7a6257dd56bcc946f31ec2ee29a40faf4d","step":"boot","event":"start"}
+{"at":"2026-11-27T07:20:54.372Z","sha":"e556cd7a6257dd56bcc946f31ec2ee29a40faf4d","step":"boot","event":"end","ok":true}
+{"at":"2026-11-27T07:20:54.374Z","sha":"e556cd7a6257dd56bcc946f31ec2ee29a40faf4d","step":"backup","event":"start"}
+{"at":"2026-11-27T07:20:54.539Z","sha":"e556cd7a6257dd56bcc946f31ec2ee29a40faf4d","step":"backup","event":"end","ok":true,"detail":"/srv/axion-evolve/backups/axion-20261127T072054Z.dump"}
+{"at":"2026-11-27T07:20:54.540Z","sha":"e556cd7a6257dd56bcc946f31ec2ee29a40faf4d","step":"migrate","event":"start"}
+{"at":"2026-11-27T07:20:54.541Z","sha":"e556cd7a6257dd56bcc946f31ec2ee29a40faf4d","step":"migrate","event":"end","ok":true,"detail":"skipped: no migrations in the diff"}
+{"at":"2026-11-27T07:20:54.541Z","sha":"e556cd7a6257dd56bcc946f31ec2ee29a40faf4d","step":"start","event":"start"}
+{"at":"2026-11-27T07:20:54.795Z","sha":"e556cd7a6257dd56bcc946f31ec2ee29a40faf4d","step":"start","event":"end","ok":true}
+{"at":"2026-11-27T07:20:54.797Z","sha":"e556cd7a6257dd56bcc946f31ec2ee29a40faf4d","step":"smoke","event":"start"}
+{"at":"2026-11-27T07:20:57.085Z","sha":"e556cd7a6257dd56bcc946f31ec2ee29a40faf4d","step":"smoke","event":"end","ok":true}
+{"at":"2026-11-27T07:20:57.087Z","sha":"e556cd7a6257dd56bcc946f31ec2ee29a40faf4d","step":"drain","event":"start"}
+{"at":"2026-11-27T07:21:02.105Z","sha":"e556cd7a6257dd56bcc946f31ec2ee29a40faf4d","step":"drain","event":"end","ok":true}
+{"at":"2026-11-27T07:21:02.107Z","sha":"e556cd7a6257dd56bcc946f31ec2ee29a40faf4d","step":"switch","event":"start"}
+{"at":"2026-11-27T07:21:03.580Z","sha":"e556cd7a6257dd56bcc946f31ec2ee29a40faf4d","step":"switch","event":"end","ok":true}
+{"at":"2026-11-27T07:21:03.581Z","sha":"e556cd7a6257dd56bcc946f31ec2ee29a40faf4d","step":"watch","event":"start"}
+{"at":"2026-11-27T07:31:03.660Z","sha":"e556cd7a6257dd56bcc946f31ec2ee29a40faf4d","step":"watch","event":"end","ok":true}
+{"at":"2026-11-27T07:31:03.661Z","sha":"e556cd7a6257dd56bcc946f31ec2ee29a40faf4d","step":"record","event":"start"}
+{"at":"2026-11-27T07:31:03.666Z","sha":"e556cd7a6257dd56bcc946f31ec2ee29a40faf4d","step":"record","event":"end","ok":true}
+{"at":"2026-11-27T07:31:03.666Z","sha":"e556cd7a6257dd56bcc946f31ec2ee29a40faf4d","step":"record","event":"outcome","outcome":"live","image":"e556cd7a6257-20261127T071319Z"}
+{"at":"2026-11-27T07:52:58.573Z","sha":"56dcdb7d696359029e1e7156661247fdeb7068f3","step":"lock","event":"start"}
+{"at":"2026-11-27T07:52:58.573Z","sha":"56dcdb7d696359029e1e7156661247fdeb7068f3","step":"lock","event":"end","ok":true}
+{"at":"2026-11-27T07:52:58.574Z","sha":"56dcdb7d696359029e1e7156661247fdeb7068f3","step":"classify","event":"start"}
+{"at":"2026-11-27T07:52:58.581Z","sha":"56dcdb7d696359029e1e7156661247fdeb7068f3","step":"classify","event":"end","ok":true,"detail":"2 changed paths, none protected"}
+{"at":"2026-11-27T07:52:58.582Z","sha":"56dcdb7d696359029e1e7156661247fdeb7068f3","step":"base","event":"start"}
+{"at":"2026-11-27T07:52:58.585Z","sha":"56dcdb7d696359029e1e7156661247fdeb7068f3","step":"base","event":"end","ok":true}
+{"at":"2026-11-27T07:52:58.586Z","sha":"56dcdb7d696359029e1e7156661247fdeb7068f3","step":"build","event":"start"}
+{"at":"2026-11-27T07:55:34.801Z","sha":"56dcdb7d696359029e1e7156661247fdeb7068f3","step":"build","event":"end","ok":true,"detail":"56dcdb7d6963-20261127T075258Z"}
+{"at":"2026-11-27T07:55:34.806Z","sha":"56dcdb7d696359029e1e7156661247fdeb7068f3","step":"checks","event":"start"}
+{"at":"2026-11-27T08:00:19.132Z","sha":"56dcdb7d696359029e1e7156661247fdeb7068f3","step":"checks","event":"end","ok":true,"detail":"passed 4880 (baseline 4878)"}
+{"at":"2026-11-27T08:00:19.151Z","sha":"56dcdb7d696359029e1e7156661247fdeb7068f3","step":"boot","event":"start"}
+{"at":"2026-11-27T08:00:23.236Z","sha":"56dcdb7d696359029e1e7156661247fdeb7068f3","step":"boot","event":"end","ok":true}
+{"at":"2026-11-27T08:00:23.238Z","sha":"56dcdb7d696359029e1e7156661247fdeb7068f3","step":"backup","event":"start"}
+{"at":"2026-11-27T08:00:23.405Z","sha":"56dcdb7d696359029e1e7156661247fdeb7068f3","step":"backup","event":"end","ok":true,"detail":"/srv/axion-evolve/backups/axion-20261127T080023Z.dump"}
+{"at":"2026-11-27T08:00:23.406Z","sha":"56dcdb7d696359029e1e7156661247fdeb7068f3","step":"migrate","event":"start"}
+{"at":"2026-11-27T08:00:23.407Z","sha":"56dcdb7d696359029e1e7156661247fdeb7068f3","step":"migrate","event":"end","ok":true,"detail":"skipped: no migrations in the diff"}
+{"at":"2026-11-27T08:00:23.407Z","sha":"56dcdb7d696359029e1e7156661247fdeb7068f3","step":"start","event":"start"}
+{"at":"2026-11-27T08:00:23.661Z","sha":"56dcdb7d696359029e1e7156661247fdeb7068f3","step":"start","event":"end","ok":true}
+{"at":"2026-11-27T08:00:23.662Z","sha":"56dcdb7d696359029e1e7156661247fdeb7068f3","step":"smoke","event":"start"}
+{"at":"2026-11-27T08:00:25.961Z","sha":"56dcdb7d696359029e1e7156661247fdeb7068f3","step":"smoke","event":"end","ok":true}
+{"at":"2026-11-27T08:00:25.962Z","sha":"56dcdb7d696359029e1e7156661247fdeb7068f3","step":"drain","event":"start"}
+{"at":"2026-11-27T08:00:30.979Z","sha":"56dcdb7d696359029e1e7156661247fdeb7068f3","step":"drain","event":"end","ok":true}
+{"at":"2026-11-27T08:00:30.980Z","sha":"56dcdb7d696359029e1e7156661247fdeb7068f3","step":"switch","event":"start"}
+{"at":"2026-11-27T08:00:32.452Z","sha":"56dcdb7d696359029e1e7156661247fdeb7068f3","step":"switch","event":"end","ok":true}
+{"at":"2026-11-27T08:00:32.453Z","sha":"56dcdb7d696359029e1e7156661247fdeb7068f3","step":"watch","event":"start"}
+{"at":"2026-11-27T08:10:32.528Z","sha":"56dcdb7d696359029e1e7156661247fdeb7068f3","step":"watch","event":"end","ok":true}
+{"at":"2026-11-27T08:10:32.530Z","sha":"56dcdb7d696359029e1e7156661247fdeb7068f3","step":"record","event":"start"}
+{"at":"2026-11-27T08:10:32.533Z","sha":"56dcdb7d696359029e1e7156661247fdeb7068f3","step":"record","event":"end","ok":true}
+{"at":"2026-11-27T08:10:32.533Z","sha":"56dcdb7d696359029e1e7156661247fdeb7068f3","step":"record","event":"outcome","outcome":"live","image":"56dcdb7d6963-20261127T075258Z"}
+{"at":"2026-11-27T08:12:07.695Z","sha":"b4c8be547fb359eb94f4bb4ee56160e1c6f461a4","step":"lock","event":"start"}
+{"at":"2026-11-27T08:12:07.696Z","sha":"b4c8be547fb359eb94f4bb4ee56160e1c6f461a4","step":"lock","event":"end","ok":true}
+{"at":"2026-11-27T08:12:07.696Z","sha":"b4c8be547fb359eb94f4bb4ee56160e1c6f461a4","step":"classify","event":"start"}
+{"at":"2026-11-27T08:12:07.704Z","sha":"b4c8be547fb359eb94f4bb4ee56160e1c6f461a4","step":"classify","event":"end","ok":true,"detail":"2 changed paths, none protected"}
+{"at":"2026-11-27T08:12:07.705Z","sha":"b4c8be547fb359eb94f4bb4ee56160e1c6f461a4","step":"base","event":"start"}
+{"at":"2026-11-27T08:12:07.708Z","sha":"b4c8be547fb359eb94f4bb4ee56160e1c6f461a4","step":"base","event":"end","ok":true}
+{"at":"2026-11-27T08:12:07.709Z","sha":"b4c8be547fb359eb94f4bb4ee56160e1c6f461a4","step":"build","event":"start"}
+{"at":"2026-11-27T08:14:41.076Z","sha":"b4c8be547fb359eb94f4bb4ee56160e1c6f461a4","step":"build","event":"end","ok":true,"detail":"b4c8be547fb3-20261127T081207Z"}
+{"at":"2026-11-27T08:14:41.082Z","sha":"b4c8be547fb359eb94f4bb4ee56160e1c6f461a4","step":"checks","event":"start"}
+{"at":"2026-11-27T08:19:24.974Z","sha":"b4c8be547fb359eb94f4bb4ee56160e1c6f461a4","step":"checks","event":"end","ok":true,"detail":"passed 4883 (baseline 4880)"}
+{"at":"2026-11-27T08:19:24.995Z","sha":"b4c8be547fb359eb94f4bb4ee56160e1c6f461a4","step":"boot","event":"start"}
+{"at":"2026-11-27T08:19:29.100Z","sha":"b4c8be547fb359eb94f4bb4ee56160e1c6f461a4","step":"boot","event":"end","ok":true}
+{"at":"2026-11-27T08:19:29.103Z","sha":"b4c8be547fb359eb94f4bb4ee56160e1c6f461a4","step":"backup","event":"start"}
+{"at":"2026-11-27T08:19:29.274Z","sha":"b4c8be547fb359eb94f4bb4ee56160e1c6f461a4","step":"backup","event":"end","ok":true,"detail":"/srv/axion-evolve/backups/axion-20261127T081929Z.dump"}
+{"at":"2026-11-27T08:19:29.275Z","sha":"b4c8be547fb359eb94f4bb4ee56160e1c6f461a4","step":"migrate","event":"start"}
+{"at":"2026-11-27T08:19:29.275Z","sha":"b4c8be547fb359eb94f4bb4ee56160e1c6f461a4","step":"migrate","event":"end","ok":true,"detail":"skipped: no migrations in the diff"}
+{"at":"2026-11-27T08:19:29.276Z","sha":"b4c8be547fb359eb94f4bb4ee56160e1c6f461a4","step":"start","event":"start"}
+{"at":"2026-11-27T08:19:29.538Z","sha":"b4c8be547fb359eb94f4bb4ee56160e1c6f461a4","step":"start","event":"end","ok":true}
+{"at":"2026-11-27T08:19:29.539Z","sha":"b4c8be547fb359eb94f4bb4ee56160e1c6f461a4","step":"smoke","event":"start"}
+{"at":"2026-11-27T08:19:31.832Z","sha":"b4c8be547fb359eb94f4bb4ee56160e1c6f461a4","step":"smoke","event":"end","ok":true}
+{"at":"2026-11-27T08:19:31.833Z","sha":"b4c8be547fb359eb94f4bb4ee56160e1c6f461a4","step":"drain","event":"start"}
+{"at":"2026-11-27T08:19:36.852Z","sha":"b4c8be547fb359eb94f4bb4ee56160e1c6f461a4","step":"drain","event":"end","ok":true}
+{"at":"2026-11-27T08:19:36.854Z","sha":"b4c8be547fb359eb94f4bb4ee56160e1c6f461a4","step":"switch","event":"start"}
+{"at":"2026-11-27T08:19:38.316Z","sha":"b4c8be547fb359eb94f4bb4ee56160e1c6f461a4","step":"switch","event":"end","ok":true}
+{"at":"2026-11-27T08:19:38.317Z","sha":"b4c8be547fb359eb94f4bb4ee56160e1c6f461a4","step":"watch","event":"start"}
+{"at":"2026-11-27T08:29:38.395Z","sha":"b4c8be547fb359eb94f4bb4ee56160e1c6f461a4","step":"watch","event":"end","ok":true}
+{"at":"2026-11-27T08:29:38.396Z","sha":"b4c8be547fb359eb94f4bb4ee56160e1c6f461a4","step":"record","event":"start"}
+{"at":"2026-11-27T08:29:38.400Z","sha":"b4c8be547fb359eb94f4bb4ee56160e1c6f461a4","step":"record","event":"end","ok":true}
+{"at":"2026-11-27T08:29:38.401Z","sha":"b4c8be547fb359eb94f4bb4ee56160e1c6f461a4","step":"record","event":"outcome","outcome":"live","image":"b4c8be547fb3-20261127T081207Z"}
+{"at":"2026-11-27T08:33:02.020Z","sha":"594d3b8f0557f62ec0fd32956b3d207e27c1d8e5","step":"lock","event":"start"}
+{"at":"2026-11-27T08:33:02.021Z","sha":"594d3b8f0557f62ec0fd32956b3d207e27c1d8e5","step":"lock","event":"end","ok":true}
+{"at":"2026-11-27T08:33:02.022Z","sha":"594d3b8f0557f62ec0fd32956b3d207e27c1d8e5","step":"classify","event":"start"}
+{"at":"2026-11-27T08:33:02.029Z","sha":"594d3b8f0557f62ec0fd32956b3d207e27c1d8e5","step":"classify","event":"end","ok":true,"detail":"5 changed paths, none protected"}
+{"at":"2026-11-27T08:33:02.029Z","sha":"594d3b8f0557f62ec0fd32956b3d207e27c1d8e5","step":"base","event":"start"}
+{"at":"2026-11-27T08:33:02.032Z","sha":"594d3b8f0557f62ec0fd32956b3d207e27c1d8e5","step":"base","event":"end","ok":true}
+{"at":"2026-11-27T08:33:02.033Z","sha":"594d3b8f0557f62ec0fd32956b3d207e27c1d8e5","step":"build","event":"start"}
+{"at":"2026-11-27T08:35:35.576Z","sha":"594d3b8f0557f62ec0fd32956b3d207e27c1d8e5","step":"build","event":"end","ok":true,"detail":"594d3b8f0557-20261127T083302Z"}
+{"at":"2026-11-27T08:35:35.582Z","sha":"594d3b8f0557f62ec0fd32956b3d207e27c1d8e5","step":"checks","event":"start"}
+{"at":"2026-11-27T08:40:18.287Z","sha":"594d3b8f0557f62ec0fd32956b3d207e27c1d8e5","step":"checks","event":"end","ok":true,"detail":"passed 4883 (baseline 4883)"}
+{"at":"2026-11-27T08:40:18.311Z","sha":"594d3b8f0557f62ec0fd32956b3d207e27c1d8e5","step":"boot","event":"start"}
+{"at":"2026-11-27T08:40:22.414Z","sha":"594d3b8f0557f62ec0fd32956b3d207e27c1d8e5","step":"boot","event":"end","ok":true}
+{"at":"2026-11-27T08:40:22.417Z","sha":"594d3b8f0557f62ec0fd32956b3d207e27c1d8e5","step":"backup","event":"start"}
+{"at":"2026-11-27T08:40:22.592Z","sha":"594d3b8f0557f62ec0fd32956b3d207e27c1d8e5","step":"backup","event":"end","ok":true,"detail":"/srv/axion-evolve/backups/axion-20261127T084022Z.dump"}
+{"at":"2026-11-27T08:40:22.593Z","sha":"594d3b8f0557f62ec0fd32956b3d207e27c1d8e5","step":"migrate","event":"start"}
+{"at":"2026-11-27T08:40:22.593Z","sha":"594d3b8f0557f62ec0fd32956b3d207e27c1d8e5","step":"migrate","event":"end","ok":true,"detail":"skipped: no migrations in the diff"}
+{"at":"2026-11-27T08:40:22.594Z","sha":"594d3b8f0557f62ec0fd32956b3d207e27c1d8e5","step":"start","event":"start"}
+{"at":"2026-11-27T08:40:22.849Z","sha":"594d3b8f0557f62ec0fd32956b3d207e27c1d8e5","step":"start","event":"end","ok":true}
+{"at":"2026-11-27T08:40:22.850Z","sha":"594d3b8f0557f62ec0fd32956b3d207e27c1d8e5","step":"smoke","event":"start"}
+{"at":"2026-11-27T08:40:25.125Z","sha":"594d3b8f0557f62ec0fd32956b3d207e27c1d8e5","step":"smoke","event":"end","ok":true}
+{"at":"2026-11-27T08:40:25.127Z","sha":"594d3b8f0557f62ec0fd32956b3d207e27c1d8e5","step":"drain","event":"start"}
+{"at":"2026-11-27T08:40:30.146Z","sha":"594d3b8f0557f62ec0fd32956b3d207e27c1d8e5","step":"drain","event":"end","ok":true}
+{"at":"2026-11-27T08:40:30.148Z","sha":"594d3b8f0557f62ec0fd32956b3d207e27c1d8e5","step":"switch","event":"start"}
+{"at":"2026-11-27T08:40:31.621Z","sha":"594d3b8f0557f62ec0fd32956b3d207e27c1d8e5","step":"switch","event":"end","ok":true}
+{"at":"2026-11-27T08:40:31.622Z","sha":"594d3b8f0557f62ec0fd32956b3d207e27c1d8e5","step":"watch","event":"start"}
+{"at":"2026-11-27T08:50:31.702Z","sha":"594d3b8f0557f62ec0fd32956b3d207e27c1d8e5","step":"watch","event":"end","ok":true}
+{"at":"2026-11-27T08:50:31.704Z","sha":"594d3b8f0557f62ec0fd32956b3d207e27c1d8e5","step":"record","event":"start"}
+{"at":"2026-11-27T08:50:31.708Z","sha":"594d3b8f0557f62ec0fd32956b3d207e27c1d8e5","step":"record","event":"end","ok":true}
+{"at":"2026-11-27T08:50:31.708Z","sha":"594d3b8f0557f62ec0fd32956b3d207e27c1d8e5","step":"record","event":"outcome","outcome":"live","image":"594d3b8f0557-20261127T083302Z"}
+{"at":"2026-11-27T08:51:42.325Z","sha":"7a0309ec1a5b33613eef10b5727096517d774c72","step":"lock","event":"start"}
+{"at":"2026-11-27T08:51:42.325Z","sha":"7a0309ec1a5b33613eef10b5727096517d774c72","step":"lock","event":"end","ok":true}
+{"at":"2026-11-27T08:51:42.326Z","sha":"7a0309ec1a5b33613eef10b5727096517d774c72","step":"classify","event":"start"}
+{"at":"2026-11-27T08:51:42.333Z","sha":"7a0309ec1a5b33613eef10b5727096517d774c72","step":"classify","event":"end","ok":true,"detail":"3 changed paths, none protected"}
+{"at":"2026-11-27T08:51:42.334Z","sha":"7a0309ec1a5b33613eef10b5727096517d774c72","step":"base","event":"start"}
+{"at":"2026-11-27T08:51:42.336Z","sha":"7a0309ec1a5b33613eef10b5727096517d774c72","step":"base","event":"end","ok":true}
+{"at":"2026-11-27T08:51:42.337Z","sha":"7a0309ec1a5b33613eef10b5727096517d774c72","step":"build","event":"start"}
+{"at":"2026-11-27T08:54:17.728Z","sha":"7a0309ec1a5b33613eef10b5727096517d774c72","step":"build","event":"end","ok":true,"detail":"7a0309ec1a5b-20261127T085142Z"}
+{"at":"2026-11-27T08:54:17.735Z","sha":"7a0309ec1a5b33613eef10b5727096517d774c72","step":"checks","event":"start"}
+{"at":"2026-11-27T08:59:02.167Z","sha":"7a0309ec1a5b33613eef10b5727096517d774c72","step":"checks","event":"end","ok":true,"detail":"passed 4884 (baseline 4883)"}
+{"at":"2026-11-27T08:59:02.202Z","sha":"7a0309ec1a5b33613eef10b5727096517d774c72","step":"boot","event":"start"}
+{"at":"2026-11-27T08:59:06.271Z","sha":"7a0309ec1a5b33613eef10b5727096517d774c72","step":"boot","event":"end","ok":true}
+{"at":"2026-11-27T08:59:06.274Z","sha":"7a0309ec1a5b33613eef10b5727096517d774c72","step":"backup","event":"start"}
+{"at":"2026-11-27T08:59:06.446Z","sha":"7a0309ec1a5b33613eef10b5727096517d774c72","step":"backup","event":"end","ok":true,"detail":"/srv/axion-evolve/backups/axion-20261127T085906Z.dump"}
+{"at":"2026-11-27T08:59:06.447Z","sha":"7a0309ec1a5b33613eef10b5727096517d774c72","step":"migrate","event":"start"}
+{"at":"2026-11-27T08:59:06.448Z","sha":"7a0309ec1a5b33613eef10b5727096517d774c72","step":"migrate","event":"end","ok":true,"detail":"skipped: no migrations in the diff"}
+{"at":"2026-11-27T08:59:06.449Z","sha":"7a0309ec1a5b33613eef10b5727096517d774c72","step":"start","event":"start"}
+{"at":"2026-11-27T08:59:06.693Z","sha":"7a0309ec1a5b33613eef10b5727096517d774c72","step":"start","event":"end","ok":true}
+{"at":"2026-11-27T08:59:06.694Z","sha":"7a0309ec1a5b33613eef10b5727096517d774c72","step":"smoke","event":"start"}
+{"at":"2026-11-27T08:59:08.971Z","sha":"7a0309ec1a5b33613eef10b5727096517d774c72","step":"smoke","event":"end","ok":true}
+{"at":"2026-11-27T08:59:08.972Z","sha":"7a0309ec1a5b33613eef10b5727096517d774c72","step":"drain","event":"start"}
+{"at":"2026-11-27T08:59:13.987Z","sha":"7a0309ec1a5b33613eef10b5727096517d774c72","step":"drain","event":"end","ok":true}
+{"at":"2026-11-27T08:59:13.988Z","sha":"7a0309ec1a5b33613eef10b5727096517d774c72","step":"switch","event":"start"}
+{"at":"2026-11-27T08:59:15.449Z","sha":"7a0309ec1a5b33613eef10b5727096517d774c72","step":"switch","event":"end","ok":true}
+{"at":"2026-11-27T08:59:15.450Z","sha":"7a0309ec1a5b33613eef10b5727096517d774c72","step":"watch","event":"start"}
+{"at":"2026-11-27T09:00:35.837Z","sha":"7a0309ec1a5b33613eef10b5727096517d774c72","step":"watch","event":"end","ok":false,"detail":"watch failed: 3 consecutive bad polls (last: the front answered HTTP 503)"}
+{"at":"2026-11-27T09:00:39.502Z","sha":"7a0309ec1a5b33613eef10b5727096517d774c72","step":"record","event":"outcome","outcome":"rolled_back","failedStep":"watch","reason":"watch failed: 3 consecutive bad polls (last: the front answered HTTP 503)","image":"7a0309ec1a5b-20261127T085142Z"}
+{"at":"2026-11-27T19:26:47.170Z","sha":"6260773b7c36f2954d1ed879b46a8e4b0e34fdab","step":"lock","event":"start"}
+{"at":"2026-11-27T19:26:47.171Z","sha":"6260773b7c36f2954d1ed879b46a8e4b0e34fdab","step":"lock","event":"end","ok":true}
+{"at":"2026-11-27T19:26:47.172Z","sha":"6260773b7c36f2954d1ed879b46a8e4b0e34fdab","step":"classify","event":"start"}
+{"at":"2026-11-27T19:26:47.180Z","sha":"6260773b7c36f2954d1ed879b46a8e4b0e34fdab","step":"classify","event":"end","ok":true,"detail":"protected: evolve/guard/classify.test.ts, evolve/protected.txt, evolve/runner/churn.test.ts, evolve/runner/churn.ts, evolve/runner/cli.test.ts, evolve/runner/cli.ts, evolve/runner/config.ts, evolve/runner/effects.test.ts, evolve/runner/effects.ts, evolve/runner/gates.test.ts, evolve/runner/gates.ts, evolve/runner/ideas.test.ts, evolve/runner/ideas.ts, evolve/runner/limits.test.ts, evolve/runner/limits.ts, evolve/runner/loop.test.ts, evolve/runner/loop.ts, evolve/runner/prompts.test.ts, evolve/runner/prompts.ts, evolve/runner/revert.ts, evolve/runner/scorecard.test.ts, evolve/runner/scorecard.ts, evolve/runner/signals.test.ts, evolve/runner/signals.ts, evolve/runner/workshop.test.ts, evolve/runner/workshop.ts, server/migrations/0066_evolve_loop.down.sql, server/migrations/0066_evolve_loop.up.sql, server/src/cli/evolve-missions.ts, server/src/evolve-loop/routes.ts, server/src/evolve-loop/schemas.ts, server/src/evolve-loop/store.ts, server/test/contracts/coverage.test.ts, server/test/contracts/registry.ts, server/test/contracts/validators.ts, server/test/evolve2-missions-cli.test.ts, server/test/evolve2-runner-bodies.test.ts, server/test/tenant/swap.ts, server/test/tenant/vis.test.ts, server/test/tenant/writes.ts, shared/contracts/src/evolve-loop.ts, web/docs/evolve/2026-11-27-step3-plan.md, web/docs/evolve/step2-report.md, web/docs/improve/STATE.md, web/scripts/fit-check.mjs, web/src/features/evolution/EvolutionSettings.tsx, web/src/features/evolution/EvolutionSettingsTab.tsx, web/src/features/evolution/EvolvePage.tsx, web/src/features/evolution/Scorecard.tsx, web/src/features/evolution/api.ts"}
+{"at":"2026-11-27T19:26:47.181Z","sha":"6260773b7c36f2954d1ed879b46a8e4b0e34fdab","step":"record","event":"outcome","outcome":"needs_owner","reason":"protected paths changed (evolve/guard/classify.test.ts, evolve/protected.txt, evolve/runner/churn.test.ts, evolve/runner/churn.ts, evolve/runner/cli.test.ts, evolve/runner/cli.ts, evolve/runner/config.ts, evolve/runner/effects.test.ts, evolve/runner/effects.ts, evolve/runner/gates.test.ts, evolve/runner/gates.ts, evolve/runner/ideas.test.ts, evolve/runner/ideas.ts, evolve/runner/limits.test.ts, evolve/runner/limits.ts, evolve/runner/loop.test.ts, evolve/runner/loop.ts, evolve/runner/prompts.test.ts, evolve/runner/prompts.ts, evolve/runner/revert.ts, evolve/runner/scorecard.test.ts, evolve/runner/scorecard.ts, evolve/runner/signals.test.ts, evolve/runner/signals.ts, evolve/runner/workshop.test.ts, evolve/runner/workshop.ts, server/migrations/0066_evolve_loop.down.sql, server/migrations/0066_evolve_loop.up.sql, server/src/cli/evolve-missions.ts, server/src/evolve-loop/routes.ts, server/src/evolve-loop/schemas.ts, server/src/evolve-loop/store.ts, server/test/contracts/coverage.test.ts, server/test/contracts/registry.ts, server/test/contracts/validators.ts, server/test/evolve2-missions-cli.test.ts, server/test/evolve2-runner-bodies.test.ts, server/test/tenant/swap.ts, server/test/tenant/vis.test.ts, server/test/tenant/writes.ts, shared/contracts/src/evolve-loop.ts, web/docs/evolve/2026-11-27-step3-plan.md, web/docs/evolve/step2-report.md, web/docs/improve/STATE.md, web/scripts/fit-check.mjs, web/src/features/evolution/EvolutionSettings.tsx, web/src/features/evolution/EvolutionSettingsTab.tsx, web/src/features/evolution/EvolvePage.tsx, web/src/features/evolution/Scorecard.tsx, web/src/features/evolution/api.ts); needs the owner's approval of commit 6260773b7c36f2954d1ed879b46a8e4b0e34fdab on base 594d3b8f0557f62ec0fd32956b3d207e27c1d8e5","hits":["evolve/guard/classify.test.ts","evolve/protected.txt","evolve/runner/churn.test.ts","evolve/runner/churn.ts","evolve/runner/cli.test.ts","evolve/runner/cli.ts","evolve/runner/config.ts","evolve/runner/effects.test.ts","evolve/runner/effects.ts","evolve/runner/gates.test.ts","evolve/runner/gates.ts","evolve/runner/ideas.test.ts","evolve/runner/ideas.ts","evolve/runner/limits.test.ts","evolve/runner/limits.ts","evolve/runner/loop.test.ts","evolve/runner/loop.ts","evolve/runner/prompts.test.ts","evolve/runner/prompts.ts","evolve/runner/revert.ts","evolve/runner/scorecard.test.ts","evolve/runner/scorecard.ts","evolve/runner/signals.test.ts","evolve/runner/signals.ts","evolve/runner/workshop.test.ts","evolve/runner/workshop.ts","server/migrations/0066_evolve_loop.down.sql","server/migrations/0066_evolve_loop.up.sql","server/src/cli/evolve-missions.ts","server/src/evolve-loop/routes.ts","server/src/evolve-loop/schemas.ts","server/src/evolve-loop/store.ts","server/test/contracts/coverage.test.ts","server/test/contracts/registry.ts","server/test/contracts/validators.ts","server/test/evolve2-missions-cli.test.ts","server/test/evolve2-runner-bodies.test.ts","server/test/tenant/swap.ts","server/test/tenant/vis.test.ts","server/test/tenant/writes.ts","shared/contracts/src/evolve-loop.ts","web/docs/evolve/2026-11-27-step3-plan.md","web/docs/evolve/step2-report.md","web/docs/improve/STATE.md","web/scripts/fit-check.mjs","web/src/features/evolution/EvolutionSettings.tsx","web/src/features/evolution/EvolutionSettingsTab.tsx","web/src/features/evolution/EvolvePage.tsx","web/src/features/evolution/Scorecard.tsx","web/src/features/evolution/api.ts"],"base":"594d3b8f0557f62ec0fd32956b3d207e27c1d8e5"}
+{"at":"2026-11-27T19:42:35.429Z","sha":"6260773b7c36f2954d1ed879b46a8e4b0e34fdab","step":"lock","event":"start"}
+{"at":"2026-11-27T19:42:35.429Z","sha":"6260773b7c36f2954d1ed879b46a8e4b0e34fdab","step":"lock","event":"end","ok":true}
+{"at":"2026-11-27T19:42:35.430Z","sha":"6260773b7c36f2954d1ed879b46a8e4b0e34fdab","step":"classify","event":"start"}
+{"at":"2026-11-27T19:42:35.438Z","sha":"6260773b7c36f2954d1ed879b46a8e4b0e34fdab","step":"classify","event":"end","ok":true,"detail":"protected: evolve/guard/classify.test.ts, evolve/protected.txt, evolve/runner/churn.test.ts, evolve/runner/churn.ts, evolve/runner/cli.test.ts, evolve/runner/cli.ts, evolve/runner/config.ts, evolve/runner/effects.test.ts, evolve/runner/effects.ts, evolve/runner/gates.test.ts, evolve/runner/gates.ts, evolve/runner/ideas.test.ts, evolve/runner/ideas.ts, evolve/runner/limits.test.ts, evolve/runner/limits.ts, evolve/runner/loop.test.ts, evolve/runner/loop.ts, evolve/runner/prompts.test.ts, evolve/runner/prompts.ts, evolve/runner/revert.ts, evolve/runner/scorecard.test.ts, evolve/runner/scorecard.ts, evolve/runner/signals.test.ts, evolve/runner/signals.ts, evolve/runner/workshop.test.ts, evolve/runner/workshop.ts, server/migrations/0066_evolve_loop.down.sql, server/migrations/0066_evolve_loop.up.sql, server/src/cli/evolve-missions.ts, server/src/evolve-loop/routes.ts, server/src/evolve-loop/schemas.ts, server/src/evolve-loop/store.ts, server/test/contracts/coverage.test.ts, server/test/contracts/registry.ts, server/test/contracts/validators.ts, server/test/evolve2-missions-cli.test.ts, server/test/evolve2-runner-bodies.test.ts, server/test/tenant/swap.ts, server/test/tenant/vis.test.ts, server/test/tenant/writes.ts, shared/contracts/src/evolve-loop.ts, web/docs/evolve/2026-11-27-step3-plan.md, web/docs/evolve/step2-report.md, web/docs/improve/STATE.md, web/scripts/fit-check.mjs, web/src/features/evolution/EvolutionSettings.tsx, web/src/features/evolution/EvolutionSettingsTab.tsx, web/src/features/evolution/EvolvePage.tsx, web/src/features/evolution/Scorecard.tsx, web/src/features/evolution/api.ts"}
+{"at":"2026-11-27T19:42:35.439Z","sha":"6260773b7c36f2954d1ed879b46a8e4b0e34fdab","step":"base","event":"start"}
+{"at":"2026-11-27T19:42:35.441Z","sha":"6260773b7c36f2954d1ed879b46a8e4b0e34fdab","step":"base","event":"end","ok":true}
+{"at":"2026-11-27T19:42:35.442Z","sha":"6260773b7c36f2954d1ed879b46a8e4b0e34fdab","step":"build","event":"start"}
+{"at":"2026-11-27T19:45:05.508Z","sha":"6260773b7c36f2954d1ed879b46a8e4b0e34fdab","step":"build","event":"end","ok":true,"detail":"6260773b7c36-20261127T194235Z"}
+{"at":"2026-11-27T19:45:05.512Z","sha":"6260773b7c36f2954d1ed879b46a8e4b0e34fdab","step":"checks","event":"start"}
+{"at":"2026-11-27T19:50:13.651Z","sha":"6260773b7c36f2954d1ed879b46a8e4b0e34fdab","step":"checks","event":"end","ok":true,"detail":"passed 4956 (baseline 4883)"}
+{"at":"2026-11-27T19:50:13.668Z","sha":"6260773b7c36f2954d1ed879b46a8e4b0e34fdab","step":"boot","event":"start"}
+{"at":"2026-11-27T19:50:17.772Z","sha":"6260773b7c36f2954d1ed879b46a8e4b0e34fdab","step":"boot","event":"end","ok":true}
+{"at":"2026-11-27T19:50:17.774Z","sha":"6260773b7c36f2954d1ed879b46a8e4b0e34fdab","step":"backup","event":"start"}
+{"at":"2026-11-27T19:50:17.999Z","sha":"6260773b7c36f2954d1ed879b46a8e4b0e34fdab","step":"backup","event":"end","ok":true,"detail":"/srv/axion-evolve/backups/axion-20261127T195017Z.dump"}
+{"at":"2026-11-27T19:50:18.000Z","sha":"6260773b7c36f2954d1ed879b46a8e4b0e34fdab","step":"migrate","event":"start"}
+{"at":"2026-11-27T19:50:18.489Z","sha":"6260773b7c36f2954d1ed879b46a8e4b0e34fdab","step":"migrate","event":"end","ok":true,"detail":"ran"}
+{"at":"2026-11-27T19:50:18.490Z","sha":"6260773b7c36f2954d1ed879b46a8e4b0e34fdab","step":"start","event":"start"}
+{"at":"2026-11-27T19:50:18.747Z","sha":"6260773b7c36f2954d1ed879b46a8e4b0e34fdab","step":"start","event":"end","ok":true}
+{"at":"2026-11-27T19:50:18.748Z","sha":"6260773b7c36f2954d1ed879b46a8e4b0e34fdab","step":"smoke","event":"start"}
+{"at":"2026-11-27T19:50:21.032Z","sha":"6260773b7c36f2954d1ed879b46a8e4b0e34fdab","step":"smoke","event":"end","ok":true}
+{"at":"2026-11-27T19:50:21.034Z","sha":"6260773b7c36f2954d1ed879b46a8e4b0e34fdab","step":"drain","event":"start"}
+{"at":"2026-11-27T19:50:26.054Z","sha":"6260773b7c36f2954d1ed879b46a8e4b0e34fdab","step":"drain","event":"end","ok":true}
+{"at":"2026-11-27T19:50:26.055Z","sha":"6260773b7c36f2954d1ed879b46a8e4b0e34fdab","step":"switch","event":"start"}
+{"at":"2026-11-27T19:50:27.571Z","sha":"6260773b7c36f2954d1ed879b46a8e4b0e34fdab","step":"switch","event":"end","ok":true}
+{"at":"2026-11-27T19:50:27.572Z","sha":"6260773b7c36f2954d1ed879b46a8e4b0e34fdab","step":"watch","event":"start"}
+{"at":"2026-11-27T20:00:27.650Z","sha":"6260773b7c36f2954d1ed879b46a8e4b0e34fdab","step":"watch","event":"end","ok":true}
+{"at":"2026-11-27T20:00:27.652Z","sha":"6260773b7c36f2954d1ed879b46a8e4b0e34fdab","step":"record","event":"start"}
+{"at":"2026-11-27T20:00:27.656Z","sha":"6260773b7c36f2954d1ed879b46a8e4b0e34fdab","step":"record","event":"end","ok":true}
+{"at":"2026-11-27T20:00:27.657Z","sha":"6260773b7c36f2954d1ed879b46a8e4b0e34fdab","step":"record","event":"outcome","outcome":"live","image":"6260773b7c36-20261127T194235Z"}
+{"at":"2026-11-27T20:05:10.492Z","sha":"54305ffedbd5c7fe6c58762f3c8dab542a83c831","step":"lock","event":"start"}
+{"at":"2026-11-27T20:05:10.492Z","sha":"54305ffedbd5c7fe6c58762f3c8dab542a83c831","step":"lock","event":"end","ok":true}
+{"at":"2026-11-27T20:05:10.493Z","sha":"54305ffedbd5c7fe6c58762f3c8dab542a83c831","step":"classify","event":"start"}
+{"at":"2026-11-27T20:05:10.502Z","sha":"54305ffedbd5c7fe6c58762f3c8dab542a83c831","step":"classify","event":"end","ok":true,"detail":"4 changed paths, none protected"}
+{"at":"2026-11-27T20:05:10.503Z","sha":"54305ffedbd5c7fe6c58762f3c8dab542a83c831","step":"base","event":"start"}
+{"at":"2026-11-27T20:05:10.506Z","sha":"54305ffedbd5c7fe6c58762f3c8dab542a83c831","step":"base","event":"end","ok":true}
+{"at":"2026-11-27T20:05:10.507Z","sha":"54305ffedbd5c7fe6c58762f3c8dab542a83c831","step":"build","event":"start"}
+{"at":"2026-11-27T20:07:48.821Z","sha":"54305ffedbd5c7fe6c58762f3c8dab542a83c831","step":"build","event":"end","ok":true,"detail":"54305ffedbd5-20261127T200510Z"}
+{"at":"2026-11-27T20:07:48.829Z","sha":"54305ffedbd5c7fe6c58762f3c8dab542a83c831","step":"checks","event":"start"}
+{"at":"2026-11-27T20:12:45.018Z","sha":"54305ffedbd5c7fe6c58762f3c8dab542a83c831","step":"checks","event":"end","ok":true,"detail":"passed 4956 (baseline 4956)"}
+{"at":"2026-11-27T20:12:45.034Z","sha":"54305ffedbd5c7fe6c58762f3c8dab542a83c831","step":"boot","event":"start"}
+{"at":"2026-11-27T20:12:49.133Z","sha":"54305ffedbd5c7fe6c58762f3c8dab542a83c831","step":"boot","event":"end","ok":true}
+{"at":"2026-11-27T20:12:49.135Z","sha":"54305ffedbd5c7fe6c58762f3c8dab542a83c831","step":"backup","event":"start"}
+{"at":"2026-11-27T20:12:49.315Z","sha":"54305ffedbd5c7fe6c58762f3c8dab542a83c831","step":"backup","event":"end","ok":true,"detail":"/srv/axion-evolve/backups/axion-20261127T201249Z.dump"}
+{"at":"2026-11-27T20:12:49.316Z","sha":"54305ffedbd5c7fe6c58762f3c8dab542a83c831","step":"migrate","event":"start"}
+{"at":"2026-11-27T20:12:49.317Z","sha":"54305ffedbd5c7fe6c58762f3c8dab542a83c831","step":"migrate","event":"end","ok":true,"detail":"skipped: no migrations in the diff"}
+{"at":"2026-11-27T20:12:49.318Z","sha":"54305ffedbd5c7fe6c58762f3c8dab542a83c831","step":"start","event":"start"}
+{"at":"2026-11-27T20:12:49.580Z","sha":"54305ffedbd5c7fe6c58762f3c8dab542a83c831","step":"start","event":"end","ok":true}
+{"at":"2026-11-27T20:12:49.581Z","sha":"54305ffedbd5c7fe6c58762f3c8dab542a83c831","step":"smoke","event":"start"}
+{"at":"2026-11-27T20:12:51.863Z","sha":"54305ffedbd5c7fe6c58762f3c8dab542a83c831","step":"smoke","event":"end","ok":true}
+{"at":"2026-11-27T20:12:51.865Z","sha":"54305ffedbd5c7fe6c58762f3c8dab542a83c831","step":"drain","event":"start"}
+{"at":"2026-11-27T20:12:56.883Z","sha":"54305ffedbd5c7fe6c58762f3c8dab542a83c831","step":"drain","event":"end","ok":true}
+{"at":"2026-11-27T20:12:56.885Z","sha":"54305ffedbd5c7fe6c58762f3c8dab542a83c831","step":"switch","event":"start"}
+{"at":"2026-11-27T20:12:58.349Z","sha":"54305ffedbd5c7fe6c58762f3c8dab542a83c831","step":"switch","event":"end","ok":true}
+{"at":"2026-11-27T20:12:58.349Z","sha":"54305ffedbd5c7fe6c58762f3c8dab542a83c831","step":"watch","event":"start"}
+{"at":"2026-11-27T20:22:58.433Z","sha":"54305ffedbd5c7fe6c58762f3c8dab542a83c831","step":"watch","event":"end","ok":true}
+{"at":"2026-11-27T20:22:58.434Z","sha":"54305ffedbd5c7fe6c58762f3c8dab542a83c831","step":"record","event":"start"}
+{"at":"2026-11-27T20:22:58.438Z","sha":"54305ffedbd5c7fe6c58762f3c8dab542a83c831","step":"record","event":"end","ok":true}
+{"at":"2026-11-27T20:22:58.438Z","sha":"54305ffedbd5c7fe6c58762f3c8dab542a83c831","step":"record","event":"outcome","outcome":"live","image":"54305ffedbd5-20261127T200510Z"}
+{"at":"2026-11-27T20:28:03.912Z","sha":"cb0f8c60d6e60398935c42268256ec9ba5657cff","step":"lock","event":"start"}
+{"at":"2026-11-27T20:28:03.912Z","sha":"cb0f8c60d6e60398935c42268256ec9ba5657cff","step":"lock","event":"end","ok":true}
+{"at":"2026-11-27T20:28:03.913Z","sha":"cb0f8c60d6e60398935c42268256ec9ba5657cff","step":"classify","event":"start"}
+{"at":"2026-11-27T20:28:03.921Z","sha":"cb0f8c60d6e60398935c42268256ec9ba5657cff","step":"classify","event":"end","ok":true,"detail":"2 changed paths, none protected"}
+{"at":"2026-11-27T20:28:03.922Z","sha":"cb0f8c60d6e60398935c42268256ec9ba5657cff","step":"base","event":"start"}
+{"at":"2026-11-27T20:28:03.925Z","sha":"cb0f8c60d6e60398935c42268256ec9ba5657cff","step":"base","event":"end","ok":true}
+{"at":"2026-11-27T20:28:03.926Z","sha":"cb0f8c60d6e60398935c42268256ec9ba5657cff","step":"build","event":"start"}
+{"at":"2026-11-27T20:30:37.074Z","sha":"cb0f8c60d6e60398935c42268256ec9ba5657cff","step":"build","event":"end","ok":true,"detail":"cb0f8c60d6e6-20261127T202803Z"}
+{"at":"2026-11-27T20:30:37.080Z","sha":"cb0f8c60d6e60398935c42268256ec9ba5657cff","step":"checks","event":"start"}
+{"at":"2026-11-27T20:35:46.142Z","sha":"cb0f8c60d6e60398935c42268256ec9ba5657cff","step":"checks","event":"end","ok":true,"detail":"passed 4956 (baseline 4956)"}
+{"at":"2026-11-27T20:35:46.163Z","sha":"cb0f8c60d6e60398935c42268256ec9ba5657cff","step":"boot","event":"start"}
+{"at":"2026-11-27T20:35:50.318Z","sha":"cb0f8c60d6e60398935c42268256ec9ba5657cff","step":"boot","event":"end","ok":true}
+{"at":"2026-11-27T20:35:50.319Z","sha":"cb0f8c60d6e60398935c42268256ec9ba5657cff","step":"backup","event":"start"}
+{"at":"2026-11-27T20:35:50.502Z","sha":"cb0f8c60d6e60398935c42268256ec9ba5657cff","step":"backup","event":"end","ok":true,"detail":"/srv/axion-evolve/backups/axion-20261127T203550Z.dump"}
+{"at":"2026-11-27T20:35:50.503Z","sha":"cb0f8c60d6e60398935c42268256ec9ba5657cff","step":"migrate","event":"start"}
+{"at":"2026-11-27T20:35:50.504Z","sha":"cb0f8c60d6e60398935c42268256ec9ba5657cff","step":"migrate","event":"end","ok":true,"detail":"skipped: no migrations in the diff"}
+{"at":"2026-11-27T20:35:50.504Z","sha":"cb0f8c60d6e60398935c42268256ec9ba5657cff","step":"start","event":"start"}
+{"at":"2026-11-27T20:35:50.775Z","sha":"cb0f8c60d6e60398935c42268256ec9ba5657cff","step":"start","event":"end","ok":true}
+{"at":"2026-11-27T20:35:50.776Z","sha":"cb0f8c60d6e60398935c42268256ec9ba5657cff","step":"smoke","event":"start"}
+{"at":"2026-11-27T20:35:53.051Z","sha":"cb0f8c60d6e60398935c42268256ec9ba5657cff","step":"smoke","event":"end","ok":true}
+{"at":"2026-11-27T20:35:53.052Z","sha":"cb0f8c60d6e60398935c42268256ec9ba5657cff","step":"drain","event":"start"}
+{"at":"2026-11-27T20:35:58.071Z","sha":"cb0f8c60d6e60398935c42268256ec9ba5657cff","step":"drain","event":"end","ok":true}
+{"at":"2026-11-27T20:35:58.072Z","sha":"cb0f8c60d6e60398935c42268256ec9ba5657cff","step":"switch","event":"start"}
+{"at":"2026-11-27T20:35:59.519Z","sha":"cb0f8c60d6e60398935c42268256ec9ba5657cff","step":"switch","event":"end","ok":true}
+{"at":"2026-11-27T20:35:59.519Z","sha":"cb0f8c60d6e60398935c42268256ec9ba5657cff","step":"watch","event":"start"}
+{"at":"2026-11-27T20:37:19.925Z","sha":"cb0f8c60d6e60398935c42268256ec9ba5657cff","step":"watch","event":"end","ok":false,"detail":"watch failed: 3 consecutive bad polls (last: the front answered HTTP 503)"}
+{"at":"2026-11-27T20:37:23.632Z","sha":"cb0f8c60d6e60398935c42268256ec9ba5657cff","step":"record","event":"outcome","outcome":"rolled_back","failedStep":"watch","reason":"watch failed: 3 consecutive bad polls (last: the front answered HTTP 503)","image":"cb0f8c60d6e6-20261127T202803Z"}
+{"at":"2026-11-27T20:38:12.137Z","sha":"6aa80b44e341ac3f8a3a2f67e008a3f15c2ffe24","step":"lock","event":"start"}
+{"at":"2026-11-27T20:38:12.137Z","sha":"6aa80b44e341ac3f8a3a2f67e008a3f15c2ffe24","step":"lock","event":"end","ok":true}
+{"at":"2026-11-27T20:38:12.138Z","sha":"6aa80b44e341ac3f8a3a2f67e008a3f15c2ffe24","step":"classify","event":"start"}
+{"at":"2026-11-27T20:38:12.146Z","sha":"6aa80b44e341ac3f8a3a2f67e008a3f15c2ffe24","step":"classify","event":"end","ok":true,"detail":"3 changed paths, none protected"}
+{"at":"2026-11-27T20:38:12.147Z","sha":"6aa80b44e341ac3f8a3a2f67e008a3f15c2ffe24","step":"base","event":"start"}
+{"at":"2026-11-27T20:38:12.149Z","sha":"6aa80b44e341ac3f8a3a2f67e008a3f15c2ffe24","step":"base","event":"end","ok":true}
+{"at":"2026-11-27T20:38:12.150Z","sha":"6aa80b44e341ac3f8a3a2f67e008a3f15c2ffe24","step":"build","event":"start"}
+{"at":"2026-11-27T20:40:39.929Z","sha":"6aa80b44e341ac3f8a3a2f67e008a3f15c2ffe24","step":"build","event":"end","ok":true,"detail":"6aa80b44e341-20261127T203812Z"}
+{"at":"2026-11-27T20:40:39.936Z","sha":"6aa80b44e341ac3f8a3a2f67e008a3f15c2ffe24","step":"checks","event":"start"}
+{"at":"2026-11-27T20:45:43.345Z","sha":"6aa80b44e341ac3f8a3a2f67e008a3f15c2ffe24","step":"checks","event":"end","ok":true,"detail":"passed 4958 (baseline 4956)"}
+{"at":"2026-11-27T20:45:43.361Z","sha":"6aa80b44e341ac3f8a3a2f67e008a3f15c2ffe24","step":"boot","event":"start"}
+{"at":"2026-11-27T20:45:47.538Z","sha":"6aa80b44e341ac3f8a3a2f67e008a3f15c2ffe24","step":"boot","event":"end","ok":true}
+{"at":"2026-11-27T20:45:47.541Z","sha":"6aa80b44e341ac3f8a3a2f67e008a3f15c2ffe24","step":"backup","event":"start"}
+{"at":"2026-11-27T20:45:47.722Z","sha":"6aa80b44e341ac3f8a3a2f67e008a3f15c2ffe24","step":"backup","event":"end","ok":true,"detail":"/srv/axion-evolve/backups/axion-20261127T204547Z.dump"}
+{"at":"2026-11-27T20:45:47.723Z","sha":"6aa80b44e341ac3f8a3a2f67e008a3f15c2ffe24","step":"migrate","event":"start"}
+{"at":"2026-11-27T20:45:47.724Z","sha":"6aa80b44e341ac3f8a3a2f67e008a3f15c2ffe24","step":"migrate","event":"end","ok":true,"detail":"skipped: no migrations in the diff"}
+{"at":"2026-11-27T20:45:47.724Z","sha":"6aa80b44e341ac3f8a3a2f67e008a3f15c2ffe24","step":"start","event":"start"}
+{"at":"2026-11-27T20:45:47.997Z","sha":"6aa80b44e341ac3f8a3a2f67e008a3f15c2ffe24","step":"start","event":"end","ok":true}
+{"at":"2026-11-27T20:45:47.998Z","sha":"6aa80b44e341ac3f8a3a2f67e008a3f15c2ffe24","step":"smoke","event":"start"}
+{"at":"2026-11-27T20:45:50.286Z","sha":"6aa80b44e341ac3f8a3a2f67e008a3f15c2ffe24","step":"smoke","event":"end","ok":true}
+{"at":"2026-11-27T20:45:50.289Z","sha":"6aa80b44e341ac3f8a3a2f67e008a3f15c2ffe24","step":"drain","event":"start"}
+{"at":"2026-11-27T20:45:55.305Z","sha":"6aa80b44e341ac3f8a3a2f67e008a3f15c2ffe24","step":"drain","event":"end","ok":true}
+{"at":"2026-11-27T20:45:55.308Z","sha":"6aa80b44e341ac3f8a3a2f67e008a3f15c2ffe24","step":"switch","event":"start"}
+{"at":"2026-11-27T20:45:56.789Z","sha":"6aa80b44e341ac3f8a3a2f67e008a3f15c2ffe24","step":"switch","event":"end","ok":true}
+{"at":"2026-11-27T20:45:56.789Z","sha":"6aa80b44e341ac3f8a3a2f67e008a3f15c2ffe24","step":"watch","event":"start"}
+{"at":"2026-11-27T20:47:17.197Z","sha":"6aa80b44e341ac3f8a3a2f67e008a3f15c2ffe24","step":"watch","event":"end","ok":false,"detail":"watch failed: 3 consecutive bad polls (last: the front answered HTTP 503)"}
+{"at":"2026-11-27T20:47:20.887Z","sha":"6aa80b44e341ac3f8a3a2f67e008a3f15c2ffe24","step":"record","event":"outcome","outcome":"rolled_back","failedStep":"watch","reason":"watch failed: 3 consecutive bad polls (last: the front answered HTTP 503)","image":"6aa80b44e341-20261127T203812Z"}
+{"at":"2026-11-27T20:55:52.163Z","sha":"b1f10188069aa839190c7b9ef8d2cb5cccf3498f","step":"lock","event":"start"}
+{"at":"2026-11-27T20:55:52.164Z","sha":"b1f10188069aa839190c7b9ef8d2cb5cccf3498f","step":"lock","event":"end","ok":true}
+{"at":"2026-11-27T20:55:52.164Z","sha":"b1f10188069aa839190c7b9ef8d2cb5cccf3498f","step":"classify","event":"start"}
+{"at":"2026-11-27T20:55:52.173Z","sha":"b1f10188069aa839190c7b9ef8d2cb5cccf3498f","step":"classify","event":"end","ok":true,"detail":"2 changed paths, none protected"}
+{"at":"2026-11-27T20:55:52.174Z","sha":"b1f10188069aa839190c7b9ef8d2cb5cccf3498f","step":"base","event":"start"}
+{"at":"2026-11-27T20:55:52.177Z","sha":"b1f10188069aa839190c7b9ef8d2cb5cccf3498f","step":"base","event":"end","ok":true}
+{"at":"2026-11-27T20:55:52.178Z","sha":"b1f10188069aa839190c7b9ef8d2cb5cccf3498f","step":"build","event":"start"}
+{"at":"2026-11-27T20:58:18.996Z","sha":"b1f10188069aa839190c7b9ef8d2cb5cccf3498f","step":"build","event":"end","ok":true,"detail":"b1f10188069a-20261127T205552Z"}
+{"at":"2026-11-27T20:58:19.002Z","sha":"b1f10188069aa839190c7b9ef8d2cb5cccf3498f","step":"checks","event":"start"}
+{"at":"2026-11-27T21:03:21.904Z","sha":"b1f10188069aa839190c7b9ef8d2cb5cccf3498f","step":"checks","event":"end","ok":true,"detail":"passed 4956 (baseline 4956)"}
+{"at":"2026-11-27T21:03:21.930Z","sha":"b1f10188069aa839190c7b9ef8d2cb5cccf3498f","step":"boot","event":"start"}
+{"at":"2026-11-27T21:03:26.072Z","sha":"b1f10188069aa839190c7b9ef8d2cb5cccf3498f","step":"boot","event":"end","ok":true}
+{"at":"2026-11-27T21:03:26.074Z","sha":"b1f10188069aa839190c7b9ef8d2cb5cccf3498f","step":"backup","event":"start"}
+{"at":"2026-11-27T21:03:26.253Z","sha":"b1f10188069aa839190c7b9ef8d2cb5cccf3498f","step":"backup","event":"end","ok":true,"detail":"/srv/axion-evolve/backups/axion-20261127T210326Z.dump"}
+{"at":"2026-11-27T21:03:26.254Z","sha":"b1f10188069aa839190c7b9ef8d2cb5cccf3498f","step":"migrate","event":"start"}
+{"at":"2026-11-27T21:03:26.254Z","sha":"b1f10188069aa839190c7b9ef8d2cb5cccf3498f","step":"migrate","event":"end","ok":true,"detail":"skipped: no migrations in the diff"}
+{"at":"2026-11-27T21:03:26.255Z","sha":"b1f10188069aa839190c7b9ef8d2cb5cccf3498f","step":"start","event":"start"}
+{"at":"2026-11-27T21:03:26.522Z","sha":"b1f10188069aa839190c7b9ef8d2cb5cccf3498f","step":"start","event":"end","ok":true}
+{"at":"2026-11-27T21:03:26.523Z","sha":"b1f10188069aa839190c7b9ef8d2cb5cccf3498f","step":"smoke","event":"start"}
+{"at":"2026-11-27T21:03:28.811Z","sha":"b1f10188069aa839190c7b9ef8d2cb5cccf3498f","step":"smoke","event":"end","ok":true}
+{"at":"2026-11-27T21:03:28.812Z","sha":"b1f10188069aa839190c7b9ef8d2cb5cccf3498f","step":"drain","event":"start"}
+{"at":"2026-11-27T21:03:33.833Z","sha":"b1f10188069aa839190c7b9ef8d2cb5cccf3498f","step":"drain","event":"end","ok":true}
+{"at":"2026-11-27T21:03:33.834Z","sha":"b1f10188069aa839190c7b9ef8d2cb5cccf3498f","step":"switch","event":"start"}
+{"at":"2026-11-27T21:03:35.322Z","sha":"b1f10188069aa839190c7b9ef8d2cb5cccf3498f","step":"switch","event":"end","ok":true}
+{"at":"2026-11-27T21:03:35.322Z","sha":"b1f10188069aa839190c7b9ef8d2cb5cccf3498f","step":"watch","event":"start"}
+{"at":"2026-11-27T21:13:35.406Z","sha":"b1f10188069aa839190c7b9ef8d2cb5cccf3498f","step":"watch","event":"end","ok":true}
+{"at":"2026-11-27T21:13:35.407Z","sha":"b1f10188069aa839190c7b9ef8d2cb5cccf3498f","step":"record","event":"start"}
+{"at":"2026-11-27T21:13:35.412Z","sha":"b1f10188069aa839190c7b9ef8d2cb5cccf3498f","step":"record","event":"end","ok":true}
+{"at":"2026-11-27T21:13:35.412Z","sha":"b1f10188069aa839190c7b9ef8d2cb5cccf3498f","step":"record","event":"outcome","outcome":"live","image":"b1f10188069a-20261127T205552Z"}
+{"at":"2026-11-27T21:28:03.234Z","sha":"9aa85db5f931d81fe0ea4e0d4d65ed176085975f","step":"lock","event":"start"}
+{"at":"2026-11-27T21:28:03.235Z","sha":"9aa85db5f931d81fe0ea4e0d4d65ed176085975f","step":"lock","event":"end","ok":true}
+{"at":"2026-11-27T21:28:03.236Z","sha":"9aa85db5f931d81fe0ea4e0d4d65ed176085975f","step":"classify","event":"start"}
+{"at":"2026-11-27T21:28:03.242Z","sha":"9aa85db5f931d81fe0ea4e0d4d65ed176085975f","step":"classify","event":"end","ok":true,"detail":"2 changed paths, none protected"}
+{"at":"2026-11-27T21:28:03.243Z","sha":"9aa85db5f931d81fe0ea4e0d4d65ed176085975f","step":"base","event":"start"}
+{"at":"2026-11-27T21:28:03.246Z","sha":"9aa85db5f931d81fe0ea4e0d4d65ed176085975f","step":"base","event":"end","ok":true}
+{"at":"2026-11-27T21:28:03.247Z","sha":"9aa85db5f931d81fe0ea4e0d4d65ed176085975f","step":"build","event":"start"}
+{"at":"2026-11-27T21:30:37.843Z","sha":"9aa85db5f931d81fe0ea4e0d4d65ed176085975f","step":"build","event":"end","ok":true,"detail":"9aa85db5f931-20261127T212803Z"}
+{"at":"2026-11-27T21:30:37.852Z","sha":"9aa85db5f931d81fe0ea4e0d4d65ed176085975f","step":"checks","event":"start"}
+{"at":"2026-11-27T21:35:32.637Z","sha":"9aa85db5f931d81fe0ea4e0d4d65ed176085975f","step":"checks","event":"end","ok":true,"detail":"passed 4956 (baseline 4956)"}
+{"at":"2026-11-27T21:35:32.656Z","sha":"9aa85db5f931d81fe0ea4e0d4d65ed176085975f","step":"boot","event":"start"}
+{"at":"2026-11-27T21:35:36.853Z","sha":"9aa85db5f931d81fe0ea4e0d4d65ed176085975f","step":"boot","event":"end","ok":true}
+{"at":"2026-11-27T21:35:36.856Z","sha":"9aa85db5f931d81fe0ea4e0d4d65ed176085975f","step":"backup","event":"start"}
+{"at":"2026-11-27T21:35:37.037Z","sha":"9aa85db5f931d81fe0ea4e0d4d65ed176085975f","step":"backup","event":"end","ok":true,"detail":"/srv/axion-evolve/backups/axion-20261127T213536Z.dump"}
+{"at":"2026-11-27T21:35:37.038Z","sha":"9aa85db5f931d81fe0ea4e0d4d65ed176085975f","step":"migrate","event":"start"}
+{"at":"2026-11-27T21:35:37.038Z","sha":"9aa85db5f931d81fe0ea4e0d4d65ed176085975f","step":"migrate","event":"end","ok":true,"detail":"skipped: no migrations in the diff"}
+{"at":"2026-11-27T21:35:37.039Z","sha":"9aa85db5f931d81fe0ea4e0d4d65ed176085975f","step":"start","event":"start"}
+{"at":"2026-11-27T21:35:37.282Z","sha":"9aa85db5f931d81fe0ea4e0d4d65ed176085975f","step":"start","event":"end","ok":true}
+{"at":"2026-11-27T21:35:37.283Z","sha":"9aa85db5f931d81fe0ea4e0d4d65ed176085975f","step":"smoke","event":"start"}
+{"at":"2026-11-27T21:35:39.571Z","sha":"9aa85db5f931d81fe0ea4e0d4d65ed176085975f","step":"smoke","event":"end","ok":true}
+{"at":"2026-11-27T21:35:39.573Z","sha":"9aa85db5f931d81fe0ea4e0d4d65ed176085975f","step":"drain","event":"start"}
+{"at":"2026-11-27T21:35:44.592Z","sha":"9aa85db5f931d81fe0ea4e0d4d65ed176085975f","step":"drain","event":"end","ok":true}
+{"at":"2026-11-27T21:35:44.594Z","sha":"9aa85db5f931d81fe0ea4e0d4d65ed176085975f","step":"switch","event":"start"}
+{"at":"2026-11-27T21:35:46.043Z","sha":"9aa85db5f931d81fe0ea4e0d4d65ed176085975f","step":"switch","event":"end","ok":true}
+{"at":"2026-11-27T21:35:46.044Z","sha":"9aa85db5f931d81fe0ea4e0d4d65ed176085975f","step":"watch","event":"start"}
+{"at":"2026-11-27T21:45:46.131Z","sha":"9aa85db5f931d81fe0ea4e0d4d65ed176085975f","step":"watch","event":"end","ok":true}
+{"at":"2026-11-27T21:45:46.133Z","sha":"9aa85db5f931d81fe0ea4e0d4d65ed176085975f","step":"record","event":"start"}
+{"at":"2026-11-27T21:45:46.138Z","sha":"9aa85db5f931d81fe0ea4e0d4d65ed176085975f","step":"record","event":"end","ok":true}
+{"at":"2026-11-27T21:45:46.138Z","sha":"9aa85db5f931d81fe0ea4e0d4d65ed176085975f","step":"record","event":"outcome","outcome":"live","image":"9aa85db5f931-20261127T212803Z"}
+{"at":"2026-11-28T00:01:47.610Z","sha":"92f0d01431f916b100c03a7e691d465af29b9436","step":"lock","event":"start"}
+{"at":"2026-11-28T00:01:47.610Z","sha":"92f0d01431f916b100c03a7e691d465af29b9436","step":"lock","event":"end","ok":true}
+{"at":"2026-11-28T00:01:47.611Z","sha":"92f0d01431f916b100c03a7e691d465af29b9436","step":"classify","event":"start"}
+{"at":"2026-11-28T00:01:47.617Z","sha":"92f0d01431f916b100c03a7e691d465af29b9436","step":"classify","event":"end","ok":true,"detail":"2 changed paths, none protected"}
+{"at":"2026-11-28T00:01:47.618Z","sha":"92f0d01431f916b100c03a7e691d465af29b9436","step":"base","event":"start"}
+{"at":"2026-11-28T00:01:47.621Z","sha":"92f0d01431f916b100c03a7e691d465af29b9436","step":"base","event":"end","ok":true}
+{"at":"2026-11-28T00:01:47.621Z","sha":"92f0d01431f916b100c03a7e691d465af29b9436","step":"build","event":"start"}
+{"at":"2026-11-28T00:04:20.668Z","sha":"92f0d01431f916b100c03a7e691d465af29b9436","step":"build","event":"end","ok":true,"detail":"92f0d01431f9-20261128T000147Z"}
+{"at":"2026-11-28T00:04:20.675Z","sha":"92f0d01431f916b100c03a7e691d465af29b9436","step":"checks","event":"start"}
+{"at":"2026-11-28T00:09:15.459Z","sha":"92f0d01431f916b100c03a7e691d465af29b9436","step":"checks","event":"end","ok":true,"detail":"passed 4956 (baseline 4956)"}
+{"at":"2026-11-28T00:09:15.474Z","sha":"92f0d01431f916b100c03a7e691d465af29b9436","step":"boot","event":"start"}
+{"at":"2026-11-28T00:09:19.580Z","sha":"92f0d01431f916b100c03a7e691d465af29b9436","step":"boot","event":"end","ok":true}
+{"at":"2026-11-28T00:09:19.582Z","sha":"92f0d01431f916b100c03a7e691d465af29b9436","step":"backup","event":"start"}
+{"at":"2026-11-28T00:09:19.757Z","sha":"92f0d01431f916b100c03a7e691d465af29b9436","step":"backup","event":"end","ok":true,"detail":"/srv/axion-evolve/backups/axion-20261128T000919Z.dump"}
+{"at":"2026-11-28T00:09:19.758Z","sha":"92f0d01431f916b100c03a7e691d465af29b9436","step":"migrate","event":"start"}
+{"at":"2026-11-28T00:09:19.759Z","sha":"92f0d01431f916b100c03a7e691d465af29b9436","step":"migrate","event":"end","ok":true,"detail":"skipped: no migrations in the diff"}
+{"at":"2026-11-28T00:09:19.759Z","sha":"92f0d01431f916b100c03a7e691d465af29b9436","step":"start","event":"start"}
+{"at":"2026-11-28T00:09:20.017Z","sha":"92f0d01431f916b100c03a7e691d465af29b9436","step":"start","event":"end","ok":true}
+{"at":"2026-11-28T00:09:20.019Z","sha":"92f0d01431f916b100c03a7e691d465af29b9436","step":"smoke","event":"start"}
+{"at":"2026-11-28T00:09:22.305Z","sha":"92f0d01431f916b100c03a7e691d465af29b9436","step":"smoke","event":"end","ok":true}
+{"at":"2026-11-28T00:09:22.306Z","sha":"92f0d01431f916b100c03a7e691d465af29b9436","step":"drain","event":"start"}
+{"at":"2026-11-28T00:09:27.326Z","sha":"92f0d01431f916b100c03a7e691d465af29b9436","step":"drain","event":"end","ok":true}
+{"at":"2026-11-28T00:09:27.328Z","sha":"92f0d01431f916b100c03a7e691d465af29b9436","step":"switch","event":"start"}
+{"at":"2026-11-28T00:09:28.792Z","sha":"92f0d01431f916b100c03a7e691d465af29b9436","step":"switch","event":"end","ok":true}
+{"at":"2026-11-28T00:09:28.792Z","sha":"92f0d01431f916b100c03a7e691d465af29b9436","step":"watch","event":"start"}
+{"at":"2026-11-28T00:19:28.879Z","sha":"92f0d01431f916b100c03a7e691d465af29b9436","step":"watch","event":"end","ok":true}
+{"at":"2026-11-28T00:19:28.880Z","sha":"92f0d01431f916b100c03a7e691d465af29b9436","step":"record","event":"start"}
+{"at":"2026-11-28T00:19:28.884Z","sha":"92f0d01431f916b100c03a7e691d465af29b9436","step":"record","event":"end","ok":true}
+{"at":"2026-11-28T00:19:28.884Z","sha":"92f0d01431f916b100c03a7e691d465af29b9436","step":"record","event":"outcome","outcome":"live","image":"92f0d01431f9-20261128T000147Z"}
+{"at":"2026-11-28T00:33:22.454Z","sha":"982335d59ac965dc3cae21f14e45820b5630fcdb","step":"lock","event":"start"}
+{"at":"2026-11-28T00:33:22.455Z","sha":"982335d59ac965dc3cae21f14e45820b5630fcdb","step":"lock","event":"end","ok":true}
+{"at":"2026-11-28T00:33:22.456Z","sha":"982335d59ac965dc3cae21f14e45820b5630fcdb","step":"classify","event":"start"}
+{"at":"2026-11-28T00:33:22.462Z","sha":"982335d59ac965dc3cae21f14e45820b5630fcdb","step":"classify","event":"end","ok":true,"detail":"2 changed paths, none protected"}
+{"at":"2026-11-28T00:33:22.463Z","sha":"982335d59ac965dc3cae21f14e45820b5630fcdb","step":"base","event":"start"}
+{"at":"2026-11-28T00:33:22.466Z","sha":"982335d59ac965dc3cae21f14e45820b5630fcdb","step":"base","event":"end","ok":true}
+{"at":"2026-11-28T00:33:22.466Z","sha":"982335d59ac965dc3cae21f14e45820b5630fcdb","step":"build","event":"start"}
+{"at":"2026-11-28T00:35:56.219Z","sha":"982335d59ac965dc3cae21f14e45820b5630fcdb","step":"build","event":"end","ok":true,"detail":"982335d59ac9-20261128T003322Z"}
+{"at":"2026-11-28T00:35:56.225Z","sha":"982335d59ac965dc3cae21f14e45820b5630fcdb","step":"checks","event":"start"}
+{"at":"2026-11-28T00:40:50.345Z","sha":"982335d59ac965dc3cae21f14e45820b5630fcdb","step":"checks","event":"end","ok":true,"detail":"passed 4956 (baseline 4956)"}
+{"at":"2026-11-28T00:40:50.359Z","sha":"982335d59ac965dc3cae21f14e45820b5630fcdb","step":"boot","event":"start"}
+{"at":"2026-11-28T00:40:54.453Z","sha":"982335d59ac965dc3cae21f14e45820b5630fcdb","step":"boot","event":"end","ok":true}
+{"at":"2026-11-28T00:40:54.456Z","sha":"982335d59ac965dc3cae21f14e45820b5630fcdb","step":"backup","event":"start"}
+{"at":"2026-11-28T00:40:54.632Z","sha":"982335d59ac965dc3cae21f14e45820b5630fcdb","step":"backup","event":"end","ok":true,"detail":"/srv/axion-evolve/backups/axion-20261128T004054Z.dump"}
+{"at":"2026-11-28T00:40:54.633Z","sha":"982335d59ac965dc3cae21f14e45820b5630fcdb","step":"migrate","event":"start"}
+{"at":"2026-11-28T00:40:54.634Z","sha":"982335d59ac965dc3cae21f14e45820b5630fcdb","step":"migrate","event":"end","ok":true,"detail":"skipped: no migrations in the diff"}
+{"at":"2026-11-28T00:40:54.634Z","sha":"982335d59ac965dc3cae21f14e45820b5630fcdb","step":"start","event":"start"}
+{"at":"2026-11-28T00:40:54.909Z","sha":"982335d59ac965dc3cae21f14e45820b5630fcdb","step":"start","event":"end","ok":true}
+{"at":"2026-11-28T00:40:54.910Z","sha":"982335d59ac965dc3cae21f14e45820b5630fcdb","step":"smoke","event":"start"}
+{"at":"2026-11-28T00:40:57.167Z","sha":"982335d59ac965dc3cae21f14e45820b5630fcdb","step":"smoke","event":"end","ok":true}
+{"at":"2026-11-28T00:40:57.168Z","sha":"982335d59ac965dc3cae21f14e45820b5630fcdb","step":"drain","event":"start"}
+{"at":"2026-11-28T00:41:02.189Z","sha":"982335d59ac965dc3cae21f14e45820b5630fcdb","step":"drain","event":"end","ok":true}
+{"at":"2026-11-28T00:41:02.191Z","sha":"982335d59ac965dc3cae21f14e45820b5630fcdb","step":"switch","event":"start"}
+{"at":"2026-11-28T00:41:03.641Z","sha":"982335d59ac965dc3cae21f14e45820b5630fcdb","step":"switch","event":"end","ok":true}
+{"at":"2026-11-28T00:41:03.642Z","sha":"982335d59ac965dc3cae21f14e45820b5630fcdb","step":"watch","event":"start"}
+{"at":"2026-11-28T00:51:03.729Z","sha":"982335d59ac965dc3cae21f14e45820b5630fcdb","step":"watch","event":"end","ok":true}
+{"at":"2026-11-28T00:51:03.731Z","sha":"982335d59ac965dc3cae21f14e45820b5630fcdb","step":"record","event":"start"}
+{"at":"2026-11-28T00:51:03.735Z","sha":"982335d59ac965dc3cae21f14e45820b5630fcdb","step":"record","event":"end","ok":true}
+{"at":"2026-11-28T00:51:03.735Z","sha":"982335d59ac965dc3cae21f14e45820b5630fcdb","step":"record","event":"outcome","outcome":"live","image":"982335d59ac9-20261128T003322Z"}
+{"at":"2026-11-28T01:06:05.740Z","sha":"c9511a6ca33148fdbcd471bf1b4f20be536ff332","step":"lock","event":"start"}
+{"at":"2026-11-28T01:06:05.740Z","sha":"c9511a6ca33148fdbcd471bf1b4f20be536ff332","step":"lock","event":"end","ok":true}
+{"at":"2026-11-28T01:06:05.741Z","sha":"c9511a6ca33148fdbcd471bf1b4f20be536ff332","step":"classify","event":"start"}
+{"at":"2026-11-28T01:06:05.748Z","sha":"c9511a6ca33148fdbcd471bf1b4f20be536ff332","step":"classify","event":"end","ok":true,"detail":"3 changed paths, none protected"}
+{"at":"2026-11-28T01:06:05.749Z","sha":"c9511a6ca33148fdbcd471bf1b4f20be536ff332","step":"base","event":"start"}
+{"at":"2026-11-28T01:06:05.751Z","sha":"c9511a6ca33148fdbcd471bf1b4f20be536ff332","step":"base","event":"end","ok":true}
+{"at":"2026-11-28T01:06:05.752Z","sha":"c9511a6ca33148fdbcd471bf1b4f20be536ff332","step":"build","event":"start"}
+{"at":"2026-11-28T01:08:40.076Z","sha":"c9511a6ca33148fdbcd471bf1b4f20be536ff332","step":"build","event":"end","ok":true,"detail":"c9511a6ca331-20261128T010605Z"}
+{"at":"2026-11-28T01:08:40.085Z","sha":"c9511a6ca33148fdbcd471bf1b4f20be536ff332","step":"checks","event":"start"}
+{"at":"2026-11-28T01:13:34.627Z","sha":"c9511a6ca33148fdbcd471bf1b4f20be536ff332","step":"checks","event":"end","ok":true,"detail":"passed 4956 (baseline 4956)"}
+{"at":"2026-11-28T01:13:34.650Z","sha":"c9511a6ca33148fdbcd471bf1b4f20be536ff332","step":"boot","event":"start"}
+{"at":"2026-11-28T01:13:38.763Z","sha":"c9511a6ca33148fdbcd471bf1b4f20be536ff332","step":"boot","event":"end","ok":true}
+{"at":"2026-11-28T01:13:38.765Z","sha":"c9511a6ca33148fdbcd471bf1b4f20be536ff332","step":"backup","event":"start"}
+{"at":"2026-11-28T01:13:38.946Z","sha":"c9511a6ca33148fdbcd471bf1b4f20be536ff332","step":"backup","event":"end","ok":true,"detail":"/srv/axion-evolve/backups/axion-20261128T011338Z.dump"}
+{"at":"2026-11-28T01:13:38.947Z","sha":"c9511a6ca33148fdbcd471bf1b4f20be536ff332","step":"migrate","event":"start"}
+{"at":"2026-11-28T01:13:38.948Z","sha":"c9511a6ca33148fdbcd471bf1b4f20be536ff332","step":"migrate","event":"end","ok":true,"detail":"skipped: no migrations in the diff"}
+{"at":"2026-11-28T01:13:38.948Z","sha":"c9511a6ca33148fdbcd471bf1b4f20be536ff332","step":"start","event":"start"}
+{"at":"2026-11-28T01:13:39.222Z","sha":"c9511a6ca33148fdbcd471bf1b4f20be536ff332","step":"start","event":"end","ok":true}
+{"at":"2026-11-28T01:13:39.223Z","sha":"c9511a6ca33148fdbcd471bf1b4f20be536ff332","step":"smoke","event":"start"}
+{"at":"2026-11-28T01:13:41.518Z","sha":"c9511a6ca33148fdbcd471bf1b4f20be536ff332","step":"smoke","event":"end","ok":true}
+{"at":"2026-11-28T01:13:41.519Z","sha":"c9511a6ca33148fdbcd471bf1b4f20be536ff332","step":"drain","event":"start"}
+{"at":"2026-11-28T01:13:46.534Z","sha":"c9511a6ca33148fdbcd471bf1b4f20be536ff332","step":"drain","event":"end","ok":true}
+{"at":"2026-11-28T01:13:46.536Z","sha":"c9511a6ca33148fdbcd471bf1b4f20be536ff332","step":"switch","event":"start"}
+{"at":"2026-11-28T01:13:47.978Z","sha":"c9511a6ca33148fdbcd471bf1b4f20be536ff332","step":"switch","event":"end","ok":true}
+{"at":"2026-11-28T01:13:47.978Z","sha":"c9511a6ca33148fdbcd471bf1b4f20be536ff332","step":"watch","event":"start"}
+{"at":"2026-11-28T01:23:48.063Z","sha":"c9511a6ca33148fdbcd471bf1b4f20be536ff332","step":"watch","event":"end","ok":true}
+{"at":"2026-11-28T01:23:48.065Z","sha":"c9511a6ca33148fdbcd471bf1b4f20be536ff332","step":"record","event":"start"}
+{"at":"2026-11-28T01:23:48.069Z","sha":"c9511a6ca33148fdbcd471bf1b4f20be536ff332","step":"record","event":"end","ok":true}
+{"at":"2026-11-28T01:23:48.069Z","sha":"c9511a6ca33148fdbcd471bf1b4f20be536ff332","step":"record","event":"outcome","outcome":"live","image":"c9511a6ca331-20261128T010605Z"}
+{"at":"2026-11-28T01:36:25.231Z","sha":"002f4d6555034210043723740f2c84d5884d0099","step":"lock","event":"start"}
+{"at":"2026-11-28T01:36:25.231Z","sha":"002f4d6555034210043723740f2c84d5884d0099","step":"lock","event":"end","ok":true}
+{"at":"2026-11-28T01:36:25.232Z","sha":"002f4d6555034210043723740f2c84d5884d0099","step":"classify","event":"start"}
+{"at":"2026-11-28T01:36:25.238Z","sha":"002f4d6555034210043723740f2c84d5884d0099","step":"classify","event":"end","ok":true,"detail":"2 changed paths, none protected"}
+{"at":"2026-11-28T01:36:25.239Z","sha":"002f4d6555034210043723740f2c84d5884d0099","step":"base","event":"start"}
+{"at":"2026-11-28T01:36:25.242Z","sha":"002f4d6555034210043723740f2c84d5884d0099","step":"base","event":"end","ok":true}
+{"at":"2026-11-28T01:36:25.242Z","sha":"002f4d6555034210043723740f2c84d5884d0099","step":"build","event":"start"}
+{"at":"2026-11-28T01:38:58.885Z","sha":"002f4d6555034210043723740f2c84d5884d0099","step":"build","event":"end","ok":true,"detail":"002f4d655503-20261128T013625Z"}
+{"at":"2026-11-28T01:38:58.893Z","sha":"002f4d6555034210043723740f2c84d5884d0099","step":"checks","event":"start"}
+{"at":"2026-11-28T01:43:54.361Z","sha":"002f4d6555034210043723740f2c84d5884d0099","step":"checks","event":"end","ok":true,"detail":"passed 4956 (baseline 4956)"}
+{"at":"2026-11-28T01:43:54.374Z","sha":"002f4d6555034210043723740f2c84d5884d0099","step":"boot","event":"start"}
+{"at":"2026-11-28T01:43:58.525Z","sha":"002f4d6555034210043723740f2c84d5884d0099","step":"boot","event":"end","ok":true}
+{"at":"2026-11-28T01:43:58.528Z","sha":"002f4d6555034210043723740f2c84d5884d0099","step":"backup","event":"start"}
+{"at":"2026-11-28T01:43:58.707Z","sha":"002f4d6555034210043723740f2c84d5884d0099","step":"backup","event":"end","ok":true,"detail":"/srv/axion-evolve/backups/axion-20261128T014358Z.dump"}
+{"at":"2026-11-28T01:43:58.708Z","sha":"002f4d6555034210043723740f2c84d5884d0099","step":"migrate","event":"start"}
+{"at":"2026-11-28T01:43:58.709Z","sha":"002f4d6555034210043723740f2c84d5884d0099","step":"migrate","event":"end","ok":true,"detail":"skipped: no migrations in the diff"}
+{"at":"2026-11-28T01:43:58.710Z","sha":"002f4d6555034210043723740f2c84d5884d0099","step":"start","event":"start"}
+{"at":"2026-11-28T01:43:58.973Z","sha":"002f4d6555034210043723740f2c84d5884d0099","step":"start","event":"end","ok":true}
+{"at":"2026-11-28T01:43:58.974Z","sha":"002f4d6555034210043723740f2c84d5884d0099","step":"smoke","event":"start"}
+{"at":"2026-11-28T01:44:01.255Z","sha":"002f4d6555034210043723740f2c84d5884d0099","step":"smoke","event":"end","ok":true}
+{"at":"2026-11-28T01:44:01.257Z","sha":"002f4d6555034210043723740f2c84d5884d0099","step":"drain","event":"start"}
+{"at":"2026-11-28T01:44:06.275Z","sha":"002f4d6555034210043723740f2c84d5884d0099","step":"drain","event":"end","ok":true}
+{"at":"2026-11-28T01:44:06.276Z","sha":"002f4d6555034210043723740f2c84d5884d0099","step":"switch","event":"start"}
+{"at":"2026-11-28T01:44:07.741Z","sha":"002f4d6555034210043723740f2c84d5884d0099","step":"switch","event":"end","ok":true}
+{"at":"2026-11-28T01:44:07.742Z","sha":"002f4d6555034210043723740f2c84d5884d0099","step":"watch","event":"start"}
+{"at":"2026-11-28T01:54:07.830Z","sha":"002f4d6555034210043723740f2c84d5884d0099","step":"watch","event":"end","ok":true}
+{"at":"2026-11-28T01:54:07.831Z","sha":"002f4d6555034210043723740f2c84d5884d0099","step":"record","event":"start"}
+{"at":"2026-11-28T01:54:07.836Z","sha":"002f4d6555034210043723740f2c84d5884d0099","step":"record","event":"end","ok":true}
+{"at":"2026-11-28T01:54:07.836Z","sha":"002f4d6555034210043723740f2c84d5884d0099","step":"record","event":"outcome","outcome":"live","image":"002f4d655503-20261128T013625Z"}
+{"at":"2026-11-28T02:08:15.334Z","sha":"204d47c31270417e787a395b3ecb07d3387a9c91","step":"lock","event":"start"}
+{"at":"2026-11-28T02:08:15.334Z","sha":"204d47c31270417e787a395b3ecb07d3387a9c91","step":"lock","event":"end","ok":true}
+{"at":"2026-11-28T02:08:15.335Z","sha":"204d47c31270417e787a395b3ecb07d3387a9c91","step":"classify","event":"start"}
+{"at":"2026-11-28T02:08:15.341Z","sha":"204d47c31270417e787a395b3ecb07d3387a9c91","step":"classify","event":"end","ok":true,"detail":"2 changed paths, none protected"}
+{"at":"2026-11-28T02:08:15.342Z","sha":"204d47c31270417e787a395b3ecb07d3387a9c91","step":"base","event":"start"}
+{"at":"2026-11-28T02:08:15.345Z","sha":"204d47c31270417e787a395b3ecb07d3387a9c91","step":"base","event":"end","ok":true}
+{"at":"2026-11-28T02:08:15.346Z","sha":"204d47c31270417e787a395b3ecb07d3387a9c91","step":"build","event":"start"}
+{"at":"2026-11-28T02:10:50.213Z","sha":"204d47c31270417e787a395b3ecb07d3387a9c91","step":"build","event":"end","ok":true,"detail":"204d47c31270-20261128T020815Z"}
+{"at":"2026-11-28T02:10:50.219Z","sha":"204d47c31270417e787a395b3ecb07d3387a9c91","step":"checks","event":"start"}
+{"at":"2026-11-28T02:15:44.360Z","sha":"204d47c31270417e787a395b3ecb07d3387a9c91","step":"checks","event":"end","ok":true,"detail":"passed 4956 (baseline 4956)"}
+{"at":"2026-11-28T02:15:44.375Z","sha":"204d47c31270417e787a395b3ecb07d3387a9c91","step":"boot","event":"start"}
+{"at":"2026-11-28T02:15:48.476Z","sha":"204d47c31270417e787a395b3ecb07d3387a9c91","step":"boot","event":"end","ok":true}
+{"at":"2026-11-28T02:15:48.479Z","sha":"204d47c31270417e787a395b3ecb07d3387a9c91","step":"backup","event":"start"}
+{"at":"2026-11-28T02:15:48.658Z","sha":"204d47c31270417e787a395b3ecb07d3387a9c91","step":"backup","event":"end","ok":true,"detail":"/srv/axion-evolve/backups/axion-20261128T021548Z.dump"}
+{"at":"2026-11-28T02:15:48.659Z","sha":"204d47c31270417e787a395b3ecb07d3387a9c91","step":"migrate","event":"start"}
+{"at":"2026-11-28T02:15:48.659Z","sha":"204d47c31270417e787a395b3ecb07d3387a9c91","step":"migrate","event":"end","ok":true,"detail":"skipped: no migrations in the diff"}
+{"at":"2026-11-28T02:15:48.660Z","sha":"204d47c31270417e787a395b3ecb07d3387a9c91","step":"start","event":"start"}
+{"at":"2026-11-28T02:15:48.930Z","sha":"204d47c31270417e787a395b3ecb07d3387a9c91","step":"start","event":"end","ok":true}
+{"at":"2026-11-28T02:15:48.931Z","sha":"204d47c31270417e787a395b3ecb07d3387a9c91","step":"smoke","event":"start"}
+{"at":"2026-11-28T02:15:51.217Z","sha":"204d47c31270417e787a395b3ecb07d3387a9c91","step":"smoke","event":"end","ok":true}
+{"at":"2026-11-28T02:15:51.218Z","sha":"204d47c31270417e787a395b3ecb07d3387a9c91","step":"drain","event":"start"}
+{"at":"2026-11-28T02:15:56.237Z","sha":"204d47c31270417e787a395b3ecb07d3387a9c91","step":"drain","event":"end","ok":true}
+{"at":"2026-11-28T02:15:56.247Z","sha":"204d47c31270417e787a395b3ecb07d3387a9c91","step":"switch","event":"start"}
+{"at":"2026-11-28T02:15:57.694Z","sha":"204d47c31270417e787a395b3ecb07d3387a9c91","step":"switch","event":"end","ok":true}
+{"at":"2026-11-28T02:15:57.695Z","sha":"204d47c31270417e787a395b3ecb07d3387a9c91","step":"watch","event":"start"}
+{"at":"2026-11-28T02:25:57.785Z","sha":"204d47c31270417e787a395b3ecb07d3387a9c91","step":"watch","event":"end","ok":true}
+{"at":"2026-11-28T02:25:57.787Z","sha":"204d47c31270417e787a395b3ecb07d3387a9c91","step":"record","event":"start"}
+{"at":"2026-11-28T02:25:57.790Z","sha":"204d47c31270417e787a395b3ecb07d3387a9c91","step":"record","event":"end","ok":true}
+{"at":"2026-11-28T02:25:57.791Z","sha":"204d47c31270417e787a395b3ecb07d3387a9c91","step":"record","event":"outcome","outcome":"live","image":"204d47c31270-20261128T020815Z"}
+{"at":"2026-11-28T02:40:21.978Z","sha":"05ef8abf4a663e12fb2369b897fd772a99fb6e0e","step":"lock","event":"start"}
+{"at":"2026-11-28T02:40:21.978Z","sha":"05ef8abf4a663e12fb2369b897fd772a99fb6e0e","step":"lock","event":"end","ok":true}
+{"at":"2026-11-28T02:40:21.979Z","sha":"05ef8abf4a663e12fb2369b897fd772a99fb6e0e","step":"classify","event":"start"}
+{"at":"2026-11-28T02:40:21.986Z","sha":"05ef8abf4a663e12fb2369b897fd772a99fb6e0e","step":"classify","event":"end","ok":true,"detail":"6 changed paths, none protected"}
+{"at":"2026-11-28T02:40:21.987Z","sha":"05ef8abf4a663e12fb2369b897fd772a99fb6e0e","step":"base","event":"start"}
+{"at":"2026-11-28T02:40:21.989Z","sha":"05ef8abf4a663e12fb2369b897fd772a99fb6e0e","step":"base","event":"end","ok":true}
+{"at":"2026-11-28T02:40:21.990Z","sha":"05ef8abf4a663e12fb2369b897fd772a99fb6e0e","step":"build","event":"start"}
+{"at":"2026-11-28T02:42:54.740Z","sha":"05ef8abf4a663e12fb2369b897fd772a99fb6e0e","step":"build","event":"end","ok":true,"detail":"05ef8abf4a66-20261128T024021Z"}
+{"at":"2026-11-28T02:42:54.747Z","sha":"05ef8abf4a663e12fb2369b897fd772a99fb6e0e","step":"checks","event":"start"}
+{"at":"2026-11-28T02:47:51.236Z","sha":"05ef8abf4a663e12fb2369b897fd772a99fb6e0e","step":"checks","event":"end","ok":true,"detail":"passed 4956 (baseline 4956)"}
+{"at":"2026-11-28T02:47:51.256Z","sha":"05ef8abf4a663e12fb2369b897fd772a99fb6e0e","step":"boot","event":"start"}
+{"at":"2026-11-28T02:47:55.372Z","sha":"05ef8abf4a663e12fb2369b897fd772a99fb6e0e","step":"boot","event":"end","ok":true}
+{"at":"2026-11-28T02:47:55.375Z","sha":"05ef8abf4a663e12fb2369b897fd772a99fb6e0e","step":"backup","event":"start"}
+{"at":"2026-11-28T02:47:55.548Z","sha":"05ef8abf4a663e12fb2369b897fd772a99fb6e0e","step":"backup","event":"end","ok":true,"detail":"/srv/axion-evolve/backups/axion-20261128T024755Z.dump"}
+{"at":"2026-11-28T02:47:55.549Z","sha":"05ef8abf4a663e12fb2369b897fd772a99fb6e0e","step":"migrate","event":"start"}
+{"at":"2026-11-28T02:47:55.550Z","sha":"05ef8abf4a663e12fb2369b897fd772a99fb6e0e","step":"migrate","event":"end","ok":true,"detail":"skipped: no migrations in the diff"}
+{"at":"2026-11-28T02:47:55.550Z","sha":"05ef8abf4a663e12fb2369b897fd772a99fb6e0e","step":"start","event":"start"}
+{"at":"2026-11-28T02:47:55.817Z","sha":"05ef8abf4a663e12fb2369b897fd772a99fb6e0e","step":"start","event":"end","ok":true}
+{"at":"2026-11-28T02:47:55.818Z","sha":"05ef8abf4a663e12fb2369b897fd772a99fb6e0e","step":"smoke","event":"start"}
+{"at":"2026-11-28T02:47:58.063Z","sha":"05ef8abf4a663e12fb2369b897fd772a99fb6e0e","step":"smoke","event":"end","ok":true}
+{"at":"2026-11-28T02:47:58.064Z","sha":"05ef8abf4a663e12fb2369b897fd772a99fb6e0e","step":"drain","event":"start"}
+{"at":"2026-11-28T02:48:03.082Z","sha":"05ef8abf4a663e12fb2369b897fd772a99fb6e0e","step":"drain","event":"end","ok":true}
+{"at":"2026-11-28T02:48:03.084Z","sha":"05ef8abf4a663e12fb2369b897fd772a99fb6e0e","step":"switch","event":"start"}
+{"at":"2026-11-28T02:48:04.542Z","sha":"05ef8abf4a663e12fb2369b897fd772a99fb6e0e","step":"switch","event":"end","ok":true}
+{"at":"2026-11-28T02:48:04.543Z","sha":"05ef8abf4a663e12fb2369b897fd772a99fb6e0e","step":"watch","event":"start"}
+{"at":"2026-11-28T02:58:04.636Z","sha":"05ef8abf4a663e12fb2369b897fd772a99fb6e0e","step":"watch","event":"end","ok":true}
+{"at":"2026-11-28T02:58:04.638Z","sha":"05ef8abf4a663e12fb2369b897fd772a99fb6e0e","step":"record","event":"start"}
+{"at":"2026-11-28T02:58:04.642Z","sha":"05ef8abf4a663e12fb2369b897fd772a99fb6e0e","step":"record","event":"end","ok":true}
+{"at":"2026-11-28T02:58:04.642Z","sha":"05ef8abf4a663e12fb2369b897fd772a99fb6e0e","step":"record","event":"outcome","outcome":"live","image":"05ef8abf4a66-20261128T024021Z"}
+{"at":"2026-11-28T03:10:37.713Z","sha":"4d33e03cae3cfbbbfb5658d07e96db1d171b38c6","step":"lock","event":"start"}
+{"at":"2026-11-28T03:10:37.714Z","sha":"4d33e03cae3cfbbbfb5658d07e96db1d171b38c6","step":"lock","event":"end","ok":true}
+{"at":"2026-11-28T03:10:37.714Z","sha":"4d33e03cae3cfbbbfb5658d07e96db1d171b38c6","step":"classify","event":"start"}
+{"at":"2026-11-28T03:10:37.721Z","sha":"4d33e03cae3cfbbbfb5658d07e96db1d171b38c6","step":"classify","event":"end","ok":true,"detail":"2 changed paths, none protected"}
+{"at":"2026-11-28T03:10:37.722Z","sha":"4d33e03cae3cfbbbfb5658d07e96db1d171b38c6","step":"base","event":"start"}
+{"at":"2026-11-28T03:10:37.724Z","sha":"4d33e03cae3cfbbbfb5658d07e96db1d171b38c6","step":"base","event":"end","ok":true}
+{"at":"2026-11-28T03:10:37.725Z","sha":"4d33e03cae3cfbbbfb5658d07e96db1d171b38c6","step":"build","event":"start"}
+{"at":"2026-11-28T03:13:11.785Z","sha":"4d33e03cae3cfbbbfb5658d07e96db1d171b38c6","step":"build","event":"end","ok":true,"detail":"4d33e03cae3c-20261128T031037Z"}
+{"at":"2026-11-28T03:13:11.795Z","sha":"4d33e03cae3cfbbbfb5658d07e96db1d171b38c6","step":"checks","event":"start"}
+{"at":"2026-11-28T03:18:05.449Z","sha":"4d33e03cae3cfbbbfb5658d07e96db1d171b38c6","step":"checks","event":"end","ok":true,"detail":"passed 4956 (baseline 4956)"}
+{"at":"2026-11-28T03:18:05.452Z","sha":"4d33e03cae3cfbbbfb5658d07e96db1d171b38c6","step":"boot","event":"start"}
+{"at":"2026-11-28T03:18:09.621Z","sha":"4d33e03cae3cfbbbfb5658d07e96db1d171b38c6","step":"boot","event":"end","ok":true}
+{"at":"2026-11-28T03:18:09.623Z","sha":"4d33e03cae3cfbbbfb5658d07e96db1d171b38c6","step":"backup","event":"start"}
+{"at":"2026-11-28T03:18:09.805Z","sha":"4d33e03cae3cfbbbfb5658d07e96db1d171b38c6","step":"backup","event":"end","ok":true,"detail":"/srv/axion-evolve/backups/axion-20261128T031809Z.dump"}
+{"at":"2026-11-28T03:18:09.806Z","sha":"4d33e03cae3cfbbbfb5658d07e96db1d171b38c6","step":"migrate","event":"start"}
+{"at":"2026-11-28T03:18:09.806Z","sha":"4d33e03cae3cfbbbfb5658d07e96db1d171b38c6","step":"migrate","event":"end","ok":true,"detail":"skipped: no migrations in the diff"}
+{"at":"2026-11-28T03:18:09.807Z","sha":"4d33e03cae3cfbbbfb5658d07e96db1d171b38c6","step":"start","event":"start"}
+{"at":"2026-11-28T03:18:10.079Z","sha":"4d33e03cae3cfbbbfb5658d07e96db1d171b38c6","step":"start","event":"end","ok":true}
+{"at":"2026-11-28T03:18:10.080Z","sha":"4d33e03cae3cfbbbfb5658d07e96db1d171b38c6","step":"smoke","event":"start"}
+{"at":"2026-11-28T03:18:12.353Z","sha":"4d33e03cae3cfbbbfb5658d07e96db1d171b38c6","step":"smoke","event":"end","ok":true}
+{"at":"2026-11-28T03:18:12.355Z","sha":"4d33e03cae3cfbbbfb5658d07e96db1d171b38c6","step":"drain","event":"start"}
+{"at":"2026-11-28T03:18:17.374Z","sha":"4d33e03cae3cfbbbfb5658d07e96db1d171b38c6","step":"drain","event":"end","ok":true}
+{"at":"2026-11-28T03:18:17.376Z","sha":"4d33e03cae3cfbbbfb5658d07e96db1d171b38c6","step":"switch","event":"start"}
+{"at":"2026-11-28T03:18:18.848Z","sha":"4d33e03cae3cfbbbfb5658d07e96db1d171b38c6","step":"switch","event":"end","ok":true}
+{"at":"2026-11-28T03:18:18.849Z","sha":"4d33e03cae3cfbbbfb5658d07e96db1d171b38c6","step":"watch","event":"start"}
+{"at":"2026-11-28T03:28:18.947Z","sha":"4d33e03cae3cfbbbfb5658d07e96db1d171b38c6","step":"watch","event":"end","ok":true}
+{"at":"2026-11-28T03:28:18.948Z","sha":"4d33e03cae3cfbbbfb5658d07e96db1d171b38c6","step":"record","event":"start"}
+{"at":"2026-11-28T03:28:18.953Z","sha":"4d33e03cae3cfbbbfb5658d07e96db1d171b38c6","step":"record","event":"end","ok":true}
+{"at":"2026-11-28T03:28:18.953Z","sha":"4d33e03cae3cfbbbfb5658d07e96db1d171b38c6","step":"record","event":"outcome","outcome":"live","image":"4d33e03cae3c-20261128T031037Z"}
+{"at":"2026-11-28T03:41:12.577Z","sha":"fba58c0981f044a0f9f05a33d4bf5b4d65c990eb","step":"lock","event":"start"}
+{"at":"2026-11-28T03:41:12.577Z","sha":"fba58c0981f044a0f9f05a33d4bf5b4d65c990eb","step":"lock","event":"end","ok":true}
+{"at":"2026-11-28T03:41:12.578Z","sha":"fba58c0981f044a0f9f05a33d4bf5b4d65c990eb","step":"classify","event":"start"}
+{"at":"2026-11-28T03:41:12.585Z","sha":"fba58c0981f044a0f9f05a33d4bf5b4d65c990eb","step":"classify","event":"end","ok":true,"detail":"2 changed paths, none protected"}
+{"at":"2026-11-28T03:41:12.586Z","sha":"fba58c0981f044a0f9f05a33d4bf5b4d65c990eb","step":"base","event":"start"}
+{"at":"2026-11-28T03:41:12.588Z","sha":"fba58c0981f044a0f9f05a33d4bf5b4d65c990eb","step":"base","event":"end","ok":true}
+{"at":"2026-11-28T03:41:12.589Z","sha":"fba58c0981f044a0f9f05a33d4bf5b4d65c990eb","step":"build","event":"start"}
+{"at":"2026-11-28T03:43:45.961Z","sha":"fba58c0981f044a0f9f05a33d4bf5b4d65c990eb","step":"build","event":"end","ok":true,"detail":"fba58c0981f0-20261128T034112Z"}
+{"at":"2026-11-28T03:43:45.966Z","sha":"fba58c0981f044a0f9f05a33d4bf5b4d65c990eb","step":"checks","event":"start"}
+{"at":"2026-11-28T03:48:43.920Z","sha":"fba58c0981f044a0f9f05a33d4bf5b4d65c990eb","step":"checks","event":"end","ok":true,"detail":"passed 4956 (baseline 4956)"}
+{"at":"2026-11-28T03:48:43.937Z","sha":"fba58c0981f044a0f9f05a33d4bf5b4d65c990eb","step":"boot","event":"start"}
+{"at":"2026-11-28T03:48:47.990Z","sha":"fba58c0981f044a0f9f05a33d4bf5b4d65c990eb","step":"boot","event":"end","ok":true}
+{"at":"2026-11-28T03:48:47.993Z","sha":"fba58c0981f044a0f9f05a33d4bf5b4d65c990eb","step":"backup","event":"start"}
+{"at":"2026-11-28T03:48:48.174Z","sha":"fba58c0981f044a0f9f05a33d4bf5b4d65c990eb","step":"backup","event":"end","ok":true,"detail":"/srv/axion-evolve/backups/axion-20261128T034848Z.dump"}
+{"at":"2026-11-28T03:48:48.175Z","sha":"fba58c0981f044a0f9f05a33d4bf5b4d65c990eb","step":"migrate","event":"start"}
+{"at":"2026-11-28T03:48:48.175Z","sha":"fba58c0981f044a0f9f05a33d4bf5b4d65c990eb","step":"migrate","event":"end","ok":true,"detail":"skipped: no migrations in the diff"}
+{"at":"2026-11-28T03:48:48.176Z","sha":"fba58c0981f044a0f9f05a33d4bf5b4d65c990eb","step":"start","event":"start"}
+{"at":"2026-11-28T03:48:48.469Z","sha":"fba58c0981f044a0f9f05a33d4bf5b4d65c990eb","step":"start","event":"end","ok":true}
+{"at":"2026-11-28T03:48:48.470Z","sha":"fba58c0981f044a0f9f05a33d4bf5b4d65c990eb","step":"smoke","event":"start"}
+{"at":"2026-11-28T03:48:50.742Z","sha":"fba58c0981f044a0f9f05a33d4bf5b4d65c990eb","step":"smoke","event":"end","ok":true}
+{"at":"2026-11-28T03:48:50.744Z","sha":"fba58c0981f044a0f9f05a33d4bf5b4d65c990eb","step":"drain","event":"start"}
+{"at":"2026-11-28T03:48:55.762Z","sha":"fba58c0981f044a0f9f05a33d4bf5b4d65c990eb","step":"drain","event":"end","ok":true}
+{"at":"2026-11-28T03:48:55.764Z","sha":"fba58c0981f044a0f9f05a33d4bf5b4d65c990eb","step":"switch","event":"start"}
+{"at":"2026-11-28T03:48:57.229Z","sha":"fba58c0981f044a0f9f05a33d4bf5b4d65c990eb","step":"switch","event":"end","ok":true}
+{"at":"2026-11-28T03:48:57.230Z","sha":"fba58c0981f044a0f9f05a33d4bf5b4d65c990eb","step":"watch","event":"start"}
+{"at":"2026-11-28T03:58:57.321Z","sha":"fba58c0981f044a0f9f05a33d4bf5b4d65c990eb","step":"watch","event":"end","ok":true}
+{"at":"2026-11-28T03:58:57.322Z","sha":"fba58c0981f044a0f9f05a33d4bf5b4d65c990eb","step":"record","event":"start"}
+{"at":"2026-11-28T03:58:57.327Z","sha":"fba58c0981f044a0f9f05a33d4bf5b4d65c990eb","step":"record","event":"end","ok":true}
+{"at":"2026-11-28T03:58:57.327Z","sha":"fba58c0981f044a0f9f05a33d4bf5b4d65c990eb","step":"record","event":"outcome","outcome":"live","image":"fba58c0981f0-20261128T034112Z"}
+{"at":"2026-11-28T04:17:56.643Z","sha":"17c987964f744876a22bf50f5167406e7e54ed03","step":"lock","event":"start"}
+{"at":"2026-11-28T04:17:56.643Z","sha":"17c987964f744876a22bf50f5167406e7e54ed03","step":"lock","event":"end","ok":true}
+{"at":"2026-11-28T04:17:56.644Z","sha":"17c987964f744876a22bf50f5167406e7e54ed03","step":"classify","event":"start"}
+{"at":"2026-11-28T04:17:56.652Z","sha":"17c987964f744876a22bf50f5167406e7e54ed03","step":"classify","event":"end","ok":true,"detail":"3 changed paths, none protected"}
+{"at":"2026-11-28T04:17:56.653Z","sha":"17c987964f744876a22bf50f5167406e7e54ed03","step":"base","event":"start"}
+{"at":"2026-11-28T04:17:56.655Z","sha":"17c987964f744876a22bf50f5167406e7e54ed03","step":"base","event":"end","ok":true}
+{"at":"2026-11-28T04:17:56.656Z","sha":"17c987964f744876a22bf50f5167406e7e54ed03","step":"build","event":"start"}
+{"at":"2026-11-28T04:20:29.593Z","sha":"17c987964f744876a22bf50f5167406e7e54ed03","step":"build","event":"end","ok":true,"detail":"17c987964f74-20261128T041756Z"}
+{"at":"2026-11-28T04:20:29.602Z","sha":"17c987964f744876a22bf50f5167406e7e54ed03","step":"checks","event":"start"}
+{"at":"2026-11-28T04:25:26.480Z","sha":"17c987964f744876a22bf50f5167406e7e54ed03","step":"checks","event":"end","ok":false,"detail":"checks failed: …cks: exit 0 in 25 s\n== summary {\"passed\":4955,\"failed\":1,\"skipped\":36,\"seconds\":293,\"ok\":false,\"steps\":{\"server-typecheck\":{\"exit\":0,\"seconds\":1},\"server-tests\":{\"exit\":1,\"seconds\":266},\"web-typecheck\":{\"exit\":0,\"seconds\":1},\"browser-checks\":{\"exit\":0,\"seconds\":25}}}\n   FAILED /app/server/test/c72-no-ranking.test.ts > source: no sort of skill code mentions a rating, and the compare payload has no direction the skill files exist; no sort anywhere in server/src, web/src or shared/contracts/src mentions a rating (allowlist entries carry a reason), and skill-importing files have no unreviewed sort"}
+{"at":"2026-11-28T04:25:26.497Z","sha":"17c987964f744876a22bf50f5167406e7e54ed03","step":"record","event":"outcome","outcome":"rejected","failedStep":"checks","reason":"checks failed: …cks: exit 0 in 25 s\n== summary {\"passed\":4955,\"failed\":1,\"skipped\":36,\"seconds\":293,\"ok\":false,\"steps\":{\"server-typecheck\":{\"exit\":0,\"seconds\":1},\"server-tests\":{\"exit\":1,\"seconds\":266},\"web-typecheck\":{\"exit\":0,\"seconds\":1},\"browser-checks\":{\"exit\":0,\"seconds\":25}}}\n   FAILED /app/server/test/c72-no-ranking.test.ts > source: no sort of skill code mentions a rating, and the compare payload has no direction the skill files exist; no sort anywhere in server/src, web/src or shared/contracts/src mentions a rating (allowlist entries carry a reason), and skill-importing files have no unreviewed sort","image":"17c987964f74-20261128T041756Z"}
+{"at":"2026-11-28T04:43:22.211Z","sha":"1f1d29b7e5025dc415ef0a5e712fc26c831d6be4","step":"lock","event":"start"}
+{"at":"2026-11-28T04:43:22.211Z","sha":"1f1d29b7e5025dc415ef0a5e712fc26c831d6be4","step":"lock","event":"end","ok":true}
+{"at":"2026-11-28T04:43:22.212Z","sha":"1f1d29b7e5025dc415ef0a5e712fc26c831d6be4","step":"classify","event":"start"}
+{"at":"2026-11-28T04:43:22.219Z","sha":"1f1d29b7e5025dc415ef0a5e712fc26c831d6be4","step":"classify","event":"end","ok":true,"detail":"2 changed paths, none protected"}
+{"at":"2026-11-28T04:43:22.220Z","sha":"1f1d29b7e5025dc415ef0a5e712fc26c831d6be4","step":"base","event":"start"}
+{"at":"2026-11-28T04:43:22.223Z","sha":"1f1d29b7e5025dc415ef0a5e712fc26c831d6be4","step":"base","event":"end","ok":true}
+{"at":"2026-11-28T04:43:22.224Z","sha":"1f1d29b7e5025dc415ef0a5e712fc26c831d6be4","step":"build","event":"start"}
+{"at":"2026-11-28T04:45:56.390Z","sha":"1f1d29b7e5025dc415ef0a5e712fc26c831d6be4","step":"build","event":"end","ok":true,"detail":"1f1d29b7e502-20261128T044322Z"}
+{"at":"2026-11-28T04:45:56.395Z","sha":"1f1d29b7e5025dc415ef0a5e712fc26c831d6be4","step":"checks","event":"start"}
+{"at":"2026-11-28T04:50:51.059Z","sha":"1f1d29b7e5025dc415ef0a5e712fc26c831d6be4","step":"checks","event":"end","ok":true,"detail":"passed 4956 (baseline 4956)"}
+{"at":"2026-11-28T04:50:51.074Z","sha":"1f1d29b7e5025dc415ef0a5e712fc26c831d6be4","step":"boot","event":"start"}
+{"at":"2026-11-28T04:50:55.262Z","sha":"1f1d29b7e5025dc415ef0a5e712fc26c831d6be4","step":"boot","event":"end","ok":true}
+{"at":"2026-11-28T04:50:55.264Z","sha":"1f1d29b7e5025dc415ef0a5e712fc26c831d6be4","step":"backup","event":"start"}
+{"at":"2026-11-28T04:50:55.450Z","sha":"1f1d29b7e5025dc415ef0a5e712fc26c831d6be4","step":"backup","event":"end","ok":true,"detail":"/srv/axion-evolve/backups/axion-20261128T045055Z.dump"}
+{"at":"2026-11-28T04:50:55.451Z","sha":"1f1d29b7e5025dc415ef0a5e712fc26c831d6be4","step":"migrate","event":"start"}
+{"at":"2026-11-28T04:50:55.451Z","sha":"1f1d29b7e5025dc415ef0a5e712fc26c831d6be4","step":"migrate","event":"end","ok":true,"detail":"skipped: no migrations in the diff"}
+{"at":"2026-11-28T04:50:55.452Z","sha":"1f1d29b7e5025dc415ef0a5e712fc26c831d6be4","step":"start","event":"start"}
+{"at":"2026-11-28T04:50:55.739Z","sha":"1f1d29b7e5025dc415ef0a5e712fc26c831d6be4","step":"start","event":"end","ok":true}
+{"at":"2026-11-28T04:50:55.740Z","sha":"1f1d29b7e5025dc415ef0a5e712fc26c831d6be4","step":"smoke","event":"start"}
+{"at":"2026-11-28T04:50:58.015Z","sha":"1f1d29b7e5025dc415ef0a5e712fc26c831d6be4","step":"smoke","event":"end","ok":true}
+{"at":"2026-11-28T04:50:58.016Z","sha":"1f1d29b7e5025dc415ef0a5e712fc26c831d6be4","step":"drain","event":"start"}
+{"at":"2026-11-28T04:51:03.035Z","sha":"1f1d29b7e5025dc415ef0a5e712fc26c831d6be4","step":"drain","event":"end","ok":true}
+{"at":"2026-11-28T04:51:03.038Z","sha":"1f1d29b7e5025dc415ef0a5e712fc26c831d6be4","step":"switch","event":"start"}
+{"at":"2026-11-28T04:51:04.520Z","sha":"1f1d29b7e5025dc415ef0a5e712fc26c831d6be4","step":"switch","event":"end","ok":true}
+{"at":"2026-11-28T04:51:04.520Z","sha":"1f1d29b7e5025dc415ef0a5e712fc26c831d6be4","step":"watch","event":"start"}
+{"at":"2026-11-28T05:01:04.615Z","sha":"1f1d29b7e5025dc415ef0a5e712fc26c831d6be4","step":"watch","event":"end","ok":true}
+{"at":"2026-11-28T05:01:04.618Z","sha":"1f1d29b7e5025dc415ef0a5e712fc26c831d6be4","step":"record","event":"start"}
+{"at":"2026-11-28T05:01:04.623Z","sha":"1f1d29b7e5025dc415ef0a5e712fc26c831d6be4","step":"record","event":"end","ok":true}
+{"at":"2026-11-28T05:01:04.623Z","sha":"1f1d29b7e5025dc415ef0a5e712fc26c831d6be4","step":"record","event":"outcome","outcome":"live","image":"1f1d29b7e502-20261128T044322Z"}
+{"at":"2026-11-28T05:15:24.845Z","sha":"26b982fc63eddb2ce06826c95a28743df55e9ad9","step":"lock","event":"start"}
+{"at":"2026-11-28T05:15:24.846Z","sha":"26b982fc63eddb2ce06826c95a28743df55e9ad9","step":"lock","event":"end","ok":true}
+{"at":"2026-11-28T05:15:24.847Z","sha":"26b982fc63eddb2ce06826c95a28743df55e9ad9","step":"classify","event":"start"}
+{"at":"2026-11-28T05:15:24.855Z","sha":"26b982fc63eddb2ce06826c95a28743df55e9ad9","step":"classify","event":"end","ok":true,"detail":"3 changed paths, none protected"}
+{"at":"2026-11-28T05:15:24.856Z","sha":"26b982fc63eddb2ce06826c95a28743df55e9ad9","step":"base","event":"start"}
+{"at":"2026-11-28T05:15:24.859Z","sha":"26b982fc63eddb2ce06826c95a28743df55e9ad9","step":"base","event":"end","ok":true}
+{"at":"2026-11-28T05:15:24.860Z","sha":"26b982fc63eddb2ce06826c95a28743df55e9ad9","step":"build","event":"start"}
+{"at":"2026-11-28T05:18:01.302Z","sha":"26b982fc63eddb2ce06826c95a28743df55e9ad9","step":"build","event":"end","ok":true,"detail":"26b982fc63ed-20261128T051524Z"}
+{"at":"2026-11-28T05:18:01.308Z","sha":"26b982fc63eddb2ce06826c95a28743df55e9ad9","step":"checks","event":"start"}
+{"at":"2026-11-28T05:22:56.931Z","sha":"26b982fc63eddb2ce06826c95a28743df55e9ad9","step":"checks","event":"end","ok":true,"detail":"passed 4956 (baseline 4956)"}
+{"at":"2026-11-28T05:22:56.947Z","sha":"26b982fc63eddb2ce06826c95a28743df55e9ad9","step":"boot","event":"start"}
+{"at":"2026-11-28T05:23:01.157Z","sha":"26b982fc63eddb2ce06826c95a28743df55e9ad9","step":"boot","event":"end","ok":true}
+{"at":"2026-11-28T05:23:01.160Z","sha":"26b982fc63eddb2ce06826c95a28743df55e9ad9","step":"backup","event":"start"}
+{"at":"2026-11-28T05:23:01.343Z","sha":"26b982fc63eddb2ce06826c95a28743df55e9ad9","step":"backup","event":"end","ok":true,"detail":"/srv/axion-evolve/backups/axion-20261128T052301Z.dump"}
+{"at":"2026-11-28T05:23:01.344Z","sha":"26b982fc63eddb2ce06826c95a28743df55e9ad9","step":"migrate","event":"start"}
+{"at":"2026-11-28T05:23:01.344Z","sha":"26b982fc63eddb2ce06826c95a28743df55e9ad9","step":"migrate","event":"end","ok":true,"detail":"skipped: no migrations in the diff"}
+{"at":"2026-11-28T05:23:01.345Z","sha":"26b982fc63eddb2ce06826c95a28743df55e9ad9","step":"start","event":"start"}
+{"at":"2026-11-28T05:23:01.618Z","sha":"26b982fc63eddb2ce06826c95a28743df55e9ad9","step":"start","event":"end","ok":true}
+{"at":"2026-11-28T05:23:01.619Z","sha":"26b982fc63eddb2ce06826c95a28743df55e9ad9","step":"smoke","event":"start"}
+{"at":"2026-11-28T05:23:03.906Z","sha":"26b982fc63eddb2ce06826c95a28743df55e9ad9","step":"smoke","event":"end","ok":true}
+{"at":"2026-11-28T05:23:03.908Z","sha":"26b982fc63eddb2ce06826c95a28743df55e9ad9","step":"drain","event":"start"}
+{"at":"2026-11-28T05:23:08.927Z","sha":"26b982fc63eddb2ce06826c95a28743df55e9ad9","step":"drain","event":"end","ok":true}
+{"at":"2026-11-28T05:23:08.928Z","sha":"26b982fc63eddb2ce06826c95a28743df55e9ad9","step":"switch","event":"start"}
+{"at":"2026-11-28T05:23:10.393Z","sha":"26b982fc63eddb2ce06826c95a28743df55e9ad9","step":"switch","event":"end","ok":true}
+{"at":"2026-11-28T05:23:10.393Z","sha":"26b982fc63eddb2ce06826c95a28743df55e9ad9","step":"watch","event":"start"}
+{"at":"2026-11-28T05:33:10.489Z","sha":"26b982fc63eddb2ce06826c95a28743df55e9ad9","step":"watch","event":"end","ok":true}
+{"at":"2026-11-28T05:33:10.491Z","sha":"26b982fc63eddb2ce06826c95a28743df55e9ad9","step":"record","event":"start"}
+{"at":"2026-11-28T05:33:10.496Z","sha":"26b982fc63eddb2ce06826c95a28743df55e9ad9","step":"record","event":"end","ok":true}
+{"at":"2026-11-28T05:33:10.496Z","sha":"26b982fc63eddb2ce06826c95a28743df55e9ad9","step":"record","event":"outcome","outcome":"live","image":"26b982fc63ed-20261128T051524Z"}
+{"at":"2026-11-28T05:46:34.255Z","sha":"5bc100b4615b60db6dc509c3f75c7b3a1e489c39","step":"lock","event":"start"}
+{"at":"2026-11-28T05:46:34.256Z","sha":"5bc100b4615b60db6dc509c3f75c7b3a1e489c39","step":"lock","event":"end","ok":true}
+{"at":"2026-11-28T05:46:34.257Z","sha":"5bc100b4615b60db6dc509c3f75c7b3a1e489c39","step":"classify","event":"start"}
+{"at":"2026-11-28T05:46:34.263Z","sha":"5bc100b4615b60db6dc509c3f75c7b3a1e489c39","step":"classify","event":"end","ok":true,"detail":"3 changed paths, none protected"}
+{"at":"2026-11-28T05:46:34.264Z","sha":"5bc100b4615b60db6dc509c3f75c7b3a1e489c39","step":"base","event":"start"}
+{"at":"2026-11-28T05:46:34.267Z","sha":"5bc100b4615b60db6dc509c3f75c7b3a1e489c39","step":"base","event":"end","ok":true}
+{"at":"2026-11-28T05:46:34.268Z","sha":"5bc100b4615b60db6dc509c3f75c7b3a1e489c39","step":"build","event":"start"}
+{"at":"2026-11-28T05:49:09.918Z","sha":"5bc100b4615b60db6dc509c3f75c7b3a1e489c39","step":"build","event":"end","ok":true,"detail":"5bc100b4615b-20261128T054634Z"}
+{"at":"2026-11-28T05:49:09.925Z","sha":"5bc100b4615b60db6dc509c3f75c7b3a1e489c39","step":"checks","event":"start"}
+{"at":"2026-11-28T05:54:02.558Z","sha":"5bc100b4615b60db6dc509c3f75c7b3a1e489c39","step":"checks","event":"end","ok":true,"detail":"passed 4956 (baseline 4956)"}
+{"at":"2026-11-28T05:54:02.577Z","sha":"5bc100b4615b60db6dc509c3f75c7b3a1e489c39","step":"boot","event":"start"}
+{"at":"2026-11-28T05:54:06.669Z","sha":"5bc100b4615b60db6dc509c3f75c7b3a1e489c39","step":"boot","event":"end","ok":true}
+{"at":"2026-11-28T05:54:06.672Z","sha":"5bc100b4615b60db6dc509c3f75c7b3a1e489c39","step":"backup","event":"start"}
+{"at":"2026-11-28T05:54:06.855Z","sha":"5bc100b4615b60db6dc509c3f75c7b3a1e489c39","step":"backup","event":"end","ok":true,"detail":"/srv/axion-evolve/backups/axion-20261128T055406Z.dump"}
+{"at":"2026-11-28T05:54:06.856Z","sha":"5bc100b4615b60db6dc509c3f75c7b3a1e489c39","step":"migrate","event":"start"}
+{"at":"2026-11-28T05:54:06.856Z","sha":"5bc100b4615b60db6dc509c3f75c7b3a1e489c39","step":"migrate","event":"end","ok":true,"detail":"skipped: no migrations in the diff"}
+{"at":"2026-11-28T05:54:06.857Z","sha":"5bc100b4615b60db6dc509c3f75c7b3a1e489c39","step":"start","event":"start"}
+{"at":"2026-11-28T05:54:07.132Z","sha":"5bc100b4615b60db6dc509c3f75c7b3a1e489c39","step":"start","event":"end","ok":true}
+{"at":"2026-11-28T05:54:07.133Z","sha":"5bc100b4615b60db6dc509c3f75c7b3a1e489c39","step":"smoke","event":"start"}
+{"at":"2026-11-28T05:54:09.412Z","sha":"5bc100b4615b60db6dc509c3f75c7b3a1e489c39","step":"smoke","event":"end","ok":true}
+{"at":"2026-11-28T05:54:09.413Z","sha":"5bc100b4615b60db6dc509c3f75c7b3a1e489c39","step":"drain","event":"start"}
+{"at":"2026-11-28T05:54:14.433Z","sha":"5bc100b4615b60db6dc509c3f75c7b3a1e489c39","step":"drain","event":"end","ok":true}
+{"at":"2026-11-28T05:54:14.435Z","sha":"5bc100b4615b60db6dc509c3f75c7b3a1e489c39","step":"switch","event":"start"}
+{"at":"2026-11-28T05:54:15.912Z","sha":"5bc100b4615b60db6dc509c3f75c7b3a1e489c39","step":"switch","event":"end","ok":true}
+{"at":"2026-11-28T05:54:15.912Z","sha":"5bc100b4615b60db6dc509c3f75c7b3a1e489c39","step":"watch","event":"start"}
+{"at":"2026-11-28T06:04:16.017Z","sha":"5bc100b4615b60db6dc509c3f75c7b3a1e489c39","step":"watch","event":"end","ok":true}
+{"at":"2026-11-28T06:04:16.018Z","sha":"5bc100b4615b60db6dc509c3f75c7b3a1e489c39","step":"record","event":"start"}
+{"at":"2026-11-28T06:04:16.023Z","sha":"5bc100b4615b60db6dc509c3f75c7b3a1e489c39","step":"record","event":"end","ok":true}
+{"at":"2026-11-28T06:04:16.023Z","sha":"5bc100b4615b60db6dc509c3f75c7b3a1e489c39","step":"record","event":"outcome","outcome":"live","image":"5bc100b4615b-20261128T054634Z"}
