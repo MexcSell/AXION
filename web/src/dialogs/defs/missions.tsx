@@ -522,7 +522,8 @@ function AttachmentPreview({ close, props }: DialogComponentProps<{ attachment: 
         {!failed && url && at.kind === 'image' ? <img {...media} alt={at.name} /> :
           !failed && url && at.kind === 'video' ? <video {...media} controls aria-label={at.name} /> :
           !failed && url && at.kind === 'audio' ? <audio {...media} controls aria-label={at.name} /> :
-          <p className="dim">{failed ? 'The preview could not be loaded.' : url ? 'Download this file to open it.' : 'File contents are unavailable.'}</p>}
+          failed ? <LiveStatus kind="error" className="dim" data-preview-error="">The preview could not be loaded.</LiveStatus> :
+          <p className="dim">{url ? 'Download this file to open it.' : 'File contents are unavailable.'}</p>}
       </div>
     </Modal>
   );
