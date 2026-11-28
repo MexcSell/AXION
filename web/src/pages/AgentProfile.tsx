@@ -1,7 +1,7 @@
 import { motion } from 'motion/react';
 import { Link, useParams } from 'react-router-dom';
 import { ArrowLeft, ArrowRight, Bot, Boxes, CheckCircle2, Dna, Gauge, GitBranchPlus, GraduationCap, MessageCircle, MessagesSquare, PencilLine, RotateCcw, ShieldCheck, UserRound, Wrench } from 'lucide-react';
-import { loadAgents, useAgentsCatalog, useAgentsVersion, useAgentVersions } from '@/api/agents';
+import { useAgentsCatalog, useAgentsVersion, useAgentVersions } from '@/api/agents';
 import { useMissionControls } from '@/api/missionControl';
 import { ReliabilityStat } from '@/components/agents/Reliability';
 import { RobotAvatar } from '@/components/art/RobotAvatar';
@@ -31,11 +31,11 @@ import '@/theme/pages/overview-org-agent.css';
 
 export default function AgentProfilePage() {
   useAgentsCatalog();
-  const { loaded, failed } = useAgentsVersion();
+  const { loaded } = useAgentsVersion();
   const { id } = useParams();
   const agent = id ? AGENT_BY_ID[id] : undefined;
-  // a failed load leaves loaded=false, so it is checked first; it stays shown until a reload succeeds
-  if (failed) return <LiveStatus kind="error" data-agent-profile-error="">The agent catalog could not be loaded. <button className="btn sm" onClick={() => void loadAgents().catch(() => {})}>Retry</button></LiveStatus>;
+  // a failed catalog load never reaches this page: AuthGate keeps the shell closed until the catalog is loaded and shows
+  // its own alert with Retry ("The agent directory could not be loaded."; api-agent-profile-retry.mjs)
   if (!loaded) return <div role="status">Loading agent profile…</div>;
   if (!agent) return <EmptyState icon={Bot} title="Agent not found" action={<Link to="/agents" className="btn">Back to agents</Link>} />;
   return <Profile key={agent.id} agent={agent} />;
