@@ -1,5 +1,6 @@
 // api mode: the ledger Edit dialog (DL-91) when its load of the current version fails. The latest-ledger GET answers 500
-// once: the dialog shows a role=alert banner with Retry, Save and the inputs stay disabled (Save's title says the current
+// until the Retry click (the dev server's StrictMode runs the dialog's load effect twice, so a fail-once mock would be used
+// up by the discarded first run): the dialog shows a role=alert banner with Retry, Save and the inputs stay disabled (Save's title says the current
 // version was not loaded). Retry loads again: the form adopts the server version and Save names the next version number.
 // Run: ./scripts/api-e2e.sh "DATA_MODE=api node scripts/api-ledger-load-retry.mjs"  (the base URL comes from _base.mjs)
 import { chromium } from 'playwright';
@@ -39,11 +40,11 @@ try {
     await goto(`/missions/${id}?tab=ledger`);
     check('Ledger tab: the ledgers load', await until(async () => (await p.locator('.ld-root[data-ledger-state="ready"]').count()) === 1, 15000));
 
-    // from now on the latest-ledger GET (the one the dialog makes) fails exactly once
+    // from now on every latest-ledger GET (the one the dialog makes) fails, until just before the Retry click
     const LD = /\/api\/v1\/missions\/[^/]+\/ledgers(\?|$)/;
-    let failsLeft = 1;
+    let failing = true, served = 0;
     await p.route(LD, (route) => {
-      if (route.request().method() === 'GET' && failsLeft > 0) { failsLeft--; return route.fulfill({ status: 500, contentType: 'application/json', body: JSON.stringify({ code: 'INTERNAL', message: 'mocked failure' }) }); }
+      if (route.request().method() === 'GET' && failing) { served++; return route.fulfill({ status: 500, contentType: 'application/json', body: JSON.stringify({ code: 'INTERNAL', message: 'mocked failure' }) }); }
       return route.continue();
     });
 
@@ -52,7 +53,7 @@ try {
     await dlg.waitFor({ timeout: 8000 });
     const alert = dlg.locator('[role=alert]');
     check('Editor: the failed load shows a role=alert banner', await until(async () => (await alert.count()) === 1 && /Could not load the current ledger/.test((await alert.textContent()) ?? ''), 10000));
-    check('Editor: the mocked failure was served', failsLeft === 0);
+    check('Editor: the mocked failure was served', served > 0, `served ${served}`);
     const save = p.getByRole('button', { name: /^Save version/ });
     check('Editor: Save is disabled after the failed load', await save.isDisabled());
     check('Editor: Save says the current version was not loaded', (await save.getAttribute('title')) === 'The current version was not loaded', String(await save.getAttribute('title')));
@@ -63,6 +64,7 @@ try {
 
     const retry = alert.getByRole('button', { name: 'Retry' });
     check('Editor: the alert offers Retry', (await retry.count()) === 1);
+    failing = false;
     await retry.click();
     check('Editor: after Retry the form shows the server version', await until(async () => (await p.locator('#ld-given').inputValue()) === 'server fact 2', 10000));
     check('Editor: after Retry the inputs are enabled', !(await p.locator('#ld-given').isDisabled()));
