@@ -1,7 +1,8 @@
 import { AnimatePresence, motion } from 'motion/react';
 import { createContext, memo, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { flushSync } from 'react-dom';
-import { Send, Paperclip, Image as ImageIcon, AtSign, X, CheckCheck, Check, Clock, ArrowDown, Info, FileText, ShieldAlert, Map as MapIcon, Rows3, Rows2, Music, Film, Loader2 } from 'lucide-react';
+import { Send, Paperclip, Image as ImageIcon, AtSign, X, CheckCheck, Check, Clock, ArrowDown, Info, FileText, ShieldAlert, Map as MapIcon, Rows3, Rows2, Music, Film, Loader2, RefreshCw } from 'lucide-react';
+import { LiveStatus } from '@/components/ui/LiveStatus';
 import { RobotAvatar } from '@/components/art/RobotAvatar';
 import { UserAvatar } from '@/components/ui/UserAvatar';
 import { IconButton } from '@/components/ui/IconButton';
@@ -231,13 +232,15 @@ const ThreadRow = memo(function ThreadRow({ m, sep, gk, right, compact, missionI
 const whoOf = (m: Message) => AGENT_BY_ID[m.from]?.name ?? m.authorName ?? (m.from === 'system' ? 'System' : m.from.startsWith('human:') ? 'A user' : m.from);
 
 /** A full thread: header, messages (day separators, typing, "new" pill, optional minimap and compact view) and composer. */
-export function ChatThreadView({ title, headRight, messages, isRight, typing, composer, missionId, minimap: allowMinimap = true, compactFilter, emptyText, emptyTitle, labelFor, emptyState, className, mmMe, hasOlder, loadingOlder, onLoadOlder, total }: {
+export function ChatThreadView({ title, headRight, messages, isRight, typing, composer, missionId, minimap: allowMinimap = true, compactFilter, emptyText, emptyTitle, labelFor, emptyState, className, mmMe, hasOlder, loadingOlder, olderError, onLoadOlder, total }: {
   title: ReactNode; headRight?: ReactNode; messages: Message[]; isRight: (m: Message) => boolean;
   typing?: { name: string; role?: import('@/data/types').RoleKey } | null;
   composer: ReactNode; missionId?: string; minimap?: boolean; compactFilter?: (m: Message) => boolean; emptyText?: ReactNode; emptyTitle?: ReactNode; emptyState?: 'loading' | 'error';
   labelFor?: (m: Message) => string | undefined; className?: string; mmMe?: string;
   /** api mode (Stage 6): older pages load when the reader scrolls to the top; `total` is the thread's full length */
   hasOlder?: boolean; loadingOlder?: boolean; onLoadOlder?: () => void; total?: number;
+  /** the last older-page load failed: announced (role=alert) at the top with a Retry that calls onLoadOlder */
+  olderError?: string;
 }) {
   const [view, setView] = useState<'full' | 'compact'>('full');
   const [minimap, setMinimapState] = useState(readMinimap);
@@ -580,6 +583,7 @@ export function ChatThreadView({ title, headRight, messages, isRight, typing, co
       </div>
       <div className={cx('thread-scroll', mm && 'with-minimap')}>
         {loadingOlder && <div className="thread-older" role="status"><Loader2 size={12} className="spin" /> Loading older messages…</div>}
+        {!loadingOlder && olderError && onLoadOlder && <LiveStatus kind="error" className="thread-older" data-older-error="">Could not load older messages: {olderError} <button type="button" className="btn sm" onClick={() => { if (scroller.current) requestOlder(scroller.current); else onLoadOlder(); }} data-older-retry=""><RefreshCw size={12} aria-hidden /><span>Retry</span></button></LiveStatus>}
         <div className="thread-body" ref={scroller} onKeyDown={onKeyDown}
           onFocus={(ev) => {
             const t = ev.target as HTMLElement, r = t.closest<HTMLElement>('[data-mid]'), id = r?.dataset.mid;

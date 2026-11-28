@@ -52,7 +52,7 @@ export function ChannelChat({ channel, title, compact, className }: { channel: s
       emptyState={ch?.messages ? undefined : ch?.error ? 'error' : 'loading'}
       emptyTitle={ch?.messages ? undefined : ch?.error ? 'Could not load this conversation' : 'Loading the conversation…'}
       emptyText={ch?.error ? <>{ch.error} <button className="btn sm" onClick={() => void openChannel(channel, true)}>Retry</button></> : ch?.messages ? 'Write the first message.' : ''}
-      hasOlder={ch?.hasMore} loadingOlder={ch?.loadingOlder} onLoadOlder={() => void loadOlderChannel(channel)}
+      hasOlder={ch?.hasMore} loadingOlder={ch?.loadingOlder} olderError={ch?.olderError} onLoadOlder={() => void loadOlderChannel(channel)}
       composer={<ChatComposer key={channel} compact={compact} toName={toName} draftKey={`axion.draft.${channel}`} modes={modes} onSend={onSend} />}
     />
     </AckLabel.Provider>
