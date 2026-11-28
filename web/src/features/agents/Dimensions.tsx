@@ -93,7 +93,7 @@ export function Dimensions() {
       </div>}>
       {view === 'process' ? <ProcessView data={procShown} error={procLive.error} w={w} byId={mg.byId} /> : (
       <div className="dim-wrap" data-dimensions={shown ? 'ready' : live.error ? 'error' : 'loading'} data-window={w} data-department={dept ?? ''}>
-        {!shown ? (live.error ? <LiveStatus kind="error" className="dim">{live.error}</LiveStatus> : <LiveStatus className="dim">Reading the six dimensions…</LiveStatus>) : (
+        {!shown ? (live.error ? <LiveStatus kind="error" className="dim">{live.error} <button type="button" className="btn sm ghost" data-dimensions-retry onClick={live.retry}>Retry</button></LiveStatus> : <LiveStatus className="dim">Reading the six dimensions…</LiveStatus>) : (
           <div className="dim-rows" role="list" aria-label="Six dimensions">
             {DIMENSION_KEYS.map((k, ri) => {
               const row = shown.dimensions.find((d) => d.key === k);

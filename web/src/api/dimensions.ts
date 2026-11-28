@@ -1,4 +1,4 @@
-import { useEffect } from 'react';
+import { useCallback, useEffect } from 'react';
 import { create } from 'zustand';
 import type { CompanyDimensionsDto, DimensionWindow } from '@contracts';
 import { api, ApiFailure } from './client';
@@ -20,12 +20,15 @@ const cache = makeScorecardCache<CompanyDimensionsDto>(
 cache.subscribe((byKey) => useStore.setState({ byKey }));
 onScorecardClear.add(() => cache.clear());
 
-export function useDimensions(w: DimensionWindow, department: string | null): Entry {
+export function useDimensions(w: DimensionWindow, department: string | null): Entry & { retry: () => void } {
   const tick = useScorecardTick();
   const key = `${w}|${department ?? ''}`;
+  const query = `window=${w}${department ? `&department=${encodeURIComponent(department)}` : ''}`;
   const entry = useStore((s) => s.byKey[key]);
   useEffect(() => {
-    if (isApi()) void cache.load(key, `window=${w}${department ? `&department=${encodeURIComponent(department)}` : ''}`, tick);
-  }, [key, w, department, tick]);
-  return entry ?? { data: null, error: null };
+    if (isApi()) void cache.load(key, query, tick);
+  }, [key, query, tick]);
+  // read the current key again at the same tick (the cache lets a finished read be repeated; a newer tick still wins)
+  const retry = useCallback(() => { if (isApi()) void cache.load(key, query, tick); }, [key, query, tick]);
+  return { ...(entry ?? { data: null, error: null }), retry };
 }

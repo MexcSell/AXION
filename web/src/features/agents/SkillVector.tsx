@@ -3,6 +3,7 @@ import { motion } from 'motion/react';
 import { BarChart3, ClipboardCheck, Code2, Globe, ListChecks, MessageSquare, PenLine, Search, Shield, Users, Layers, Equal, Diff, type LucideIcon } from 'lucide-react';
 import { SKILL_MIN_N, SKILL_LEVEL_MIN_N, SKILL_HEADLINE_MIN_LEVELS, type AgentSkillsDto, type SkillCellDto, type SkillCompareDto, type TaskClassId } from '@contracts';
 import { Panel } from '@/components/ui/Panel';
+import { LiveStatus } from '@/components/ui/LiveStatus';
 import { Tip } from '@/components/ui/Tip';
 import { AGENTS } from '@/data/agents';
 import { useAgentSkills, useSkillCompare } from '@/api/agentSkills';
@@ -91,7 +92,7 @@ export function SkillVector({ agentId, agentName }: { agentId: string; agentName
         </label>
         <span className="demo-tag measured" title="Counted on the server from finished tasks">measured</span>
       </div>}>
-      {!data ? <div className="dim" style={{ fontSize: 13 }}>{srv.error ?? 'Loading the skill ratings…'}</div> : (
+      {!data ? (srv.error ? <LiveStatus kind="error" className="dim" style={{ fontSize: 13 }}>{srv.error}</LiveStatus> : <LiveStatus className="dim" style={{ fontSize: 13 }}>Loading the skill ratings…</LiveStatus>) : (
         <>
           <div className="sk-head dim" aria-hidden><span>Task class</span><span>Tasks</span><span>Levels it has</span><span>On the levels it has (nominal 95% range)</span><span />{cmp && <span>vs {others.find((o) => o.id === withId)?.name ?? withId}</span>}</div>
           <ul className={cx('sk-rows', cmp && 'cmp')} aria-label={`Skills of ${agentName}, one row per task class`}>

@@ -7,6 +7,7 @@ import { Chip, DemoTag } from '@/components/ui/Chips';
 import { Segmented } from '@/components/ui/Form';
 import { EmptyState } from '@/components/ui/EmptyState';
 import { Tip } from '@/components/ui/Tip';
+import { LiveStatus } from '@/components/ui/LiveStatus';
 import { openDialog } from '@/store/ui';
 import { fetchLedgerVersion, fetchVersionsPage, useLedgers } from '@/api/ledgers';
 import type { Mission } from '@/data/types';
@@ -99,12 +100,16 @@ function History({ m, data }: { m: Mission; data: LedgersDto }) {
   const list: LedgerVersionDto[] = [...first, ...extra.list.filter((v) => !first.some((x) => x.version === v.version))].sort((a, b) => b.version - a.version);
   const cursor = extra.cursor === undefined ? data.moreVersions[kind] : extra.cursor;
   const [loadingMore, setLoadingMore] = useState(false);
+  // a failed older page is announced (role=alert) next to the button, per mission and kind, until a retry succeeds
+  const [olderError, setOlderError] = useState<{ key: string; message: string } | null>(null);
+  const moreError = olderError?.key === okey ? olderError.message : null;
   const loadMore = async () => {
     if (!cursor || loadingMore) return;
     setLoadingMore(true);
-    const pg = await fetchVersionsPage(m.id, kind, cursor);
+    const r = await fetchVersionsPage(m.id, kind, cursor);
     setLoadingMore(false);
-    if (pg) setOlder({ key: okey, list: [...extra.list, ...pg.versions], cursor: pg.next });
+    if (r.ok) { setOlder({ key: okey, list: [...extra.list, ...r.page.versions], cursor: r.page.next }); setOlderError(null); }
+    else setOlderError({ key: okey, message: r.message });
   };
   const latest = list[0]?.version ?? 0;
   const [to, setTo] = useState(0);
@@ -112,7 +117,9 @@ function History({ m, data }: { m: Mission; data: LedgersDto }) {
   // follow the newest version unless the viewer picked an older one
   useEffect(() => { setTo(latest); setFrom(Math.max(1, latest - 1)); }, [kind, latest, m.id]);
   const [diff, setDiff] = useState<{ key: string; changes: LedgerChange[] | null }>({ key: '', changes: null });
-  const key = `${m.id}|${kind}|${from}|${to}|${latest}`;
+  // bumped by the diff's Retry: part of the key, so both versions are fetched again with the same From/To
+  const [diffRetry, setDiffRetry] = useState(0);
+  const key = `${m.id}|${kind}|${from}|${to}|${latest}|${diffRetry}`;
   useEffect(() => {
     if (!to || !from || from >= to) { setDiff({ key, changes: [] }); return; }
     let live = true;
@@ -143,6 +150,7 @@ function History({ m, data }: { m: Mission; data: LedgersDto }) {
             </button></li>
           ))}
           {cursor && <li><button type="button" onClick={loadMore} disabled={loadingMore} data-load-older>{loadingMore ? <Loader2 size={12} className="spin" aria-hidden /> : <RefreshCw size={12} aria-hidden />}<span>Load older versions</span></button></li>}
+          {cursor && moreError && <li><LiveStatus kind="error" className="dim ld-none" data-load-older-error="">Could not load older versions: {moreError} <button type="button" onClick={loadMore} disabled={loadingMore} data-load-older-retry><RefreshCw size={12} aria-hidden /><span>Retry</span></button></LiveStatus></li>}
           {list.length === 0 && <li className="dim ld-none">no versions yet</li>}
         </ul>
         <div className="ld-diff" data-ledger-diff aria-live="polite">
@@ -150,7 +158,7 @@ function History({ m, data }: { m: Mission; data: LedgersDto }) {
           {list.length < 2 ? <div className="dim ld-none">Only one version so far. A diff needs two.</div>
             : from >= to ? <div className="dim ld-none">Pick an older version as From.</div>
             : cur === undefined ? <div className="dim ld-none"><Loader2 size={12} className="spin" aria-hidden /> Loading…</div>
-            : cur === null ? <div className="dim ld-none">Could not load both versions.</div>
+            : cur === null ? <LiveStatus kind="error" className="dim ld-none">Could not load both versions. <button type="button" onClick={() => setDiffRetry((n) => n + 1)} data-diff-retry><RefreshCw size={12} aria-hidden /><span>Retry</span></button></LiveStatus>
             : cur.length === 0 ? <div className="dim ld-none">No difference.</div>
             : <ul>{cur.map((c, i) => <Verb key={i} c={c} />)}</ul>}
         </div>
@@ -165,7 +173,7 @@ export function LedgerTab({ m }: { m: Mission }) {
   const demo = useMemo(() => !!data && [data.ledgers.task, data.ledgers.progress].some((l) => l?.demo), [data]);
   if (!data) return (
     <div className="ld-root" data-ledger-state={error ? 'error' : 'loading'}>
-      {error ? <EmptyState icon={OctagonAlert} title="Could not load the ledgers" body={error} action={<button className="btn sm" onClick={retry}><RefreshCw size={13} />Retry</button>} /> : <div className="dim"><Loader2 size={14} className="spin" aria-hidden /> Loading the ledgers…</div>}
+      {error ? <LiveStatus kind="error"><EmptyState icon={OctagonAlert} title="Could not load the ledgers" body={error} action={<button className="btn sm" onClick={retry}><RefreshCw size={13} />Retry</button>} /></LiveStatus> : <LiveStatus className="dim"><Loader2 size={14} className="spin" aria-hidden /> Loading the ledgers…</LiveStatus>}
     </div>
   );
   const t = data.ledgers.task, p = data.ledgers.progress;

@@ -46,7 +46,7 @@ export function ChatModelSettings({ admin }: { admin: boolean }) {
     finally { setBusy(false); }
   };
 
-  if (!data) return <Panel icon={Bot} title="AI Chat">{error ? <EmptyState icon={Bot} title="Could not load the chat model" body={error} /> : <LiveStatus className="dim">Loading…</LiveStatus>}</Panel>;
+  if (!data) return <Panel icon={Bot} title="AI Chat">{error ? <LiveStatus kind="error"><EmptyState icon={Bot} title="Could not load the chat model" body={error} action={<button className="btn sm" onClick={refresh}><RefreshCw size={13} />Retry</button>} /></LiveStatus> : <LiveStatus className="dim">Loading…</LiveStatus>}</Panel>;
   const row = (e: ChatRouteEntryDto, i: number | null) => (
     <motion.li key={e.id} layout className="chatm-row" data-chat-model={e.id} data-usable={e.usable ? '1' : '0'} initial={{ opacity: 0, y: 4 }} animate={{ opacity: 1, y: 0 }}>
       {i !== null ? <b className="chatm-rank tnum">{i + 1}</b> : <span className="chatm-rank dim">–</span>}

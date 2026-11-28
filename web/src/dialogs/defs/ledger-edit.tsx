@@ -51,16 +51,24 @@ function LedgerEdit({ close, props }: DialogComponentProps<{ missionId?: string;
     else { const f = l ? progForm(l.body as ProgressBody) : emptyProg(); setProg(f); setOrig(JSON.stringify(progBody(f))); }
     setBase(l?.version ?? 0);
   };
+  // a failed load keeps the form locked (loaded stays false) and offers Retry, which bumps loadTry to run the load again
+  const [loadFailed, setLoadFailed] = useState(false);
+  const [loadTry, setLoadTry] = useState(0);
   useEffect(() => {
     if (!api_ || !missionId) return;
     let live = true;
-    latestLedger(missionId).then((r) => { if (!live) return; if (r) adopt(r[kind]); else setSrvErr('Could not load the current ledger. Close this dialog and try again.'); setLoaded(true); });
+    latestLedger(missionId).then((r) => {
+      if (!live) return;
+      if (r) { adopt(r[kind]); setLoadFailed(false); setSrvErr(null); setLoaded(true); }
+      else { setLoadFailed(true); setSrvErr('Could not load the current ledger.'); }
+    });
     return () => { live = false; };
-  }, [missionId, kind]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [missionId, kind, loadTry]); // eslint-disable-line react-hooks/exhaustive-deps
+  const retryLoad = () => { setLoadFailed(false); setSrvErr(null); setLoadTry((n) => n + 1); };
   const body = useMemo(() => (kind === 'task' ? taskBody(task) : progBody(prog)), [kind, task, prog]);
   const changed = JSON.stringify(body) !== orig;
   const stepTextBad = kind === 'task' && task.steps.some((s) => !s.text.trim() && s.owner?.trim());
-  const err = !api_ ? 'Ledgers are stored on the server' : !missionId ? 'No mission selected' : !loaded ? 'Loading the current version' : !changed && !rebased ? 'Nothing changed' : stepTextBad ? 'A step needs its text' : conflict && !rebased ? 'Someone saved meanwhile: choose how to continue' : '';
+  const err = !api_ ? 'Ledgers are stored on the server' : !missionId ? 'No mission selected' : loadFailed ? 'The current version was not loaded' : !loaded ? 'Loading the current version' : !changed && !rebased ? 'Nothing changed' : stepTextBad ? 'A step needs its text' : conflict && !rebased ? 'Someone saved meanwhile: choose how to continue' : '';
   const touch = () => { setSrvErr(null); setFields({}); };
   const submit = async () => {
     if (err || busy) return;
@@ -147,7 +155,7 @@ function LedgerEdit({ close, props }: DialogComponentProps<{ missionId?: string;
           <Field label="Notes" help="ledger.progress" htmlFor="ld-notes" error={fields['body.notes']}><textarea id="ld-notes" className="textarea" value={prog.notes} maxLength={L.notes} disabled={!loaded} onChange={(e) => { touch(); setProg((p) => ({ ...p, notes: e.target.value })); }} /></Field>
         </>)}
         {err && api_ && loaded && <span className="dim" style={{ fontSize: 12 }} data-dialog-hint>{err}</span>}
-        {srvErr && <div className="oa-banner" role="alert" data-dialog-error><ShieldAlert size={15} /><span>{srvErr}{Object.entries(fields).length > 0 && <> {Object.entries(fields).slice(0, 3).map(([k, v]) => `${k}: ${v}`).join('; ')}</>}</span></div>}
+        {srvErr && <div className="oa-banner" role="alert" data-dialog-error><ShieldAlert size={15} /><span>{srvErr}{Object.entries(fields).length > 0 && <> {Object.entries(fields).slice(0, 3).map(([k, v]) => `${k}: ${v}`).join('; ')}</>}</span>{loadFailed && <button type="button" className="btn sm" onClick={retryLoad} data-ledger-retry><RefreshCw size={13} />Retry</button>}</div>}
       </div>
     </Modal>
   );

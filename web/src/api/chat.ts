@@ -32,6 +32,8 @@ export interface ChannelState {
   messages: Message[] | null;
   hasMore: boolean; nextBefore: number | null; loading: boolean; loadingOlder: boolean;
   error?: string; failures?: number;
+  /** the last older-page load failed (cleared on retry and on success): shown with a Retry, never as "no more history" */
+  olderError?: string;
   /** my own posts whose POST answer has not arrived: their event copies wait here */
   mine?: Message[];
 }
@@ -121,11 +123,11 @@ export async function loadOlderChannel(id: string) {
   const path = channelPath(id, meId);
   const c = useChannels.getState().by[id];
   if (!path || !c?.messages || !c.hasMore || c.loadingOlder || c.nextBefore == null) return;
-  patchCh(id, (x) => ({ ...x, loadingOlder: true }));
+  patchCh(id, (x) => ({ ...x, loadingOlder: true, olderError: undefined }));
   try {
     const r = await api<Page>('GET', `${path}/messages?before=${c.nextBefore}&limit=${PAGE}`);
-    patchCh(id, (x) => ({ ...x, messages: upsert(x.messages ?? [], r.messages.map(toMsg)), hasMore: r.hasMore, nextBefore: r.nextBefore, loadingOlder: false }));
-  } catch { patchCh(id, (x) => ({ ...x, loadingOlder: false })); }
+    patchCh(id, (x) => ({ ...x, messages: upsert(x.messages ?? [], r.messages.map(toMsg)), hasMore: r.hasMore, nextBefore: r.nextBefore, loadingOlder: false, olderError: undefined }));
+  } catch (e) { patchCh(id, (x) => ({ ...x, loadingOlder: false, olderError: msgOf(e) })); }
 }
 
 function setUnread(id: string, n: number) {

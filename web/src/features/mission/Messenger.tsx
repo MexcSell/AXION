@@ -188,7 +188,7 @@ function Thread({ mission, me, other, relation, onRedirect }: { mission: Mission
       emptyText={th?.error ? <>{th.error} <button className="btn sm" onClick={() => void openThread(mission.id, th.id, true)}>Retry</button></>
         : !th && partners === 'error' ? <>{entry?.errors?.threads} <button className="btn sm" onClick={() => retryPart(mission.id, 'threads')}>Retry</button></>
         : th?.loading || (!th && partners === 'loading') ? 'One moment.' : 'Send a command to start this conversation.'}
-      hasOlder={th?.hasMore} loadingOlder={th?.loadingOlder} onLoadOlder={th ? () => void loadOlder(mission.id, th.id) : undefined} total={th ? Math.max(th.count, msgs.length) : undefined}
+      hasOlder={th?.hasMore} loadingOlder={th?.loadingOlder} olderError={th?.olderError} onLoadOlder={th ? () => void loadOlder(mission.id, th.id) : undefined} total={th ? Math.max(th.count, msgs.length) : undefined}
       composer={<ChatComposer key={me + other} toName={a.name} draftKey={`axion.draft.${mission.id}.${me}`} disabled={readOnly} disabledText="This mission is closed — conversations are read-only."
         initialMode={pendingQ ? 'reply' : 'command'}
         modes={[

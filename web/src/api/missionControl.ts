@@ -31,6 +31,8 @@ export interface ThreadState {
   hasMore: boolean; nextBefore: number | null; loading: boolean; loadingOlder: boolean;
   /** the first page failed to load: shown with a Retry button; retried with backoff and on reconnect */
   error?: string; failures?: number;
+  /** the last older-page load failed (cleared on retry and on success): shown with a Retry, never as "no more history" */
+  olderError?: string;
   /** events that arrive while the first page loads, merged into it */
   early?: Message[]; earlyReceipts?: Record<string, Message['status']>;
   /** my own posts whose POST answer has not arrived yet: their event copies wait here (matched by the returned id) */
@@ -236,12 +238,12 @@ export async function openThread(mid: string, tid: string, manual = false) {
 export async function loadOlder(mid: string, tid: string) {
   const t = useMC.getState().byMission[mid]?.threads?.[tid];
   if (!t || !t.messages || !t.hasMore || t.loadingOlder || t.nextBefore == null) return;
-  patchThread(mid, tid, (x) => ({ ...x, loadingOlder: true }));
+  patchThread(mid, tid, (x) => ({ ...x, loadingOlder: true, olderError: undefined }));
   try {
     const r = await api<Page>('GET', `/threads/${tid}/messages?before=${t.nextBefore}&limit=${PAGE}`);
-    patchThread(mid, tid, (x) => ({ ...x, messages: upsert(x.messages ?? [], r.messages.map(toMsg)), hasMore: r.hasMore, nextBefore: r.nextBefore, loadingOlder: false }));
+    patchThread(mid, tid, (x) => ({ ...x, messages: upsert(x.messages ?? [], r.messages.map(toMsg)), hasMore: r.hasMore, nextBefore: r.nextBefore, loadingOlder: false, olderError: undefined }));
   } catch (e) {
-    patchThread(mid, tid, (x) => ({ ...x, loadingOlder: false }));
+    patchThread(mid, tid, (x) => ({ ...x, loadingOlder: false, olderError: msgOf(e) }));
     if (e instanceof ApiFailure && e.status === 404) void confirmMissionGone(mid);
   }
 }

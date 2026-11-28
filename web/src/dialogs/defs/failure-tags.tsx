@@ -7,6 +7,7 @@ import { Field } from '@/components/ui/Form';
 import { Chip, DemoTag } from '@/components/ui/Chips';
 import { HelpTrigger } from '@/components/ui/HelpTrigger';
 import { EmptyState } from '@/components/ui/EmptyState';
+import { LiveStatus } from '@/components/ui/LiveStatus';
 import { isApi } from '@/api/mode';
 import { decideFailureTag, newKey, tagFailure, useFailureModes, useFailureTags } from '@/api/failures';
 import { toast } from '@/store/ui';
@@ -156,7 +157,8 @@ function TagFailure({ close, props }: DialogComponentProps<{ missionId?: string;
             {srvErr && <div className="oa-banner" role="alert" data-dialog-error><ShieldAlert size={15} /><span>{srvErr}</span></div>}
             <div className="row" style={{ gap: 6 }}><div className="section-label" style={{ margin: 0 }}>Tags on this {KIND_LABEL[kind]}</div><HelpTrigger k="failure.status" />{!api_ && <DemoTag />}</div>
             <div className="col" style={{ gap: 6 }} data-tag-list data-count={api_ ? tags.length : SAMPLES.length}>
-              {api_ ? (!data && !error ? <span className="dim" style={{ fontSize: 12 }}>Reading the tags…</span>
+              {api_ ? (!data && !error ? <LiveStatus className="dim" style={{ fontSize: 12 }}>Reading the tags…</LiveStatus>
+                : !data ? <LiveStatus kind="error" className="dim" style={{ fontSize: 12 }} data-tags-error>Tags not loaded.</LiveStatus>
                 : tags.length === 0 ? <span className="dim" style={{ fontSize: 12 }}>No tags yet.</span>
                 : tags.map((t) => (
                   <motion.div key={t.id} className="oa-move" layout initial={{ opacity: 0, y: 4 }} animate={{ opacity: 1, y: 0 }} data-tag={t.id} data-status={t.status} data-mode-id={t.modeId}>
@@ -215,7 +217,7 @@ function TagFailure({ close, props }: DialogComponentProps<{ missionId?: string;
                   {modeId && <span className="tnum"><span className="dim">{modeId}</span> <b data-mode-total>{modeCount ?? '—'}</b></span>}
                   {c.proposed > 0 && <span className="dim">· {c.proposed} proposed, not counted</span>}
                   {data?.subject.demo && <DemoTag title="This mission is a DEMO sample; DEMO tags are included in these counts" />}
-                </> : <span className="dim">{counts.error ?? 'Reading the counts…'}</span>}
+                </> : counts.error ? <LiveStatus kind="error" className="dim">{counts.error}</LiveStatus> : <LiveStatus className="dim">Reading the counts…</LiveStatus>}
               <span className="spacer" /><HelpTrigger k="failure.counts" />
             </div>
             {api_ && c && (
