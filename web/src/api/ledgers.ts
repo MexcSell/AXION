@@ -63,9 +63,11 @@ export async function latestLedger(missionId: string): Promise<{ task: LedgerDto
   try { return (await api<LedgersDto>('GET', `/missions/${encodeURIComponent(missionId)}/ledgers`)).ledgers; } catch { return null; }
 }
 
-/** The next older page of version metadata (api mode), or null on failure. */
-export async function fetchVersionsPage(missionId: string, kind: LedgerKind, before: number): Promise<LedgerVersionPageDto | null> {
-  try { return await api<LedgerVersionPageDto>('GET', `/missions/${encodeURIComponent(missionId)}/ledgers/${kind}/versions?before=${before}&limit=100`); } catch { return null; }
+/** The next older page of version metadata (api mode), or the failure's message. */
+export type VersionsPageRead = { ok: true; page: LedgerVersionPageDto } | { ok: false; message: string };
+export async function fetchVersionsPage(missionId: string, kind: LedgerKind, before: number): Promise<VersionsPageRead> {
+  try { return { ok: true, page: await api<LedgerVersionPageDto>('GET', `/missions/${encodeURIComponent(missionId)}/ledgers/${kind}/versions?before=${before}&limit=100`) }; }
+  catch (e) { return { ok: false, message: e instanceof ApiFailure ? e.message : 'Something went wrong.' }; }
 }
 /** One stored version by mission id (for the editor's conflict diff). */
 export async function fetchLedgerBody(missionId: string, kind: LedgerKind, version: number): Promise<LedgerDto | null> {

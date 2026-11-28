@@ -100,12 +100,16 @@ function History({ m, data }: { m: Mission; data: LedgersDto }) {
   const list: LedgerVersionDto[] = [...first, ...extra.list.filter((v) => !first.some((x) => x.version === v.version))].sort((a, b) => b.version - a.version);
   const cursor = extra.cursor === undefined ? data.moreVersions[kind] : extra.cursor;
   const [loadingMore, setLoadingMore] = useState(false);
+  // a failed older page is announced (role=alert) next to the button, per mission and kind, until a retry succeeds
+  const [olderError, setOlderError] = useState<{ key: string; message: string } | null>(null);
+  const moreError = olderError?.key === okey ? olderError.message : null;
   const loadMore = async () => {
     if (!cursor || loadingMore) return;
     setLoadingMore(true);
-    const pg = await fetchVersionsPage(m.id, kind, cursor);
+    const r = await fetchVersionsPage(m.id, kind, cursor);
     setLoadingMore(false);
-    if (pg) setOlder({ key: okey, list: [...extra.list, ...pg.versions], cursor: pg.next });
+    if (r.ok) { setOlder({ key: okey, list: [...extra.list, ...r.page.versions], cursor: r.page.next }); setOlderError(null); }
+    else setOlderError({ key: okey, message: r.message });
   };
   const latest = list[0]?.version ?? 0;
   const [to, setTo] = useState(0);
@@ -144,6 +148,7 @@ function History({ m, data }: { m: Mission; data: LedgersDto }) {
             </button></li>
           ))}
           {cursor && <li><button type="button" onClick={loadMore} disabled={loadingMore} data-load-older>{loadingMore ? <Loader2 size={12} className="spin" aria-hidden /> : <RefreshCw size={12} aria-hidden />}<span>Load older versions</span></button></li>}
+          {cursor && moreError && <li><LiveStatus kind="error" className="dim ld-none" data-load-older-error="">Could not load older versions: {moreError} <button type="button" onClick={loadMore} disabled={loadingMore} data-load-older-retry><RefreshCw size={12} aria-hidden /><span>Retry</span></button></LiveStatus></li>}
           {list.length === 0 && <li className="dim ld-none">no versions yet</li>}
         </ul>
         <div className="ld-diff" data-ledger-diff aria-live="polite">
