@@ -124,6 +124,24 @@ and API-hook code). No protected file was touched.
   - The mission keeps only the last attempt's details.
   - From step 3 staging (M-143): an attempt that changes no file ends the mission without a third try.
 
+### The agents' commits, read before the merge
+
+After the run, a separate reviewer read all 14 agent commits (M-142, and M-147…M-160 without M-157). It applied them to a
+scratch copy, where the typecheck passed, and checked the syntax of the 14 browser scripts. The full review is in
+`step3-agent-commits-review.md`. It still did not run the scripts.
+
+- **Safety:** no problem found. Every Retry repeats only a request the screen already makes. There are no new URLs, no
+  eval, no reads of the environment or storage, and no auth or permission changes. The product code is correct in all 14.
+- **4 Important findings, all in the agents' own tests** (so G1 hid them):
+  - The M-151 and M-154 scripts sign in from a new device, so they get "waiting for approval" and fail before checking
+    anything.
+  - The M-153 script's single injected failure is absorbed by React's double effect run in dev mode, so the script would
+    fail even though the change works.
+  - The M-155 change adds an error branch that can never show, because the sign-in gate hides the page until the agent
+    catalog has loaded. Its test passes on the gate's own alert. The change is harmless dead code.
+- **9 Minor findings,** for example duplicate alerts, unstyled Retry buttons, and no feedback while retrying.
+- **Merged** into `improve-30h` as `64898688`, with these findings as follow-ups. The web typecheck passes after the merge.
+
 ### Departures from the plan
 
 - **D-S3-1:**
@@ -181,7 +199,8 @@ and API-hook code). No protected file was touched.
    since the move to containers.
 2. **G1:** should the Guard run the agents' new browser tests? It is protected code, so it needs your approval. I can
    first run the 15 existing scripts once against a throw-away copy, to see whether the live changes really do what their
-   tests say.
+   tests say. The reviewer already found that 3 of them cannot pass and 1 passes without checking its change (see "The agents'
+   commits" above), so they need fixing first.
 3. **Push step 3 to GitHub?** Nothing is pushed yet.
 4. From before:
    - rotate TOKEN1 (D1);
