@@ -48,16 +48,17 @@ before the 24 h clock started; the results are added at the end of the run.**
 
 ## Results (added 2026-11-28 ~21:00Z, after the run)
 
-**The 24 h run passed.** The clock ran from 2026-11-27 20:48:03Z to 2026-11-28 20:48:17Z. No abort condition fired, and
-nobody wrote anything during it. In that time AXION proposed **14 changes of its own, built them, checked them and took
-13 of them live**. The 14th was stopped by its checks before it reached the site. The live site never answered with an
-error. Criterion 3 (chat) could only be partly measured, because nobody chatted during the 24 h.
+**5 of the 6 criteria passed. Criterion 3 (chat) was not measured.** The clock ran from 2026-11-27 20:48:03Z to
+2026-11-28 20:48:17Z. No abort condition fired, and nobody wrote anything during it. In that time AXION proposed
+**14 changes of its own, built them, checked them and took 13 of them live**. The 14th was stopped by its checks before it
+reached the site. The live site never answered with an error. Nobody chatted, so no chat reply could be watched (see
+criterion 3).
 
 | Criterion | Result | Evidence |
 |---|---|---|
-| 1 No intervention | **Pass** | Runner events in the window are only `idea`, `claim`, `deploy`, `retry`, `end` (no pause, resume or approve); 14 Guard records with 0 approvals; Settings last written 20:27Z, before the clock; the only non-agent commit in the window is `3da9009b`, the run-setup commit made at the clock-start instant |
+| 1 No intervention | **Pass** | Runner events in the window are only `idea`, `claim`, `deploy`, `retry`, `end` (no pause, resume or approve). The Guard classified all 14 changes "none protected", with 0 `needs_owner`; your approved go-live deploy shows up as "protected: …" instead. The audit log holds only system, GM and runner actions; the last user action was 20:27:15Z, before the clock. The runner unit started at 20:48:03Z with 0 restarts. The only non-agent commit in the window is `3da9009b`, the run-setup commit made at the clock-start instant |
 | 2 Down ≤ rollback window | **Pass** | Probe: **1441 of 1441 minutes 200/200**, 0 non-200 answers, 0 rollbacks (`probe.log`) |
-| 3 Chat works | **Partly measured** | 0 chat messages in the 24 h, so no real reply could be observed. The live slot reached `api.anthropic.com` through the egress proxy at the start and at the end (401 = reachable); a direct connection still fails. Same limit as D4 in step 2 (ruling S3-R17) |
+| 3 Chat works | **Not measured** | 0 chat messages in the 24 h. The last chat message of any kind is from 2026-11-26 10:01Z, before the step 1 move to containers, so **no real chat reply has been seen on the containerised site at all**. All that was shown: the live slot reaches `api.anthropic.com` through the egress proxy at the start and at the end (401 = reachable), and a direct connection still fails. That proves the route, not the token or the reply path. M-154 changed chat code, and its test never ran (G1). Ruling S3-R17 |
 | 4 Every change is a mission | **Pass** | 14 claims = 14 `evolve_changes` rows = 14 idea missions with their evolve record (state, commit, files, checks, Guard verdict, report) |
 | 5 No secret in git or logs | **Pass** | 0 hits, 3 secrets scanned (both Claude tokens and the audit key, plus base64, hex and fragment forms; the scan found all 3 in their own files). Scanned: host history files, probe log, full git history of the history repo, the integration tree and this worktree, the runner journal, the slot/front/egress container logs, and the run's mission, event and `evolve_*` rows |
 | 6 Evidence files | **Pass** | `step3-evidence/`: `runner-history.jsonl`, `history.jsonl` (Guard), `went-live.jsonl`, `churn.jsonl`, `probe.log`, `scorecard.json` (read-only query). 0 e-mail addresses, 0 host names, 0 secrets in them |
@@ -78,7 +79,7 @@ All 14 came from the GM's own ideas (no owner request was waiting). Each live on
 | M-154 | Chat: failed "load older messages" announced, with Retry | live 02:58Z |
 | M-155 | Agent Profile: Retry when the agent catalog fails to load | live 03:28Z |
 | M-156 | AI Chat settings: Retry on "Could not load the chat model" | live 03:58Z |
-| M-157 | Skill ratings: Retry and an announced compare error | **rejected 04:25Z**: attempts 1–2 sent back before the Guard; attempt 3 broke an existing rule test (`c72-no-ranking`: skill code must not sort by rating). Live untouched |
+| M-157 | Skill ratings: Retry and an announced compare error | **rejected 04:25Z**: attempts 1–2 sent back before the Guard; attempt 3 tripped an existing rule test (`c72-no-ranking`, a source scan of skill code for sorting by rating). The diff adds no sort by rating, so the scan was probably over-strict. Live untouched |
 | M-158 | Ledger history: Retry when the version diff fails | live 05:01Z |
 | M-159 | Task drawer: Retry when the delegation brief fails to load | live 05:33Z |
 | M-160 | Six-dimensions panel: Retry when the dimensions fail to load | live 06:04Z |
@@ -97,6 +98,8 @@ and API-hook code). No protected file was touched.
 
 - **G1, the agents' own tests were never run. This is the main finding.**
   - The Guard's browser-check step runs only one fixed script, `api-auth-flow.mjs` (`evolve/slot/run-checks.sh:83`).
+    The `AXION_E2E_SCRIPTS` setting that could add more is not set anywhere, in the Guard code or the installed copy, and
+    the step takes about 25 s, which fits one script.
   - Every web change brings its test as a new `web/scripts/*.mjs` browser script. None of those was ever executed, and the
     engineer has no shell to run one either.
   - **15 live changes** carry such an unrun test: M-140 from step 2, M-142, and the 13 of this run.
@@ -105,8 +108,9 @@ and API-hook code). No protected file was touched.
   - Server-side tests (M-138, M-139) are run, because the Guard runs the whole server suite.
   - Fixing this means the Guard also runs every new or changed `web/scripts/*.mjs`. That is protected Guard code, so it
     needs your approval.
-- **The checks caught a bad change.** M-157's third attempt quietly broke an existing product rule (no ranking by skill
-  rating). The full suite caught it, and the change never reached live.
+- **The checks stopped a change.** M-157's third attempt tripped an existing product-rule test (no ranking by skill
+  rating), and the change never reached live. The diff adds no such sort, so the test was probably over-strict. In both
+  cases it failed closed.
 - **One theme.** All 14 ideas are the same kind of fix (failed-load states: screen-reader alerts and Retry buttons), and
   several land on the same screens: the Ledger four times, AI Chat settings twice, the task drawer twice.
   - They are useful, but narrow. The ideas follow the strongest signal AXION sees about itself (screen-reader gaps).
@@ -138,6 +142,7 @@ and API-hook code). No protected file was touched.
 - Anti-churn reads its file as empty if that file cannot be read. It fails open, but the file is root-owned (S3-R13).
 - An idea mission can be filed again and again while staffing keeps failing (S3-R13).
 - The send-back logging gap and the "no change" case above.
+- The review minors deferred during the build: `step3-deferred-minors.md`.
 
 ### Rulings I made on your behalf (each: what it costs if wrong)
 
@@ -164,18 +169,23 @@ and API-hook code). No protected file was touched.
   pattern pauses on a non-quota error, bounded by 3 requeues.
 - **S3-R16** (planned self-approval of the go-live deploy) was **not used**: you ran it.
 - **S3-R17** Chat judged on egress only. Cost: a chat reply regression would go unseen.
-- **S3-R18** I did not run the 15 unrun agent browser scripts during the close-out; I offer it as the first follow-up.
-  Cost: a broken alert or Retry could be live until then.
+- **S3-R18** I did not run the 15 unrun agent browser scripts during the close-out; I offer it as a follow-up. Cost: a
+  broken alert or Retry could be live until then.
+- **S3-R19** After the run (20:57Z) I **turned ideas off** in Settings › Evolution, because of G1: changes whose own tests
+  never ran should not keep going live at 12 a day. Your own requests still run. Cost: no new self-proposed changes until
+  you turn ideas back on (one switch).
 
 ### Open for you
 
-1. **G1:** should the Guard run the agents' new browser tests? It is protected code, so it needs your approval. I can
+1. **Send one chat message on the live site.** It is the only way to close criterion 3. No real reply has been seen
+   since the move to containers.
+2. **G1:** should the Guard run the agents' new browser tests? It is protected code, so it needs your approval. I can
    first run the 15 existing scripts once against a throw-away copy, to see whether the live changes really do what their
    tests say.
-2. **Push step 3 to GitHub?** Nothing is pushed yet.
-3. From before:
+3. **Push step 3 to GitHub?** Nothing is pushed yet.
+4. From before:
    - rotate TOKEN1 (D1);
    - the admin channel;
    - Docker user-namespace mode (R37/R42).
-4. The runner is still running with ideas on, at 12 changes a day. You can turn ideas off or pause in Settings ›
-   Evolution.
+5. The runner is still running, with **ideas off** since 20:57Z (S3-R19). It takes only your requests. Turn ideas back
+   on in Settings › Evolution.

@@ -1,10 +1,10 @@
 # Improvement loop state (resume from here)
 
-## Evolution step 3 (autonomous loop): done; 24 h unattended run PASSED (2026-11-27 20:48Z → 2026-11-28 20:48Z)
+## Evolution step 3 (autonomous loop): done; 24 h run 2026-11-27 20:48Z → 2026-11-28 20:48Z: 5 of 6 criteria passed, chat not measured
 - Report: `web/docs/evolve/step3-report.md`; evidence: `web/docs/evolve/step3-evidence/`.
 - The run: 14 GM ideas, 13 live (M-147…M-160 except M-157, rejected by its checks), probe 1441/1441 minutes 200, 0 rollbacks,
-  no intervention. Chat only partly measured (no chat traffic).
-- Live after the run: blue `5bc100b4` (M-160), schema 66. Runner still running, ideas ON, 12 changes/day. Probe timer stopped.
+  no intervention. Chat not measured: no chat message at all since 2026-11-26 10:01Z (before the container cutover).
+- Live after the run: blue `5bc100b4` (M-160), schema 66. Runner still running, ideas OFF since 20:57Z (ruling S3-R19, because of G1), 12 changes/day. Probe timer stopped.
 - **Open finding G1:** the Guard's browser-check step runs only `api-auth-flow.mjs` (`evolve/slot/run-checks.sh`), so the
   agents' own `web/scripts/*.mjs` tests never run (15 live changes). The fix is protected Guard code, so it needs the owner.
 - Ledger: `.superpowers/sdd/2026-11-27-step3-plan/progress.md` in `/home/luca/AXION-evolve` (git-ignored).

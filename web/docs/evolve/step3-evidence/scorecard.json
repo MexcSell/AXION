@@ -1,383 +1,381 @@
 {
-    "thumbs": 0,
-    "changes": [
-        {
-            "commit": "43ebf7ae9017cb03736bae7ec6e422ad6cf0aa70",
-            "origin": null,
-            "reason": null,
-            "outcome": "live",
-            "mission_id": null,
-            "outcome_at": "2026-11-26T18:07:04.638+01:00",
-            "failed_step": null,
-            "tests_passed": 4836,
-            "rollback_seconds": null
+  "thumbs": 0,
+  "changes": [
+    {
+      "commit": "43ebf7ae9017cb03736bae7ec6e422ad6cf0aa70",
+      "origin": null,
+      "reason": null,
+      "outcome": "live",
+      "mission_id": null,
+      "outcome_at": "2026-11-26T18:07:04.638+01:00",
+      "failed_step": null,
+      "tests_passed": 4836,
+      "rollback_seconds": null
+    },
+    {
+      "commit": "b3e0f01587571fe2b92e079e8e7ec696619c31ef",
+      "origin": null,
+      "reason": "build: docker build: Step 12/16 : RUN cd web && npm run build  && mkdir -p node_modules/.vite-temp && chmod 1777 node_modules/.vite-temp | ---> Running in 5d303db2d9fb | > axion-web@0.1.0 build | > tsc --noEmit -p . && vite build | src/config/brand.ts(9,14): error TS2322: Type 'string' is not assign",
+      "outcome": "rejected",
+      "mission_id": null,
+      "outcome_at": "2026-11-26T19:08:01.193+01:00",
+      "failed_step": "build",
+      "tests_passed": null,
+      "rollback_seconds": null
+    },
+    {
+      "commit": "2ccd095cae1ebbee8b33660e2533d6583518dec0",
+      "origin": null,
+      "reason": "protected paths changed (server/src/auth/names.ts); needs the owner's approval of commit 2ccd095cae1ebbee8b33660e2533d6583518dec0 on base 43ebf7ae9017cb03736bae7ec6e422ad6cf0aa70",
+      "outcome": "needs_owner",
+      "mission_id": null,
+      "outcome_at": "2026-11-26T19:08:01.401+01:00",
+      "failed_step": null,
+      "tests_passed": null,
+      "rollback_seconds": null
+    },
+    {
+      "commit": "791272f5d111307bd69d20ca0efb9fdfa52613f7",
+      "origin": null,
+      "reason": "offline boot failed (no healthy /api/v1/health without network)",
+      "outcome": "rejected",
+      "mission_id": null,
+      "outcome_at": "2026-11-26T19:17:13.536+01:00",
+      "failed_step": "boot",
+      "tests_passed": 4836,
+      "rollback_seconds": null
+    },
+    {
+      "commit": "dbff56480ac442d6b5f2e92145fed3258691a395",
+      "origin": null,
+      "reason": "watch failed: 3 consecutive bad polls (last: the front answered HTTP 503)",
+      "outcome": "rolled_back",
+      "mission_id": null,
+      "outcome_at": "2026-11-26T20:45:47.582+01:00",
+      "failed_step": "watch",
+      "tests_passed": 4836,
+      "rollback_seconds": 84
+    },
+    {
+      "commit": "298af32be93b6176e072c8b803ce3b55ad253097",
+      "origin": null,
+      "reason": "protected paths changed (evolve/backup.sh, evolve/docker/app.Dockerfile, evolve/docker/checks.Dockerfile, evolve/front/nginx.conf.tpl, evolve/guard/classify.test.ts, evolve/guard/cli.test.ts, evolve/guard/cli.ts, evolve/guard/config.ts, evolve/guard/deploy.test.ts, evolve/guard/deploy.ts, evolve/gua",
+      "outcome": "needs_owner",
+      "mission_id": null,
+      "outcome_at": "2026-11-27T00:10:03.447+01:00",
+      "failed_step": null,
+      "tests_passed": null,
+      "rollback_seconds": null
+    },
+    {
+      "commit": "298af32be93b6176e072c8b803ce3b55ad253097",
+      "origin": null,
+      "reason": null,
+      "outcome": "live",
+      "mission_id": null,
+      "outcome_at": "2026-11-27T00:27:52.768+01:00",
+      "failed_step": null,
+      "tests_passed": 4836,
+      "rollback_seconds": null
+    },
+    {
+      "commit": "8e38ea1240108d689aa46b4bb5a992c33f2f6ca4",
+      "origin": null,
+      "reason": "protected paths changed (evolve/bin/axion-evolve, evolve/docker/app.Dockerfile, evolve/docker/checks.Dockerfile, evolve/docker/workshop.Dockerfile, evolve/guard/classify.test.ts, evolve/guard/config.ts, evolve/guard/effects-docker.ts, evolve/guard/effects-util.ts, evolve/guard/effects.test.ts, evolv",
+      "outcome": "needs_owner",
+      "mission_id": null,
+      "outcome_at": "2026-11-27T06:55:44.109+01:00",
+      "failed_step": null,
+      "tests_passed": null,
+      "rollback_seconds": null
+    },
+    {
+      "commit": "8e38ea1240108d689aa46b4bb5a992c33f2f6ca4",
+      "origin": null,
+      "reason": null,
+      "outcome": "live",
+      "mission_id": null,
+      "outcome_at": "2026-11-27T07:13:48.231+01:00",
+      "failed_step": null,
+      "tests_passed": 4878,
+      "rollback_seconds": null
+    },
+    {
+      "commit": "a8aaf5a1090f776ad4a836a7cd19dd68f6aa3012",
+      "origin": null,
+      "reason": "backup: backup failed: /srv/axion-evolve/guard/evolve/backup.sh: line 26: runuser: command not found | backup.sh: database axion",
+      "outcome": "rejected",
+      "mission_id": "M-137",
+      "outcome_at": "2026-11-27T07:23:30.466+01:00",
+      "failed_step": "backup",
+      "tests_passed": 4882,
+      "rollback_seconds": null
+    },
+    {
+      "commit": "e556cd7a6257dd56bcc946f31ec2ee29a40faf4d",
+      "origin": null,
+      "reason": null,
+      "outcome": "live",
+      "mission_id": null,
+      "outcome_at": "2026-11-27T08:31:03.666+01:00",
+      "failed_step": null,
+      "tests_passed": 4878,
+      "rollback_seconds": null
+    },
+    {
+      "commit": "56dcdb7d696359029e1e7156661247fdeb7068f3",
+      "origin": null,
+      "reason": null,
+      "outcome": "live",
+      "mission_id": "M-138",
+      "outcome_at": "2026-11-27T09:10:32.533+01:00",
+      "failed_step": null,
+      "tests_passed": 4880,
+      "rollback_seconds": null
+    },
+    {
+      "commit": "b4c8be547fb359eb94f4bb4ee56160e1c6f461a4",
+      "origin": null,
+      "reason": null,
+      "outcome": "live",
+      "mission_id": "M-139",
+      "outcome_at": "2026-11-27T09:29:38.401+01:00",
+      "failed_step": null,
+      "tests_passed": 4883,
+      "rollback_seconds": null
+    },
+    {
+      "commit": "594d3b8f0557f62ec0fd32956b3d207e27c1d8e5",
+      "origin": null,
+      "reason": null,
+      "outcome": "live",
+      "mission_id": "M-140",
+      "outcome_at": "2026-11-27T09:50:31.708+01:00",
+      "failed_step": null,
+      "tests_passed": 4883,
+      "rollback_seconds": null
+    },
+    {
+      "commit": "6260773b7c36f2954d1ed879b46a8e4b0e34fdab",
+      "origin": null,
+      "reason": "protected paths changed (evolve/guard/classify.test.ts, evolve/protected.txt, evolve/runner/churn.test.ts, evolve/runner/churn.ts, evolve/runner/cli.test.ts, evolve/runner/cli.ts, evolve/runner/config.ts, evolve/runner/effects.test.ts, evolve/runner/effects.ts, evolve/runner/gates.test.ts, evolve/ru",
+      "outcome": "needs_owner",
+      "mission_id": null,
+      "outcome_at": "2026-11-27T20:26:47.181+01:00",
+      "failed_step": null,
+      "tests_passed": null,
+      "rollback_seconds": null
+    },
+    {
+      "commit": "6260773b7c36f2954d1ed879b46a8e4b0e34fdab",
+      "origin": null,
+      "reason": null,
+      "outcome": "live",
+      "mission_id": null,
+      "outcome_at": "2026-11-27T21:00:27.657+01:00",
+      "failed_step": null,
+      "tests_passed": 4956,
+      "rollback_seconds": null
+    },
+    {
+      "commit": "54305ffedbd5c7fe6c58762f3c8dab542a83c831",
+      "origin": "idea",
+      "reason": null,
+      "outcome": "live",
+      "mission_id": "M-142",
+      "outcome_at": "2026-11-27T21:22:58.438+01:00",
+      "failed_step": null,
+      "tests_passed": 4956,
+      "rollback_seconds": null
+    },
+    {
+      "commit": "b1f10188069aa839190c7b9ef8d2cb5cccf3498f",
+      "origin": "idea",
+      "reason": null,
+      "outcome": "live",
+      "mission_id": "M-147",
+      "outcome_at": "2026-11-27T22:13:35.412+01:00",
+      "failed_step": null,
+      "tests_passed": 4956,
+      "rollback_seconds": null
+    },
+    {
+      "commit": "9aa85db5f931d81fe0ea4e0d4d65ed176085975f",
+      "origin": "idea",
+      "reason": null,
+      "outcome": "live",
+      "mission_id": "M-148",
+      "outcome_at": "2026-11-27T22:45:46.138+01:00",
+      "failed_step": null,
+      "tests_passed": 4956,
+      "rollback_seconds": null
+    },
+    {
+      "commit": "92f0d01431f916b100c03a7e691d465af29b9436",
+      "origin": "idea",
+      "reason": null,
+      "outcome": "live",
+      "mission_id": "M-149",
+      "outcome_at": "2026-11-28T01:19:28.884+01:00",
+      "failed_step": null,
+      "tests_passed": 4956,
+      "rollback_seconds": null
+    },
+    {
+      "commit": "982335d59ac965dc3cae21f14e45820b5630fcdb",
+      "origin": "idea",
+      "reason": null,
+      "outcome": "live",
+      "mission_id": "M-150",
+      "outcome_at": "2026-11-28T01:51:03.735+01:00",
+      "failed_step": null,
+      "tests_passed": 4956,
+      "rollback_seconds": null
+    },
+    {
+      "commit": "c9511a6ca33148fdbcd471bf1b4f20be536ff332",
+      "origin": "idea",
+      "reason": null,
+      "outcome": "live",
+      "mission_id": "M-151",
+      "outcome_at": "2026-11-28T02:23:48.069+01:00",
+      "failed_step": null,
+      "tests_passed": 4956,
+      "rollback_seconds": null
+    },
+    {
+      "commit": "002f4d6555034210043723740f2c84d5884d0099",
+      "origin": "idea",
+      "reason": null,
+      "outcome": "live",
+      "mission_id": "M-152",
+      "outcome_at": "2026-11-28T02:54:07.836+01:00",
+      "failed_step": null,
+      "tests_passed": 4956,
+      "rollback_seconds": null
+    },
+    {
+      "commit": "204d47c31270417e787a395b3ecb07d3387a9c91",
+      "origin": "idea",
+      "reason": null,
+      "outcome": "live",
+      "mission_id": "M-153",
+      "outcome_at": "2026-11-28T03:25:57.791+01:00",
+      "failed_step": null,
+      "tests_passed": 4956,
+      "rollback_seconds": null
+    },
+    {
+      "commit": "05ef8abf4a663e12fb2369b897fd772a99fb6e0e",
+      "origin": "idea",
+      "reason": null,
+      "outcome": "live",
+      "mission_id": "M-154",
+      "outcome_at": "2026-11-28T03:58:04.642+01:00",
+      "failed_step": null,
+      "tests_passed": 4956,
+      "rollback_seconds": null
+    },
+    {
+      "commit": "4d33e03cae3cfbbbfb5658d07e96db1d171b38c6",
+      "origin": "idea",
+      "reason": null,
+      "outcome": "live",
+      "mission_id": "M-155",
+      "outcome_at": "2026-11-28T04:28:18.953+01:00",
+      "failed_step": null,
+      "tests_passed": 4956,
+      "rollback_seconds": null
+    },
+    {
+      "commit": "fba58c0981f044a0f9f05a33d4bf5b4d65c990eb",
+      "origin": "idea",
+      "reason": null,
+      "outcome": "live",
+      "mission_id": "M-156",
+      "outcome_at": "2026-11-28T04:58:57.327+01:00",
+      "failed_step": null,
+      "tests_passed": 4956,
+      "rollback_seconds": null
+    },
+    {
+      "commit": "17c987964f744876a22bf50f5167406e7e54ed03",
+      "origin": "idea",
+      "reason": "checks failed: \u2026cks: exit 0 in 25 s\n== summary {\"passed\":4955,\"failed\":1,\"skipped\":36,\"seconds\":293,\"ok\":false,\"steps\":{\"server-typecheck\":{\"exit\":0,\"seconds\":1},\"server-tests\":{\"exit\":1,\"seconds\":266},\"web-typecheck\":{\"exit\":0,\"seconds\":1},\"browser-checks\":{\"exit\":0,\"seconds\":25}}}\n   FAILED /app/s",
+      "outcome": "rejected",
+      "mission_id": "M-157",
+      "outcome_at": "2026-11-28T05:25:26.497+01:00",
+      "failed_step": "checks",
+      "tests_passed": null,
+      "rollback_seconds": null
+    },
+    {
+      "commit": "1f1d29b7e5025dc415ef0a5e712fc26c831d6be4",
+      "origin": "idea",
+      "reason": null,
+      "outcome": "live",
+      "mission_id": "M-158",
+      "outcome_at": "2026-11-28T06:01:04.623+01:00",
+      "failed_step": null,
+      "tests_passed": 4956,
+      "rollback_seconds": null
+    },
+    {
+      "commit": "26b982fc63eddb2ce06826c95a28743df55e9ad9",
+      "origin": "idea",
+      "reason": null,
+      "outcome": "live",
+      "mission_id": "M-159",
+      "outcome_at": "2026-11-28T06:33:10.496+01:00",
+      "failed_step": null,
+      "tests_passed": 4956,
+      "rollback_seconds": null
+    },
+    {
+      "commit": "5bc100b4615b60db6dc509c3f75c7b3a1e489c39",
+      "origin": "idea",
+      "reason": null,
+      "outcome": "live",
+      "mission_id": "M-160",
+      "outcome_at": "2026-11-28T07:04:16.023+01:00",
+      "failed_step": null,
+      "tests_passed": 4956,
+      "rollback_seconds": null
+    }
+  ],
+  "reverts": 0,
+  "settings": [
+    {
+      "paused": false,
+      "updated_at": "2026-11-27T21:27:15.575735+01:00",
+      "pause_reason": null,
+      "wall_minutes": 45,
+      "ideas_enabled": true,
+      "changes_per_day": 12,
+      "engineer_minutes": 30,
+      "rollbacks_to_pause": 2
+    }
+  ],
+  "taken_at": "2026-11-28T21:52:00.092248+01:00",
+  "runner_status": [
+    {
+      "status": {
+        "at": "2026-11-28T06:04:18.933Z",
+        "limits": {
+          "wallMinutes": 45,
+          "ideasEnabled": true,
+          "changesPerDay": 12,
+          "engineerMinutes": 30,
+          "rollbacksToPause": 2
         },
-        {
-            "commit": "b3e0f01587571fe2b92e079e8e7ec696619c31ef",
-            "origin": null,
-            "reason": "build: docker build: Step 12/16 : RUN cd web && npm run build  && mkdir -p node_modules/.vite-temp && chmod 1777 node_modules/.vite-temp | ---> Running in 5d303db2d9fb | > axion-web@0.1.0 build | > tsc --noEmit -p . && vite build | src/config/brand.ts(9,14): error TS2322: Type 'string' is not assign",
-            "outcome": "rejected",
-            "mission_id": null,
-            "outcome_at": "2026-11-26T19:08:01.193+01:00",
-            "failed_step": "build",
-            "tests_passed": null,
-            "rollback_seconds": null
-        },
-        {
-            "commit": "2ccd095cae1ebbee8b33660e2533d6583518dec0",
-            "origin": null,
-            "reason": "protected paths changed (server/src/auth/names.ts); needs the owner's approval of commit 2ccd095cae1ebbee8b33660e2533d6583518dec0 on base 43ebf7ae9017cb03736bae7ec6e422ad6cf0aa70",
-            "outcome": "needs_owner",
-            "mission_id": null,
-            "outcome_at": "2026-11-26T19:08:01.401+01:00",
-            "failed_step": null,
-            "tests_passed": null,
-            "rollback_seconds": null
-        },
-        {
-            "commit": "791272f5d111307bd69d20ca0efb9fdfa52613f7",
-            "origin": null,
-            "reason": "offline boot failed (no healthy /api/v1/health without network)",
-            "outcome": "rejected",
-            "mission_id": null,
-            "outcome_at": "2026-11-26T19:17:13.536+01:00",
-            "failed_step": "boot",
-            "tests_passed": 4836,
-            "rollback_seconds": null
-        },
-        {
-            "commit": "dbff56480ac442d6b5f2e92145fed3258691a395",
-            "origin": null,
-            "reason": "watch failed: 3 consecutive bad polls (last: the front answered HTTP 503)",
-            "outcome": "rolled_back",
-            "mission_id": null,
-            "outcome_at": "2026-11-26T20:45:47.582+01:00",
-            "failed_step": "watch",
-            "tests_passed": 4836,
-            "rollback_seconds": 84
-        },
-        {
-            "commit": "298af32be93b6176e072c8b803ce3b55ad253097",
-            "origin": null,
-            "reason": "protected paths changed (evolve/backup.sh, evolve/docker/app.Dockerfile, evolve/docker/checks.Dockerfile, evolve/front/nginx.conf.tpl, evolve/guard/classify.test.ts, evolve/guard/cli.test.ts, evolve/guard/cli.ts, evolve/guard/config.ts, evolve/guard/deploy.test.ts, evolve/guard/deploy.ts, evolve/gua",
-            "outcome": "needs_owner",
-            "mission_id": null,
-            "outcome_at": "2026-11-27T00:10:03.447+01:00",
-            "failed_step": null,
-            "tests_passed": null,
-            "rollback_seconds": null
-        },
-        {
-            "commit": "298af32be93b6176e072c8b803ce3b55ad253097",
-            "origin": null,
-            "reason": null,
-            "outcome": "live",
-            "mission_id": null,
-            "outcome_at": "2026-11-27T00:27:52.768+01:00",
-            "failed_step": null,
-            "tests_passed": 4836,
-            "rollback_seconds": null
-        },
-        {
-            "commit": "8e38ea1240108d689aa46b4bb5a992c33f2f6ca4",
-            "origin": null,
-            "reason": "protected paths changed (evolve/bin/axion-evolve, evolve/docker/app.Dockerfile, evolve/docker/checks.Dockerfile, evolve/docker/workshop.Dockerfile, evolve/guard/classify.test.ts, evolve/guard/config.ts, evolve/guard/effects-docker.ts, evolve/guard/effects-util.ts, evolve/guard/effects.test.ts, evolv",
-            "outcome": "needs_owner",
-            "mission_id": null,
-            "outcome_at": "2026-11-27T06:55:44.109+01:00",
-            "failed_step": null,
-            "tests_passed": null,
-            "rollback_seconds": null
-        },
-        {
-            "commit": "8e38ea1240108d689aa46b4bb5a992c33f2f6ca4",
-            "origin": null,
-            "reason": null,
-            "outcome": "live",
-            "mission_id": null,
-            "outcome_at": "2026-11-27T07:13:48.231+01:00",
-            "failed_step": null,
-            "tests_passed": 4878,
-            "rollback_seconds": null
-        },
-        {
-            "commit": "a8aaf5a1090f776ad4a836a7cd19dd68f6aa3012",
-            "origin": null,
-            "reason": "backup: backup failed: /srv/axion-evolve/guard/evolve/backup.sh: line 26: runuser: command not found | backup.sh: database axion",
-            "outcome": "rejected",
-            "mission_id": "M-137",
-            "outcome_at": "2026-11-27T07:23:30.466+01:00",
-            "failed_step": "backup",
-            "tests_passed": 4882,
-            "rollback_seconds": null
-        },
-        {
-            "commit": "e556cd7a6257dd56bcc946f31ec2ee29a40faf4d",
-            "origin": null,
-            "reason": null,
-            "outcome": "live",
-            "mission_id": null,
-            "outcome_at": "2026-11-27T08:31:03.666+01:00",
-            "failed_step": null,
-            "tests_passed": 4878,
-            "rollback_seconds": null
-        },
-        {
-            "commit": "56dcdb7d696359029e1e7156661247fdeb7068f3",
-            "origin": null,
-            "reason": null,
-            "outcome": "live",
-            "mission_id": "M-138",
-            "outcome_at": "2026-11-27T09:10:32.533+01:00",
-            "failed_step": null,
-            "tests_passed": 4880,
-            "rollback_seconds": null
-        },
-        {
-            "commit": "b4c8be547fb359eb94f4bb4ee56160e1c6f461a4",
-            "origin": null,
-            "reason": null,
-            "outcome": "live",
-            "mission_id": "M-139",
-            "outcome_at": "2026-11-27T09:29:38.401+01:00",
-            "failed_step": null,
-            "tests_passed": 4883,
-            "rollback_seconds": null
-        },
-        {
-            "commit": "594d3b8f0557f62ec0fd32956b3d207e27c1d8e5",
-            "origin": null,
-            "reason": null,
-            "outcome": "live",
-            "mission_id": "M-140",
-            "outcome_at": "2026-11-27T09:50:31.708+01:00",
-            "failed_step": null,
-            "tests_passed": 4883,
-            "rollback_seconds": null
-        },
-        {
-            "commit": "6260773b7c36f2954d1ed879b46a8e4b0e34fdab",
-            "origin": null,
-            "reason": "protected paths changed (evolve/guard/classify.test.ts, evolve/protected.txt, evolve/runner/churn.test.ts, evolve/runner/churn.ts, evolve/runner/cli.test.ts, evolve/runner/cli.ts, evolve/runner/config.ts, evolve/runner/effects.test.ts, evolve/runner/effects.ts, evolve/runner/gates.test.ts, evolve/ru",
-            "outcome": "needs_owner",
-            "mission_id": null,
-            "outcome_at": "2026-11-27T20:26:47.181+01:00",
-            "failed_step": null,
-            "tests_passed": null,
-            "rollback_seconds": null
-        },
-        {
-            "commit": "6260773b7c36f2954d1ed879b46a8e4b0e34fdab",
-            "origin": null,
-            "reason": null,
-            "outcome": "live",
-            "mission_id": null,
-            "outcome_at": "2026-11-27T21:00:27.657+01:00",
-            "failed_step": null,
-            "tests_passed": 4956,
-            "rollback_seconds": null
-        },
-        {
-            "commit": "54305ffedbd5c7fe6c58762f3c8dab542a83c831",
-            "origin": "idea",
-            "reason": null,
-            "outcome": "live",
-            "mission_id": "M-142",
-            "outcome_at": "2026-11-27T21:22:58.438+01:00",
-            "failed_step": null,
-            "tests_passed": 4956,
-            "rollback_seconds": null
-        },
-        {
-            "commit": "b1f10188069aa839190c7b9ef8d2cb5cccf3498f",
-            "origin": "idea",
-            "reason": null,
-            "outcome": "live",
-            "mission_id": "M-147",
-            "outcome_at": "2026-11-27T22:13:35.412+01:00",
-            "failed_step": null,
-            "tests_passed": 4956,
-            "rollback_seconds": null
-        },
-        {
-            "commit": "9aa85db5f931d81fe0ea4e0d4d65ed176085975f",
-            "origin": "idea",
-            "reason": null,
-            "outcome": "live",
-            "mission_id": "M-148",
-            "outcome_at": "2026-11-27T22:45:46.138+01:00",
-            "failed_step": null,
-            "tests_passed": 4956,
-            "rollback_seconds": null
-        },
-        {
-            "commit": "92f0d01431f916b100c03a7e691d465af29b9436",
-            "origin": "idea",
-            "reason": null,
-            "outcome": "live",
-            "mission_id": "M-149",
-            "outcome_at": "2026-11-28T01:19:28.884+01:00",
-            "failed_step": null,
-            "tests_passed": 4956,
-            "rollback_seconds": null
-        },
-        {
-            "commit": "982335d59ac965dc3cae21f14e45820b5630fcdb",
-            "origin": "idea",
-            "reason": null,
-            "outcome": "live",
-            "mission_id": "M-150",
-            "outcome_at": "2026-11-28T01:51:03.735+01:00",
-            "failed_step": null,
-            "tests_passed": 4956,
-            "rollback_seconds": null
-        },
-        {
-            "commit": "c9511a6ca33148fdbcd471bf1b4f20be536ff332",
-            "origin": "idea",
-            "reason": null,
-            "outcome": "live",
-            "mission_id": "M-151",
-            "outcome_at": "2026-11-28T02:23:48.069+01:00",
-            "failed_step": null,
-            "tests_passed": 4956,
-            "rollback_seconds": null
-        },
-        {
-            "commit": "002f4d6555034210043723740f2c84d5884d0099",
-            "origin": "idea",
-            "reason": null,
-            "outcome": "live",
-            "mission_id": "M-152",
-            "outcome_at": "2026-11-28T02:54:07.836+01:00",
-            "failed_step": null,
-            "tests_passed": 4956,
-            "rollback_seconds": null
-        },
-        {
-            "commit": "204d47c31270417e787a395b3ecb07d3387a9c91",
-            "origin": "idea",
-            "reason": null,
-            "outcome": "live",
-            "mission_id": "M-153",
-            "outcome_at": "2026-11-28T03:25:57.791+01:00",
-            "failed_step": null,
-            "tests_passed": 4956,
-            "rollback_seconds": null
-        },
-        {
-            "commit": "05ef8abf4a663e12fb2369b897fd772a99fb6e0e",
-            "origin": "idea",
-            "reason": null,
-            "outcome": "live",
-            "mission_id": "M-154",
-            "outcome_at": "2026-11-28T03:58:04.642+01:00",
-            "failed_step": null,
-            "tests_passed": 4956,
-            "rollback_seconds": null
-        },
-        {
-            "commit": "4d33e03cae3cfbbbfb5658d07e96db1d171b38c6",
-            "origin": "idea",
-            "reason": null,
-            "outcome": "live",
-            "mission_id": "M-155",
-            "outcome_at": "2026-11-28T04:28:18.953+01:00",
-            "failed_step": null,
-            "tests_passed": 4956,
-            "rollback_seconds": null
-        },
-        {
-            "commit": "fba58c0981f044a0f9f05a33d4bf5b4d65c990eb",
-            "origin": "idea",
-            "reason": null,
-            "outcome": "live",
-            "mission_id": "M-156",
-            "outcome_at": "2026-11-28T04:58:57.327+01:00",
-            "failed_step": null,
-            "tests_passed": 4956,
-            "rollback_seconds": null
-        },
-        {
-            "commit": "17c987964f744876a22bf50f5167406e7e54ed03",
-            "origin": "idea",
-            "reason": "checks failed: …cks: exit 0 in 25 s\n== summary {\"passed\":4955,\"failed\":1,\"skipped\":36,\"seconds\":293,\"ok\":false,\"steps\":{\"server-typecheck\":{\"exit\":0,\"seconds\":1},\"server-tests\":{\"exit\":1,\"seconds\":266},\"web-typecheck\":{\"exit\":0,\"seconds\":1},\"browser-checks\":{\"exit\":0,\"seconds\":25}}}\n   FAILED /app/s",
-            "outcome": "rejected",
-            "mission_id": "M-157",
-            "outcome_at": "2026-11-28T05:25:26.497+01:00",
-            "failed_step": "checks",
-            "tests_passed": null,
-            "rollback_seconds": null
-        },
-        {
-            "commit": "1f1d29b7e5025dc415ef0a5e712fc26c831d6be4",
-            "origin": "idea",
-            "reason": null,
-            "outcome": "live",
-            "mission_id": "M-158",
-            "outcome_at": "2026-11-28T06:01:04.623+01:00",
-            "failed_step": null,
-            "tests_passed": 4956,
-            "rollback_seconds": null
-        },
-        {
-            "commit": "26b982fc63eddb2ce06826c95a28743df55e9ad9",
-            "origin": "idea",
-            "reason": null,
-            "outcome": "live",
-            "mission_id": "M-159",
-            "outcome_at": "2026-11-28T06:33:10.496+01:00",
-            "failed_step": null,
-            "tests_passed": 4956,
-            "rollback_seconds": null
-        },
-        {
-            "commit": "5bc100b4615b60db6dc509c3f75c7b3a1e489c39",
-            "origin": "idea",
-            "reason": null,
-            "outcome": "live",
-            "mission_id": "M-160",
-            "outcome_at": "2026-11-28T07:04:16.023+01:00",
-            "failed_step": null,
-            "tests_passed": 4956,
-            "rollback_seconds": null
-        }
-    ],
-    "reverts": 0,
-    "settings": [
-        {
-            "paused": false,
-            "updated_at": "2026-11-27T21:27:15.575735+01:00",
-            "updated_by": "u-770f6c413cc0",
-            "pause_reason": null,
-            "wall_minutes": 45,
-            "ideas_enabled": true,
-            "changes_per_day": 12,
-            "engineer_minutes": 30,
-            "rollbacks_to_pause": 2
-        }
-    ],
-    "taken_at": "2026-11-28T21:52:00.092248+01:00",
-    "runner_status": [
-        {
-            "status": {
-                "at": "2026-11-28T06:04:18.933Z",
-                "limits": {
-                    "wallMinutes": 45,
-                    "ideasEnabled": true,
-                    "changesPerDay": 12,
-                    "engineerMinutes": 30,
-                    "rollbacksToPause": 2
-                },
-                "paused": null,
-                "streak": 0,
-                "lastIdeaAt": "2026-11-28T05:45:22.088Z",
-                "quotaUntil": null,
-                "blockedAreas": [
-                ],
-                "changesToday": 12
-            },
-            "updated_at": "2026-11-28T07:04:19.411685+01:00"
-        }
-    ]
+        "paused": null,
+        "streak": 0,
+        "lastIdeaAt": "2026-11-28T05:45:22.088Z",
+        "quotaUntil": null,
+        "blockedAreas": [],
+        "changesToday": 12
+      },
+      "updated_at": "2026-11-28T07:04:19.411685+01:00"
+    }
+  ]
 }
