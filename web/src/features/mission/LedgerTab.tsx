@@ -117,7 +117,9 @@ function History({ m, data }: { m: Mission; data: LedgersDto }) {
   // follow the newest version unless the viewer picked an older one
   useEffect(() => { setTo(latest); setFrom(Math.max(1, latest - 1)); }, [kind, latest, m.id]);
   const [diff, setDiff] = useState<{ key: string; changes: LedgerChange[] | null }>({ key: '', changes: null });
-  const key = `${m.id}|${kind}|${from}|${to}|${latest}`;
+  // bumped by the diff's Retry: part of the key, so both versions are fetched again with the same From/To
+  const [diffRetry, setDiffRetry] = useState(0);
+  const key = `${m.id}|${kind}|${from}|${to}|${latest}|${diffRetry}`;
   useEffect(() => {
     if (!to || !from || from >= to) { setDiff({ key, changes: [] }); return; }
     let live = true;
@@ -156,7 +158,7 @@ function History({ m, data }: { m: Mission; data: LedgersDto }) {
           {list.length < 2 ? <div className="dim ld-none">Only one version so far. A diff needs two.</div>
             : from >= to ? <div className="dim ld-none">Pick an older version as From.</div>
             : cur === undefined ? <div className="dim ld-none"><Loader2 size={12} className="spin" aria-hidden /> Loading…</div>
-            : cur === null ? <LiveStatus kind="error" className="dim ld-none">Could not load both versions.</LiveStatus>
+            : cur === null ? <LiveStatus kind="error" className="dim ld-none">Could not load both versions. <button type="button" onClick={() => setDiffRetry((n) => n + 1)} data-diff-retry><RefreshCw size={12} aria-hidden /><span>Retry</span></button></LiveStatus>
             : cur.length === 0 ? <div className="dim ld-none">No difference.</div>
             : <ul>{cur.map((c, i) => <Verb key={i} c={c} />)}</ul>}
         </div>
