@@ -16,9 +16,10 @@
 #                      postgresql:///axion_test?host=/var/run/postgresql: mount the throw-away's socket dir (a shared volume)
 #                      at /var/run/postgresql. Without the socket that test fails (connection refused/ENOENT is not a skip).
 #   AXION_E2E_SCRIPTS  browser scripts (web/scripts/<name>.mjs), space-separated, each run on its own through the candidate's
-#                      web/scripts/api-e2e.sh (a fresh e2e stack per script). G1: the Guard always sets it (evolve/guard/
-#                      e2e-scripts.ts): api-auth-flow.mjs, then its installed regression list evolve/e2e-scripts.txt, then every
-#                      web/scripts/*.mjs the candidate adds or modifies against the live commit. Unset or empty: the default
+#                      web/scripts/api-e2e.sh (a fresh e2e stack per script) with DATA_MODE=api. G1: the Guard always sets
+#                      it (evolve/guard/e2e-scripts.ts): api-auth-flow.mjs, then its installed regression list
+#                      evolve/e2e-scripts.txt, then every web/scripts/*.mjs the candidate adds or modifies against the live
+#                      commit. Unset or empty: the default
 #                      api-auth-flow.mjs (ruling R6: api-flows.mjs still asserts the DEMO missions retired in d637bc6c, so it
 #                      is in neither the default nor the list). Step browser-scripts fails when a name is not a plain script
 #                      name (^[A-Za-z0-9._-]+\.mjs$) or the candidate has no such file: a change cannot drop a regression script
@@ -101,12 +102,14 @@ browser_scripts() { # the names in AXION_E2E_SCRIPTS that cannot run fail this s
   for s in "${E2E_MISSING[@]}"; do echo "run-checks: browser script web/scripts/$s is missing from the candidate; it is in the Guard's set (AXION_E2E_SCRIPTS), so deleting or renaming it fails the checks"; done
   [ ${#E2E_BAD[@]} -eq 0 ] && [ ${#E2E_MISSING[@]} -eq 0 ]
 }
-browser_checks() { # each script on a fresh stack of its own (api-e2e.sh), one result line per script in e2e/results.tsv
+# each script on a fresh stack of its own (api-e2e.sh), in api mode (DATA_MODE=api: _session.mjs signs in on the e2e server,
+# as the scripts' own "Run:" lines do; api-auth-flow.mjs ignores it), one result line per script in e2e/results.tsv
+browser_checks() {
   local s r t rc=0
   : > "$OUT/e2e/results.tsv"
   for s in "$@"; do
     t=$(date +%s)
-    env OUT="$OUT/e2e/${s%.mjs}" bash scripts/api-e2e.sh "$s"; r=$?
+    env DATA_MODE=api OUT="$OUT/e2e/${s%.mjs}" bash scripts/api-e2e.sh "$s"; r=$?
     printf '%s\t%s\t%s\n' "$s" "$r" "$(( $(date +%s) - t ))" >> "$OUT/e2e/results.tsv"
     echo "== browser script $s: exit $r"
     [ "$r" -eq 0 ] || rc=1

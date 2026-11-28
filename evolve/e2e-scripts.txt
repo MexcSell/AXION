@@ -1,6 +1,6 @@
 # Browser scripts (web/scripts/<name>.mjs) the Guard's checks run for every candidate, after api-auth-flow.mjs (G1).
 # Owned by the Guard; this file is itself protected (evolve/**). The Guard reads its own installed copy, never the candidate's
-# (evolve/guard/e2e-scripts.ts). One name per line; `#` starts a comment. Every web/scripts/*.mjs a candidate adds or modifies
+# (evolve/guard/e2e-scripts.ts). One name per line; a line starting with `#` is a comment. Every web/scripts/*.mjs a candidate adds or modifies
 # is run as well, without being listed here. A listed script the candidate does not have fails the checks.
 # Not listed: api-flows.mjs (ruling R6: it still asserts the DEMO missions retired in d637bc6c).
 
