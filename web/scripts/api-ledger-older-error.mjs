@@ -2,7 +2,7 @@
 // region (role=alert) with a retry; when the retry succeeds the older versions appear and the alert is gone.
 // The mission gets 101 task ledger versions, so the history has two pages (the page size is 100).
 // Run: ./scripts/api-e2e.sh "DATA_MODE=api node scripts/api-ledger-older-error.mjs"  (the base URL comes from _base.mjs)
-import { chromium, request } from 'playwright';
+import { chromium } from 'playwright';
 import { signIn, settle } from './_session.mjs';
 import { resolveBase } from './_base.mjs';
 const base = resolveBase();
@@ -24,16 +24,6 @@ const call = async (method, path, data, headers = {}) => {
   const r = method === 'GET' ? await p.request.get(base + '/api/v1' + path, { headers }) : await p.request.post(base + '/api/v1' + path, { data, headers: { 'x-csrf': csrf, ...headers } });
   return { status: r.status(), body: await r.json().catch(() => ({})) };
 };
-// ledger writes are limited per session (30 a minute): when one answers 429, sign in again as a fresh session
-const writers = [];
-const writer = async () => {
-  const rc = await request.newContext();
-  const r = await rc.post(base + '/api/v1/auth/connect', { data: { name: 'Luca', password: 'script-pass-1', device: { name: 'Chrome on Linux (script)', kind: 'desktop', browser: 'Chrome' } } });
-  const body = await r.json().catch(() => ({}));
-  if (r.status() !== 200) throw new Error('writer sign-in failed: ' + r.status());
-  writers.push(rc);
-  return { rc, csrf: body.me.csrf };
-};
 const texts = (scope) => scope.locator('[role=alert]').evaluateAll((els) => els.map((e) => (e.textContent || '').replace(/\s+/g, ' ').trim()));
 
 try {
@@ -42,15 +32,15 @@ try {
   check('a mission exists', !!id, String(created.status));
   if (id) {
     const body = (v) => ({ facts: { given: [{ text: `fact ${v}` }], to_look_up: [], to_derive: [], guesses: [] }, steps: [] });
-    let w = await writer();
-    let saved = 0, sessions = 1;
-    while (saved < 101 && sessions <= 8) {
-      const r = await w.rc.post(base + `/api/v1/missions/${id}/ledgers/task`, { data: { baseVersion: saved, body: body(saved + 1) }, headers: { 'x-csrf': w.csrf } });
-      if (r.status() === 201) saved++;
-      else if (r.status() === 429) { w = await writer(); sessions++; }
-      else break;
+    // through the page's own signed-in session (no new device to approve); the e2e server lifts the per-session ledger
+    // limit (cli/e2e-serve.ts E2E_WRITE_LIMITS), so one session saves all 101
+    let saved = 0, last = 0;
+    while (saved < 101) {
+      last = (await call('POST', `/missions/${id}/ledgers/task`, { baseVersion: saved, body: body(saved + 1) })).status;
+      if (last !== 201) break;
+      saved++;
     }
-    check('101 task ledger versions are saved (two history pages)', saved === 101, `saved ${saved}`);
+    check('101 task ledger versions are saved (two history pages)', saved === 101, `saved ${saved}${saved < 101 ? `, then ${last}` : ''}`);
 
     // the older page (?before=) answers 500 until released
     const OLDER = /\/api\/v1\/missions\/[^/]+\/ledgers\/task\/versions\?before=/;
@@ -83,7 +73,6 @@ try {
   }
   check('no page errors', errors.length === 0, errors.join(' | ').slice(0, 200));
 } catch (e) { check('script ran to the end', false, String(e.stack ?? e).split('\n').slice(0, 3).join(' | ')); }
-for (const rc of writers) await rc.dispose().catch(() => {});
 await b.close();
 console.log(bad ? `FAILED: ${bad}` : 'all checks passed');
 process.exit(bad ? 1 : 0);

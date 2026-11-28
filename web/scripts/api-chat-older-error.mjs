@@ -2,7 +2,7 @@
 // (role=alert) at the top of the thread with a Retry; when the retry succeeds the older messages render and the alert is gone.
 // A member's administrators line gets 55 messages, so it has two pages (the page size is 50).
 // Run: ./scripts/api-e2e.sh "DATA_MODE=api node scripts/api-chat-older-error.mjs"  (the base URL comes from _base.mjs)
-import { chromium, request } from 'playwright';
+import { chromium } from 'playwright';
 import { signIn, settle } from './_session.mjs';
 import { resolveBase } from './_base.mjs';
 const base = resolveBase();
@@ -18,15 +18,12 @@ await signIn(ctx, NAME);
 const p = await ctx.newPage();
 p.on('pageerror', (e) => errors.push(e.message));
 
-// message writes are limited per session (60 a minute): when one answers 429, sign in again as a fresh session
-const writers = [];
-const writer = async () => {
-  const rc = await request.newContext();
-  const r = await rc.post(base + '/api/v1/auth/connect', { data: { name: NAME, password: 'script-pass-1', device: { name: 'Chrome on Linux (script)', kind: 'desktop', browser: 'Chrome' } } });
-  const body = await r.json().catch(() => ({}));
-  if (r.status() !== 200) throw new Error('writer sign-in failed: ' + r.status());
-  writers.push(rc);
-  return { rc, csrf: body.me.csrf };
+// the messages are posted through the page's own signed-in session (p.request shares the browser's cookies, so no new device
+// needs approval); the e2e server lifts the per-session message limit (cli/e2e-serve.ts E2E_WRITE_LIMITS), so one session is enough
+let csrf = '';
+const post = async (path, data, headers = {}) => {
+  if (!csrf) csrf = (await (await p.request.get(base + '/api/v1/me')).json()).me.csrf;
+  return p.request.post(base + '/api/v1' + path, { data, headers: { 'x-csrf': csrf, ...headers } });
 };
 const dock = p.locator('[data-dialog="chat-dock"]');
 const body = dock.locator('.thread-body').first();
@@ -36,15 +33,14 @@ const countOf = async () => Number(((await dock.locator('.thread-count').first()
 try {
   const tag = `older-${Date.now()}`;
   const label = (i) => `${tag} n${String(i).padStart(3, '0')}`;
-  let w = await writer();
-  let saved = 0, sessions = 1;
-  while (saved < 55 && sessions <= 6) {
-    const r = await w.rc.post(base + '/api/v1/channels/admin/messages', { data: { kind: 'reply', text: label(saved + 1) }, headers: { 'x-csrf': w.csrf, 'idempotency-key': `${tag}-${saved + 1}` } });
-    if (r.status() === 201) saved++;
-    else if (r.status() === 429) { w = await writer(); sessions++; }
-    else break;
+  let saved = 0, last = 0;
+  while (saved < 55) {
+    const r = await post('/channels/admin/messages', { kind: 'reply', text: label(saved + 1) }, { 'idempotency-key': `${tag}-${saved + 1}` });
+    last = r.status();
+    if (last !== 201) break;
+    saved++;
   }
-  check('55 messages are in the administrators line (two pages)', saved === 55, `saved ${saved}`);
+  check('55 messages are in the administrators line (two pages)', saved === 55, `saved ${saved}${saved < 55 ? `, then ${last}` : ''}`);
 
   // the older page (?before=) answers 500 until released
   const OLDER = /\/api\/v1\/channels\/admin\/messages\?before=/;
@@ -75,7 +71,6 @@ try {
   check('no alert after all pages are loaded', (await olderAlert().count()) === 0);
   check('no page errors', errors.length === 0, errors.join(' | ').slice(0, 200));
 } catch (e) { check('script ran to the end', false, String(e.stack ?? e).split('\n').slice(0, 3).join(' | ')); }
-for (const rc of writers) await rc.dispose().catch(() => {});
 await b.close();
 console.log(bad ? `FAILED: ${bad}` : 'all checks passed');
 process.exit(bad ? 1 : 0);

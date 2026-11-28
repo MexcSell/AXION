@@ -28,7 +28,9 @@ const port = Number(process.env.E2E_PORT || 5192);
 // The perf scripts post far more from one session within a minute: api-c22 N=1000 (1,000 + its probes) and api-c26
 // (FILL 1,000 + BURST 200 + a 240-message mixed thread). At 1,000 a minute their last posts got 429, so the newest
 // message never arrived ("not interactive within the cap", "store has it NO"). 5,000 a minute covers them.
-const E2E_WRITE_LIMITS = { messages: { max: 5000, windowMs: 60_000 } };
+// G1: api-ledger-older-error.mjs (M-151) saves 101 task ledger versions from one session to get a second history page, which
+// the real ledger limit (30 a minute) refuses; 1,000 a minute covers it (its test-only re-sign-in trick is gone).
+const E2E_WRITE_LIMITS = { messages: { max: 5000, windowMs: 60_000 }, ledgers: { max: 1000, windowMs: 60_000 } };
 const start = async () => {
   const a = await buildApp({ databaseUrl: url, logger: false, uploadDir, staffingStepMs: Number(process.env.STAFFING_STEP_MS || 600), demoSeed: process.env.DEMO_SEED !== '0', playbookActiveCap: process.env.PLAYBOOK_ACTIVE_CAP ? Number(process.env.PLAYBOOK_ACTIVE_CAP) : undefined, writeLimits: E2E_WRITE_LIMITS });
   await a.listen({ host: '127.0.0.1', port });
