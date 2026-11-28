@@ -113,7 +113,7 @@ export function makeEffects(cfg: GuardConfig, host: Host, ctx: DeployContext): G
     },
     isAncestor: (a, b) => git.isAncestor(a, b),
     build: (sha) => d.build(sha),
-    checks: (image) => d.checks(image),
+    checks: (image, e2eScripts) => d.checks(image, e2eScripts),
     bootOffline: (image) => d.bootOffline(image),
     backup: () => d.backup(),
     migrate: (image) => d.migrate(image),

@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, writeFileSync, readFileSync, mkdirSync, existsSync } from 'node:fs';
+import { mkdtempSync, writeFileSync, readFileSync, mkdirSync, existsSync, cpSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { parseArgs, UsageError, formatStatus, rollback, main } from './cli.ts';
@@ -648,4 +648,38 @@ test('deploy (I6): the test floor is the larger of baseline.json and the live co
   assert.equal(await c.run(['deploy', 'evolve/main']), 1);
   assert.match(c.out.join('\n'), /test floor 4900 \(live commit's checks; baseline 4836\)/);
   assert.match(c.out.join('\n'), /rejected at checks: passed tests 4836 below the baseline 4900/);
+});
+
+test('deploy (G1): the browser scripts come from the Guard\'s installed e2e-scripts.txt; a missing or malformed list fails closed', async () => {
+  // an installed evolve/ of its own (a copy of this one), with a regression list the repo's copy does not have
+  const installed = join(mkdtempSync(join(tmpdir(), 'guard-installed-')), 'evolve');
+  cpSync(new URL('..', import.meta.url), installed, { recursive: true, filter: (src) => !src.includes('node_modules') });
+  writeFileSync(join(installed, '..', '.dockerignore'), '.git\n');
+  writeFileSync(join(installed, 'e2e-scripts.txt'), '# installed\napi-installed-only.mjs\n\napi-auth-flow.mjs\n');
+  const runIn = async (evolveDir: string) => {
+    const dir = root(BLUE_LIVE);
+    const f = deployHost(dir, [health({ commit: SHA, leader: true })]);
+    const out: string[] = [];
+    const err: string[] = [];
+    const code = await main(['deploy', 'evolve/main', '--front-port', '5291', '--watch', '20', '--drain', '1'], { env: { AXION_GUARD_ROOT: dir }, host: f.host, evolveDir, out: (x) => out.push(x), err: (x) => err.push(x) });
+    return { code, f, out, err };
+  };
+  const ok = await runIn(installed);
+  assert.equal(ok.code, 0, ok.err.join('\n'));
+  const run = ok.f.calls.find((c) => c.cmd === 'docker' && c.args[0] === 'run' && c.args.some((x) => x.startsWith('axion-checks:')))!;
+  assert.ok(run.args.includes('AXION_E2E_SCRIPTS') && !run.args.some((x) => x.startsWith('AXION_E2E_SCRIPTS=')), 'name only in argv');
+  // api-auth-flow.mjs first (listed again: deduplicated), then the installed list; the candidate changed no script
+  assert.equal(run.env?.AXION_E2E_SCRIPTS, 'api-auth-flow.mjs api-installed-only.mjs');
+  // a missing list: no deploy, no docker command
+  rmSync(join(installed, 'e2e-scripts.txt'));
+  const missing = await runIn(installed);
+  assert.equal(missing.code, 1);
+  assert.match(missing.err.join('\n'), /e2e-scripts\.txt/);
+  assert.ok(!missing.f.calls.some((c) => c.cmd === 'docker' && c.args[0] === 'build'), 'nothing was built');
+  // a malformed line: refused with its line number
+  writeFileSync(join(installed, 'e2e-scripts.txt'), 'api-auth-flow.mjs\n../../etc/x.mjs\n');
+  const bad = await runIn(installed);
+  assert.equal(bad.code, 1);
+  assert.match(bad.err.join('\n'), /e2e-scripts\.txt line 2: "\.\.\/\.\.\/etc\/x\.mjs" is not a script name/);
+  rmSync(join(installed, '..'), { recursive: true, force: true });
 });

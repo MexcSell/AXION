@@ -15,6 +15,7 @@ import type { Call } from './testing.ts';
 const SHA = 'b'.repeat(40);
 const BASE = 'a'.repeat(40);
 const TAG = 'bbbbbbbbbbbb-20261126T120000Z';
+const E2E = ['api-auth-flow.mjs', 'api-c05.mjs'];
 const SOCKET_URL = 'postgresql:///axion?host=/var/run/postgresql&user=axion';
 /** F3: every container the Guard starts has bounded logs */
 const LOG = ['--log-opt', 'max-size=10m', '--log-opt', 'max-file=3'];
@@ -588,7 +589,7 @@ test('checks: internal network, throw-away postgres (300 connections) with the s
       }
       return undefined;
     });
-    const r = await makeEffects(cfg, f.host, { frontPort: 5290, database: 'axion' }).checks(TAG);
+    const r = await makeEffects(cfg, f.host, { frontPort: 5290, database: 'axion' }).checks(TAG, E2E);
     assert.equal(r.ok, outcome === 'pass');
     assert.equal(r.passed, 4836);
     const id = 'axion-checks-00000001';
@@ -611,6 +612,7 @@ test('checks: internal network, throw-away postgres (300 connections) with the s
       '--read-only', '--tmpfs', '/tmp:rw,exec,nosuid,nodev,size=4g', '--cap-drop', 'ALL', '--security-opt', 'no-new-privileges', '--user', '998:997',
       '-v', `${join(cfg.evolveDir, 'slot', 'run-checks.sh')}:/guard/run-checks.sh:ro`,
       '-e', 'TEST_DATABASE_URL', '-e', 'E2E_DATABASE_URL', '-e', 'PGUSER=postgres', '-e', 'AXION_REQUIRE_SOCKET_TEST=1',
+      '-e', 'AXION_E2E_SCRIPTS',
       '-v', `${cfg.repo}:/repo.git:ro`, '-e', 'GIT_DIR=/repo.git', '-e', 'GIT_WORK_TREE=/app',
       '-v', `${id}-sock:/var/run/postgresql`, '-v', `${out}:/out`, `axion-checks:${TAG}`, 'bash', '/guard/run-checks.sh',
     ]);
@@ -620,6 +622,8 @@ test('checks: internal network, throw-away postgres (300 connections) with the s
     assert.deepEqual(run.env, {
       TEST_DATABASE_URL: `postgresql://postgres:${pw}@${id}-pg:5432/axion_test`,
       E2E_DATABASE_URL: `postgresql://postgres:${pw}@${id}-pg:5432/axion_e2e`,
+      // G1: the browser scripts reach the container in its environment, space-separated, in the Guard's order
+      AXION_E2E_SCRIPTS: 'api-auth-flow.mjs api-c05.mjs',
     });
     assert.ok(!l.some((x) => x.includes(pw)), 'the password never appears in an argv');
     // I7: the checks image goes right after the run, passed or not
@@ -629,15 +633,21 @@ test('checks: internal network, throw-away postgres (300 connections) with the s
   }
   // a failure while preparing still removes everything
   const f = fakeHost((c) => (c.args[0] === 'volume' && c.args[1] === 'create' ? { code: 1, stderr: 'no space' } : idUser(c)));
-  await assert.rejects(makeEffects(cfg, f.host, { frontPort: 5290, database: 'axion' }).checks(TAG), /no space/);
+  await assert.rejects(makeEffects(cfg, f.host, { frontPort: 5290, database: 'axion' }).checks(TAG, E2E), /no space/);
   assert.deepEqual(f.lines().slice(-4), ['docker rm -f -v axion-checks-00000001-run axion-checks-00000001-pg',
     'docker volume rm axion-checks-00000001-sock', 'docker network rm axion-checks-00000001', `docker image rm axion-checks:${TAG}`]);
   // no summary.json → not ok, passed NaN-free
   const g = fakeHost((c) => (c.args.includes(`axion-checks:${TAG}`) ? { code: 2, stderr: 'TEST_DATABASE_URL is required' } : idUser(c)));
-  const r = await makeEffects(cfg, g.host, { frontPort: 5290, database: 'axion' }).checks(TAG);
+  const r = await makeEffects(cfg, g.host, { frontPort: 5290, database: 'axion' }).checks(TAG, E2E);
   assert.equal(r.ok, false);
   assert.equal(r.passed, 0);
   assert.match(r.log, /summary\.json/);
+  // G1: the adapter refuses a script list that is empty, has a non-script name or a duplicate, before any docker call
+  for (const bad of [[], ['api-auth-flow.mjs', 'x y.mjs'], ['../a.mjs'], ['a.mjs', 'a.mjs'], ['a.js']]) {
+    const h = fakeHost(idUser);
+    await assert.rejects(makeEffects(cfg, h.host, { frontPort: 5290, database: 'axion' }).checks(TAG, bad), /not a list of distinct browser script names/);
+    assert.deepEqual(h.lines(), [], JSON.stringify(bad));
+  }
 });
 
 test('bootOffline: candidate on its own internal network with a throw-away postgres, migrate on start, health ok; removed afterwards', async () => {
@@ -1086,7 +1096,7 @@ test('R31: the checks container runs as the worker user (axion-ws), never the im
     }
     return undefined;
   });
-  await makeEffects(cfg, f.host, { frontPort: 5290, database: 'axion' }).checks(TAG);
+  await makeEffects(cfg, f.host, { frontPort: 5290, database: 'axion' }).checks(TAG, E2E);
   assert.ok(f.lines().includes('id -u axion-ws') && f.lines().includes('getent passwd 987'));
   const run = f.calls.find((c) => c.args.includes(`axion-checks:${TAG}`))!;
   assert.equal(run.args[run.args.indexOf('--user') + 1], '987:982');

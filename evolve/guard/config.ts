@@ -7,8 +7,8 @@
 //   AXION_GUARD_POSTGRES_IMAGE (postgres:16-alpine)  AXION_GUARD_EGRESS (http://axion-egress:3128)
 //   AXION_GUARD_LIVE_ENV (<root>/secrets/live.env)  AXION_GUARD_BACKUP_SCRIPT (<root>/guard/evolve/backup.sh)
 //   AXION_GUARD_FRONT_5XX_LIMIT (5: watch fails on more 5xx answers than this from the candidate, through the front)
-// The trusted files (Dockerfiles, run-checks.sh, entry.mjs, protected.txt, baseline.json) come from the evolve/ directory
-// this file is installed in (R7/R11), never from a candidate; `.dockerignore` from the directory above it.
+// The trusted files (Dockerfiles, run-checks.sh, entry.mjs, protected.txt, baseline.json, e2e-scripts.txt) come from the
+// evolve/ directory this file is installed in (R7/R11), never from a candidate; `.dockerignore` from the directory above it.
 
 import { dirname, isAbsolute, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -31,6 +31,8 @@ export type GuardConfig = {
   evolveDir: string;
   /** the Guard's installed .dockerignore (next to evolveDir) */
   dockerignore: string;
+  /** G1: the browser-script regression list in the installed evolve/ (e2e-scripts.ts), never the candidate's copy */
+  e2eScriptsFile: string;
   repo: string;
   stateDir: string;
   historyFile: string;
@@ -124,6 +126,7 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
     backupScript: path('AXION_GUARD_BACKUP_SCRIPT', join(root, 'guard', 'evolve', 'backup.sh')),
     evolveDir,
     dockerignore: join(evolveDir, '..', '.dockerignore'),
+    e2eScriptsFile: join(evolveDir, 'e2e-scripts.txt'),
     repo: join(root, 'repo.git'),
     stateDir: root,
     historyFile: join(root, 'history.jsonl'),

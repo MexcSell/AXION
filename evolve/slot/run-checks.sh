@@ -15,10 +15,17 @@
 #   PGUSER             the throw-away's role, used by the socket-URL test (migrate-start.test.ts), which connects to
 #                      postgresql:///axion_test?host=/var/run/postgresql: mount the throw-away's socket dir (a shared volume)
 #                      at /var/run/postgresql. Without the socket that test fails (connection refused/ENOENT is not a skip).
-#   AXION_E2E_SCRIPTS  browser scripts for web/scripts/api-e2e.sh, space-separated (default: api-auth-flow.mjs; ruling R6:
-#                      api-flows.mjs still asserts the DEMO missions retired in d637bc6c, so it is not in the default set)
+#   AXION_E2E_SCRIPTS  browser scripts (web/scripts/<name>.mjs), space-separated, each run on its own through the candidate's
+#                      web/scripts/api-e2e.sh (a fresh e2e stack per script). G1: the Guard always sets it (evolve/guard/
+#                      e2e-scripts.ts): api-auth-flow.mjs, then its installed regression list evolve/e2e-scripts.txt, then every
+#                      web/scripts/*.mjs the candidate adds or modifies against the live commit. Unset or empty: the default
+#                      api-auth-flow.mjs (ruling R6: api-flows.mjs still asserts the DEMO missions retired in d637bc6c, so it
+#                      is in neither the default nor the list). Step browser-scripts fails when a name is not a plain script
+#                      name (^[A-Za-z0-9._-]+\.mjs$) or the candidate has no such file: a change cannot drop a regression script
+#                      by deleting or renaming it. The other scripts still run.
 #   CHECKS_OUT (default /out), VITEST_MAX_WORKERS (default 8)
-# Out: $CHECKS_OUT/vitest.json, $CHECKS_OUT/summary.json { passed, failed, skipped, seconds, ok, steps }, $CHECKS_OUT/e2e/*.log
+# Out: $CHECKS_OUT/vitest.json, $CHECKS_OUT/summary.json { passed, failed, skipped, seconds, ok, steps, e2e }, where e2e is
+#      { scripts: { <name>: { exit, seconds } }, missing: [...], badNames: [...] }; $CHECKS_OUT/e2e/<name>/{api,vite}.log
 # Exit 0 only if every step passed. Every step runs even after a failure, so one run reports everything.
 set -uo pipefail
 APP=/app
@@ -81,9 +88,36 @@ step server-typecheck server node node_modules/typescript/bin/tsc --noEmit -p .
 step server-tests server node node_modules/vitest/vitest.mjs run --reporter=json --outputFile="$OUT/vitest.json" --maxWorkers="${VITEST_MAX_WORKERS:-8}"
 step web-typecheck web node node_modules/typescript/bin/tsc --noEmit -p .
 read -r -a E2E_SCRIPTS <<< "${AXION_E2E_SCRIPTS:-api-auth-flow.mjs}"
-step browser-checks web env OUT="$OUT/e2e" bash scripts/api-e2e.sh "${E2E_SCRIPTS[@]}"
+# G1: only plain script names that exist in the candidate reach api-e2e.sh (it runs an argument with a space as a command)
+E2E_RUN=(); E2E_MISSING=(); E2E_BAD=()
+for s in "${E2E_SCRIPTS[@]}"; do
+  if ! [[ "$s" =~ ^[A-Za-z0-9._-]+\.mjs$ ]]; then E2E_BAD+=("$s")
+  elif [ ! -f "$APP/web/scripts/$s" ]; then E2E_MISSING+=("$s")
+  elif [[ " ${E2E_RUN[*]} " != *" $s "* ]]; then E2E_RUN+=("$s"); fi
+done
+browser_scripts() { # the names in AXION_E2E_SCRIPTS that cannot run fail this step, with one clear line each
+  local s
+  for s in "${E2E_BAD[@]}"; do echo "run-checks: browser script name refused: '$s' (must match ^[A-Za-z0-9._-]+\.mjs\$)"; done
+  for s in "${E2E_MISSING[@]}"; do echo "run-checks: browser script web/scripts/$s is missing from the candidate; it is in the Guard's set (AXION_E2E_SCRIPTS), so deleting or renaming it fails the checks"; done
+  [ ${#E2E_BAD[@]} -eq 0 ] && [ ${#E2E_MISSING[@]} -eq 0 ]
+}
+browser_checks() { # each script on a fresh stack of its own (api-e2e.sh), one result line per script in e2e/results.tsv
+  local s r t rc=0
+  : > "$OUT/e2e/results.tsv"
+  for s in "$@"; do
+    t=$(date +%s)
+    env OUT="$OUT/e2e/${s%.mjs}" bash scripts/api-e2e.sh "$s"; r=$?
+    printf '%s\t%s\t%s\n' "$s" "$r" "$(( $(date +%s) - t ))" >> "$OUT/e2e/results.tsv"
+    echo "== browser script $s: exit $r"
+    [ "$r" -eq 0 ] || rc=1
+  done
+  return $rc
+}
+step browser-scripts web browser_scripts
+if [ ${#E2E_RUN[@]} -gt 0 ]; then step browser-checks web browser_checks "${E2E_RUN[@]}"; fi
 
 SECONDS_TOTAL=$(( $(date +%s) - T0 ))
+E2E_MISSING_LIST=$(printf '%s\n' "${E2E_MISSING[@]}"); E2E_BAD_LIST=$(printf '%s\n' "${E2E_BAD[@]}")
 STEPS_JSON="{"; ok=true
 for n in "${ORDER[@]}"; do
   STEPS_JSON+="\"$n\":{\"exit\":${RC[$n]},\"seconds\":${SECS[$n]}},"
@@ -92,7 +126,7 @@ done
 STEPS_JSON="${STEPS_JSON%,}}"
 
 # counts are the server tests' (vitest.json); a missing or unreadable file counts as one failure
-OUT="$OUT" STEPS_JSON="$STEPS_JSON" OK="$ok" SECS_TOTAL="$SECONDS_TOTAL" node -e '
+OUT="$OUT" STEPS_JSON="$STEPS_JSON" OK="$ok" SECS_TOTAL="$SECONDS_TOTAL" E2E_MISSING_LIST="$E2E_MISSING_LIST" E2E_BAD_LIST="$E2E_BAD_LIST" node -e '
 const fs = require("node:fs");
 const out = process.env.OUT;
 let passed = 0, failed = 1, skipped = 0, failures = [];
@@ -105,9 +139,22 @@ try {
     for (const a of f.assertionResults || []) if (a.status === "failed") failures.push(f.name + " > " + a.fullName);
   }
 } catch (e) { failures.push("vitest.json: " + e.message); }
-const summary = { passed, failed, skipped, seconds: Number(process.env.SECS_TOTAL), ok: process.env.OK === "true", steps: JSON.parse(process.env.STEPS_JSON) };
+// G1: one line per browser script (written by browser_checks); a script that did not report counts as not run
+const lines = (v) => String(v || "").split("\n").filter(Boolean);
+const e2e = { scripts: {}, missing: lines(process.env.E2E_MISSING_LIST), badNames: lines(process.env.E2E_BAD_LIST) };
+try {
+  for (const l of lines(fs.readFileSync(out + "/e2e/results.tsv", "utf8"))) {
+    const [name, exit, secs] = l.split("\t");
+    e2e.scripts[name] = { exit: Number(exit), seconds: Number(secs) };
+  }
+} catch { /* no browser script ran */ }
+const summary = { passed, failed, skipped, seconds: Number(process.env.SECS_TOTAL), ok: process.env.OK === "true", steps: JSON.parse(process.env.STEPS_JSON), e2e };
 fs.writeFileSync(out + "/summary.json", JSON.stringify(summary, null, 2) + "\n");
-console.log("== summary " + JSON.stringify(summary));
+console.log("== summary " + JSON.stringify({ ...summary, e2e: undefined }));
 for (const f of failures.slice(0, 50)) console.log("   FAILED " + f);
+// last, so they are in the tail the Guard keeps
+for (const [n, r] of Object.entries(e2e.scripts)) if (r.exit !== 0) console.log("   FAILED browser script " + n + " (exit " + r.exit + ")");
+for (const n of e2e.missing) console.log("   MISSING browser script web/scripts/" + n + " (in the Guard set, not in the candidate)");
+for (const n of e2e.badNames) console.log("   REFUSED browser script name " + JSON.stringify(n));
 '
 [ "$ok" = true ] && exit 0 || exit 1

@@ -25,6 +25,7 @@ import { fileURLToPath } from 'node:url';
 import { Busy, deploy, STEPS } from './deploy.ts';
 import type { Effects, HistoryEntry, Slot } from './deploy.ts';
 import { parseRules } from './classify.ts';
+import { parseE2eList } from './e2e-scripts.ts';
 import { readState, writeState } from './state.ts';
 import type { GuardState } from './state.ts';
 import { loadConfig } from './config.ts';
@@ -459,6 +460,8 @@ export async function main(argv: string[], deps: MainDeps = {}): Promise<number>
             out(`approval of ${c.approve} bound to base ${approvedBase} (the live commit now)`);
           }
           const rules = parseRules(await readFile(join(cfg.evolveDir, 'protected.txt'), 'utf8'));
+          // G1: the browser-script regression list, from the installed copy only; a missing or malformed list fails closed
+          const e2eScripts = parseE2eList(await readFile(cfg.e2eScriptsFile, 'utf8'));
           const baseline = (JSON.parse(await readFile(join(cfg.evolveDir, 'baseline.json'), 'utf8')) as { serverTestsPassed?: unknown }).serverTestsPassed;
           if (!Number.isInteger(baseline)) throw new Error(`${join(cfg.evolveDir, 'baseline.json')} has no integer serverTestsPassed`);
           const active: Slot = s?.active ?? 'blue';
@@ -476,7 +479,7 @@ export async function main(argv: string[], deps: MainDeps = {}): Promise<number>
           // the CLI already holds the lock (taken before reading state.json); the core's lock() is a no-op here
           const result = await deploy({ ...fx, lock: async () => async () => {} }, {
             sha: target, approvedSha: c.approve, approvedBase, watchMs: c.watchS * 1000, baselinePassed: floor,
-            active, stateDir: cfg.stateDir, rules,
+            active, stateDir: cfg.stateDir, rules, e2eScripts,
           });
           out(JSON.stringify(result));
           // rolled back: the switch back ran with this deploy's front port (switchTo moves the front to it)

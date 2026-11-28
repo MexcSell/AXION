@@ -15,6 +15,7 @@ const OTHER = 'c'.repeat(40);
 const LIVE_IMAGE = 'aaaaaaaaaaaa-20261125T100000Z';
 const IMAGE = 'bbbbbbbbbbbb-20261126T120000Z';
 const RULES = parseRules(readFileSync(new URL('../protected.txt', import.meta.url), 'utf8'));
+const REGRESSION = ['api-c05.mjs', 'api-livestatus-loading.mjs'];
 
 const INITIAL: GuardState = {
   active: 'blue', activeImage: LIVE_IMAGE, activeSha: LIVE, previousImage: 'dddddddddddd-20261124T000000Z', previousSha: 'd'.repeat(40),
@@ -59,7 +60,7 @@ function setup(over: Partial<Cfg> = {}, initial: GuardState | null = INITIAL) {
     diff: (base, sha) => eff('diff', [base, sha], cfg.diff),
     isAncestor: (a, b) => eff('isAncestor', [a, b], cfg.ancestor),
     build: (sha) => eff('build', [sha], IMAGE),
-    checks: (image) => eff('checks', [image], cfg.checks),
+    checks: (image, scripts) => eff('checks', [image, scripts], cfg.checks),
     bootOffline: (image) => eff('bootOffline', [image], cfg.boot),
     backup: () => eff('backup', [], '/srv/axion-evolve/backups/axion-20261126.dump'),
     migrate: (image) => eff('migrate', [image], undefined),
@@ -72,13 +73,13 @@ function setup(over: Partial<Cfg> = {}, initial: GuardState | null = INITIAL) {
     record: async (entry) => { history.push(entry); },
     advance: async (sha) => { await eff('advance', [sha], undefined); cfg.live = sha; },
   };
-  const req: DeployRequest = { sha: SHA, watchMs: 1234, baselinePassed: 100, active: 'blue', stateDir: dir, rules: RULES };
+  const req: DeployRequest = { sha: SHA, watchMs: 1234, baselinePassed: 100, active: 'blue', stateDir: dir, rules: RULES, e2eScripts: REGRESSION };
   const names = () => calls.map((c) => c[0]);
   return { dir, cfg, calls, history, fx, req, names };
 }
 
 const PRE_SWITCH: Call[] = [
-  ['lock'], ['liveSha'], ['diff', LIVE, SHA], ['isAncestor', LIVE, SHA], ['build', SHA], ['checks', IMAGE], ['bootOffline', IMAGE],
+  ['lock'], ['liveSha'], ['diff', LIVE, SHA], ['isAncestor', LIVE, SHA], ['build', SHA], ['checks', IMAGE, ['api-auth-flow.mjs', ...REGRESSION]], ['bootOffline', IMAGE],
   ['backup'],
 ];
 
@@ -447,7 +448,7 @@ test('a malformed request (sha not a full commit sha, bad baseline…) fails clo
     { sha: 'evolve/x', approvedSha: 'evolve/x', approvedBase: LIVE }, { sha: SHA.slice(0, 12) }, { sha: SHA.toUpperCase() },
     { approvedSha: 'main' }, { approvedBase: 'HEAD' }, { baselinePassed: NaN }, { baselinePassed: undefined as unknown as number },
     { baselinePassed: -1 }, { watchMs: 0 }, { watchMs: NaN }, { active: 'red' as Slot }, { rules: undefined as unknown as string[] },
-    { stateDir: '' },
+    { stateDir: '' }, { e2eScripts: undefined as unknown as string[] }, { e2eScripts: ['../x.mjs'] }, { e2eScripts: ['a b.mjs'] },
   ];
   for (const over of bad) {
     const s = setup({ diff: [{ path: 'server/migrations/0066_x.up.sql', status: 'A' }] });
@@ -540,4 +541,31 @@ test('advance throws and liveSha() then fails too → deploy throws, marker kept
   assert.equal(st!.deploying!.step, 'record');
   assert.equal(st!.active, 'green');
   assert.deepEqual(s.calls.at(-1), ['unlock']);
+});
+
+test('G1: checks get api-auth-flow.mjs, the installed regression list, then the browser scripts the diff adds or modifies', async () => {
+  const s = setup({ diff: [
+    { path: 'web/src/pages/Home.tsx', status: 'M' },
+    { path: 'web/scripts/api-new-b.mjs', status: 'A' },
+    { path: 'web/scripts/api-new-a.mjs', status: 'A' },
+    { path: 'web/scripts/api-c05.mjs', status: 'M' },
+    { path: 'web/scripts/api-gone.mjs', status: 'D' },
+  ] }, INITIAL);
+  // web/scripts/api-c05.mjs (M) and api-gone.mjs (D) are protected hits: approved here, so the deploy reaches checks
+  const r = await deploy(s.fx, { ...s.req, approvedSha: SHA, approvedBase: LIVE });
+  assert.equal(r.outcome, 'live');
+  const call = s.calls.find((c) => c[0] === 'checks')!;
+  assert.deepEqual(call, ['checks', IMAGE, ['api-auth-flow.mjs', 'api-c05.mjs', 'api-livestatus-loading.mjs', 'api-new-a.mjs', 'api-new-b.mjs']]);
+  const end = s.history.find((h) => h.step === 'checks' && h.event === 'end')!;
+  assert.match(end.detail ?? '', /^passed 100 \(baseline 100\); browser scripts: api-auth-flow\.mjs api-c05\.mjs /);
+});
+
+test('G1: a changed browser script whose name cannot reach a command line rejects the candidate at checks, before the checks run', async () => {
+  const s = setup({ diff: [{ path: 'web/scripts/x y.mjs', status: 'A' }] });
+  const r = await deploy(s.fx, s.req);
+  assert.equal(r.outcome, 'rejected');
+  assert.equal(r.failedStep, 'checks');
+  assert.match(r.reason ?? '', /browser script name refused: "web\/scripts\/x y\.mjs"/);
+  assert.ok(!s.names().includes('checks'), 'the checks container never started');
+  assertLiveUntouched(s.calls);
 });

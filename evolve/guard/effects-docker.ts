@@ -15,6 +15,7 @@ import { names } from './config.ts';
 import type { GuardConfig } from './config.ts';
 import type { Host, RunOpts, RunResult } from './host.ts';
 import { assertSha } from './effects-git.ts';
+import { E2E_SCRIPT_NAME_RE } from './e2e-scripts.ts';
 import { envFileValue, errTail, imageTag, parseHealth, readSummary, renderFrontConf, resolveRunAs, writeAtomic } from './effects-util.ts';
 
 export { errTail, imageTag, renderFrontConf, writeAtomic };
@@ -358,7 +359,12 @@ export function dockerOps(cfg: GuardConfig, host: Host, ctx: DeployContext) {
       }
     },
 
-    async checks(tag: string): Promise<{ ok: boolean; passed: number; log: string }> {
+    async checks(tag: string, e2eScripts: string[]): Promise<{ ok: boolean; passed: number; log: string }> {
+      // G1: the names go into the container's environment and from there onto api-e2e.sh's command line: refuse anything
+      // that is not a plain script name (selectE2eScripts already did; this adapter does not trust its caller)
+      if (e2eScripts.length === 0 || !e2eScripts.every((s) => E2E_SCRIPT_NAME_RE.test(s)) || new Set(e2eScripts).size !== e2eScripts.length) {
+        throw new Error(`checks: not a list of distinct browser script names: ${JSON.stringify(e2eScripts).slice(0, 300)}`);
+      }
       const id = `${cfg.prefix}-checks-${host.randomHex(4)}`;
       const pw = host.randomHex(24);
       const [net, vol, pg, run] = [id, `${id}-sock`, `${id}-pg`, `${id}-run`];
@@ -382,11 +388,13 @@ export function dockerOps(cfg: GuardConfig, host: Host, ctx: DeployContext) {
           '--read-only', '--tmpfs', '/tmp:rw,exec,nosuid,nodev,size=4g', '--cap-drop', 'ALL', '--security-opt', 'no-new-privileges', '--user', runAs,
           '-v', `${join(cfg.evolveDir, 'slot', 'run-checks.sh')}:/guard/run-checks.sh:ro`,
           '-e', 'TEST_DATABASE_URL', '-e', 'E2E_DATABASE_URL', '-e', 'PGUSER=postgres', '-e', 'AXION_REQUIRE_SOCKET_TEST=1',
+          '-e', 'AXION_E2E_SCRIPTS',
           '-v', `${cfg.repo}:/repo.git:ro`, '-e', 'GIT_DIR=/repo.git', '-e', 'GIT_WORK_TREE=/app',
           '-v', `${vol}:/var/run/postgresql`, '-v', `${out}:/out`, n.checks(tag), 'bash', '/guard/run-checks.sh'], {
           env: {
             TEST_DATABASE_URL: `postgresql://postgres:${pw}@${pg}:5432/axion_test`,
             E2E_DATABASE_URL: `postgresql://postgres:${pw}@${pg}:5432/axion_e2e`,
+            AXION_E2E_SCRIPTS: e2eScripts.join(' '),
           },
           timeoutMs: cfg.checksTimeoutMs,
         });

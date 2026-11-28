@@ -34,6 +34,7 @@
 //   record         if liveSha() === deploying.sha (advance happened): only clear `deploying`. Otherwise as for `watch`.
 
 import { classify, touches } from './classify.ts';
+import { E2E_SCRIPT_NAME_RE, selectE2eScripts } from './e2e-scripts.ts';
 import type { ChangeStatus } from './classify.ts';
 import { readState, writeState, STEPS } from './state.ts';
 import type { GuardState, Slot, Step } from './state.ts';
@@ -87,8 +88,12 @@ export interface Effects {
   isAncestor(a: string, b: string): Promise<boolean>;
   /** Builds the app image for `sha` with the Guard's trusted Dockerfiles (R7); returns the image tag `<sha12>-<utc>`. */
   build(sha: string): Promise<string>;
-  /** Runs the checks in no-network containers with the Guard's trusted scripts (R7). `passed` = integer test count. */
-  checks(image: string): Promise<{ ok: boolean; passed: number; log: string }>;
+  /**
+   * Runs the checks in no-network containers with the Guard's trusted scripts (R7). `passed` = integer test count.
+   * `e2eScripts`: the browser scripts to run (G1, e2e-scripts.ts: validated names, deduplicated, in order), handed to the
+   * checks container as AXION_E2E_SCRIPTS.
+   */
+  checks(image: string, e2eScripts: string[]): Promise<{ ok: boolean; passed: number; log: string }>;
   /** Starts the image with no network and empty data; true when /api/v1/health answered. */
   bootOffline(image: string): Promise<boolean>;
   /** Backs up the live DB (and data dir); returns the backup path. */
@@ -137,6 +142,8 @@ export type DeployRequest = {
   stateDir: string;
   /** protected-path rules, parsed from the Guard's own installed protected.txt (never the candidate's) */
   rules: string[];
+  /** G1: the browser-script regression list, parsed from the Guard's own installed e2e-scripts.txt (never the candidate's) */
+  e2eScripts: string[];
 };
 
 export type DeployResult = {
@@ -199,6 +206,9 @@ export function requestProblems(req: DeployRequest): string[] {
   }
   if (typeof r.stateDir !== 'string' || r.stateDir === '') p.push('stateDir must be a non-empty string');
   if (!Array.isArray(r.rules) || !r.rules.every((x) => typeof x === 'string')) p.push('rules must be a list of strings');
+  if (!Array.isArray(r.e2eScripts) || !r.e2eScripts.every((x) => typeof x === 'string' && E2E_SCRIPT_NAME_RE.test(x))) {
+    p.push(`e2eScripts must be a list of script names (${E2E_SCRIPT_NAME_RE.source})`);
+  }
   return p;
 }
 
@@ -292,12 +302,15 @@ async function run(fx: Effects, req: DeployRequest): Promise<DeployResult> {
       const img = await step('build', () => fx.build(sha), (v) => v);
       image = img;
       const checked = await step('checks', async () => {
-        const r = await fx.checks(img);
+        // G1: api-auth-flow.mjs, the installed regression list, and every browser script this diff adds or modifies
+        let scripts: string[] = [];
+        try { scripts = selectE2eScripts(req.e2eScripts, changes); } catch (e) { fail(msg(e)); }
+        const r = await fx.checks(img, scripts);
         if (r?.ok !== true) fail(`checks failed: ${tail(r?.log)}`);
         if (!Number.isInteger(r.passed)) fail(`checks reported no valid passed-test count (${String(r.passed)})`);
         if (r.passed < req.baselinePassed) fail(`passed tests ${r.passed} below the baseline ${req.baselinePassed}`);
-        return r;
-      }, (r) => `passed ${r.passed} (baseline ${req.baselinePassed})`);
+        return { passed: r.passed, scripts };
+      }, (r) => `passed ${r.passed} (baseline ${req.baselinePassed}); browser scripts: ${r.scripts.join(' ')}`);
       await step('boot', async () => {
         if ((await fx.bootOffline(img)) !== true) fail('offline boot failed (no healthy /api/v1/health without network)');
       });
