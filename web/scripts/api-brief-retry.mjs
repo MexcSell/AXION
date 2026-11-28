@@ -1,9 +1,10 @@
 // api mode: the task drawer (DL-13) when its delegation-brief load fails. GET /missions/:id/delegation-briefs answers 500
 // for the first load: the role=alert error offers Retry. Then the next read is held open, Retry is clicked, and the drawer
 // shows "Loading…" (role=status) with the old error gone; the read is let through and the brief card renders, no alert.
-// The task gets a root brief first (recorded through the API) if it has none, so there is a card to show.
+// The script creates its own mission with one task (e2e-task-fixture.ts). The task gets a root brief first (recorded through the API) if it has none, so there is a card to show.
 // Run: ./scripts/api-e2e.sh "DATA_MODE=api node scripts/api-brief-retry.mjs"  (the base URL comes from _base.mjs)
 import { chromium } from 'playwright';
+import { execFileSync } from 'node:child_process';
 import { signIn, settle } from './_session.mjs';
 import { resolveBase } from './_base.mjs';
 const base = resolveBase();
@@ -27,11 +28,16 @@ const call = async (method, path, data) => {
 };
 
 try {
-  // a task of M-126 whose drawer shows a brief card (the same match as the drawer: by taskId, else by the owner's instance)
-  const mid = 'M-126';
-  const tasks = (await call('GET', `/missions/${mid}/tasks`)).body;
-  const task = Array.isArray(tasks) ? tasks[0] : null;
-  check('M-126 has a task', !!task);
+  // a task of a mission of our own whose drawer shows a brief card (the same match as the drawer: by taskId, else by the
+  // owner's instance). G1: not the seeded M-126, which the web client hides (DEMO, d637bc6c); a real mission gets no
+  // tasks, so server/src/cli/e2e-task-fixture.ts adds one once the mission's staffing has started
+  const created = await call('POST', '/missions', { text: 'Brief retry check mission.', files: [], shared: false });
+  const mid = created.body.mission?.id;
+  const staffed = !!mid && await until(async () => ((await call('GET', `/missions/${mid}/hierarchy`)).body.nodes ?? []).length > 0, 30000, 300);
+  const fx = staffed ? JSON.parse(execFileSync('node', ['--env-file=.env', '--import', 'tsx', 'src/cli/e2e-task-fixture.ts', mid], { cwd: new URL('../../server/', import.meta.url).pathname, encoding: 'utf8', stdio: ['ignore', 'pipe', 'inherit'] }).trim().split('\n').pop()) : null;
+  const tasks = fx ? (await call('GET', `/missions/${mid}/tasks`)).body : null;
+  const task = Array.isArray(tasks) ? tasks.find((t) => t.id === fx.taskId) : null;
+  check('a mission of our own has a task', !!task, `mission ${mid ?? 'none'} (${created.status})`);
   if (task) {
     const hasBrief = async () => ((await call('GET', `/missions/${mid}/delegation-briefs`)).body.briefs ?? []).some((x) => x.taskId === task.id || x.toInstanceId === `${mid}:${task.owner}`);
     if (!(await hasBrief())) {

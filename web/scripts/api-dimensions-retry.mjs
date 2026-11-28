@@ -1,4 +1,4 @@
-// api mode: the six dimensions panel (Agents > Dimensions in System Operations) when GET /company/dimensions fails once.
+// api mode: the six dimensions panel (Agents > Dimensions in System Operations) when GET /company/dimensions fails (until Retry).
 // The panel shows a role=alert message with a Retry button ([data-dimensions-retry]); clicking it reads again, the panel
 // becomes data-dimensions=ready with six rows and the alert is gone. No page errors.
 // Run: ./scripts/api-e2e.sh "DATA_MODE=api node scripts/api-dimensions-retry.mjs"  (the base URL comes from _base.mjs)
@@ -18,10 +18,11 @@ const p = await ctx.newPage();
 p.on('pageerror', (e) => errors.push(e.message));
 
 try {
-  // the first GET /company/dimensions answers 500; every later one goes through
-  let failed = 0;
+  // every GET /company/dimensions answers 500 until just before the Retry click (the panel's first load sends more than one
+  // GET in the dev server: StrictMode runs its effect twice, so a fail-once mock is used up by a discarded run)
+  let failed = 0, failing = true;
   await p.route(/\/api\/v1\/company\/dimensions(\?|$)/, (route) => {
-    if (route.request().method() === 'GET' && failed === 0) { failed++; return route.fulfill({ status: 500, contentType: 'application/json', body: JSON.stringify({ code: 'INTERNAL', message: 'mocked failure' }) }); }
+    if (route.request().method() === 'GET' && failing) { failed++; return route.fulfill({ status: 500, contentType: 'application/json', body: JSON.stringify({ code: 'INTERNAL', message: 'mocked failure' }) }); }
     return route.continue();
   });
 
@@ -29,11 +30,12 @@ try {
   const panel = p.locator('.dim-wrap');
   const alert = panel.locator('[role=alert]');
   check('the failed load marks the panel data-dimensions=error', await until(async () => (await p.locator('[data-dimensions="error"]').count()) === 1, 15000));
-  check('the mocked failure was served once', failed === 1, String(failed));
+  check('the mocked failure was served', failed > 0, String(failed));
   check('the panel shows a role=alert message', (await alert.count()) === 1);
   const retry = alert.locator('[data-dimensions-retry]');
   check('the alert offers a Retry button [data-dimensions-retry]', (await retry.count()) === 1);
 
+  failing = false;
   await retry.click();
   await settle(p);
   check('after Retry the panel is data-dimensions=ready', await until(async () => (await p.locator('[data-dimensions="ready"]').count()) === 1, 15000));

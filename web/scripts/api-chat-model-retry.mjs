@@ -1,6 +1,6 @@
 // api mode: Settings › AI Chat when its load of the chat model route fails. GET /chat-model answers 500 for the first
 // load: the role=alert "Could not load the chat model" panel offers Retry. Then the route is let through, Retry is clicked,
-// and the model list (data-chat-model rows) appears and the alert is gone.
+// and the loaded route panel (its "Chat model order" list) appears and the alert is gone.
 // Run: ./scripts/api-e2e.sh "DATA_MODE=api node scripts/api-chat-model-retry.mjs"  (the base URL comes from _base.mjs)
 import { chromium } from 'playwright';
 import { signIn, settle } from './_session.mjs';
@@ -38,7 +38,9 @@ try {
 
   failing = false;
   await retry.click();
-  check('AI Chat: after Retry the model list appears', await until(async () => (await p.locator('[data-chat-model]').count()) > 0, 10000));
+  // the loaded route panel: its order list renders even with no model configured (the throw-away e2e server has none, so
+  // there may be no [data-chat-model] row at all)
+  check('AI Chat: after Retry the chat model order appears', await until(async () => (await p.locator('ol[aria-label="Chat model order"]').count()) === 1, 10000));
   check('AI Chat: after Retry the alert is gone', await until(async () => (await alert.count()) === 0, 5000));
   check('no page errors', errors.length === 0, errors.join(' | ').slice(0, 200));
 } catch (e) { check('script ran to the end', false, String(e.stack ?? e).split('\n').slice(0, 3).join(' | ')); }

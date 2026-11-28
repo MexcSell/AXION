@@ -3,6 +3,7 @@
 // GET /missions/:id/delegation-briefs is answered with a 500.
 // Run: ./scripts/api-e2e.sh "DATA_MODE=api node scripts/api-brief-error-alert.mjs"  (the base URL comes from _base.mjs)
 import { chromium } from 'playwright';
+import { execFileSync } from 'node:child_process';
 import { signIn, settle } from './_session.mjs';
 import { resolveBase } from './_base.mjs';
 const base = resolveBase();
@@ -18,11 +19,21 @@ const p = await ctx.newPage();
 p.on('pageerror', (e) => errors.push(e.message));
 const goto = async (path) => { await p.goto(base + path, { waitUntil: 'domcontentloaded' }); await settle(p); };
 
+// G1: a mission of this script's own with one task. A real mission gets no tasks (nothing executes yet), and the seeded DEMO
+// missions that have tasks are hidden by the web client (d637bc6c), so server/src/cli/e2e-task-fixture.ts adds one task
+// (owned by the mission's first agent instance) once the mission's staffing has started.
+const missionWithTask = async (page, label) => {
+  const me = await (await page.request.get(base + '/api/v1/me')).json();
+  const r = await page.request.post(base + '/api/v1/missions', { data: { text: `${label} check mission.`, files: [], shared: false }, headers: { 'x-csrf': me.me.csrf, 'idempotency-key': `${label}-${Date.now()}` } });
+  const mission = (await r.json().catch(() => ({}))).mission?.id;
+  if (!mission) return null;
+  const staffed = await until(async () => ((await (await page.request.get(base + `/api/v1/missions/${mission}/hierarchy`)).json()).nodes ?? []).length > 0, 30000, 300);
+  if (!staffed) return null;
+  const fx = JSON.parse(execFileSync('node', ['--env-file=.env', '--import', 'tsx', 'src/cli/e2e-task-fixture.ts', mission], { cwd: new URL('../../server/', import.meta.url).pathname, encoding: 'utf8', stdio: ['ignore', 'pipe', 'inherit'] }).trim().split('\n').pop());
+  return { mission, task: fx.taskId, owner: fx.owner };
+};
 try {
-  const csrfFree = async (path) => (await (await p.request.get(base + '/api/v1' + path)).json().catch(() => ({})));
-  const ms = (await csrfFree('/missions')).missions ?? [];
-  let target = null;
-  for (const m of ms) { const ts = await csrfFree(`/missions/${m.id}/tasks`); if (Array.isArray(ts) && ts.length) { target = { mission: m.id, task: ts[0].id }; break; } }
+  const target = await missionWithTask(p, 'brief-error-alert');
   check('a mission with a task exists', !!target);
   if (target) {
     const re = /\/api\/v1\/missions\/[^/]+\/delegation-briefs/;
@@ -35,12 +46,14 @@ try {
     await dlg.waitFor({ timeout: 8000 });
     let seen = [];
     const ok = await until(async () => {
-      seen = await dlg.locator('[role=alert]').evaluateAll((els) => els.map((e) => ({ t: (e.textContent || '').replace(/\s+/g, ' ').trim(), d: getComputedStyle(e).display })));
+      seen = await dlg.locator('[role=alert]').evaluateAll((els) => els.map((e) => ({ t: (e.textContent || '').replace(/\s+/g, ' ').trim(), d: e.style.display })));
       return seen.some((x) => /\S/.test(x.t));
     }, 15000);
     check('Task drawer: the brief failed-load text is in role=alert', ok, ok ? '' : `saw: ${JSON.stringify(seen).slice(0, 160)}`);
     const hit = seen.find((x) => /\S/.test(x.t));
-    check('Task drawer: the brief error text stays inline', hit?.d === 'inline', hit?.d ?? '');
+    // its own style (display: inline, like the loading text); the drawer body is a flex column, so the computed display of any
+    // child, the plain <span> this replaced included, is blockified: the style is what this change controls (G1)
+    check('Task drawer: the brief error text stays inline (style display: inline)', hit?.d === 'inline', hit?.d ?? '');
     await p.unroute(re, h).catch(() => {});
   }
   check('no page errors', errors.length === 0, errors.join(' | ').slice(0, 200));

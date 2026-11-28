@@ -61,8 +61,11 @@ try {
   await rel();
 
   // (c) Mission > Ledger tab: loading, then failed (the failure keeps its own error panel)
-  const ms = (await (await p.request.get(base + '/api/v1/missions')).json().catch(() => ({}))).missions ?? [];
-  check('a mission exists', ms.length > 0);
+  // G1: a mission of our own (the first one the API lists is a seeded DEMO mission, which the web client hides since d637bc6c)
+  const me = await (await p.request.get(base + '/api/v1/me')).json();
+  const made = await p.request.post(base + '/api/v1/missions', { data: { text: 'Ledger loading check mission.', files: [], shared: false }, headers: { 'x-csrf': me.me.csrf, 'idempotency-key': `h6-ledger-${Date.now()}` } });
+  const ms = [(await made.json().catch(() => ({}))).mission].filter(Boolean);
+  check('a mission exists', ms.length > 0, String(made.status()));
   if (ms.length) {
     const LD = /\/api\/v1\/missions\/[^/]+\/ledgers(\?|$)/;
     rel = await gate(LD, 'slow');
