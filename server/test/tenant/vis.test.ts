@@ -25,6 +25,8 @@ const NOT_REACHED: Record<string, string> = {
   'GET /chat-model/usage': 'administrator-only (the member gets 403); chat call counts per day and model from the audit log, no mission data',
   'GET /evolve/settings': 'administrator-only (the member gets 403); evolution step 3: the loop limits, the pause and the runner status, no mission data',
   'GET /evolve/scorecard': 'administrator-only (the member gets 403); evolution step 3: scorecard rows of improve changes (their mission ids, titles and owner names); the fixture has no improve change, so nothing moves',
+  'GET /evolve/strategies': 'administrator-only (the member gets 403); evolution step 4: the strategy versions (guidance text, states, aggregate bench numbers), no mission data',
+  'GET /evolve/bench-runs': 'administrator-only (the member gets 403); evolution step 4: bench runs and their task ids, no mission data',
   'GET /cloud-models': 'the live cloud models (owner 2026-11-24): ids, model names, token variable names and call counters, no mission data',
 };
 /** Routes that serve a fixed record or the caller's own session and carry no mission data at all. */

@@ -78,6 +78,7 @@ export type CliSignals = {
 export type ChangeRow = {
   commit: string; at: string; outcome: string;
   failedStep?: string; mission?: string; origin?: string; testsPassed?: number; rollbackSeconds?: number; reason?: string;
+  strategyVersion?: number;
 };
 /** the runner status of `sync` (EvolveRunnerStatus in shared/contracts/src/evolve-loop.ts) */
 export type EvolveRunnerStatus = {

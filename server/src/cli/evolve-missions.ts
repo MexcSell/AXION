@@ -31,7 +31,35 @@
  *                                    counted; a bad envelope is exit 2 and writes nothing
  *   settings-pause [--by <admin username>]  stdin {reason}  → {ok:true, settings}   the Settings › Evolution pause, as that admin (default: the
  *   settings-resume [--by <admin username>]                 → {ok:true, settings}   first approved admin); audited "set from the host by Claude Code"
- *   settings-set [--by <admin username>]    stdin {ideasEnabled?, changesPerDay?, wallMinutes?, engineerMinutes?, rollbacksToPause?} → {ok:true, settings}
+ *   settings-set [--by <admin username>]    stdin {ideasEnabled?, changesPerDay?, wallMinutes?, engineerMinutes?, rollbacksToPause?,
+ *                                                  selfImproveEnabled?, benchCyclesPerDay? (0..2)} → {ok:true, settings}
+ *
+ * Step 4 (strategy as data, the replay benchmark; migration 0067). Every stdin is one JSON object; unknown keys are exit 2.
+ *   claimable                      → {claimable: boolean} | {claimable:false, halted:true, reason}   whether `next` would claim now; reads only
+ *                                    (the runner's day cap is the runner's own check)
+ *   strategy-active                → {strategy: StrategyDto | null}
+ *   strategy-list                  → {strategies: StrategyDto[]}   every version, newest first (at most 500)
+ *   strategy-seed      stdin {engineerGuidance, ideaGuidance} → {ok:true, seeded: boolean}   v1 active, proposed_by 'seed', only while no row exists
+ *   strategy-candidate stdin {parentVersion, engineerGuidance, ideaGuidance, rationale} → {version} | exit 1 {error:'no_such_parent'}
+ *                                    proposed_by 'gm', state candidate. Each slot is cut to 4,000 characters (rationale too); NUL or a lone
+ *                                    surrogate is exit 2. Not redacted here: the runner redacts before it writes (C2, capGuidance)
+ *   strategy-decide    stdin {version, state:'active'|'refused', reason, bench: StrategyBench|null} → {ok:true, version, state, retired: <old active>|null}
+ *                                    active: the old active → retired and the candidate → active, in one transaction. Exit 1, nothing written:
+ *                                    {error:'no_such_strategy'|'not_candidate'|'cooling_off'|'parent_not_active'|'idea_changed', reason}
+ *                                    (cooling_off: a rollback less than 24 h ago, the reason starts "cooling-off:"; a refusal is never blocked)
+ *   strategy-activate  stdin {version, by?: <admin username>} → {ok:true, strategy, retired} | exit 1 {error:'no_such_strategy'|'already_active'|
+ *                                    'never_active'|'bench_running'}   the rollback, the same rule as POST /evolve/strategies/:version/activate
+ *                                    (default by: the first approved admin); audited "set from the host by Claude Code"
+ *   bench-start        stdin {id, strategyVersion, split, benchBase, purpose} → {ok:true, id} | exit 1 {error:'run_exists'|'no_such_strategy'} |
+ *                                    {error:'cap', count}   (a third manual run of the UTC day; S4-R11)
+ *   bench-result       stdin {runId, taskId, solved, failedStep, engineerSeconds, filesChanged} → {ok:true} | exit 1 {error:'no_such_run'|'run_not_running'}
+ *   bench-end          stdin {runId, state:'done'|'stopped'|'error', solved, total, engineerSeconds} → {ok:true} | exit 1 (as bench-result)
+ *   bench-cached       stdin {strategyVersion, split, benchBase, maxAgeDays? (1..7, default 7)} → {run: BenchRunDto (with every task's result) | null}
+ *                                    the newest `done` run that ended within maxAgeDays
+ *   bench-count-today  stdin {purpose} → {count}   runs of that purpose started since UTC midnight, whatever their state
+ *   strategy-evidence  stdin {since: ISO, excludeMissions: M-id[], limit? (1..30, default 30)} → {missions: EvidenceMission[]}   the outcomes of
+ *                                    improve missions created after `since` and not excluded (state, attempts, failed step, reviewer/proof/Guard
+ *                                    lines), clipped, not redacted (the runner redacts)
  *
  * Texts from the runner and the agents are stored verbatim (never interpreted), cut to fixed lengths (see CAPS). Every write takes the
  * mission row lock first (`select … for update`) and merges into the row it read; state changes use system actions only.
@@ -45,6 +73,7 @@ import { resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { z } from 'zod';
 import { makePool, tx, type Db, type Tx } from '../db.ts';
+import { advisoryXactLock } from '../locks.ts';
 import { emit } from '../events/hooks.ts';
 import { audit } from '../audit.ts';
 import { transition, type MissionAction, type MissionStatus } from '../missions/machine.ts';
@@ -52,9 +81,12 @@ import { createMission } from '../missions/service.ts';
 import { staffingStep } from '../missions/staffing-sim.ts';
 import { readEffectiveHalt } from '../jobs/run-halts.ts';
 import { normalizeName } from '../auth/names.ts';
-import { readSettings, writeSettings, setPause, upsertChanges, writeRunnerStatus, revertRequests, recordRevert, revertMission, type ChangeRow } from '../evolve-loop/store.ts';
+import { readSettings, writeSettings, setPause, upsertChanges, writeRunnerStatus, revertRequests, recordRevert, revertMission, type ChangeRow,
+  activeStrategy, listStrategies, seedStrategy, insertCandidate, decideStrategy, activateStrategy, startBenchRun, recordBenchResult, endBenchRun, cachedBenchRun,
+  benchRunsToday, strategyEvidence } from '../evolve-loop/store.ts';
 import { SettingsIn, PauseReason } from '../evolve-loop/schemas.ts';
-import { EVOLVE_OUTCOMES, EVOLVE_ORIGINS, EVOLVE_PAUSE_REASON_MAX, type EvolveRunnerStatus, type EvolveSettings } from '../../../shared/contracts/src/evolve-loop.ts';
+import { EVOLVE_OUTCOMES, EVOLVE_ORIGINS, EVOLVE_PAUSE_REASON_MAX, STRATEGY_SLOT_MAX, BENCH_SPLITS, BENCH_PURPOSES, type EvolveRunnerStatus, type EvolveSettings,
+  type StrategyBench } from '../../../shared/contracts/src/evolve-loop.ts';
 import type { EvolveInfo, EvolveState, IdeaInfo } from '../../../web/src/data/types.ts';
 
 const TENANT = 't-1';
@@ -205,15 +237,8 @@ async function haltState(db: Db | Tx): Promise<{ out: { halted: false } | { halt
 }
 const halted = async (db: Db | Tx) => (await haltState(db)).out;
 
-async function next(io: CliIo) {
-  const now = io.now?.() ?? Date.now();
-  return tx(io.pool, async (c) => {
-    const { out: h, settings } = await haltState(c);
-    if (h.halted) return { mission: null, ...h };
-    // reverts first, then owner requests, then ideas (G5), oldest first; idea missions wait while ideas are off.
-    // A row another runner holds is skipped, and every clause is checked again on the locked row
-    const cand = (await c.query(
-      `select m.id from missions m
+/** The mission `next` claims ($1 tenant, $2 RECLAIMABLE, $3 ideas on): reverts first, then owner requests, then ideas, oldest first. Shared with `claimable`. */
+const CLAIM_SQL = `select m.id from missions m
          join mission_revisions r on r.mission_id = m.id and r.revision = m.current_revision
          join users u on u.id = m.owner_id
          join users cb on cb.id = r.created_by
@@ -223,8 +248,16 @@ async function next(io: CliIo) {
           and m.presentation->'staffing'->>'stage' = 'working'
           and ($3::boolean or coalesce(m.presentation->>'origin', 'owner') <> 'idea')
         order by case m.presentation->>'origin' when 'revert' then 0 when 'idea' then 2 else 1 end, m.created_at, m.id
-        limit 1
-        for update of m skip locked`, [TENANT, RECLAIMABLE, settings.ideasEnabled])).rows[0];
+        limit 1`;
+
+async function next(io: CliIo) {
+  const now = io.now?.() ?? Date.now();
+  return tx(io.pool, async (c) => {
+    const { out: h, settings } = await haltState(c);
+    if (h.halted) return { mission: null, ...h };
+    // reverts first, then owner requests, then ideas (G5), oldest first; idea missions wait while ideas are off.
+    // A row another runner holds is skipped, and every clause is checked again on the locked row
+    const cand = (await c.query(`${CLAIM_SQL} for update of m skip locked`, [TENANT, RECLAIMABLE, settings.ideasEnabled])).rows[0];
     if (!cand) return { mission: null };
     const r = await lockMission(c, cand.id);
     const p = r?.presentation ?? {};
@@ -494,6 +527,7 @@ const ChangeRowIn = z.object({
   commit: z.string().regex(/^[0-9a-f]{40}$/), at: isoTime, outcome: z.enum(EVOLVE_OUTCOMES),
   failedStep: cut(CAPS.short).optional(), mission: z.string().max(40).regex(/^M-\d+$/).optional(), origin: z.enum(EVOLVE_ORIGINS).optional(),
   testsPassed: int4.optional(), rollbackSeconds: int4.optional(), reason: cut(300).optional(),
+  strategyVersion: z.number().int().min(1).max(999_999_999).optional(), // step 4 (P4): from the runner-history claim line
 }).strict() satisfies z.ZodType<ChangeRow>;
 const RunnerIn = z.object({
   at: isoTime, paused: cut(EVOLVE_PAUSE_REASON_MAX).nullable(), quotaUntil: isoTime.nullable(), streak: int4, changesToday: int4,
@@ -519,10 +553,129 @@ async function sync(io: CliIo) {
   return { ok: true, upserted, skipped };
 }
 
+// ---- evolution step 4: the strategy, the replay benchmark, the proposer's evidence, claimable
+
+/** S4-R11: manual bench runs per UTC day (`bench-start` refuses a third). */
+export const MANUAL_BENCH_PER_DAY = 2;
+/** S4-R11: the active strategy's cached scores are reused for at most this many days. */
+export const BENCH_CACHE_DAYS = 7;
+const version = z.number().int().min(1).max(999_999_999);
+const slot = cut(STRATEGY_SLOT_MAX);
+const runId = z.string().regex(/^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/, 'a run id (letters, digits, _ and -; at most 64)');
+const benchBase = z.string().regex(/^[0-9a-f]{40}$/, 'a full 40-hex commit id');
+const SeedIn = z.object({ engineerGuidance: slot, ideaGuidance: slot }).strict();
+const CandidateIn = z.object({ parentVersion: version, engineerGuidance: slot, ideaGuidance: slot, rationale: cut(STRATEGY_SLOT_MAX) }).strict();
+const count = z.number().int().min(0).max(100_000);
+const BenchIn = z.object({
+  benchBase, trainSolved: count, trainTotal: count, holdoutSolved: count.nullable(), holdoutTotal: count.nullable(),
+  engineerSeconds: z.number().int().min(0).max(2 ** 31 - 1), runIds: z.array(runId).max(8),
+}).strict() satisfies z.ZodType<StrategyBench>;
+const DecideIn = z.object({ version, state: z.enum(['active', 'refused']), reason: line(600), bench: BenchIn.nullable() }).strict();
+const ActivateIn = z.object({ version, by: z.string().min(1).max(80).refine(storable).optional() }).strict();
+const BenchStartIn = z.object({ id: runId, strategyVersion: version, split: z.enum(BENCH_SPLITS), benchBase, purpose: z.enum(BENCH_PURPOSES) }).strict();
+const BenchResultIn = z.object({
+  runId, taskId: z.string().regex(/^[A-Za-z0-9][A-Za-z0-9_.-]{0,79}$/, 'a task id'), solved: z.boolean(), failedStep: cut(CAPS.short).nullable(),
+  engineerSeconds: z.number().int().min(0).max(2 ** 31 - 1), filesChanged: z.number().int().min(0).max(100_000),
+}).strict();
+const BenchEndIn = z.object({ runId, state: z.enum(['done', 'stopped', 'error']), solved: count, total: count, engineerSeconds: z.number().int().min(0).max(2 ** 31 - 1) }).strict()
+  .refine((b) => b.solved <= b.total, 'solved is more than total');
+const CachedIn = z.object({ strategyVersion: version, split: z.enum(BENCH_SPLITS), benchBase, maxAgeDays: z.number().int().min(1).max(BENCH_CACHE_DAYS).optional() }).strict();
+const PurposeIn = z.object({ purpose: z.enum(BENCH_PURPOSES) }).strict();
+const EvidenceIn = z.object({
+  since: z.string().max(40).refine((x) => Number.isFinite(Date.parse(x)), 'an ISO time'),
+  excludeMissions: z.array(z.string().regex(/^M-\d{1,9}$/)).max(CAPS.list), limit: z.number().int().min(1).max(30).optional(),
+}).strict();
+
+async function claimable(io: CliIo) {
+  const { out: h, settings } = await haltState(io.pool);
+  if (h.halted) return { claimable: false, ...h };
+  const r = (await io.pool.query(CLAIM_SQL, [TENANT, RECLAIMABLE, settings.ideasEnabled])).rows[0];
+  return { claimable: !!r };
+}
+
+async function strategySeed(io: CliIo) {
+  const b = await readJson(io, SeedIn);
+  return { ok: true, seeded: await tx(io.pool, (c) => seedStrategy(c, TENANT, b)) };
+}
+
+async function strategyCandidate(io: CliIo) {
+  const b = await readJson(io, CandidateIn);
+  const v = await tx(io.pool, (c) => insertCandidate(c, TENANT, { ...b, proposedBy: 'gm' }));
+  if (v === null) throw refuse({ error: 'no_such_parent' });
+  return { version: v };
+}
+
+async function strategyDecide(io: CliIo) {
+  const b = await readJson(io, DecideIn);
+  return tx(io.pool, async (c) => {
+    const r = await decideStrategy(c, TENANT, { ...b, now: io.now?.() ?? Date.now() });
+    if (r.kind === 'refused') throw refuse({ error: r.error, reason: r.reason });
+    await audit(c, { tenantId: TENANT, actor: ACTOR, action: 'evolve.strategy.decide', subject: `strategy-v${b.version}`, result: 'ok', correlationId: `evolve-strategy-${b.version}`,
+      detail: { state: r.state, retired: r.retired, bench: b.bench } });
+    return { ok: true, version: b.version, state: r.state, retired: r.retired };
+  });
+}
+
+async function strategyActivate(io: CliIo) {
+  const b = await readJson(io, ActivateIn);
+  const u = await settingsAdmin(b.by === undefined ? [] : ['--by', b.by], io);
+  return tx(io.pool, async (c) => {
+    const r = await activateStrategy(c, TENANT, b.version, u);
+    if (r.kind !== 'ok') throw refuse({ error: r.kind === 'unknown' ? 'no_such_strategy' : r.kind === 'busy' ? 'bench_running' : r.kind });
+    await audit(c, { tenantId: TENANT, actor: u.id, action: 'evolve.strategy.activate', subject: `strategy-v${b.version}`, result: 'ok', correlationId: `evolve-host-${Date.now()}`,
+      detail: { version: b.version, retired: r.retired, note: NOTE } });
+    return { ok: true, strategy: r.strategy, retired: r.retired };
+  });
+}
+
+async function benchStart(io: CliIo) {
+  const b = await readJson(io, BenchStartIn);
+  return tx(io.pool, async (c) => {
+    if (b.purpose === 'manual') {
+      // one manual run at a time decides the count (the runner holds its host lock anyway)
+      await advisoryXactLock(c, 'evolve-bench-manual:' + TENANT);
+      const n = await benchRunsToday(c, TENANT, 'manual', io.now?.() ?? Date.now());
+      if (n >= MANUAL_BENCH_PER_DAY) throw refuse({ error: 'cap', count: n });
+    }
+    const r = await startBenchRun(c, TENANT, b);
+    if (r === 'exists') throw refuse({ error: 'run_exists' });
+    if (r === 'no_strategy') throw refuse({ error: 'no_such_strategy' });
+    return { ok: true, id: b.id };
+  });
+}
+
+const runRefusal = (r: 'ok' | 'no_run' | 'not_running') => { if (r !== 'ok') throw refuse({ error: r === 'no_run' ? 'no_such_run' : 'run_not_running' }); return { ok: true }; };
+async function benchResult(io: CliIo) {
+  const b = await readJson(io, BenchResultIn);
+  return runRefusal(await tx(io.pool, (c) => recordBenchResult(c, TENANT, b)));
+}
+async function benchEnd(io: CliIo) {
+  const b = await readJson(io, BenchEndIn);
+  return runRefusal(await tx(io.pool, (c) => endBenchRun(c, TENANT, b)));
+}
+async function benchCached(io: CliIo) {
+  const b = await readJson(io, CachedIn);
+  return { run: await cachedBenchRun(io.pool, TENANT, { ...b, maxAgeDays: b.maxAgeDays ?? BENCH_CACHE_DAYS, now: io.now?.() ?? Date.now() }) };
+}
+async function benchCountToday(io: CliIo) {
+  const b = await readJson(io, PurposeIn);
+  return { count: await benchRunsToday(io.pool, TENANT, b.purpose, io.now?.() ?? Date.now()) };
+}
+async function evidence(io: CliIo) {
+  const b = await readJson(io, EvidenceIn);
+  return { missions: await strategyEvidence(io.pool, TENANT, { since: new Date(b.since).toISOString(), exclude: b.excludeMissions, limit: b.limit ?? 30 }) };
+}
+
 const COMMANDS = 'halted | recover | next | progress <id> | finish <id> | approved <id> | file --owner <name> --text <text> | file --origin idea | '
-  + 'file --origin revert --of <id> --commit <sha> --by <user id> | config | signals | sync | settings-pause [--by <admin>] | settings-resume [--by <admin>] | settings-set [--by <admin>]';
+  + 'file --origin revert --of <id> --commit <sha> --by <user id> | config | signals | sync | settings-pause [--by <admin>] | settings-resume [--by <admin>] | settings-set [--by <admin>] | '
+  + 'claimable | strategy-active | strategy-list | strategy-seed | strategy-candidate | strategy-decide | strategy-activate | bench-start | bench-result | bench-end | '
+  + 'bench-cached | bench-count-today | strategy-evidence';
+/** step 4: the commands that read one JSON object on stdin */
+const STEP4_STDIN = ['strategy-seed', 'strategy-candidate', 'strategy-decide', 'strategy-activate', 'bench-start', 'bench-result', 'bench-end', 'bench-cached',
+  'bench-count-today', 'strategy-evidence'];
 /** the commands that read one JSON object on stdin */
-export const readsStdin = (argv: string[]) => ['progress', 'finish', 'sync', 'settings-pause', 'settings-set'].includes(argv[0]) || (argv[0] === 'file' && flag(argv, '--origin') === 'idea');
+export const readsStdin = (argv: string[]) => ['progress', 'finish', 'sync', 'settings-pause', 'settings-set', ...STEP4_STDIN].includes(argv[0])
+  || (argv[0] === 'file' && flag(argv, '--origin') === 'idea');
 
 /** The whole CLI without the process: tests call it in-process with their own pool. */
 export async function runCli(argv: string[], io: CliIo): Promise<CliResult> {
@@ -542,6 +695,19 @@ export async function runCli(argv: string[], io: CliIo): Promise<CliResult> {
     else if (cmd === 'settings-pause') out = await settingsPause(argv, io, true);
     else if (cmd === 'settings-resume') out = await settingsPause(argv, io, false);
     else if (cmd === 'settings-set') out = await settingsSet(argv, io);
+    else if (cmd === 'claimable') out = await claimable(io);
+    else if (cmd === 'strategy-active') out = { strategy: await activeStrategy(io.pool, TENANT) };
+    else if (cmd === 'strategy-list') out = { strategies: await listStrategies(io.pool, TENANT, 500) };
+    else if (cmd === 'strategy-seed') out = await strategySeed(io);
+    else if (cmd === 'strategy-candidate') out = await strategyCandidate(io);
+    else if (cmd === 'strategy-decide') out = await strategyDecide(io);
+    else if (cmd === 'strategy-activate') out = await strategyActivate(io);
+    else if (cmd === 'bench-start') out = await benchStart(io);
+    else if (cmd === 'bench-result') out = await benchResult(io);
+    else if (cmd === 'bench-end') out = await benchEnd(io);
+    else if (cmd === 'bench-cached') out = await benchCached(io);
+    else if (cmd === 'bench-count-today') out = await benchCountToday(io);
+    else if (cmd === 'strategy-evidence') out = await evidence(io);
     else throw usage(`commands: ${COMMANDS}`);
     return { code: 0, out };
   } catch (e) {

@@ -93,6 +93,8 @@ export const NOID_CASES: Record<string, SwapCase> = {
 };
 /** Write routes with an id that c79's WRITE_CASES does not cover (its WRITE_EXCEPTIONS), built here for the caller's own tenant. */
 export const SWAP_ID_EXTRA: Record<string, SwapCase> = {
+  // evolution step 4: the caller's own tenant's version 1 (the fixture has no strategy, so 404 either way); a forged tenant field changes nothing
+  'POST /evolve/strategies/:version/activate': jsonCase('POST', () => ({ url: '/evolve/strategies/1/activate', body: {} })),
   'POST /organization/revisions/:seq/rollback-proposal': jsonCase('POST', (t) => ({ url: `/organization/revisions/${t.ids.revision}/rollback-proposal`, body: { why: 'swap' }, headers: idem() })),
 };
 /** Every write route is either a swap case or a listed exception (none today); the inventory test fails on anything else. */
