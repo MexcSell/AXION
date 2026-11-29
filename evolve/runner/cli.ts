@@ -22,6 +22,8 @@
 //                                         picked, judged, wouldFile}; writes nothing (no history, pause, quota pause or mission)
 //   axion-evolve ideas --on | --off       step 3 (G3): Settings › Evolution ideas on/off from the host (the mission CLI's
 //                                         settings-set, as the first approved administrator); prints the stored settings
+//   axion-evolve strategy status          step 4 (Task 3): the active strategy in the DB (its version and both guidance slots,
+//                                         redacted) and what the runner would use; reads only, writes nothing (no seed)
 // run, once and approve: the first SIGTERM/SIGINT stops after the current step and removes the Workshop and typecheck
 // containers at once (the Workshop holds TOKEN1; its 30 min wall lives in the runner); a second one exits now. A Guard
 // deploy runs detached in its own session and is never signalled.
@@ -41,6 +43,7 @@ import { effectiveLimits } from './limits.ts';
 import type { Limits } from './limits.ts';
 import { blockedAreas } from './churn.ts';
 import type { RunnerPaths } from './config.ts';
+import { capGuidance, SEED_STRATEGY } from './strategy.ts';
 
 export const USAGE = `usage: axion-evolve <command>
   axion-evolve run                      (the service: loop forever, poll 30 s)
@@ -55,12 +58,13 @@ export const USAGE = `usage: axion-evolve <command>
   axion-evolve file --owner <name> --text <text>   (file an owner request: an improve mission; prints its id)
   axion-evolve ideas --dry-run          (one GM idea round, nothing filed or written; prints one JSON line)
   axion-evolve ideas --on | --off       (Settings › Evolution: the GM's ideas on or off)
+  axion-evolve strategy status          (the active strategy: version and guidance; writes nothing)
 exit codes: 0 live/noop/done, 1 failed/refused/error, 2 usage, 3 needs the owner's approval, 4 busy, 5 nothing claimed`;
 
 export type Command =
   | { cmd: 'help' } | { cmd: 'run' } | { cmd: 'once'; inject: boolean } | { cmd: 'approve'; mission: string }
   | { cmd: 'status' } | { cmd: 'pause'; reason: string; settings?: true } | { cmd: 'resume'; settings?: true } | { cmd: 'sweep' }
-  | { cmd: 'file'; owner: string; text: string } | { cmd: 'ideas'; mode: 'dry-run' | 'on' | 'off' };
+  | { cmd: 'file'; owner: string; text: string } | { cmd: 'ideas'; mode: 'dry-run' | 'on' | 'off' } | { cmd: 'strategy'; action: 'status' };
 
 /** D9: the one pause-reason cap (EVOLVE_PAUSE_REASON_MAX) */
 export const PAUSE_REASON_MAX = 200;
@@ -112,6 +116,9 @@ export function parseArgs(argv: string[]): Command {
       if (rest.length !== 1 || !Object.hasOwn(modes, rest[0])) throw new UsageError('ideas takes exactly one of --dry-run, --on, --off');
       return { cmd: 'ideas', mode: modes[rest[0] as keyof typeof modes] };
     }
+    case 'strategy':
+      if (rest.length !== 1 || rest[0] !== 'status') throw new UsageError('strategy takes status');
+      return { cmd: 'strategy', action: 'status' };
     default: throw new UsageError(`unknown command ${JSON.stringify(cmd)}`);
   }
 }
@@ -148,6 +155,30 @@ async function status(fx: RunnerEffects, paths: RunnerPaths): Promise<string> {
     ...h.slice(-12).map((e) => `  ${e.at} ${e.event}${e.mission ? ` ${e.mission}` : ''}${e.attempt ? ` a${e.attempt}` : ''}${e.outcome ? ` ${e.outcome}` : ''}${e.commit ? ` ${e.commit.slice(0, 12)}` : ''}${e.reason ? ` — ${e.reason}` : ''}`),
   ];
   return lines.join('\n');
+}
+
+/**
+ * `strategy status` (step 4): `strategy-active` read once, nothing written (no seed). The guidance is shown redacted and capped
+ * as the prompts get it (capGuidance); an unreadable strategy says what the runner would use instead.
+ */
+async function strategyStatus(fx: RunnerEffects): Promise<{ code: number; text: string }> {
+  const secrets = await fx.secrets().catch(() => [] as string[]);
+  if (secrets.length === 0) return { code: 1, text: 'axion-evolve strategy status: the secrets (secrets/*.env) cannot be read; nothing is shown unredacted' };
+  const slot = (name: string, g: string) => [`${name} (${g.length} characters):`, ...(g === '' ? ['  (empty)'] : g.split('\n').map((l) => `  ${l}`))];
+  let s: Awaited<ReturnType<RunnerEffects['missions']['strategyActive']>>;
+  try {
+    s = await fx.missions.strategyActive();
+  } catch (e) {
+    const m = capGuidance(e instanceof Error ? e.message : String(e), secrets).slice(0, 300);
+    return { code: 1, text: [`active strategy: cannot be read (${m})`, `the runner uses the last version it read, else the seed text (v1):`,
+      ...slot('engineer guidance', SEED_STRATEGY.engineerGuidance), ...slot('idea guidance', SEED_STRATEGY.ideaGuidance)].join('\n') };
+  }
+  if (s === null) {
+    return { code: 0, text: ['active strategy: none in the database (the runner seeds v1 at its next start or claim)', 'v1 (the seed):',
+      ...slot('engineer guidance', SEED_STRATEGY.engineerGuidance), ...slot('idea guidance', SEED_STRATEGY.ideaGuidance)].join('\n') };
+  }
+  return { code: 0, text: [`active strategy: v${s.version}`, ...slot('engineer guidance', capGuidance(s.engineerGuidance, secrets)),
+    ...slot('idea guidance', capGuidance(s.ideaGuidance, secrets))].join('\n') };
 }
 
 export type MainDeps = {
@@ -268,6 +299,11 @@ export async function main(argv: string[], deps: MainDeps = {}): Promise<number>
         err(`axion-evolve ideas --dry-run: ${s.length ? redactSecrets(m, s).slice(0, 500) : 'failed (details withheld: the secrets to redact them with cannot be read)'}`);
         return 1;
       } finally { await release(); }
+    }
+    case 'strategy': {
+      const r = await strategyStatus(fx);
+      (r.code === 0 ? out : err)(r.text);
+      return r.code;
     }
     case 'resume': {
       if (c.settings) {

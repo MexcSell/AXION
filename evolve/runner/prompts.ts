@@ -3,6 +3,7 @@
 // (JSON with `<` escaped, so it cannot close its block; the diff inside a nonce fence) and labelled as such.
 
 import { randomBytes } from 'node:crypto';
+import { STRATEGY_HEADER } from './strategy.ts';
 
 /** step 3: the GM's idea behind an `origin: 'idea'` mission (a host copy of IdeaInfo in web/src/data/types.ts; host code imports no server or web code) */
 export type IdeaInfo = { title: string; goal: string; check: string; area: string[]; why: string };
@@ -41,7 +42,12 @@ export const E2E_CONTRACT = [
   '- exit non-zero when any check fails (process.exit(bad ? 1 : 0)).',
 ];
 
-export function engineerPrompt(o: { mission: Mission; attempt: number; feedback?: string; protectedPatterns: string[] }): string {
+/**
+ * Step 4 (Task 3, §6.2): everything here is fixed. `guidance` (the active strategy's engineer slot, capGuidance'd by the caller)
+ * comes last, after the report-format block (and after the feedback block on later attempts), under STRATEGY_HEADER; it is
+ * omitted when empty. House rule 1 of step 3 ("one small, focused change …") moved into the seed (SEED_STRATEGY).
+ */
+export function engineerPrompt(o: { mission: Mission; attempt: number; feedback?: string; protectedPatterns: string[]; guidance?: string }): string {
   const m = o.mission;
   const plain = o.protectedPatterns.filter((r) => !r.startsWith('modify:'));
   const modify = o.protectedPatterns.filter((r) => r.startsWith('modify:')).map((r) => r.slice('modify:'.length));
@@ -63,14 +69,13 @@ export function engineerPrompt(o: { mission: Mission; attempt: number; feedback?
     '</mission_untrusted>',
     '',
     'House rules:',
-    '1. Make one small, focused change that does what the mission asks. No unrelated refactors, renames or reformatting.',
-    '2. Keep every existing test passing. Do not weaken, skip or delete tests or checks.',
-    '3. Add or extend a test for new behaviour, next to the code it covers, the way the existing tests there do.',
-    '4. Do not touch protected paths: edits there are refused, and any change to them stops the release. Protected (globs):',
+    '1. Keep every existing test passing. Do not weaken, skip or delete tests or checks.',
+    '2. Add or extend a test for new behaviour, next to the code it covers, the way the existing tests there do.',
+    '3. Do not touch protected paths: edits there are refused, and any change to them stops the release. Protected (globs):',
     ...prot,
     '  - **/.git/**, .git*, **/.gitattributes',
-    `5. Do not add ${FLAG_LIST} unless the mission asks for exactly that.`,
-    '6. Never read or write outside /work. Never put secrets, tokens or environment values in files or in your report.',
+    `4. Do not add ${FLAG_LIST} unless the mission asks for exactly that.`,
+    '5. Never read or write outside /work. Never put secrets, tokens or environment values in files or in your report.',
     '',
     ...E2E_CONTRACT,
   ];
@@ -89,7 +94,13 @@ export function engineerPrompt(o: { mission: Mission; attempt: number; feedback?
     'When you are done, end your reply with exactly one report block (one JSON object, short plain sentences):',
     '<report>{"goal": "what the mission wants", "changed": ["path: what changed"], "how_checked": "which tests cover it", "expected_effect": "what the owner will see"}</report>',
   );
-  return parts.join('\n');
+  return withGuidance(parts.join('\n'), o.guidance);
+}
+
+/** step 4: the fixed text, then (when there is any) the header and the strategy's guidance, last */
+export function withGuidance(fixed: string, guidance?: string): string {
+  const g = (guidance ?? '').trim();
+  return g === '' ? fixed : `${fixed}\n\n${STRATEGY_HEADER}\n${g}`;
 }
 
 /** step 3 (C1): the reviewer judges an idea mission's idea too, not only the diff against it */

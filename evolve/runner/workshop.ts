@@ -302,7 +302,7 @@ export type ReviewResult = { ok: boolean; concerns: string[]; quota?: { until: n
  * exceeds cfg.engineerCapMs (the host ceiling).
  */
 export async function runEngineer(
-  o: { changeDir: string; mission: Mission; attempt: number; feedback?: string; capMs?: number },
+  o: { changeDir: string; mission: Mission; attempt: number; feedback?: string; capMs?: number; guidance?: string },
   x: Exec,
   cfg: WorkshopConfig,
 ): Promise<EngineerResult> {
@@ -324,7 +324,8 @@ export async function runEngineer(
   const size = JSON.stringify(settings).length;
   if (size > MAX_SETTINGS) return { ok: false, report: '', timedOut: false, error: `refused before the run: the settings are too large (${size} bytes, ${MAX_SETTINGS} allowed)` };
   const name = `${cfg.namePrefix}-${o.mission.id}-a${o.attempt}`;
-  const prompt = engineerPrompt({ mission: o.mission, attempt: o.attempt, feedback: o.feedback, protectedPatterns: rules });
+  // step 4 (Task 3): the active strategy's engineer guidance, appended after the fixed text (C4: the prompt is built here)
+  const prompt = engineerPrompt({ mission: o.mission, attempt: o.attempt, feedback: o.feedback, protectedPatterns: rules, guidance: o.guidance });
   const args = dockerRun(cfg, name, tree, engineerArgs({ model: cfg.model, settings }));
   const capMs = typeof o.capMs === 'number' && Number.isFinite(o.capMs) && o.capMs > 0 ? Math.min(o.capMs, cfg.engineerCapMs) : cfg.engineerCapMs;
   const r = await cliRun(x, name, args, prompt, capMs, cfg.secrets);

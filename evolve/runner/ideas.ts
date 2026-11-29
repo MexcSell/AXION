@@ -13,13 +13,14 @@ import { classify } from '../guard/classify.ts';
 import { areaBlocked } from './churn.ts';
 import type { ChurnEntry } from './churn.ts';
 import { loadRules, redactSecrets } from './gates.ts';
-import { parseReview } from './prompts.ts';
+import { parseReview, withGuidance } from './prompts.ts';
 import type { IdeaInfo } from './prompts.ts';
 import { boundSignals } from './signals.ts';
 import type { Signals } from './signals.ts';
 import type { Limits } from './limits.ts';
 import { claimsToday, stopReason, storable } from './loop.ts';
 import type { CliConfig, CliSignals, RunnerEffects } from './loop.ts';
+import { activeStrategy } from './strategy.ts';
 
 /**
  * The GM's idea: a host copy of IDEA_LIMITS in server/src/cli/evolve-missions.ts (Task 2); host code imports no server code.
@@ -43,10 +44,14 @@ const fits = (s: string) => !s.includes('\u0000') && !LONE.test(s);
 
 // ---- the prompts ----
 
-export function ideaPrompt(o: { signals: Signals; protectedPatterns: string[]; recent: { title: string; state: string | null }[] }, nonce: string = randomBytes(6).toString('hex')): string {
+/**
+ * Step 4 (Task 3): `guidance` (the active strategy's idea slot) comes last under STRATEGY_HEADER, omitted when empty. Rule 1 of
+ * step 3 ("one small, focused change … a concrete signal supports") moved into the seed (SEED_STRATEGY); the judge still checks it.
+ */
+export function ideaPrompt(o: { signals: Signals; protectedPatterns: string[]; recent: { title: string; state: string | null }[]; guidance?: string }, nonce: string = randomBytes(6).toString('hex')): string {
   const plain = o.protectedPatterns.filter((r) => !r.startsWith('modify:'));
   const modify = o.protectedPatterns.filter((r) => r.startsWith('modify:')).map((r) => r.slice('modify:'.length));
-  return [
+  return withGuidance([
     `You are the GM of AXION, a web application (server/ = Node.js + TypeScript API, web/ = React front end). Your job now: propose small improvements to AXION that the signals below support.`,
     'The code is in /work, a read-only copy of the live version. Your tools are Read, Glob and Grep, inside /work only: no edits, no shell, no network.',
     '',
@@ -56,21 +61,20 @@ export function ideaPrompt(o: { signals: Signals; protectedPatterns: string[]; r
     '</signals_untrusted>',
     '',
     'Rules for every idea:',
-    '1. One small, focused change (a few files) that a concrete signal above supports: an error that keeps occurring, a check that failed, a backlog item.',
-    '2. Never propose changes to protected paths (they need the owner):',
+    '1. Never propose changes to protected paths (they need the owner):',
     ...plain.map((r) => `  - ${r}`),
     ...(modify.length ? [`  - existing files under ${modify.join(', ')} (new test files there are fine)`] : []),
-    '3. Never propose new dependencies, network calls or DB schema changes.',
-    '4. Never propose to weaken, skip or remove tests or checks.',
-    '5. Never repeat a change listed above that was rolled back, rejected, failed or reverted, nor an idea that is still open.',
-    '6. Each idea names a `check`: what the engineer can write a test for, to show the change works.',
-    '7. `area`: 1 to 8 repository paths (directories or files) the change touches, as narrow as possible (e.g. web/src/features/mission, not web or web/src), without globs, a leading ./ or a trailing /. '
+    '2. Never propose new dependencies, network calls or DB schema changes.',
+    '3. Never propose to weaken, skip or remove tests or checks.',
+    '4. Never repeat a change listed above that was rolled back, rejected, failed or reverted, nor an idea that is still open.',
+    '5. Each idea names a `check`: what the engineer can write a test for, to show the change works.',
+    '6. `area`: 1 to 8 repository paths (directories or files) the change touches, as narrow as possible (e.g. web/src/features/mission, not web or web/src), without globs, a leading ./ or a trailing /. '
       + 'List the new test files the check needs too (new test files under server/test or web/scripts are fine; existing ones there are protected), with at least one non-test path: an idea whose area lists only tests is dropped.',
     '',
     'Answer with at most 3 ideas, best first, as exactly one block of JSON at the end of your reply:',
     '<ideas>[{"title": "8-120 characters", "goal": "20-600 characters: what changes and why it helps", "check": "10-400 characters: the test that proves it", "area": ["web/src/…"], "why": "up to 400 characters: the signal that supports it"}]</ideas>',
     'If nothing is worth doing, answer <ideas>[]</ideas>.',
-  ].join('\n');
+  ].join('\n'), o.guidance);
 }
 
 export function judgePrompt(o: { idea: IdeaInfo; signals: Signals }): string {
@@ -244,7 +248,7 @@ const msg = (e: unknown) => (e instanceof Error ? e.message : String(e));
  * export → signals → idea call → parse → pick → judge. `checkpoint` (ideaTick only) is asked after the idea call (a pause, a run
  * halt or a stop since the tick began ends the round). Throws only on an effect failure; the tree is removed in every case.
  */
-async function ideaRound(fx: RunnerEffects, secrets: string[], checkpoint?: () => Promise<string | null>): Promise<Round> {
+async function ideaRound(fx: RunnerEffects, secrets: string[], checkpoint?: () => Promise<string | null>, o: { dryRun?: boolean } = {}): Promise<Round> {
   const id = `idea-${stamp(fx.now())}`;
   const r: Round = { signalsBytes: 0, ideas: [], dropped: [], picked: null, judged: null };
   try {
@@ -254,10 +258,12 @@ async function ideaRound(fx: RunnerEffects, secrets: string[], checkpoint?: () =
     r.signalsBytes = Buffer.byteLength(JSON.stringify(signals));
     const rules = loadRules();
     const avoid = avoidList(raw.cli.missions, fx.now()).map((m) => ({ title: storable(redactSecrets(m.title, secrets)).slice(0, 120), state: m.state }));
+    // step 4 (Task 3): the active strategy's idea guidance (never throws; a dry run never seeds)
+    const strategy = await activeStrategy(fx, { seed: !o.dryRun });
     // S3-R9: a pause, halt or stop set while the tree was exported and the signals gathered: no idea container is started
     const before = checkpoint ? await checkpoint() : null;
     if (before) return { ...r, end: { outcome: 'error', reason: `stopped before the idea call: ${before}` } };
-    const run = await fx.idea({ changeDir, prompt: ideaPrompt({ signals, protectedPatterns: rules, recent: avoid }) });
+    const run = await fx.idea({ changeDir, prompt: ideaPrompt({ signals, protectedPatterns: rules, recent: avoid, guidance: strategy.ideaGuidance }) });
     if (run.quota) return { ...r, end: { outcome: 'quota', reason: `Claude 1's usage limit was reached (the GM's idea call)`, quota: run.quota } };
     if (!run.ok) return { ...r, end: { outcome: 'error', reason: `the GM's idea call did not complete: ${run.error ?? (run.timedOut ? 'timed out' : 'no answer')}` } };
     r.ideas = parseIdeas(redactSecrets(run.text, secrets), secrets);
@@ -354,7 +360,7 @@ export async function ideasDryRun(fx: RunnerEffects): Promise<{ signalsBytes: nu
   picked: IdeaInfo | null; judged: { ok: boolean; concerns: string[] } | null; wouldFile: boolean; error?: string }> {
   const secrets = await fx.secrets().catch(() => [] as string[]);
   if (secrets.length === 0) throw new Error('the secrets (secrets/*.env) cannot be read; no idea call without redaction');
-  const r = await ideaRound(fx, secrets);
+  const r = await ideaRound(fx, secrets, undefined, { dryRun: true });
   const out = { signalsBytes: r.signalsBytes, ideas: r.ideas, dropped: r.dropped, picked: r.picked, judged: r.judged, wouldFile: !r.end && r.picked !== null };
   return r.end && (r.end.outcome === 'error' || r.end.outcome === 'quota') ? { ...out, error: storable(redactSecrets(r.end.reason, secrets)).slice(0, 300) } : out;
 }

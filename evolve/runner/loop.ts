@@ -48,6 +48,8 @@ import { fileRevertRequest, prepareRevert, recordReverted } from './revert.ts';
 import type { IdeaInfo } from './prompts.ts';
 import type { WorkshopRun } from './workshop.ts';
 import type { RawSignals } from './signals.ts';
+import { activeStrategy, seedAtStartup, strategySupported } from './strategy.ts';
+import type { StrategyRead } from './strategy.ts';
 
 export type Refusal = { error: string; [k: string]: unknown };
 export type WriteResult = { ok: true } | { ok: false; refusal: Refusal };
@@ -78,7 +80,11 @@ export type CliSignals = {
 export type ChangeRow = {
   commit: string; at: string; outcome: string;
   failedStep?: string; mission?: string; origin?: string; testsPassed?: number; rollbackSeconds?: number; reason?: string;
+  /** step 4 (P4): the strategy version the change's claim used (the claim line's strategyVersion) */
+  strategyVersion?: number;
 };
+/** step 4 (Task 1's StrategyDto, the fields the runner reads): `strategy-active` */
+export type CliStrategy = { version: number; engineerGuidance: string; ideaGuidance: string };
 /** the runner status of `sync` (EvolveRunnerStatus in shared/contracts/src/evolve-loop.ts) */
 export type EvolveRunnerStatus = {
   at: string; paused: string | null; quotaUntil: string | null; streak: number; changesToday: number;
@@ -117,6 +123,13 @@ export interface MissionCli {
    * staffing_unfinished with the mission's id, …) or failure throws
    */
   fileRevert(r: { mission: string; commit: string; by: string }): Promise<{ id: string } | { exists: string }>;
+  /**
+   * step 4 (Task 3): `strategy-active`: the active strategy, or null when the DB holds none. Throws on any failure; a CLI that
+   * does not know the command (an older live image: exit 2 usage) throws an error with `unsupported: true`.
+   */
+  strategyActive(): Promise<CliStrategy | null>;
+  /** step 4 (Task 3): `strategy-seed`, {engineerGuidance, ideaGuidance} on stdin: v1 active, only if no strategy exists; throws on failure */
+  strategySeed(g: { engineerGuidance: string; ideaGuidance: string }): Promise<void>;
 }
 
 /** one line of runner-history.jsonl: outcomes and pointers only, never a diff, a report or a secret */
@@ -138,6 +151,11 @@ export type HistoryEntry = {
    * its parent) and areas: the `reverted` churn entry whoever sees the revert go live writes (runChange, approve, settle)
    */
   revertOf?: { mission: string; commit: string; patchId: string; areas: string[] };
+  /**
+   * step 4 (P4), on a claim line: the version of the strategy whose guidance the change's engineer got (a version read from the
+   * DB, now or earlier in this process). Absent for a revert (no engineer) and when no version was ever read (the seed text).
+   */
+  strategyVersion?: number;
 };
 export type GuardStep = { step: string; event: 'start' | 'end'; ok?: boolean; detail?: string };
 export type GuardResult = { outcome: string; failedStep?: string; reason?: string; image?: string; hits?: string[]; base?: string };
@@ -180,7 +198,9 @@ export interface RunnerEffects {
   /** `git archive <base>` into <changeDir>/tree, owned by the Workshop user axion-ws (R31); returns changeDir */
   exportTree(id: string, attempt: number, base: string): Promise<string>;
   /** `capMs` (step 3): the effective cap of this run: min(the DB's engineer minutes, the change's remaining wall time), ≥ 60 s */
-  engineer(o: { changeDir: string; mission: Mission; attempt: number; feedback?: string; capMs: number }): Promise<EngineerResult>;
+  engineer(o: { changeDir: string; mission: Mission; attempt: number; feedback?: string; capMs: number;
+    /** step 4 (Task 3): the active strategy's engineer guidance (capGuidance'd), appended after the fixed prompt */
+    guidance?: string }): Promise<EngineerResult>;
   /** the tree as a commit on `parent` (scratch objects, hooks off); null when the tree equals the parent's */
   commit(o: { changeDir: string; parent: string; message: string }): Promise<string | null>;
   /** `once --inject-failure` only: a commit on `parent` that fails the Guard's watch */
@@ -504,7 +524,9 @@ type Deployed = { ref: string; sha: string; base: string; since: string };
  * the engineer gets min(engineer minutes, remaining wall) (≥ 60 s); Claude 1's usage limit requeues the mission (B8); an
  * engineer diff identical (git patch-id) to a churn entry goes back to the engineer; the Guard's answer records churn.
  */
-export async function runChange(fx: RunnerEffects, m: Mission, opts: { inject: boolean; limits: Limits }): Promise<ChangeOutcome> {
+export async function runChange(fx: RunnerEffects, m: Mission, opts: { inject: boolean; limits: Limits;
+  /** step 4 (Task 3): the strategy read at the claim (one read per change: every attempt gets the same guidance) */
+  strategy?: StrategyRead }): Promise<ChangeOutcome> {
   const t0 = fx.now();
   const lim = opts.limits;
   /** M3: the Guard's time (deploys and busy waits) is not the runner's work: excluded from the wall clock */
@@ -601,7 +623,8 @@ export async function runChange(fx: RunnerEffects, m: Mission, opts: { inject: b
 
         // ---- engineer (nothing it produced is shown before the gates) ----
         const capMs = Math.max(60_000, Math.min(lim.engineerMs, lim.wallMs - elapsed()));
-        const eng = await fx.engineer({ changeDir, mission: m, attempt, capMs, ...(feedback !== undefined ? { feedback } : {}) });
+        const guidance = opts.strategy?.engineerGuidance;
+        const eng = await fx.engineer({ changeDir, mission: m, attempt, capMs, ...(feedback !== undefined ? { feedback } : {}), ...(guidance ? { guidance } : {}) });
         if (eng.containerAlive) {
           if (eng.quota) await fx.writeQuotaPause(eng.quota.until, `Claude 1's usage limit was reached (the engineer, ${m.id} attempt ${attempt})`);
           return await end('failed', 'failed', `The engineer's container could not be confirmed gone, so its tree was not used (nothing committed): ${eng.error ?? ''}`, { state: 'failed' });
@@ -1008,7 +1031,7 @@ async function syncIfChanged(fx: RunnerEffects, limits: Limits | null, reason: s
     const paused = reason ?? (hostPause !== null ? `the runner is paused (PAUSED: ${hostPause.trim()})` : null)
       ?? (quotaUntil !== null ? `Claude 1's usage limit was reached: paused until ${isoOf(quotaUntil)}` : null);
     const payload = {
-      changes: scorecardRows(await fx.guardLines(), history, secrets),
+      changes: scorecardRows(await fx.guardLines(), history, secrets, { strategyVersion: strategySupported(fx) }),
       runner: runnerStatus({ now, paused, quotaUntil, history, limits: st.limits ?? HOST_LIMITS, churn: await fx.readChurn(), secrets }),
     };
     const hash = payloadHash(payload);
@@ -1110,7 +1133,10 @@ async function tickBody(fx: RunnerEffects, inject: boolean, cadence: boolean, t:
     await fx.missions.finish(m.id, { outcome: 'failed', text: 'The runner cannot use this revert request (unusable revert: no valid mission and commit to undo).', evolve: { state: 'failed' } }).catch(() => null);
     return { kind: 'idle' };
   }
-  await fx.appendHistory({ event: 'claim', mission: m.id, origin: m.origin });
+  // step 4 (Task 3, P4): one strategy read per claimed change (never for a revert: no engineer); it never throws, and a failed
+  // read uses the last version read, else the seed text (Review Focus 3). Its version goes on the claim line (never EvolvePatch)
+  const strategy = m.origin === 'revert' ? undefined : await activeStrategy(fx);
+  await fx.appendHistory({ event: 'claim', mission: m.id, origin: m.origin, ...(strategy && strategy.source !== 'seed' ? { strategyVersion: strategy.version } : {}) });
   const prev = lastEnd(h, m.id);
   let liveSha: string | null;
   try {
@@ -1136,7 +1162,7 @@ async function tickBody(fx: RunnerEffects, inject: boolean, cadence: boolean, t:
   } else {
     // a revert is never injected (its lines are not marked injected: approve refuses an injected held entry, churn skips one)
     if (inject && m.origin === 'revert') fx.log(`${m.id} is a revert: --inject-failure does not apply to it; it runs as a plain revert`);
-    out = await runChange(fx, m, { inject: inject && m.origin !== 'revert', limits });
+    out = await runChange(fx, m, { inject: inject && m.origin !== 'revert', limits, ...(strategy ? { strategy } : {}) });
   }
   // I3: a refused write, a finish that threw or a runner error: settle now (reconcile, then recover when nothing is open); N1:
   // also after the "Already live" finish failed
@@ -1172,6 +1198,8 @@ export async function startup(fx: RunnerEffects): Promise<void> {
   const secrets = await fx.secrets().catch(() => [] as string[]);
   if (secrets.length === 0) throw new Error('startup: the secrets (secrets/*.env) cannot be read; the runner refuses to write anything unredacted');
   await settle(fx, { wait: true, recover: true, limit: async () => HOST_LIMITS.rollbacksToPause });
+  // step 4 (C14): seed v1 when the DB holds no strategy (never throws; a failed seed is tried again at the next claim's read)
+  if (!fx.stopping()) await seedAtStartup(fx);
 }
 
 /** `axion-evolve once`: startup and one tick under one hold of the lock */

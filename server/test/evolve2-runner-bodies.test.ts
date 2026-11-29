@@ -1,6 +1,6 @@
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import { makeTestApp, withAdmin, type TestApp } from './helpers.ts';
-import { runCli, IDEA_LIMITS as CLI_IDEA_LIMITS, isCanonicalArea as cliIsCanonicalArea } from '../src/cli/evolve-missions.ts';
+import { runCli, readsStdin, IDEA_LIMITS as CLI_IDEA_LIMITS, isCanonicalArea as cliIsCanonicalArea } from '../src/cli/evolve-missions.ts';
 import { approve, once } from '../../evolve/runner/loop.ts';
 import type { ChangeRow as HostChangeRow, CliConfig, CliSignals, DeployAnswer, EvolveRunnerStatus as HostRunnerStatus, HistoryEntry, MissionCli, RevertResult, RunnerEffects, WriteResult } from '../../evolve/runner/loop.ts';
 import type { IdeaInfo as HostIdeaInfo, Mission } from '../../evolve/runner/prompts.ts';
@@ -10,6 +10,7 @@ import type { IdeaInfo } from '../../web/src/data/types.ts';
 import type { DbSettings } from '../../evolve/runner/limits.ts';
 import type { ChurnEntry } from '../../evolve/runner/churn.ts';
 import type { EngineerResult } from '../../evolve/runner/workshop.ts';
+import { strategyOfCli } from '../../evolve/runner/effects.ts';
 import type { ChangeRow } from '../src/evolve-loop/store.ts';
 import type { EvolveRunnerStatus, EvolveSettings } from '../../shared/contracts/src/evolve-loop.ts';
 
@@ -39,6 +40,9 @@ const SECRET = 'fw2-secret-' + 'q'.repeat(24);
 const diffOf = (file: string, added: string[]) =>
   [`diff --git a/${file} b/${file}`, 'index 1111111..2222222 100644', `--- a/${file}`, `+++ b/${file}`,
     `@@ -1,1 +1,${added.length + 1} @@`, ' ctx', ...added.map((l) => `+${l}`), ''].join('\n');
+
+/** step 4: the mission CLI has Task 1's strategy commands (strategy-seed reads stdin: P5) */
+const CLI_HAS_STRATEGY = readsStdin(['strategy-seed']);
 
 /** the mission CLI in-process: exit 0 → ok, exit 1 → a refusal, anything else (exit 2 = a body the schema refused) throws */
 function realMissions(bodies: { cmd: string; body: unknown; code: number; out: unknown }[]): MissionCli {
@@ -105,6 +109,20 @@ function realMissions(bodies: { cmd: string; body: unknown; code: number; out: u
       if (r.code === 0 && typeof r.out.id === 'string') return { id: r.out.id };
       if (r.code === 1 && r.out.error === 'revert_exists' && typeof r.out.id === 'string') return { exists: r.out.id };
       throw new Error(`evolve-missions file --origin revert: exit ${r.code} ${JSON.stringify(r.out)}`);
+    },
+    // step 4 (Task 3): the real CLI's strategy commands, as effects.ts calls them. Before Task 1's CLI is in the tree (no
+    // strategy-seed in readsStdin) they answer as an older CLI does (unsupported) without a call; once it is, every body is checked
+    async strategyActive() {
+      if (!CLI_HAS_STRATEGY) throw Object.assign(new Error('evolve-missions strategy-active: unknown command (Task 1 not merged)'), { unsupported: true });
+      const r = await call(['strategy-active']);
+      if (r.code === 2 && r.out.error === 'usage') throw Object.assign(new Error('evolve-missions strategy-active: unknown command'), { unsupported: true });
+      if (r.code !== 0) throw new Error(`evolve-missions strategy-active: exit ${r.code} ${JSON.stringify(r.out)}`);
+      return strategyOfCli(r.out);
+    },
+    async strategySeed(g) {
+      if (!CLI_HAS_STRATEGY) throw new Error('evolve-missions strategy-seed: unknown command (Task 1 not merged)');
+      const r = await call(['strategy-seed'], g);
+      if (r.code !== 0) throw new Error(`evolve-missions strategy-seed: exit ${r.code} ${JSON.stringify(r.out)}`);
     },
   };
 }
@@ -543,5 +561,28 @@ describe('the runner loop through the real mission CLI (M12: bodies and schemas 
     expect(bad.code).toBe(2);
     const badClear = await runCli(['progress', id], { pool: t.pool, stdin: async () => JSON.stringify({ by: 'gm', text: 'x', evolve: { state: 'working' }, clear: ['state'] }) });
     expect(badClear.code).toBe(2);
+  });
+});
+
+describe('step 4 (Task 3): the strategy through the real mission CLI', () => {
+  it.runIf(CLI_HAS_STRATEGY)('an empty table is seeded with v1 at startup; the claim line and the synced row carry strategyVersion 1; every body is accepted', async () => {
+    const id = await fileOne('Make the missions list denser.');
+    const f = fakeRunner();
+    const r = await once(f.fx, { inject: false });
+    expect(r.kind === 'change' && r.outcome.outcome, JSON.stringify(f.bodies.filter((b) => b.code !== 0))).toBe('live');
+    expect(f.bodies.filter((b) => b.code !== 0)).toEqual([]);
+    expect(f.bodies.filter((b) => b.cmd === 'strategy-seed')).toHaveLength(1);
+    expect(f.history.find((h) => h.event === 'claim' && h.mission === id)?.strategyVersion).toBe(1);
+    const sync = f.bodies.filter((b) => b.cmd === 'sync').at(-1)!;
+    expect((sync.body as { changes: { mission?: string; strategyVersion?: number }[] }).changes.find((c) => c.mission === id)?.strategyVersion).toBe(1);
+    expect((sync.out as { skipped?: number }).skipped ?? 0).toBe(0);
+  });
+  it.runIf(!CLI_HAS_STRATEGY)('before Task 1: the runner still claims and makes the change with the seed text (no version on the claim line)', async () => {
+    const id = await fileOne('Make the missions list denser.');
+    const f = fakeRunner();
+    const r = await once(f.fx, { inject: false });
+    expect(r.kind === 'change' && r.outcome.outcome).toBe('live');
+    expect(f.bodies.filter((b) => b.code !== 0)).toEqual([]);
+    expect(f.history.find((h) => h.event === 'claim' && h.mission === id)?.strategyVersion).toBeUndefined();
   });
 });

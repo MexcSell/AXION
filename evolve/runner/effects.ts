@@ -26,7 +26,7 @@ import type { Host } from '../guard/host.ts';
 import { realExec, runEngineer, runIdea, runJudge, runReviewer, WORKSHOP_DEFAULTS } from './workshop.ts';
 import type { Exec, WorkshopConfig } from './workshop.ts';
 import type { IdeaInfo, Mission } from './prompts.ts';
-import type { CliConfig, CliSignals, DeployAnswer, GuardResult, GuardStep, HistoryEntry, MissionCli, RunnerEffects, WriteResult } from './loop.ts';
+import type { CliConfig, CliSignals, CliStrategy, DeployAnswer, GuardResult, GuardStep, HistoryEntry, MissionCli, RunnerEffects, WriteResult } from './loop.ts';
 import type { ChurnEntry } from './churn.ts';
 import { IDEAS, QUOTA } from './config.ts';
 import { SIGNAL_BOUNDS } from './signals.ts';
@@ -132,6 +132,22 @@ function revertOfOf(v: unknown): { mission: string; commit: string } | undefined
 }
 
 /** step 3 (Task 6): the CLI's `signals`, field by field (no mission text can pass even if the CLI ever sent one); bad rows dropped */
+const isRec = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v);
+
+/**
+ * step 4 (Task 3): `strategy-active`'s answer, StrategyDto | null, as {strategy: …} (the CLI prints one JSON object) or as the
+ * bare DTO; only the fields the runner reads, each checked (anything else throws: the runner falls back, strategy.ts)
+ */
+export function strategyOfCli(out: Record<string, unknown>): CliStrategy | null {
+  const v = Object.hasOwn(out, 'strategy') ? out.strategy : out;
+  if (v === null) return null;
+  if (!isRec(v) || typeof v.version !== 'number' || !Number.isInteger(v.version) || v.version < 1
+    || typeof v.engineerGuidance !== 'string' || typeof v.ideaGuidance !== 'string') {
+    throw new Error(`evolve-missions strategy-active: unexpected answer (keys ${JSON.stringify(Object.keys(isRec(v) ? v : {})).slice(0, 160)})`);
+  }
+  return { version: v.version, engineerGuidance: v.engineerGuidance, ideaGuidance: v.ideaGuidance };
+}
+
 function signalsOf(out: Record<string, unknown>): CliSignals {
   const rec = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v);
   const halts = (out.halts as unknown[]).filter(rec)
@@ -560,6 +576,18 @@ export function makeEffects(o: EffectsOptions): RunnerEffects {
       const body = typeof patch.ideasEnabled === 'boolean' ? { ideasEnabled: patch.ideasEnabled } : {};
       const { code, out } = await cli('settings-set', [], JSON.stringify(body));
       if (code !== 0 || out.ok !== true) throw new Error(`evolve-missions settings-set: exit ${code} ${JSON.stringify(out).slice(0, 300)}`);
+    },    async strategyActive() {
+      const { code, out } = await cli('strategy-active');
+      // an older live image (after a revert) has no such command: exit 2 usage; the runner then uses the seed text (strategy.ts)
+      if (code === 2 && out.error === 'usage') throw Object.assign(new Error('evolve-missions strategy-active: this mission CLI does not know the command'), { unsupported: true });
+      if (code !== 0) throw new Error(`evolve-missions strategy-active: exit ${code} ${JSON.stringify(out).slice(0, 200)}`);
+      return strategyOfCli(out);
+    },
+    async strategySeed(g) {
+      // the guidance on stdin only (never argv); the CLI writes v1 active only when no strategy exists
+      const body = { engineerGuidance: g.engineerGuidance, ideaGuidance: g.ideaGuidance };
+      const { code, out } = await cli('strategy-seed', [], JSON.stringify(body));
+      if (code !== 0) throw new Error(`evolve-missions strategy-seed: exit ${code} ${JSON.stringify(out).slice(0, 200)}`);
     },
   };
 

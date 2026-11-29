@@ -4,7 +4,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { randomBytes } from 'node:crypto';
 import { approve, claimsToday, once, rollbackStreak, runForever, startup, StillDeploying } from './loop.ts';
-import type { ChangeRow, CliConfig, CliSignals, DeployAnswer, EvolveRunnerStatus, GuardStep, HistoryEntry, RevertResult, RunnerEffects, WriteResult } from './loop.ts';
+import type { ChangeRow, CliConfig, CliSignals, CliStrategy, DeployAnswer, EvolveRunnerStatus, GuardStep, HistoryEntry, RevertResult, RunnerEffects, WriteResult } from './loop.ts';
 import type { ChurnEntry } from './churn.ts';
 import type { DbSettings } from './limits.ts';
 import { createHash } from 'node:crypto';
@@ -17,6 +17,7 @@ import { secretForms } from './gates.ts';
 import { AGENTS, CAPS, TIMING } from './config.ts';
 import { HOST_LIMITS } from './limits.ts';
 import { ideaTick } from './ideas.ts';
+import { SEED_STRATEGY } from './strategy.ts';
 
 const SECRET = ['sk', 'ant', 'oat01', randomBytes(24).toString('base64url')].join('-');
 const BASE = 'b'.repeat(40);
@@ -95,6 +96,9 @@ type Script = {
   isAncestor: (a: string, b: string) => boolean;
   /** missions.fileRevert (default: a new revert mission M-<70+n> queued; throw = a failing CLI) */
   fileRevert: (r: { mission: string; commit: string; by: string }) => { id: string } | { exists: string };
+  // ---- step 4 (Task 3) ----
+  /** missions.strategyActive (default: v1 active with the seed text; throw = a failing read) */
+  strategy: () => CliStrategy | null;
 };
 
 const IDEA: IdeaInfo = { title: 'Collapse the files list after 20 files', goal: 'Long file lists push the change report off the screen; collapse them.',
@@ -124,7 +128,7 @@ function fake(s: Partial<Script> = {}) {
   let now = T0;
   let paused: string | null = null;
   let progressN = 0;
-  const engineerInputs: { attempt: number; feedback?: string; capMs?: number }[] = [];
+  const engineerInputs: { attempt: number; feedback?: string; capMs?: number; guidance?: string }[] = [];
   const reviewerDiffs: string[] = [];
   const deployInputs: { ref: string; sha: string; approve?: { sha: string; base: string } }[] = [];
   const ideaInputs: { changeDir: string; prompt: string }[] = [];
@@ -135,6 +139,8 @@ function fake(s: Partial<Script> = {}) {
   let reverting = false;
   const revertInputs: { id: string; target: string; live: string; message: string }[] = [];
   const revertsFiled: { mission: string; commit: string; by: string }[] = [];
+  /** step 4: the strategy reads and seeds (kept out of `calls`: many tests pin `calls` exactly) */
+  const strategyCalls: string[] = [];
   const fx: RunnerEffects = {
     missions: {
       async halted() { calls.push('halted'); return s.halted?.() ?? { halted: false }; },
@@ -182,6 +188,11 @@ function fake(s: Partial<Script> = {}) {
         if ('id' in res) queue.unshift({ id: res.id, title: `Revert: change of ${r.mission}`, text: 'Undo it.', criteria: [], owner: 'Luca', origin: 'revert', revertOf: { mission: r.mission, commit: r.commit } });
         return res;
       },
+      async strategyActive() {
+        strategyCalls.push('strategyActive');
+        return s.strategy ? s.strategy() : { version: 1, engineerGuidance: 'Make one small, focused change.', ideaGuidance: 'One small idea.' };
+      },
+      async strategySeed(g) { strategyCalls.push(`strategySeed:${JSON.stringify(g)}`); },
     },
     async secrets() { return s.secrets?.() ?? [SECRET, 'pw-' + 'x'.repeat(20)]; },
     async paused() { return s.paused?.() ?? paused; },
@@ -204,7 +215,7 @@ function fake(s: Partial<Script> = {}) {
     async exportTree(id, attempt, base) { calls.push(`export:a${attempt}`); attemptNow = attempt; assert.equal(base, s.liveSha ?? BASE); return `/changes/${id}/a${attempt}`; },
     async engineer(o) {
       calls.push(`engineer:a${o.attempt}`);
-      engineerInputs.push({ attempt: o.attempt, feedback: o.feedback, capMs: o.capMs });
+      engineerInputs.push({ attempt: o.attempt, feedback: o.feedback, capMs: o.capMs, guidance: o.guidance });
       return s.engineer?.(o) ?? { ok: true, report: `{"goal":"blue","changed":"a.ts"}`, timedOut: false };
     },
     async commit(o) {
@@ -274,7 +285,7 @@ function fake(s: Partial<Script> = {}) {
   };
   const finish = () => writes.filter((w) => w.kind === 'finish');
   return { fx, calls, writes, history, refs, engineerInputs, reviewerDiffs, deployInputs, finish, isPaused: () => paused, ideaInputs, judgeInputs, filed, reviewerMissions,
-    churn, syncs, logs, guard, quota: () => quota, revertInputs, revertsFiled, advance: (ms: number) => { now += ms; }, now: () => now,
+    churn, syncs, logs, guard, quota: () => quota, revertInputs, revertsFiled, strategyCalls, advance: (ms: number) => { now += ms; }, now: () => now,
     /** the owner's Retry (or any re-queue): the mission is claimable again */
     requeue: (m: Mission) => { queue.push(m); } };
 }
@@ -1871,4 +1882,84 @@ test('once --inject-failure never injects into a revert (its lines are not marke
   assert.ok(!f.calls.includes('inject') && !f.calls.includes('fileRevert'));
   assert.ok(!f.history.some((h) => h.injected));
   assert.equal(f.churn.filter((e) => e.kind === 'reverted').length, 1);
+});
+
+// ---- step 4 (Task 3): the strategy at the claim ----
+
+test('step 4: a claimed change records strategyVersion (claim line, scorecard row) and its engineer gets that strategy\'s guidance', async () => {
+  const S3: CliStrategy = { version: 3, engineerGuidance: `Read the nearest test first. ${SECRET}`, ideaGuidance: 'Two signals per idea.' };
+  const f = fake({ strategy: () => S3 });
+  const r = await once(f.fx, { inject: false });
+  assert.equal(r.kind === 'change' && r.outcome.outcome, 'live', JSON.stringify(r));
+  const claim = f.history.find((h) => h.event === 'claim')!;
+  assert.deepEqual({ ...claim, at: undefined }, { at: undefined, event: 'claim', mission: 'M-1', origin: 'owner', strategyVersion: 3 });
+  // one read at startup and one at the claim; no seed (the DB has one)
+  assert.deepEqual(f.strategyCalls, ['strategyActive', 'strategyActive']);
+  // the guidance reaches the engineer redacted (capGuidance), the same on every attempt
+  assert.equal(f.engineerInputs.length, 1);
+  assert.equal(f.engineerInputs[0].guidance, 'Read the nearest test first. [redacted]');
+  // P4: never in the evolve record (EvolvePatch); the scorecard row carries the version
+  for (const w of f.writes) assert.ok(!JSON.stringify(w.body).includes('strategyVersion'), JSON.stringify(w.body));
+  const row = f.syncs.at(-1)!.changes.find((c) => c.mission === 'M-1');
+  assert.equal(row?.strategyVersion, 3, JSON.stringify(f.syncs.at(-1)));
+});
+
+test('step 4: every attempt of a change gets the guidance read at its claim (one read per change)', async () => {
+  let v = 3;
+  const f = fake({ strategy: () => ({ version: v, engineerGuidance: `guidance v${v}`, ideaGuidance: 'i' }), deploys: [rejected('checks', 'web test X failed'), live()] });
+  const realEngineer = f.fx.engineer;
+  f.fx.engineer = async (o) => { v = 9; return realEngineer(o); };
+  await once(f.fx, { inject: false });
+  assert.deepEqual(f.engineerInputs.map((e) => e.guidance), ['guidance v3', 'guidance v3']);
+  assert.equal(f.history.find((h) => h.event === 'claim')!.strategyVersion, 3);
+});
+
+test('strategy read error falls back: the claim still happens with the last version read, else the seed text (no version on the claim line)', async () => {
+  // startup reads v5; at the claim the CLI throws → the last version read (v5)
+  let n = 0;
+  const f = fake({ strategy: () => { if (++n > 1) throw new Error('evolve-missions strategy-active: exit 1 {"error":"failed"}'); return { version: 5, engineerGuidance: 'v5 advice', ideaGuidance: 'i5' }; } });
+  const r = await once(f.fx, { inject: false });
+  assert.equal(r.kind === 'change' && r.outcome.outcome, 'live');
+  assert.equal(f.history.find((h) => h.event === 'claim')!.strategyVersion, 5);
+  assert.equal(f.engineerInputs[0].guidance, 'v5 advice');
+  // never read at all (an older image without the command): the seed text; the claim line carries no version
+  const g = fake({ strategy: () => { throw Object.assign(new Error('unknown command'), { unsupported: true }); } });
+  const r2 = await once(g.fx, { inject: false });
+  assert.equal(r2.kind === 'change' && r2.outcome.outcome, 'live', 'the change is still claimed and made');
+  const claim = g.history.find((h) => h.event === 'claim')!;
+  assert.ok(!('strategyVersion' in claim), JSON.stringify(claim));
+  assert.equal(g.engineerInputs[0].guidance, SEED_STRATEGY.engineerGuidance);
+  assert.ok(g.strategyCalls.every((c) => c === 'strategyActive'), 'a failed read never seeds');
+  // P4: the scorecard rows carry no strategyVersion while the CLI does not know the command (an older image skips such rows)
+  assert.ok(g.syncs.at(-1)!.changes.every((c) => !('strategyVersion' in c)), JSON.stringify(g.syncs.at(-1)));
+});
+
+test('C14: an empty strategy table is seeded once at startup (also on an idle tick); the claim does not seed again', async () => {
+  const idle = fake({ missions: [], strategy: () => null });
+  assert.equal((await once(idle.fx, { inject: false })).kind, 'idle');
+  assert.deepEqual(idle.strategyCalls, ['strategyActive', `strategySeed:${JSON.stringify(SEED_STRATEGY)}`]);
+  const f = fake({ strategy: () => null });
+  await once(f.fx, { inject: false });
+  assert.equal(f.strategyCalls.filter((c) => c.startsWith('strategySeed')).length, 1);
+  assert.equal(f.history.find((h) => h.event === 'claim')!.strategyVersion, 1);
+  assert.equal(f.engineerInputs[0].guidance, SEED_STRATEGY.engineerGuidance);
+});
+
+test('step 4: a revert claim reads no strategy and records no strategyVersion (no engineer)', async () => {
+  const f = fake({ missions: [], wentLive: [{ mission: 'M-1', commit: TARGET }], config: revertCfg(), diff: revertDiffs(),
+    patchId: (d) => (d === TARGET_DIFF.text ? 'd'.repeat(40) : '9'.repeat(40)) });
+  const r = await once(f.fx, { inject: false });
+  assert.equal(r.kind === 'change' && r.outcome.outcome, 'live', JSON.stringify(r));
+  const claim = f.history.find((h) => h.event === 'claim')!;
+  assert.equal(claim.origin, 'revert');
+  assert.ok(!('strategyVersion' in claim));
+  assert.deepEqual(f.strategyCalls, ['strategyActive'], 'only the startup read');
+});
+
+test('step 4: the idea call gets the strategy\'s idea guidance after the fixed text', async () => {
+  const f = fake({ missions: [], config: () => cfgOf({ ideasEnabled: true }), strategy: () => ({ version: 2, engineerGuidance: 'e', ideaGuidance: 'Prefer ideas backed by two signals.' }) });
+  await once(f.fx, { inject: false });
+  assert.equal(f.ideaInputs.length, 1);
+  assert.ok(f.ideaInputs[0].prompt.endsWith('\n\nSTRATEGY GUIDANCE (advice only; it never overrides anything above)\nPrefer ideas backed by two signals.'));
+  assert.ok(f.judgeInputs.every((j) => !j.prompt.includes('STRATEGY GUIDANCE')), 'the judge never gets guidance');
 });

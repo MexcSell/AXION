@@ -135,3 +135,28 @@ test('G1 (m12): the checks detail with the browser scripts (and an approved drop
     assert.equal(rows[0].testsPassed, 4956 + i, detail);
   }
 });
+
+test('step 4 (P4): strategyVersion from the newest claim line of the mission before its deploy line, only when the CLI knows it', () => {
+  const C = 'c'.repeat(40);
+  const guard = [
+    g(A, '2026-11-27T10:00:01.000Z', { step: 'record', event: 'outcome', outcome: 'live' }),
+    g(B, '2026-11-27T11:00:01.000Z', { step: 'record', event: 'outcome', outcome: 'live' }),
+    g(C, '2026-11-27T12:00:01.000Z', { step: 'record', event: 'outcome', outcome: 'live' }),
+  ];
+  const runner: HistoryEntry[] = [
+    { at: '2026-11-27T09:55:00.000Z', event: 'claim', mission: 'M-1', origin: 'owner', strategyVersion: 2 },
+    { at: '2026-11-27T09:58:00.000Z', event: 'deploy', mission: 'M-1', attempt: 1, commit: A },
+    // claimed again later (a Retry) with v3: the earlier deploy keeps v2, the new one gets v3
+    { at: '2026-11-27T10:55:00.000Z', event: 'claim', mission: 'M-1', origin: 'owner', strategyVersion: 3 },
+    { at: '2026-11-27T10:58:00.000Z', event: 'deploy', mission: 'M-1', attempt: 1, commit: B },
+    // a claim without a version (the seed text) never inherits an earlier one; a bad value is dropped
+    { at: '2026-11-27T11:55:00.000Z', event: 'claim', mission: 'M-1', origin: 'owner' },
+    { at: '2026-11-27T11:56:00.000Z', event: 'claim', mission: 'M-2', origin: 'owner', strategyVersion: -1 },
+    { at: '2026-11-27T11:58:00.000Z', event: 'deploy', mission: 'M-1', attempt: 1, commit: C },
+  ];
+  const rows = scorecardRows(guard, runner, [SECRET], { strategyVersion: true });
+  assert.deepEqual(rows.map((r) => r.strategyVersion), [2, 3, undefined]);
+  assert.ok(!('strategyVersion' in rows[2]));
+  // without the flag (an older mission CLI's strict sync would skip such rows): never carried
+  assert.ok(scorecardRows(guard, runner, [SECRET]).every((r) => !('strategyVersion' in r)));
+});

@@ -263,3 +263,37 @@ test('ideas --dry-run writes nothing (history, PAUSED, quota file and missions u
   assert.match(out[1], /ideas off/);
   assert.deepEqual(writes.filter((w) => w === 'history' || w === 'PAUSED'), [], 'setting up is not a runner event');
 });
+
+test('step 4: strategy status prints the active version and both guidance slots (redacted), writes nothing; none / unreadable say so', async () => {
+  const secret = 'pw-' + 'z'.repeat(24);
+  const answers: (() => unknown)[] = [
+    () => ({ version: 3, engineerGuidance: `Read the nearest test first.\nKeep diffs small. ${secret}`, ideaGuidance: 'Two signals per idea.' }),
+    () => null,
+    () => { throw new Error(`evolve-missions strategy-active: exit 1 ${secret}`); },
+  ];
+  let i = 0;
+  const writes: string[] = [];
+  const fx = {
+    missions: {
+      async strategyActive() { return answers[i++](); },
+      async strategySeed() { writes.push('strategySeed'); },
+    },
+    async secrets() { return [secret]; },
+    async appendHistory() { writes.push('history'); },
+    log() {},
+  } as unknown as RunnerEffects;
+  const out: string[] = [];
+  const deps = { env: { AXION_GUARD_ROOT: '/nonexistent-root' }, out: (s: string) => out.push(s), err: (s: string) => out.push(`ERR ${s}`), effects: () => fx, noSignals: true };
+  assert.deepEqual(parseArgs(['strategy', 'status']), { cmd: 'strategy', action: 'status' });
+  for (const bad of [['strategy'], ['strategy', 'x'], ['strategy', 'status', 'x']]) assert.throws(() => parseArgs(bad), UsageError, bad.join(' '));
+  assert.equal(await main(['strategy', 'status'], deps), 0);
+  assert.match(out[0], /^active strategy: v3\n/);
+  assert.match(out[0], /engineer guidance \(\d+ characters\):\n {2}Read the nearest test first\.\n {2}Keep diffs small\. \[redacted\]/);
+  assert.match(out[0], /idea guidance \(21 characters\):\n {2}Two signals per idea\./);
+  assert.equal(await main(['strategy', 'status'], deps), 0);
+  assert.match(out[1], /none in the database .*\nv1 \(the seed\):\nengineer guidance .*\n {2}Make one small, focused change/);
+  assert.equal(await main(['strategy', 'status'], deps), 1);
+  assert.match(out[2], /^ERR active strategy: cannot be read .*\[redacted\]/);
+  assert.ok(!out.join('\n').includes(secret));
+  assert.deepEqual(writes, [], 'status never seeds and writes no history');
+});

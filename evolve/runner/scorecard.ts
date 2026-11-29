@@ -44,18 +44,27 @@ const isRec = (v: unknown): v is Rec => typeof v === 'object' && v !== null && !
  * One row per Guard `outcome` line (the newest 500) of a commit that is not an injected one (m1): `testsPassed` from the newest `checks` end detail "passed N (baseline M)" of
  * that sha before it; `rollbackSeconds` (rolled_back only) = the outcome's time − the sha's last ok `switch` end before it;
  * `mission`/`origin` from the runner's `deploy` line of that commit (origin: else the mission's `claim` line).
+ * Step 4 (P4): `strategyVersion` from the newest `claim` line of that mission before the deploy line, only with
+ * `o.strategyVersion` (the live mission CLI knows the strategy commands: an older image's `sync` skips a row carrying it).
  */
-export function scorecardRows(guardLines: unknown[], runner: HistoryEntry[], secrets: string[]): ChangeRow[] {
+export function scorecardRows(guardLines: unknown[], runner: HistoryEntry[], secrets: string[], o: { strategyVersion?: boolean } = {}): ChangeRow[] {
   // S3-R12 (m1): an `once --inject-failure` commit (any runner line of it marked injected: deploy, end, unsettled) is a demo of the
   // Guard's watch, not a change: its outcome is no row (so no rate, rollback count or median counts it), as signals.ts and churn
   const injected = new Set(runner.filter((e) => e.injected === true && typeof e.commit === 'string').map((e) => e.commit as string));
-  const byCommit = new Map<string, { mission: string; origin?: string }>();
+  const byCommit = new Map<string, { mission: string; origin?: string; strategyVersion?: number }>();
   const claimOrigin = new Map<string, string>();
+  const claimStrategy = new Map<string, number | undefined>();
   for (const e of runner) {
     if (e.event === 'claim' && typeof e.mission === 'string' && typeof e.origin === 'string') claimOrigin.set(e.mission, e.origin);
+    // every claim resets it: a claim without a version (a revert, the seed text) must not inherit an earlier claim's
+    if (e.event === 'claim' && typeof e.mission === 'string') {
+      const v = e.strategyVersion;
+      claimStrategy.set(e.mission, typeof v === 'number' && int4(v) && v >= 1 ? v : undefined);
+    }
     if (e.event === 'deploy' && typeof e.mission === 'string' && typeof e.commit === 'string') {
       const origin = typeof e.origin === 'string' ? e.origin : claimOrigin.get(e.mission);
-      byCommit.set(e.commit, { mission: e.mission, ...(origin !== undefined ? { origin } : {}) });
+      const strategyVersion = claimStrategy.get(e.mission);
+      byCommit.set(e.commit, { mission: e.mission, ...(origin !== undefined ? { origin } : {}), ...(strategyVersion !== undefined ? { strategyVersion } : {}) });
     }
   }
   const checks = new Map<string, number>();
@@ -86,6 +95,7 @@ export function scorecardRows(guardLines: unknown[], runner: HistoryEntry[], sec
     if (who && MISSION_RE.test(who.mission)) {
       row.mission = who.mission;
       if (who.origin !== undefined && ORIGINS.includes(who.origin)) row.origin = who.origin;
+      if (o.strategyVersion === true && who.strategyVersion !== undefined) row.strategyVersion = who.strategyVersion;
     }
     const passed = checks.get(sha);
     if (passed !== undefined && int4(passed)) row.testsPassed = passed;
