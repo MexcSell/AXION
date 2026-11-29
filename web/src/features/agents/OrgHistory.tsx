@@ -177,7 +177,7 @@ export function OrgHistory({ switcher, onRolledBack }: { switcher: ReactNode; on
                     </div>
                     {cur.appliedFromProposal && <Chip hue={260} icon={GitPullRequest} size="sm" title={cur.appliedFromProposal}>from a proposal</Chip>}
                   </div>
-                  {diff.error ? <div className="oa-banner" role="alert"><AlertOctagon size={15} /><span>Diff not loaded: {diff.error}</span></div>
+                  {diff.error ? <div className="oa-banner" role="alert"><AlertOctagon size={15} /><span>Diff not loaded: {diff.error}</span><button className="btn sm" data-diff-retry="" onClick={diff.retry}>Retry</button></div>
                     : !diff.data ? <div className="dim" style={{ padding: 12 }}>Comparing…</div> : <DiffView d={diff.data} />}
                   {cur.coverage && (
                     <Section title="Structure in this revision" help="org.history.coverage">
