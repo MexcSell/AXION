@@ -67,10 +67,10 @@ export function CoverageChanges({ changes }: { changes: OrgCoverageChange[] }) {
 /** Agents › Policies (api mode): the active revision's coverage. */
 export function CoverageCard() {
   useAgentsCatalog(); // names follow the live catalog
-  const { data, error } = useOrgCoverage();
+  const { data, error, retry } = useOrgCoverage();
   return (
     <Panel icon={UserX} title="Org Coverage" help="org.coverage" sub={data ? `Active revision ${data.revision}: facts, not errors.` : 'Does the structure cover the company?'} delay={.12} data-coverage-card="">
-      {error && !data ? <div className="oa-banner" role="alert"><AlertTriangle size={15} /><span>Coverage not loaded: {error}</span></div>
+      {error && !data ? <div className="oa-banner" role="alert"><AlertTriangle size={15} /><span>Coverage not loaded: {error}</span> <button type="button" className="btn sm ghost" data-coverage-retry onClick={retry}>Retry</button></div>
         : !data ? <LiveStatus className="dim" style={{ padding: 12 }}>Loading coverage…</LiveStatus>
         : <CoverageFacts c={data.coverage} id="active" />}
     </Panel>
