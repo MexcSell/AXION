@@ -38,8 +38,17 @@ export interface StrategyDto {
   createdAt: string;
   decidedAt: string | null;
   decisionReason: string | null;
-  /** the scores the decision used (shape set by the runner, Task 6); read defensively, see scoreOf() */
-  bench: unknown;
+  /** the decision's aggregate scores (Task 1's StrategyBench); never per-task holdout results. Read defensively, see scoreOf() */
+  bench: StrategyBench | null;
+  /** S4-R17, set by the server: a rollback may pick it (the seed or a retired version; never the active one itself) */
+  canActivate?: boolean;
+}
+export interface StrategyBench {
+  benchBase: string;
+  trainSolved: number; trainTotal: number;
+  holdoutSolved: number | null; holdoutTotal: number | null;
+  engineerSeconds: number;
+  runIds: string[];
 }
 export type BenchSplit = 'train' | 'holdout';
 export type BenchState = 'running' | 'done' | 'stopped' | 'error';
@@ -57,7 +66,8 @@ export interface BenchRunDto {
   startedAt: string;
   endedAt: string | null;
   purpose: 'cycle' | 'manual';
-  results?: BenchResultDto[];
+  /** per task, train runs only; null for a holdout run (C9) */
+  results?: BenchResultDto[] | null;
 }
 /** EvolveSettings with the step 4 fields. Optional until the merge: undefined reads as the defaults (off, 1 cycle a day). */
 export type EvolveSettings4 = EvolveSettings & { selfImproveEnabled?: boolean; benchCyclesPerDay?: number; lastRollbackAt?: string | null };

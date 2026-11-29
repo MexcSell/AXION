@@ -43,14 +43,17 @@ export function proposedByLabel(by: string): { label: string; icon: typeof Bot }
   return { label: 'Admin', icon: User };
 }
 
-/** S4-R17: a rollback may only go to a version that was active before: the seed, a retired one, or the active one itself. Newest first. */
+/**
+ * S4-R17: a rollback may only go to a version that was active before (the seed or a retired one; the server's `canActivate`), listed with
+ * the active one itself (the select's current value). Newest first.
+ */
 export const rollbackOptions = (list: StrategyDto[]): StrategyDto[] =>
-  list.filter((s) => s.state === 'active' || s.state === 'retired' || s.proposedBy === 'seed').sort((a, b) => b.version - a.version);
+  list.filter((s) => s.state === 'active' || (s.canActivate ?? (s.state === 'retired' || s.proposedBy === 'seed'))).sort((a, b) => b.version - a.version);
 
 const num = (x: unknown): number | null => (typeof x === 'number' && Number.isFinite(x) ? x : null);
 /**
- * A version's score on a split: the decision's own `bench` record when it has `{train|holdout: {solved, total}}` (or `trainSolved`/
- * `trainTotal`), else the newest finished run of that version on that split. Aggregates only. Null when there is none.
+ * A version's score on a split: the decision's own `bench` record (`trainSolved`/`trainTotal`, `holdoutSolved`/`holdoutTotal`; a nested
+ * `{train: {solved, total}}` is read too), else the newest finished run of that version on that split. Aggregates only. Null when none.
  */
 export function scoreOf(s: StrategyDto, runs: BenchRunDto[], split: BenchSplit): { solved: number; total: number } | null {
   const b = (s.bench && typeof s.bench === 'object' ? s.bench : {}) as Record<string, unknown>;
