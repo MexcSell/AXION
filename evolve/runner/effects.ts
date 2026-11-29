@@ -37,7 +37,7 @@ import { parseTestEnd, PROOF_REF_PREFIX, VACUOUS_SCRIPT, vacuousPath } from './p
 import type { GuardTestAnswer } from './proof.ts';
 import { BENCH_DIR, RUN_ID_RE, SCRIPT_TEST_RE, SERVER_TEST_RE, TASK_ID_RE } from './bench.ts';
 import type { BenchCli, BenchRunRow, CliStrategyRow } from './bench.ts';
-import { proposerDrops } from './selfimprove.ts';
+import { proposerDrops, scrubber } from './selfimprove.ts';
 import type { EvidenceMission, SelfImproveCli } from './selfimprove.ts';
 import { E2E_SCRIPT_NAME_RE } from '../guard/e2e-scripts.ts';
 
@@ -228,6 +228,33 @@ export async function pruneProposerTree(tree: string): Promise<string[]> {
   const left = await walk('', false);
   if (left.length) throw new Error(`the proposer's tree still holds ${left.length} removed path(s) (${left.slice(0, 3).map((x) => JSON.stringify(x.slice(0, 120))).join(', ')})`);
   return removed.sort();
+}
+
+/** text files above this size are not scrubbed (the tree has no such file; a lockfile is below it) */
+const SCRUB_MAX_BYTES = 4 * 1024 * 1024;
+
+/**
+ * step 4 (S4-R30, I4): every regular text file under `tree` (no symlink followed, none with a NUL byte in its first 8 KB, none over
+ * SCRUB_MAX_BYTES) whose text `scrub` changes is written back changed (mode and owner kept). Returns the count of changed files.
+ */
+export async function scrubTreeText(tree: string, scrub: (s: string) => string): Promise<number> {
+  let n = 0;
+  const walk = async (rel: string): Promise<void> => {
+    for (const e of await readdir(rel === '' ? tree : join(tree, rel), { withFileTypes: true })) {
+      const p = rel === '' ? e.name : `${rel}/${e.name}`;
+      if (e.isDirectory()) { await walk(p); continue; }
+      if (!e.isFile()) continue;
+      const full = join(tree, p);
+      if ((await lstat(full)).size > SCRUB_MAX_BYTES) continue;
+      const buf = await readFile(full);
+      if (buf.subarray(0, 8192).includes(0)) continue;
+      const text = buf.toString('utf8');
+      const out = scrub(text);
+      if (out !== text) { await writeFile(full, out); n++; }
+    }
+  };
+  await walk('');
+  return n;
 }
 
 function signalsOf(out: Record<string, unknown>): CliSignals {
@@ -1315,11 +1342,13 @@ export function makeEffects(o: EffectsOptions): RunnerEffects {
       return runIdea(i, exec, await workshopCfg());
     },
     // ---- step 4 (Task 6): the strategy proposer (selfimprove.ts) ----
-    async proposerTree({ id, base }) {
+    async proposerTree({ id, base, forbidden }) {
       if (!/^propose-\d{14}$/.test(id)) throw new Error(`invalid proposer tree id ${JSON.stringify(id).slice(0, 80)}`);
       const changeDir = await self.exportTree(id, 1, base);
       try {
-        return { changeDir, removed: await pruneProposerTree(join(changeDir, 'tree')) };
+        const removed = await pruneProposerTree(join(changeDir, 'tree'));
+        // S4-R30 (I4): product comments can name judge scripts and their missions: rewritten to [task], never a refusal
+        return { changeDir, removed, scrubbedFiles: await scrubTreeText(join(changeDir, 'tree'), scrubber(forbidden)) };
       } catch (e) {
         await rm(changeDir, { recursive: true, force: true }).catch(() => undefined);
         throw e;

@@ -197,6 +197,8 @@ export type HistoryEntry = {
    * got, the paths removed from its tree, the candidate's version and the aggregate scores (never per-task results)
    */
   cycle?: string; evidenceSha256?: string; evidenceBytes?: number; removedPaths?: string[]; version?: number; scores?: CycleScores;
+  /** step 4 (S4-R30, I4), on self-improve lines: the proposer tree's text files in which a forbidden name was rewritten to [task] */
+  scrubbedFiles?: number;
 };
 export type GuardStep = { step: string; event: 'start' | 'end'; ok?: boolean; detail?: string };
 export type GuardResult = { outcome: string; failedStep?: string; reason?: string; image?: string; hits?: string[]; base?: string };
@@ -1429,7 +1431,10 @@ export async function runForever(fx: RunnerEffects, o: { maxTicks?: number } = {
 export async function approve(fx: RunnerEffects, id: string): Promise<{ code: number; message: string }> {
   if (!ID_RE.test(id)) return { code: 2, message: `not a mission id: ${JSON.stringify(id)}` };
   const release = await fx.lock();
-  if (!release) return { code: 4, message: 'the runner lock is held (a change or another approve is running); try again later' };
+  if (!release) {
+    return { code: 4, message: 'the runner lock is held (a change, a self-improvement cycle or another approve is running; a cycle can hold it for hours: '
+      + '`axion-evolve pause` ends it between bench tasks); try again later' };
+  }
   /** I3/N2 (R41): a refused write or a finish that failed or was refused: settle and recover before the lock goes */
   let needSettle = false;
   /** step 3: the limits in force (read before anything changes; unreadable → refused) */

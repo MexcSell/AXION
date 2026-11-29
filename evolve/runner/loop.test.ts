@@ -326,7 +326,7 @@ function fake(s: Partial<Script> = {}) {
     async benchJudgeCommit() { throw new Error('the loop tests never bench'); },
     async benchRemove() {},
     // ---- step 4 (Task 6): the proposer ----
-    async proposerTree(o) { siCalls.push(`proposerTree:${o.id}`); return { changeDir: `/changes/${o.id}/a1`, removed: ['evolve/', 'server/test/', 'web/docs/', 'web/scripts/'] }; },
+    async proposerTree(o) { siCalls.push(`proposerTree:${o.id}`); return { changeDir: `/changes/${o.id}/a1`, removed: ['evolve/', 'server/test/', 'web/docs/', 'web/scripts/'], scrubbedFiles: 0 }; },
     async propose() { siCalls.push('propose'); return s.proposeRun?.() ?? { ok: true, text: '{"engineerGuidance": "Read the callers first, then keep the change small.", "rationale": "typecheck failures"}', timedOut: false }; },
   };
   const finish = () => writes.filter((w) => w.kind === 'finish');

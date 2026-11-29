@@ -13,11 +13,22 @@ import type { BenchTask, GuardTestAnswer } from './bench.ts';
 import type { CliConfig, HistoryEntry, RunnerEffects, WriteResult } from './loop.ts';
 import type { EngineerResult } from './workshop.ts';
 import { makeEffects, realProc } from './effects.ts';
-import type { Proc } from './effects.ts';
+import type { EffectsOptions, Proc } from './effects.ts';
+import type { Exec } from './workshop.ts';
 import { runnerPaths, TIMING } from './config.ts';
 import { main, benchLine } from './cli.ts';
 
 const isRoot = process.getuid?.() === 0;
+
+/**
+ * S4-R30 (I5): no test can reach the host's docker through these effects: the Workshop Exec throws, `docker` through proc throws
+ * unless the test fakes it (dockerFake), and the prefix is the test one (Global Constraints: axion-t4-).
+ */
+const NO_EXEC: Exec = { async run(cmd) { throw new Error(`real Exec in a test (${cmd})`); }, async sleep() {} };
+const NO_DOCKER: Proc = async (cmd, args, po) => { if (cmd === 'docker') throw new Error('real docker in a test'); return realProc(cmd, args, po); };
+function testEffects(o: EffectsOptions): ReturnType<typeof makeEffects> {
+  return makeEffects({ ...o, proc: o.proc ?? NO_DOCKER, exec: o.exec ?? NO_EXEC, prefix: o.prefix ?? 'axion-t4' });
+}
 const SECRET = ['sk', 'ant', 'oat01', randomBytes(24).toString('base64url')].join('-');
 const BASE = 'b'.repeat(40);
 const NOW = Date.parse('2026-11-29T10:00:00Z');
@@ -402,7 +413,7 @@ function realWorld(o: { guardBin?: string } = {}) {
   const tasksFile = join(root, 'tasks.json');
   // never the host's Docker: `sweep` would remove the live runner's containers (docker ps answers nothing here)
   const proc: Proc = async (cmd, args, po = {}) => (cmd === 'docker' ? { code: 0, stdout: '', stderr: '', truncated: false } : realProc(cmd, args, po));
-  const fx = makeEffects({ paths, proc, log: () => {}, uidGid: '999:999', workerIds: '64999:64998', benchTasksFile: tasksFile, ...(o.guardBin ? { guardBin: o.guardBin } : {}) });
+  const fx = testEffects({ paths, proc, log: () => {}, uidGid: '999:999', workerIds: '64999:64998', benchTasksFile: tasksFile, ...(o.guardBin ? { guardBin: o.guardBin } : {}) });
   return { root, repo, base, revertPatch, fx, paths, tasksFile };
 }
 

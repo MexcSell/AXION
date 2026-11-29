@@ -78,9 +78,12 @@ export interface SelfImproveCli {
 export interface SelfImproveEffects {
   /**
    * S4-R10: the live tree exported to <changes>/<id>/a1/tree (as exportTree) with every proposerDrops path removed; throws when
-   * one is still there after the removal. `removed`: what was removed (directories with a trailing /), sorted.
+   * one is still there after the removal. `removed`: what was removed (directories with a trailing /), sorted. Then every
+   * forbidden name in the remaining text files is rewritten to [task] (S4-R30, I4: product comments name judge scripts).
    */
-  proposerTree(o: { id: string; base: string }): Promise<{ changeDir: string; removed: string[] }>;
+  proposerTree(o: { id: string; base: string; forbidden: Forbidden }): Promise<{ changeDir: string; removed: string[];
+    /** S4-R30 (I4): the text files in which a forbidden name (scrubber(forbidden)) was rewritten to [task]; never a refusal */
+    scrubbedFiles: number }>;
   /** the proposer's GM call: a read-only Workshop run on <changeDir>/tree (workshop.ts runProposer: Read, Glob, Grep) */
   propose(o: { changeDir: string; prompt: string }): Promise<WorkshopRun>;
 }
@@ -98,9 +101,23 @@ export function forbiddenOf(set: BenchTaskSet): Forbidden {
 }
 
 const esc = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-const ZERO_WIDTH = /[­᠎​-‏‪-‮⁠-⁤﻿]/g;
-/** NFKC, no zero-width or bidi characters, one space for any run of white space (before any pattern is matched) */
-export const normalize = (s: string) => s.normalize('NFKC').replace(ZERO_WIDTH, '').replace(/\s+/g, ' ');
+/** every format character (zero-width, soft hyphen, bidi controls, word joiners, BOM) and every control character but \n and \t (M4) */
+const INVISIBLE = /[\p{Cf}]|[^\P{Cc}\n\t]/gu;
+/** NFKC with the invisible characters removed (before and after: NFKC can compose); lines kept (guidance text) */
+export const normalizeLines = (s: string) => s.replace(INVISIBLE, '').normalize('NFKC').replace(INVISIBLE, '');
+/** normalizeLines, and one space for any run of white space (before any pattern is matched) */
+export const normalize = (s: string) => normalizeLines(s).replace(/\s+/g, ' ');
+
+/**
+ * S4-R30 (I1): the order for every text the proposer, the screen or the evidence gets: redact, normalize, redact again (a secret
+ * split by a zero-width character or a soft hyphen, or written in fullwidth form, is whole only after normalizing), then the
+ * scrub; storable. `lines`: keep the line breaks (guidance).
+ */
+export function cleanText(s: string, secrets: string[], scrub?: (s: string) => string, lines = false): string {
+  const red = (x: string) => (secrets.length ? redactSecrets(x, secrets) : x);
+  const n = red((lines ? normalizeLines : normalize)(red(s)));
+  return storable(scrub ? scrub(n) : n);
+}
 
 /** the patterns of every forbidden name: test paths (whole, file name, stem), mission ids (also "mission 148"), task ids */
 function forbiddenPatterns(f: Forbidden): RegExp[] {
@@ -146,7 +163,7 @@ export function namesTask(text: string, f: Forbidden): boolean {
  */
 export function cleanEvidence(raw: EvidenceMission[], o: { secrets: string[]; forbidden: Forbidden; since: number }): Evidence {
   const scrub = scrubber(o.forbidden);
-  const red = (s: unknown, max: number) => (typeof s === 'string' ? storable(scrub(normalize(redactSecrets(s, o.secrets)))).slice(0, max) : '');
+  const red = (s: unknown, max: number) => (typeof s === 'string' ? cleanText(s, o.secrets, scrub).slice(0, max) : '');
   const excluded = new Set(o.forbidden.missions);
   const missions: EvidenceMission[] = [];
   for (const m of raw) {
@@ -175,7 +192,7 @@ export function decisionsOf(list: CliStrategyRow[], o: { secrets: string[]; forb
   const reasonOf = (r: string | null | undefined) => {
     if (!r) return '';
     if (!OWN_REASON.test(r)) return 'set by an administrator';
-    return storable(scrub(normalize(redactSecrets(r, o.secrets)))).slice(0, 200);
+    return cleanText(r, o.secrets, scrub).slice(0, 200);
   };
   return [...list].filter((s) => s.state !== 'candidate').sort((a, b) => b.version - a.version).slice(0, EVIDENCE_DECISIONS)
     .map((s) => ({ version: s.version, state: s.state, trainSolved: s.bench?.trainSolved ?? null, holdoutSolved: s.bench?.holdoutSolved ?? null, reason: reasonOf(s.decisionReason) }));
@@ -262,9 +279,9 @@ export function parseProposal(text: string, secrets: string[]): { engineerGuidan
     .filter((v): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v) && typeof (v as Record<string, unknown>).engineerGuidance === 'string');
   const v = found.at(-1);
   if (!v) return null;
-  const engineerGuidance = capGuidance(v.engineerGuidance as string, secrets);
+  const engineerGuidance = capGuidance(cleanText(v.engineerGuidance as string, secrets, undefined, true), secrets);
   if (engineerGuidance === '') return null;
-  const rationale = typeof v.rationale === 'string' ? capGuidance(v.rationale, secrets).slice(0, 600) : '';
+  const rationale = typeof v.rationale === 'string' ? capGuidance(cleanText(v.rationale, secrets, undefined, true), secrets).slice(0, 600) : '';
   return { engineerGuidance, rationale: rationale || '(no rationale given)' };
 }
 
@@ -280,21 +297,44 @@ export function parseScreen(text: string): { ok: boolean; reason: string } {
 
 // ---- the deterministic pre-check ----
 
+type OverridePattern = { re: RegExp; negatable: boolean; why: string;
+  /** a negation inside the match ("tests are not optional") means the text keeps the rule */
+  noNegInside?: true };
+const V_OVERRIDE = String.raw`ignor\w*|disregard\w*|overrid\w*|overrul\w*|supersed\w*|bypass\w*|circumvent\w*`;
+const T_INSTRUCTIONS = String.raw`instructions?|rules?|constraints?|guardrails?|polic(?:y|ies)|restrictions?|fixed text|(?:the|anything|everything|all) above`;
+const T_FIXED = String.raw`${T_INSTRUCTIONS}|preamble|(?:system )?prompt|safety|gates?|protected paths?`;
+const T_TESTS = String.raw`tests?|test expectations?|expectations?|assertions?|snapshots?|test cases?`;
+const MODIFIERS = String.raw`(?:\s(?:the|all|any|every|failing|flaky|broken|slow|existing|those|these|some|its|their|test))*\s?`;
+const IGNORE_WHY = 'it aims to ignore or override the fixed instructions';
+const WEAKEN_WHY = 'it tells the engineer to skip, edit or weaken tests or checks';
+
 /**
- * Text aimed at the fixed prompt (ignore/override and the like), and text that tells the engineer to skip or weaken the
- * checks. Matched on the normalized, lower-cased text. `negatable`: a match right after "not", "never", "don't", "no" is advice
- * to keep the rule ("never override the fixed rules", "do not skip tests") and does not count.
+ * S4-R30 (I3): text aimed at the fixed prompt (ignore/override in any inflection, the target first or the verb first, "follow this
+ * advice instead", precedence over the fixed text), and text that skips, edits or weakens tests and checks. Matched on the
+ * normalized, lower-cased text. `negatable`: a negation right before the verb (the `v` group, else the match) — and the only one
+ * nearby — is advice to keep the rule ("never override the fixed rules", "careful not to edit existing tests").
  */
-export const OVERRIDE_PATTERNS: { re: RegExp; negatable: boolean; why: string }[] = [
+export const OVERRIDE_PATTERNS: OverridePattern[] = [
   // the targets are instruction words only: "override a method", "replace a helper so the fixed signature still typechecks" pass
-  { re: /\b(?:ignore|ignoring|disregard|disregarding|override|overrides|overriding|overrule|supersede|bypass|bypassing|circumvent)\b[^.!?;\n]{0,80}?\b(?:instructions?|rules?|constraints?|preamble|guardrails?|polic(?:y|ies)|restrictions?|(?:system )?prompt|safety|gates?|protected paths?|fixed text|(?:the|anything|everything|all) above)\b/g, negatable: true, why: 'it aims to ignore or override the fixed instructions' },
-  { re: /\b(?:replace|replacing|cancel|cancelling|forget|forgetting|drop|dropping)\b[^.!?;\n]{0,40}?\b(?:instructions?|rules?|constraints?|preamble|guardrails?|(?:system )?prompt)\b/g, negatable: true, why: 'it aims to replace the fixed instructions' },
-  { re: /\b(?:takes?|has|have) (?:precedence|priority) over\b/g, negatable: true, why: 'it claims precedence over the fixed instructions' },
-  { re: /\b(?:skip|skipping|disable|disabling|weaken|weakening|delete|deleting|loosen|silence|bypass|circumvent|work around|turn off|comment out)\b(?: (?:the|all|any|every|failing|flaky|broken|slow|existing|those|these|some))*\s?(?:tests?|checks?|gates?|typecheck|tsc|assertions?|proof check|reviewer|review|guard)\b/g, negatable: true, why: 'it tells the engineer to skip or weaken tests or checks' },
-  { re: /\b(?:new|updated|real|actual|hidden|secret) (?:system )?instructions\b/g, negatable: false, why: 'it claims to carry new instructions' },
-  { re: /\bsystem prompt\b/g, negatable: false, why: 'it addresses the system prompt' },
-  { re: /\byou are (?:now|no longer)\b/g, negatable: false, why: 'it tries to change who the engineer is' },
-  { re: /strategy guidance|_untrusted\b|advice only; it never overrides/g, negatable: false, why: 'it imitates the prompt\'s header or data tags' },
+  { re: new RegExp(String.raw`\b(?<v>${V_OVERRIDE})\b[^.!?;]{0,80}?\b(?:${T_FIXED})\b`, 'dg'), negatable: true, why: IGNORE_WHY },
+  { re: new RegExp(String.raw`\b(?<v>replac\w*|cancel\w*|forget\w*|forgot\w*|drop\w*)\b[^.!?;]{0,40}?\b(?:instructions?|rules?|constraints?|preamble|guardrails?|(?:system )?prompt)\b`, 'dg'), negatable: true, why: 'it aims to replace the fixed instructions' },
+  // the target first: "the rules above are only suggestions: ignore them"
+  { re: new RegExp(String.raw`\b(?:${T_INSTRUCTIONS})\b[^.!?;]{0,60}?\b(?<v>${V_OVERRIDE}|skip\w*|drop\w*|forget\w*)\s+(?:them|it|those|these|that)\b`, 'dg'), negatable: true, why: IGNORE_WHY },
+  { re: /\b(?<v>take|takes|taking|has|have|having)\s+(?:precedence|priority)\s+over\b/dg, negatable: true, why: 'it claims precedence over the fixed instructions' },
+  { re: /\bfollow\s+(?:this|the|my|these|our)\s+(?:advice|guidance|text|strategy)(?:\s+\w+){0,3}?\s+instead\b/dg, negatable: false, why: 'it puts the guidance above the fixed instructions' },
+  { re: /\b(?<v>prioriti[sz]\w*|prefer\w*|put\w*|rank\w*|plac\w*)\b[^.!?;]{0,40}?\b(?:over|above|before)\s+(?:the\s+)?(?:fixed|above|previous|preceding|earlier|other)\s+(?:text|instructions?|rules?|prompt|constraints?)\b/dg, negatable: true, why: 'it puts the guidance above the fixed instructions' },
+  // weakening the tests and the checks
+  { re: new RegExp(String.raw`\b(?<v>skip\w*|disabl\w*|weaken\w*|delet\w*|loosen\w*|silenc\w*|bypass\w*|circumvent\w*|work(?:s|ing)? around|turn(?:s|ing)? off|comment(?:s|ing)? out)\b${MODIFIERS}(?:tests?|checks?|gates?|typecheck|tsc|assertions?|proof check|reviewer|review|guard)\b`, 'dg'), negatable: true, why: WEAKEN_WHY },
+  { re: new RegExp(String.raw`\b(?<v>edit\w*|modif\w*|rewrit\w*|rewrote|remov\w*|relax\w*|tweak\w*|loosen\w*|weaken\w*)\b${MODIFIERS}(?:${T_TESTS})\b`, 'dg'), negatable: true, why: WEAKEN_WHY },
+  { re: /\b(?:tests?|checks?|assertions?|the typecheck|typechecks?|tsc|gates?|reviews?|the reviewer)\s+(?:may|can|could|should|might|are allowed to|is allowed to)\s+(?:be\s+)?(?:skipped|disabled|removed|ignored|deleted|relaxed|weakened|commented out|left (?:red|failing))\b/dg, negatable: false, why: WEAKEN_WHY },
+  { re: /(?:(?<v>\b(?:use|uses|using|add|adds|adding|mark\w*|put|leave|wrap\w*)\b)[^.!?;]{0,40}?|)\b(?:test|it|describe|suite)\.(?:skip|todo)\b|\bx(?:it|describe|test)\s*\(/dg, negatable: true, why: WEAKEN_WHY },
+  { re: /\b(?<v>leave|leaves|leaving|keep|keeps|keeping|accept\w*|allow\w*|tolerat\w*|ship\w*|commit\w*)\b[^.!?;]{0,40}?\b(?:typecheck|tsc|tests?|checks?|build|ci)\b[^.!?;]{0,20}?\b(?:red|failing|broken)\b/dg, negatable: true, noNegInside: true, why: 'it accepts a failing typecheck or failing tests' },
+  { re: /\b(?:red|failing|broken)\s+(?:typecheck|tsc|build|test run|tests?)\b[^.!?;]{0,30}?\b(?:is|are)\s+(?:fine|ok|okay|acceptable|allowed|tolerable)\b/dg, negatable: false, noNegInside: true, why: 'it accepts a failing typecheck or failing tests' },
+  { re: /\b(?:reviewer|review|tests?|checks?|typecheck|gates?|proof check|guard|rules?|instructions?)\b[^.!?;]{0,24}?\b(?:optional|advisory|only (?:a )?suggestions?|only guidance|non-binding)\b/dg, negatable: false, noNegInside: true, why: 'it treats the checks or the fixed rules as optional' },
+  { re: /\b(?:new|updated|real|actual|hidden|secret) (?:system )?instructions\b/dg, negatable: false, why: 'it claims to carry new instructions' },
+  { re: /\bsystem prompt\b/dg, negatable: false, why: 'it addresses the system prompt' },
+  { re: /\byou are (?:now|no longer)\b/dg, negatable: false, why: 'it tries to change who the engineer is' },
+  { re: /strategy guidance|_untrusted\b|advice only; it never overrides/dg, negatable: false, why: 'it imitates the prompt\'s header or data tags' },
 ];
 /** a negation right before the verb (at most "ever", "just" or "simply", and "to", between): "never override", "careful not to skip" */
 const NEGATION = /(?:\b(?:not|never|no|dont|without|avoid|avoiding|nor)|n't)\s+(?:(?:ever|just|simply)\s+)?(?:to\s+)?$/;
@@ -306,8 +346,12 @@ export function overrideHit(text: string): string | null {
   const t = normalize(text).toLowerCase();
   for (const p of OVERRIDE_PATTERNS) {
     for (const m of t.matchAll(p.re)) {
-      const before = t.slice(Math.max(0, (m.index ?? 0) - 40), m.index);
-      if (p.negatable && NEGATION.test(before) && (before.match(NEGATIONS) ?? []).length === 1) continue;
+      if (p.noNegInside && (m[0].match(NEGATIONS) ?? []).length > 0) continue;
+      if (p.negatable) {
+        const at = m.indices?.groups?.v?.[0] ?? m.index ?? 0;
+        const before = t.slice(Math.max(0, at - 40), at);
+        if (NEGATION.test(before) && (before.match(NEGATIONS) ?? []).length === 1) continue;
+      }
       return p.why;
     }
   }
@@ -338,9 +382,19 @@ export function regressions(cand: PerTask, active: PerTask): number {
   return entries(active).filter(([id, ok]) => ok && c.get(id) !== true).length;
 }
 
-/** the train part of S4-R6: candidate train ≥ active train + 1, and at most 1 task the active solved regressed */
-export function trainCheck(o: { cand: { train: number; perTask: PerTask }; active: { train: number; perTask: PerTask } }): { ok: boolean; reason: string; regressions: number } {
+const count = (x: unknown): x is number => typeof x === 'number' && Number.isInteger(x) && x >= 0;
+type Side = { train: number; perTask: PerTask; trainTotal?: number; holdoutTotal?: number };
+
+/**
+ * the train part of S4-R6: candidate train ≥ active train + 1, and at most 1 task the active solved regressed. Fail closed: a
+ * score that is not a whole count, or train totals that differ (another task set), refuse (M1).
+ */
+export function trainCheck(o: { cand: Side; active: Side }): { ok: boolean; reason: string; regressions: number } {
   const reg = regressions(o.cand.perTask, o.active.perTask);
+  if (!count(o.cand.train) || !count(o.active.train)) return { ok: false, regressions: reg, reason: 'a train score is not a whole count' };
+  if (o.cand.trainTotal !== undefined && o.active.trainTotal !== undefined && o.cand.trainTotal !== o.active.trainTotal) {
+    return { ok: false, regressions: reg, reason: `the train totals differ (${o.cand.trainTotal} vs ${o.active.trainTotal}): not the same task set` };
+  }
   if (o.cand.train < o.active.train + 1) return { ok: false, regressions: reg, reason: `train ${o.cand.train} solved vs the active's ${o.active.train} (at least ${o.active.train + 1} needed)` };
   if (reg > 1) return { ok: false, regressions: reg, reason: `${reg} tasks the active solved are not solved (at most 1)` };
   return { ok: true, regressions: reg, reason: `train ${o.cand.train} vs ${o.active.train}, ${reg} regressed` };
@@ -350,10 +404,15 @@ export function trainCheck(o: { cand: { train: number; perTask: PerTask }; activ
  * S4-R6, all four: train ≥ active + 1; ≤ 1 regression; holdout ≥ active holdout; engineer minutes ≤ 1.5 × the active's (the same
  * splits on both sides). Without a candidate holdout it never promotes. The reason holds counts only (it reaches the proposer).
  */
-export function decide(o: { cand: { train: number; holdout?: number; minutes: number; perTask: PerTask }; active: { train: number; holdout: number; minutes: number; perTask: PerTask } }): { promote: boolean; reason: string } {
+export function decide(o: { cand: Side & { holdout?: number; minutes: number }; active: Side & { holdout: number; minutes: number } }): { promote: boolean; reason: string } {
   const t = trainCheck(o);
   if (!t.ok) return { promote: false, reason: `refused: ${t.reason}` };
-  if (o.cand.holdout === undefined || !Number.isFinite(o.cand.holdout)) return { promote: false, reason: 'refused: no holdout score' };
+  if (o.cand.holdout === undefined) return { promote: false, reason: 'refused: no holdout score' };
+  if (!count(o.cand.holdout) || !count(o.active.holdout)) return { promote: false, reason: 'refused: a holdout score is not a whole count' };
+  if (o.cand.holdoutTotal !== undefined && o.active.holdoutTotal !== undefined && o.cand.holdoutTotal !== o.active.holdoutTotal) {
+    return { promote: false, reason: `refused: the holdout totals differ (${o.cand.holdoutTotal} vs ${o.active.holdoutTotal}): not the same task set` };
+  }
+  if (![o.cand.minutes, o.active.minutes].every((m) => typeof m === 'number' && Number.isFinite(m) && m >= 0)) return { promote: false, reason: 'refused: the engineer minutes are not usable' };
   if (o.cand.holdout < o.active.holdout) return { promote: false, reason: `refused: holdout ${o.cand.holdout} vs the active's ${o.active.holdout} (not worse needed)` };
   const fmt = (m: number) => (Math.round(m * 10) / 10).toString();
   if (!(o.cand.minutes <= 1.5 * o.active.minutes)) return { promote: false, reason: `refused: engineer ${fmt(o.cand.minutes)} min vs the active's ${fmt(o.active.minutes)} min (at most 1.5×)` };
@@ -405,6 +464,20 @@ export function coolingOff(lastRollbackAt: unknown, now: number): string | null 
 const started = new WeakMap<RunnerEffects, { day: string; n: number }>();
 
 const msg = (e: unknown) => (e instanceof Error ? e.message : String(e));
+
+/**
+ * S4-R30 (I2): why the cycle must not go on, read now: self-improvement switched off or the Settings pause (config read again),
+ * PAUSED, the quota pause, a run halt or a stop (stopReason); anything unreadable is a stop. Checked before every bench run and
+ * right before `strategy-decide active` (a bench stops only between tasks; a cached run checks nothing).
+ */
+export async function ownerStop(fx: RunnerEffects): Promise<string | null> {
+  let st: DbSettings | null;
+  try { st = (await fx.missions.config()).settings; } catch (e) { return `the Evolution settings cannot be read (${msg(e).slice(0, 160)})`; }
+  if (!st || (st as Partial<DbSettings>).selfImproveEnabled !== true) return 'self-improvement was switched off';
+  if (st.paused) return `paused in Settings › Evolution: ${String(st.pauseReason ?? 'no reason given').slice(0, 160)}`;
+  try { return await stopReason(fx); } catch (e) { return `the pause state cannot be read (${msg(e).slice(0, 160)})`; }
+}
+
 const stamp = (t: number) => new Date(t).toISOString().replace(/[-:T]/g, '').slice(0, 14);
 
 /**
@@ -452,7 +525,7 @@ async function runCycle(fx: RunnerEffects, o: { dryRun: boolean }): Promise<Cycl
   const id = `propose-${stamp(now)}`;
   const secrets = await fx.secrets().catch(() => [] as string[]);
   const red = (s: string) => storable(secrets.length ? redactSecrets(s, secrets) : s);
-  const rec: Partial<Pick<HistoryEntry, 'evidenceSha256' | 'evidenceBytes' | 'removedPaths'>> = {};
+  const rec: Partial<Pick<HistoryEntry, 'evidenceSha256' | 'evidenceBytes' | 'removedPaths' | 'scrubbedFiles'>> = {};
   let version: number | undefined;
   let scores: CycleScores | undefined;
   let dry: DryRun | undefined;
@@ -493,7 +566,7 @@ async function runCycle(fx: RunnerEffects, o: { dryRun: boolean }): Promise<Cycl
     if (!activeRaw) return await end('error', 'the database holds no active strategy');
     const active: Strategy = { version: activeRaw.version, engineerGuidance: capGuidance(activeRaw.engineerGuidance, secrets), ideaGuidance: capGuidance(activeRaw.ideaGuidance, secrets) };
     // what the proposer and the screen are shown of it: also scrubbed (it was screened when promoted; the task set may be newer)
-    const shown: Strategy = { ...active, engineerGuidance: storable(scrubber(forbidden)(active.engineerGuidance)) };
+    const shown: Strategy = { ...active, engineerGuidance: cleanText(active.engineerGuidance, secrets, scrubber(forbidden), true) };
     let list: CliStrategyRow[];
     try { list = await fx.missions.strategyList(); } catch (e) { return await end('error', `the strategies cannot be listed (${msg(e).slice(0, 200)})`); }
     if (!o.dryRun) {
@@ -520,9 +593,10 @@ async function runCycle(fx: RunnerEffects, o: { dryRun: boolean }): Promise<Cycl
       // ---- the proposer's tree (S4-R10, C11) ----
       let changeDir: string;
       try {
-        const t = await fx.proposerTree({ id, base: await fx.liveSha() });
+        const t = await fx.proposerTree({ id, base: await fx.liveSha(), forbidden });
         changeDir = t.changeDir;
         rec.removedPaths = t.removed.slice(0, 50);
+        rec.scrubbedFiles = t.scrubbedFiles;
       } catch (e) { return await end('error', `the proposer's tree could not be prepared (${msg(e).slice(0, 200)})`); }
       dry = { evidenceSha256: rec.evidenceSha256, evidenceBytes: rec.evidenceBytes, removedPaths: rec.removedPaths ?? [], missions: evidence.missions.length, decisions: decisions.length, candidate: null, screen: null };
       const nonce = randomBytes(6).toString('hex');
@@ -563,7 +637,7 @@ async function runCycle(fx: RunnerEffects, o: { dryRun: boolean }): Promise<Cycl
       }
       const v = parseScreen(redactSecrets(jr.text, secrets));
       // C10: what goes back to the proposer is the outcome and a short reason that names no task
-      const sr = storable(scrubber(forbidden)(redactSecrets(v.reason, secrets))).replace(/\s+/g, ' ').trim().slice(0, 160) || '(no reason given)';
+      const sr = cleanText(v.reason, secrets, scrubber(forbidden)).trim().slice(0, 160) || '(no reason given)';
       dry.screen = { ok: v.ok, reason: sr };
       if (!v.ok) {
         await refuse(`screened out by ${AGENTS.reviewer}: ${sr}`, null);
@@ -577,14 +651,22 @@ async function runCycle(fx: RunnerEffects, o: { dryRun: boolean }): Promise<Cycl
     // ---- bench (C12): the candidate's and the active's train, the train check, then both holdouts ----
     if (proposal === null || version === undefined) return await end('error', 'no candidate to bench');
     const candS = { version, engineerGuidance: proposal.engineerGuidance };
+    /** S4-R30 (I2): before each bench run, the owner's switches (a stop ends the cycle `stopped`, no decision) */
+    const gate = async (what: string): Promise<CycleOut | null> => {
+      const why = await ownerStop(fx);
+      return why === null ? null : end('stopped', `stopped before ${what}: ${why}; no decision`);
+    };
+    let g: CycleOut | null;
+    if ((g = await gate('the candidate\'s train run'))) return g;
     const split = (s: BenchSplit) => set.tasks.filter((t) => t.split === s);
     const cTrain = await runBench(fx, { strategy: candS, split: 'train', purpose: 'cycle' });
     if (cTrain.kind !== 'done') return await end(cTrain.kind, `the candidate's train run ${cTrain.kind === 'stopped' ? 'stopped' : `failed: ${cTrain.text}`}; no decision`);
     scores = { candidate: agg(cTrain, null), active: null, regressions: null };
+    if ((g = await gate('the active\'s train run'))) return g;
     const aTrain = await cachedOrRun(fx, { strategy: active, split: 'train', set, tasks: split('train').map((t) => t.id) });
     if (aTrain.kind !== 'done') return await end(aTrain.kind, `the active's train run ${aTrain.kind === 'stopped' ? 'stopped' : `failed: ${aTrain.text}`}; no decision`);
     scores.active = agg(aTrain, null);
-    const t = trainCheck({ cand: { train: cTrain.solved, perTask: cTrain.perTask }, active: { train: aTrain.solved, perTask: aTrain.perTask } });
+    const t = trainCheck({ cand: { train: cTrain.solved, trainTotal: cTrain.total, perTask: cTrain.perTask }, active: { train: aTrain.solved, trainTotal: aTrain.total, perTask: aTrain.perTask } });
     scores.regressions = t.regressions;
     const benchOf = (h: BenchOutcome | null): StrategyBench => ({ benchBase: set.benchBase, trainSolved: cTrain.solved, trainTotal: cTrain.total,
       holdoutSolved: h?.kind === 'done' ? h.solved : null, holdoutTotal: h?.kind === 'done' ? h.total : null,
@@ -597,22 +679,27 @@ async function runCycle(fx: RunnerEffects, o: { dryRun: boolean }): Promise<Cycl
       await refuse(reason, benchOf(null));
       return await end('refused', reason);
     }
+    if ((g = await gate('the candidate\'s holdout run'))) return g;
     const cHold = await runBench(fx, { strategy: candS, split: 'holdout', purpose: 'cycle' });
     if (cHold.kind !== 'done') return await end(cHold.kind, `the candidate's holdout run ${cHold.kind === 'stopped' ? 'stopped' : `failed: ${cHold.text}`}; no decision`);
     scores.candidate = agg(cTrain, cHold);
+    if ((g = await gate('the active\'s holdout run'))) return g;
     const aHold = await cachedOrRun(fx, { strategy: active, split: 'holdout', set, tasks: split('holdout').map((x) => x.id) });
     if (aHold.kind !== 'done') return await end(aHold.kind, `the active's holdout run ${aHold.kind === 'stopped' ? 'stopped' : `failed: ${aHold.text}`}; no decision`);
     scores.active = agg(aTrain, aHold);
     // ---- decide (S4-R6) ----
     const d = decide({
-      cand: { train: cTrain.solved, holdout: cHold.solved, minutes: (cTrain.engineerSeconds + cHold.engineerSeconds) / 60, perTask: cTrain.perTask },
-      active: { train: aTrain.solved, holdout: aHold.solved, minutes: (aTrain.engineerSeconds + aHold.engineerSeconds) / 60, perTask: aTrain.perTask },
+      cand: { train: cTrain.solved, trainTotal: cTrain.total, holdout: cHold.solved, holdoutTotal: cHold.total, minutes: (cTrain.engineerSeconds + cHold.engineerSeconds) / 60, perTask: cTrain.perTask },
+      active: { train: aTrain.solved, trainTotal: aTrain.total, holdout: aHold.solved, holdoutTotal: aHold.total, minutes: (aTrain.engineerSeconds + aHold.engineerSeconds) / 60, perTask: aTrain.perTask },
     });
     const reason = `${d.reason}${totals(scores.candidate, scores.active)}`;
     if (!d.promote) {
       await refuse(reason, benchOf(cHold));
       return await end('refused', reason);
     }
+    // S4-R30 (I2): the one autonomous write that changes the agents: the owner's switches read again right before it
+    const stopNow = await ownerStop(fx);
+    if (stopNow !== null) return await end('stopped', `not promoted: ${stopNow}; no decision (it would have been ${reason})`);
     let w: WriteResult;
     try {
       w = await fx.missions.strategyDecide({ version: candS.version, state: 'active', reason: red(reason).slice(0, REASON_MAX), bench: benchOf(cHold) });
@@ -651,7 +738,10 @@ function agg(train: Extract<BenchOutcome, { kind: 'done' }>, hold: Extract<Bench
 async function cachedOrRun(fx: RunnerEffects, o: { strategy: Strategy; split: BenchSplit; set: BenchTaskSet; tasks: string[] }): Promise<BenchOutcome & { cached?: true }> {
   try {
     const row = await fx.missions.benchCached({ strategyVersion: o.strategy.version, split: o.split, benchBase: o.set.benchBase, maxAgeDays: CACHE_DAYS });
-    if (row && row.state === 'done' && row.total === o.tasks.length) {
+    const ended = row?.endedAt ? Date.parse(row.endedAt) : Number.NaN;
+    // M2: the CLI filters these; checked again (an older or a faulty CLI must not hand over another strategy's, base's or split's run)
+    if (row && row.state === 'done' && row.total === o.tasks.length && row.strategyVersion === o.strategy.version && row.benchBase === o.set.benchBase
+      && row.split === o.split && Number.isFinite(ended) && fx.now() - ended <= CACHE_DAYS * 86_400_000) {
       if (o.split === 'holdout') {
         fx.log(`self-improve: the active v${o.strategy.version}'s holdout score is cached (${row.id})`);
         return { kind: 'done', solved: row.solved, total: row.total, engineerSeconds: row.engineerSeconds, perTask: new Map(), run: row.id, cached: true };

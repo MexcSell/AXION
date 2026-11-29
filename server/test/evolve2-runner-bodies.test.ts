@@ -294,7 +294,7 @@ function fakeRunner(plan: Plan = {}) {
     },
     async benchRemove() {},
     // ---- step 4 (Task 6): the proposer (its tree and its Workshop run are fakes) ----
-    async proposerTree(o) { return { changeDir: `/changes/${o.id}/a1`, removed: ['evolve/', 'server/test/', 'web/docs/', 'web/scripts/'] }; },
+    async proposerTree(o) { return { changeDir: `/changes/${o.id}/a1`, removed: ['evolve/', 'server/test/', 'web/docs/', 'web/scripts/'], scrubbedFiles: 0 }; },
     async propose() { return plan.propose?.() ?? { ok: true, text: '{"engineerGuidance": "Read the callers of what you change first; keep the diff to the fewest files.", "rationale": "typecheck failures"}', timedOut: false }; },
   };
   return { fx, bodies, history, refs, churn, wentLive, advance: (ms: number) => { now += ms; }, quota: () => quota };

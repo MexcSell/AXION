@@ -8,12 +8,23 @@ import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import { injectFailurePatch, makeEffects, parseGuardResult, parseEnvValues, realProc, trimHistory, TYPECHECK_SCRIPT } from './effects.ts';
-import type { Proc } from './effects.ts';
+import type { EffectsOptions, Proc } from './effects.ts';
+import type { Exec } from './workshop.ts';
 import { runnerPaths, CAPS, HISTORY_KEEP } from './config.ts';
 import { classify } from '../guard/classify.ts';
 import { gates, loadRules } from './gates.ts';
 
 const isRoot = process.getuid?.() === 0;
+
+/**
+ * S4-R30 (I5): no test can reach the host's docker through these effects: the Workshop Exec throws, `docker` through proc throws
+ * unless the test fakes it (dockerFake), and the prefix is the test one (Global Constraints: axion-t4-).
+ */
+const NO_EXEC: Exec = { async run(cmd) { throw new Error(`real Exec in a test (${cmd})`); }, async sleep() {} };
+const NO_DOCKER: Proc = async (cmd, args, po) => { if (cmd === 'docker') throw new Error('real docker in a test'); return realProc(cmd, args, po); };
+function testEffects(o: EffectsOptions): ReturnType<typeof makeEffects> {
+  return makeEffects({ ...o, proc: o.proc ?? NO_DOCKER, exec: o.exec ?? NO_EXEC, prefix: o.prefix ?? 'axion-t4' });
+}
 const SECRET = ['sk', 'ant', 'oat01', randomBytes(24).toString('base64url')].join('-');
 
 function git(gitDir: string, args: string[], input?: string) {
@@ -50,7 +61,7 @@ function world(o: { proc?: Proc; guardBin?: string } = {}) {
   writeFileSync(join(root, 'guard', 'INSTALLED_COMMIT'), `${'a1b2c3d4e5f6'.padEnd(40, '0')}\n`);
   const paths = runnerPaths({ AXION_GUARD_ROOT: root });
   const logs: string[] = [];
-  const fx = makeEffects({ paths, proc: o.proc, guardBin: o.guardBin, log: (m) => logs.push(m), uidGid: '999:999', workerIds: '64999:64998' });
+  const fx = testEffects({ paths, proc: o.proc, guardBin: o.guardBin, log: (m) => logs.push(m), uidGid: '999:999', workerIds: '64999:64998' });
   return { root, repo, base, paths, fx, logs };
 }
 
@@ -119,7 +130,7 @@ test('a secret written by the engineer never reaches repo.git: the scratch objec
 
 test('diff: a diff over the cap is refused (fail closed, never gated in part)', { skip: !isRoot && 'needs root (chown)' }, async () => {
   const w = world();
-  const fx = makeEffects({ paths: w.paths, log: () => {}, uidGid: '999:999', workerIds: '64999:64998', maxDiffBytes: 2000 });
+  const fx = testEffects({ paths: w.paths, log: () => {}, uidGid: '999:999', workerIds: '64999:64998', maxDiffBytes: 2000 });
   const dir = await fx.exportTree('M-3', 1, w.base);
   writeFileSync(join(dir, 'tree', 'web', 'src', 'big.ts'), 'x'.repeat(5000) + '\n');
   const sha = (await fx.commit({ changeDir: dir, parent: w.base, message: 'x' }))!;
@@ -173,7 +184,7 @@ test('the Workshop runs get the caps of config.ts (CAPS.engineerMs / CAPS.review
     async sleep(ms: number, signal?: AbortSignal) { sleeps.push(ms); if (ms > 60_000) await new Promise<void>((r) => { if (signal?.aborted) r(); else signal?.addEventListener('abort', () => r(), { once: true }); }); },
   };
   const w = world();
-  const fx = makeEffects({ paths: w.paths, exec, log: () => {}, uidGid: '999:999', workerIds: '64999:64998' });
+  const fx = testEffects({ paths: w.paths, exec, log: () => {}, uidGid: '999:999', workerIds: '64999:64998' });
   const dir = await fx.exportTree('M-8', 1, w.base);
   await fx.engineer({ changeDir: dir, mission: { id: 'M-8', title: 't', text: 'x', criteria: [], origin: 'owner' }, attempt: 1, capMs: CAPS.engineerMs });
   await fx.reviewer({ mission: { id: 'M-8', title: 't', text: 'x', criteria: [], origin: 'owner' }, diff: 'd', attempt: 1 });
@@ -210,7 +221,7 @@ test('mission CLI: the exact docker argv (live image from state.json, DB socket,
   const envFile = a[a.indexOf('--env-file') + 1];
   assert.deepEqual(a, ['run', '--rm', '-i', '--name', name, '--network', 'none', '--user', '999:999', '--log-opt', 'max-size=10m', '--log-opt', 'max-file=3',
     '-v', '/var/run/postgresql:/var/run/postgresql', '--env-file', envFile,
-    '-w', '/app/server', 'axion-app:abc123-20261127T000000Z', 'node', '--import', 'tsx', 'src/cli/evolve-missions.ts', 'halted']);
+    '-w', '/app/server', 'axion-t4-app:abc123-20261127T000000Z', 'node', '--import', 'tsx', 'src/cli/evolve-missions.ts', 'halted']);
   // M8: DATABASE_URL comes from secrets/live.env (never rebuilt, never in argv), in a root-only file removed after the run
   assert.ok(envFile.startsWith(join(w.root, 'runner-cli') + '/'), envFile);
   assert.deepEqual(envSeen[0], { file: envFile, text: 'DATABASE_URL=postgresql:///axion?host=/var/run/postgresql&user=axion\n', mode: 0o600 });
@@ -287,7 +298,7 @@ test('typecheck: the exported commit read-only at /cand in a no-network read-onl
   assert.equal(v, `${join(w.paths.changes, 'M-5', 'a1', 'check')}:/cand:ro`);
   assert.equal(run.filter((x) => x === '-v').length, 1, 'one mount only');
   assert.ok(!run.some((x) => /:\/app(\/|:|$)/.test(x)), 'nothing mounted over /app');
-  assert.ok(run.includes('axion-app:abc123-20261127T000000Z'));
+  assert.ok(run.includes('axion-t4-app:abc123-20261127T000000Z'));
   assert.equal(run.at(-1), TYPECHECK_SCRIPT);
   assert.match(TYPECHECK_SCRIPT, /node \/app\/server\/node_modules\/typescript\/bin\/tsc --noEmit -p \./);
   assert.match(TYPECHECK_SCRIPT, /node \/app\/web\/node_modules\/typescript\/bin\/tsc --noEmit -p \./);
@@ -324,7 +335,7 @@ console.log('live: {"outcome":"rolled_back"}');
 console.log('{"outcome":"rejected","reason":"a later line, e.g. a candidate test printing JSON"}');
 `);
   chmodSync(bin, 0o755);
-  const fx = makeEffects({ paths: w.paths, guardBin: bin, log: () => {}, uidGid: '999:999' });
+  const fx = testEffects({ paths: w.paths, guardBin: bin, log: () => {}, uidGid: '999:999' });
   const steps: unknown[] = [];
   const a = await fx.deploy({ ref: 'incoming/evolve-M-1-a1', sha, approve: { sha, base: w.base } }, (s) => steps.push(s));
   assert.equal(a.code, 0);
@@ -497,7 +508,7 @@ test('R41: an open held entry survives the history trim in appendHistory, so app
 test('N5: the mission CLI env file is never left behind when the uid lookup fails (it is created after it)', async () => {
   const f = dockerFake(() => ({ code: 0, stdout: '{"halted":false}\n' }));
   const w = world({ proc: f.proc });
-  const fx = makeEffects({ paths: w.paths, proc: async (cmd, args, o) => (cmd === 'id' ? { code: 1, stdout: '', stderr: 'no such user', truncated: false } : f.proc(cmd, args, o)), log: () => {}, workerIds: '64999:64998' });
+  const fx = testEffects({ paths: w.paths, proc: async (cmd, args, o) => (cmd === 'id' ? { code: 1, stdout: '', stderr: 'no such user', truncated: false } : f.proc(cmd, args, o)), log: () => {}, workerIds: '64999:64998' });
   await assert.rejects(fx.missions.recover(), /cannot look up the axion user/);
   const dir = join(w.root, 'runner-cli');
   assert.ok(!existsSync(dir) || readdirSync(dir).length === 0, 'no env file left');
@@ -540,7 +551,7 @@ test('mission CLI step 3: config (shape checked, throws on failure), sync (stdin
   const f = dockerFake((args) => answers[args[args.indexOf('src/cli/evolve-missions.ts') + 1]] ?? { code: 1, stdout: '' });
   const logs: string[] = [];
   const w = world({ proc: f.proc });
-  const fx = makeEffects({ paths: w.paths, proc: f.proc, log: (m) => logs.push(m), uidGid: '999:999', workerIds: '64999:64998' });
+  const fx = testEffects({ paths: w.paths, proc: f.proc, log: (m) => logs.push(m), uidGid: '999:999', workerIds: '64999:64998' });
   assert.deepEqual(await fx.missions.config(), { settings: null, revertRequests: [{ mission: 'M-1', commit: 'a'.repeat(40), by: 'u-1' }], queuedIdeas: 0 });
   for (const bad of [{ code: 2, stdout: '{"error":"usage","detail":"commands: …"}\n' }, { code: 1, stdout: '{"error":"failed","code":"ECONNREFUSED"}\n' },
     { code: 0, stdout: '{"settings":[],"revertRequests":[],"queuedIdeas":0}\n' }, { code: 0, stdout: '{"settings":null,"revertRequests":[],"queuedIdeas":-1}\n' }, { code: 0, stdout: 'garbage\n' }]) {
@@ -689,7 +700,7 @@ test('rawSignals: docker logs --tail 2000 of the active slot (no secret in argv)
   writeFileSync(join(dir, 'tree', 'web', 'docs', 'improve', 'BACKLOG.md'), '# Backlog\n- collapse long lists\n');
   const r = await w.fx.rawSignals(dir);
   const logs = f.calls.find((c) => c.args[0] === 'logs')!;
-  assert.deepEqual(logs.args, ['logs', '--tail', '2000', 'axion-blue']);
+  assert.deepEqual(logs.args, ['logs', '--tail', '2000', 'axion-t4-blue']);
   for (const c of f.calls) assert.ok(!c.args.join(' ').includes(SECRET));
   assert.match(r.logs, /"msg":"boom"/);
   assert.match(r.logs, /"msg":"fatal"/);
@@ -836,7 +847,7 @@ console.error('axion-guard: test log');
 process.exit(${o.code});
 `);
   chmodSync(bin, 0o755);
-  return makeEffects({ paths: w.paths, guardBin: bin, log: () => {}, uidGid: '999:999' });
+  return testEffects({ paths: w.paths, guardBin: bin, log: () => {}, uidGid: '999:999' });
 }
 
 test('guardTest: the argv (plain script names, empty lists omitted); results from the history `test` end event of the sha, never stdout; exit 4 busy; errors fail closed', async () => {
@@ -1057,13 +1068,21 @@ test('proposerTree (S4-R10, C11): the live tree exported without evolve/, server
   const f = dockerFake(() => ({ code: 1, stdout: '' }));
   const w = world({ proc: f.proc });
   const c = commitOn(w, w.base, { 'evolve/bench/tasks.json': '{"tasks":[]}', 'server/test/a.test.ts': 'x', 'server/test/fixtures/f.json': '{}', 'server/src/b.ts': 'x',
-    'web/docs/evolve/review.md': 'M-151', 'web/scripts/api-x.mjs': 'x', 'web/src/c.test.tsx': 'x' });
-  const t = await w.fx.proposerTree({ id: 'propose-20261129100000', base: c });
+    'web/docs/evolve/review.md': 'M-151', 'web/scripts/api-x.mjs': 'x', 'web/src/c.test.tsx': 'x',
+    'server/src/cli/e2e-serve.ts': '// G1: api-ledger-older-error.mjs (M-151) saves 101 task ledger versions\nexport const x = 1;\n',
+    'web/src/pages/P.tsx': '// see web/scripts/api-ledger-older-error.mjs and t151; M-1510 is another mission\n', 'web/src/bin.dat': 'M-151\u0000binary' });
+  const forbidden = { missions: ['M-151'], taskIds: ['t151'], paths: ['web/scripts/api-ledger-older-error.mjs'] };
+  const t = await w.fx.proposerTree({ id: 'propose-20261129100000', base: c, forbidden });
   assert.equal(t.changeDir, join(w.paths.changes, 'propose-20261129100000', 'a1'));
   assert.deepEqual(t.removed, ['evolve/', 'server/test/', 'web/docs/', 'web/scripts/', 'web/src/c.test.tsx']);
   const tree = join(t.changeDir, 'tree');
   assert.ok(existsSync(join(tree, 'web/src/a.ts')) && existsSync(join(tree, 'server/src/b.ts')));
+  // S4-R30 (I4): the forbidden names in the remaining text files are rewritten to [task] (counted); binary files are left alone
+  assert.equal(t.scrubbedFiles, 2);
+  assert.equal(readFileSync(join(tree, 'server/src/cli/e2e-serve.ts'), 'utf8'), '// G1: [task] ([task]) saves 101 task ledger versions\nexport const x = 1;\n');
+  assert.equal(readFileSync(join(tree, 'web/src/pages/P.tsx'), 'utf8'), '// see [task] and [task]; M-1510 is another mission\n');
+  assert.equal(readFileSync(join(tree, 'web/src/bin.dat'), 'utf8'), 'M-151\u0000binary');
   for (const p of ['evolve', 'server/test', 'web/docs', 'web/scripts', 'web/src/c.test.tsx']) assert.ok(!existsSync(join(tree, p)), p);
-  await assert.rejects(w.fx.proposerTree({ id: 'idea-20261129100000', base: c }), /invalid proposer tree id/);
+  await assert.rejects(w.fx.proposerTree({ id: 'idea-20261129100000', base: c, forbidden }), /invalid proposer tree id/);
   // (the proposer's Workshop run itself is tested in workshop.test.ts with a fake Exec: never the real docker here)
 });
