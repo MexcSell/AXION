@@ -4,6 +4,12 @@
 //   axion-guard deploy <ref> [--approve <sha> [--approve-base <sha>]] [--watch <s>=600] [--front-port <port>] [--database <name>]
 //                            [--no-expect-leader] [--drain <s>=5]
 //   axion-guard status | rollback | revert | history [n=20] | front-port <port>
+//   axion-guard test <ref> [--scripts a.mjs,b.mjs] [--server-tests server/test/x.test.ts,...]
+//
+// test (step 4, test-run.ts): runs the chosen test files on one commit in the checks image, read-only: under the lock it
+// builds the commit and runs only those files (AXION_CHECKS_MODE=scripts), writes history `test` start/end lines (the end
+// line carries `results: [{file, kind, pass, seconds}]` keyed by repo path) and prints {sha, results, ok}. Exit 0 when it
+// ran (whatever passed), 1 on an error, 4 busy. It never records an outcome or touches state.json, slots, front, evolve/main.
 //
 // revert: go back to the previous commit after a deploy that passed its watch (the previous slot is started again, the
 // front switched to it, evolve/main moved back by compare-and-swap). Only when nothing is deploying and a previous
@@ -16,7 +22,7 @@
 // The checks' test-count floor is the larger of baseline.json and the passed count of the live commit's checks
 // (state.json lastChecksPassed, written when a deploy goes live), so it rises with the suite.
 // Candidate images are pruned after every deploy outcome (active and previous kept; never one a container uses).
-// Exit codes: 0 live / done, 1 rejected / rolled back / error, 2 usage, 3 needs the owner's approval, 4 busy (lock held).
+// Exit codes: 0 live / done / test ran, 1 rejected / rolled back / error, 2 usage, 3 needs the owner's approval, 4 busy (lock held).
 
 import { readFile } from 'node:fs/promises';
 import { realpathSync } from 'node:fs';
@@ -35,6 +41,7 @@ import type { Host } from './host.ts';
 import { acquireLock, makeEffects } from './effects.ts';
 import type { DeployContext, GuardEffects } from './effects.ts';
 import { isPlainRef } from './effects-git.ts';
+import { runTest, testFilesProblems } from './test-run.ts';
 
 export class UsageError extends Error {}
 
@@ -45,6 +52,7 @@ export type Command =
   | { cmd: 'revert' }
   | { cmd: 'history'; n: number }
   | { cmd: 'front-port'; port: number }
+  | { cmd: 'test'; ref: string; scripts: string[]; serverTests: string[] }
   | {
     cmd: 'deploy'; ref: string; approve?: string; approveBase?: string; watchS: number; frontPort?: number; database?: string;
     expectLeader: boolean; drainS: number;
@@ -58,9 +66,11 @@ export const USAGE = `usage: axion-guard <command>
   axion-guard revert             (back to the previous commit after a deploy went live)
   axion-guard history [n=20]
   axion-guard front-port <port>
+  axion-guard test <ref> [--scripts a.mjs,b.mjs] [--server-tests server/test/x.test.ts,...]
+                           (runs only these files on that commit in the checks image; prints {sha, results, ok})
 --front-port defaults to state.json's (first time 5290); --database defaults to axion and must be given while the live slot
 uses another database; --approve-base defaults to the live commit now.
-exit codes: 0 live/done, 1 rejected/rolled back/error, 2 usage, 3 needs the owner's approval, 4 another axion-guard holds the lock`;
+exit codes: 0 live/done/test ran, 1 rejected/rolled back/error, 2 usage, 3 needs the owner's approval, 4 another axion-guard holds the lock`;
 
 const SHA_RE = /^[0-9a-f]{40}$/;
 const DB_RE = /^[a-z_][a-z0-9_]{0,62}$/;
@@ -129,6 +139,32 @@ function parseDeploy(args: string[]): Command {
   };
 }
 
+/** `test <ref> [--scripts a.mjs,b.mjs] [--server-tests p,q]`: comma-separated lists; an empty value means none */
+function parseTest(args: string[]): Command {
+  let ref: string | undefined;
+  const lists: { scripts?: string[]; serverTests?: string[] } = {};
+  for (let i = 0; i < args.length; i++) {
+    const a = args[i];
+    if (!a.startsWith('-')) {
+      if (ref !== undefined) throw new UsageError(`test takes one ref, got ${ref} and ${a}`);
+      if (!isPlainRef(a)) throw new UsageError(`not a plain ref or sha: ${JSON.stringify(a)}`);
+      ref = a;
+      continue;
+    }
+    const key = a === '--scripts' ? 'scripts' : a === '--server-tests' ? 'serverTests' : undefined;
+    if (key === undefined) throw new UsageError(`unknown option ${a}`);
+    if (lists[key] !== undefined) throw new UsageError(`${a} given twice`);
+    const v = args[++i];
+    if (v === undefined) throw new UsageError(`${a} needs a value`);
+    lists[key] = v === '' ? [] : v.split(',');
+  }
+  if (ref === undefined) throw new UsageError('test needs a ref (e.g. evolve/main or a commit sha)');
+  const t = { scripts: lists.scripts ?? [], serverTests: lists.serverTests ?? [] };
+  const p = testFilesProblems(t);
+  if (p.length) throw new UsageError(`test: ${p.join('; ')}`);
+  return { cmd: 'test', ref, ...t };
+}
+
 export function parseArgs(argv: string[]): Command {
   const [cmd, ...rest] = argv;
   const none = () => { if (rest.length) throw new UsageError(`${cmd} takes no arguments`); };
@@ -144,6 +180,7 @@ export function parseArgs(argv: string[]): Command {
       if (rest.length !== 1) throw new UsageError('front-port needs exactly one port');
       return { cmd: 'front-port', port: int(rest[0], 'port', 1024, 65_535) };
     case 'deploy': return parseDeploy(rest);
+    case 'test': return parseTest(rest);
     default: throw new UsageError(`unknown command ${JSON.stringify(cmd)}`);
   }
 }
@@ -417,6 +454,24 @@ export async function main(argv: string[], deps: MainDeps = {}): Promise<number>
           }
           await writeState(cfg.stateDir, { ...(s ?? initialState()), frontPort: port });
           out(s && s.activeImage !== null ? `the front now listens on port ${port} (serving ${s.active})` : `front port ${port} stored (nothing live yet)`);
+          return 0;
+        });
+      }
+
+      case 'test': {
+        const c = cmd;
+        return await locked(cfg, host, async () => {
+          // read-only: no state.json write; the context's port and database are never used (no slot, no front)
+          const fx = makeEffects(cfg, host, ctxOf(null));
+          // no other Guard runs (we hold the lock): whatever a killed run left behind goes now (as a deploy does)
+          try {
+            const swept = await fx.sweepLeftovers();
+            if (swept.length) err(`axion-guard: removed leftovers of an earlier run: ${swept.join(', ')}`);
+          } catch (e) {
+            err(`axion-guard: warning: sweeping leftovers failed: ${msg(e)}`);
+          }
+          const r = await runTest(fx, c.ref, { scripts: c.scripts, serverTests: c.serverTests });
+          out(JSON.stringify(r));
           return 0;
         });
       }

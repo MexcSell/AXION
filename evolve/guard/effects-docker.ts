@@ -16,6 +16,8 @@ import type { GuardConfig } from './config.ts';
 import type { Host, RunOpts, RunResult } from './host.ts';
 import { assertSha } from './effects-git.ts';
 import { E2E_SCRIPT_NAME_RE } from './e2e-scripts.ts';
+import { resultsFromSummary, testFilesProblems } from './test-run.ts';
+import type { TestFileResult, TestFiles } from './test-run.ts';
 import { envFileValue, errTail, imageTag, parseHealth, readSummary, renderFrontConf, resolveRunAs, writeAtomic } from './effects-util.ts';
 
 export { errTail, imageTag, renderFrontConf, writeAtomic };
@@ -32,6 +34,9 @@ export type DeployContext = {
   /** the candidate commit (watch compares the front's health commit with it) */
   sha?: string;
 };
+
+/** checks(): a deploy's full run, or `axion-guard test`'s scripts mode (only the listed files; P2) */
+export type ChecksOpts = { mode: 'full' | 'scripts'; scripts: string[]; serverTests?: string[] };
 
 type State = 'missing' | 'running' | 'stopped';
 
@@ -359,11 +364,25 @@ export function dockerOps(cfg: GuardConfig, host: Host, ctx: DeployContext) {
       }
     },
 
-    async checks(tag: string, e2eScripts: string[]): Promise<{ ok: boolean; passed: number; log: string }> {
-      // G1: the names go into the container's environment and from there onto api-e2e.sh's command line: refuse anything
-      // that is not a plain script name (selectE2eScripts already did; this adapter does not trust its caller)
-      if (e2eScripts.length === 0 || !e2eScripts.every((s) => E2E_SCRIPT_NAME_RE.test(s)) || new Set(e2eScripts).size !== e2eScripts.length) {
-        throw new Error(`checks: not a list of distinct browser script names: ${JSON.stringify(e2eScripts).slice(0, 300)}`);
+    /**
+     * The checks of one built image. mode full (a deploy): every step of run-checks.sh, with the browser scripts `scripts`
+     * (G1). mode scripts (`axion-guard test`, P2): only the listed browser scripts (plain names; may be empty when server
+     * tests are given) and server test files (repo paths), each on its own; `results` has one entry per file, keyed by repo
+     * path. Scripts mode also removes the app image `tag` in `finally` (nothing deploys it). Throws in scripts mode when
+     * the run cannot be trusted (see test-run.ts resultsFromSummary): an error is never a failing test.
+     */
+    async checks(tag: string, o: ChecksOpts): Promise<{ ok: boolean; passed: number; log: string; results?: TestFileResult[] }> {
+      const scriptsMode = o.mode === 'scripts';
+      const files: TestFiles = { scripts: o.scripts, serverTests: scriptsMode ? o.serverTests ?? [] : [] };
+      if (o.mode !== 'full' && o.mode !== 'scripts') throw new Error(`checks: unknown mode ${JSON.stringify(o.mode)}`);
+      if (scriptsMode) {
+        // the names go into the container's environment and from there onto command lines: the same rules as the CLI
+        const p = testFilesProblems(files);
+        if (p.length) throw new Error(`checks: ${p.join('; ')}`);
+      } else if (o.scripts.length === 0 || !o.scripts.every((s) => E2E_SCRIPT_NAME_RE.test(s)) || new Set(o.scripts).size !== o.scripts.length) {
+        // G1: the names go into the container's environment and from there onto api-e2e.sh's command line: refuse anything
+        // that is not a plain script name (selectE2eScripts already did; this adapter does not trust its caller)
+        throw new Error(`checks: not a list of distinct browser script names: ${JSON.stringify(o.scripts).slice(0, 300)}`);
       }
       const id = `${cfg.prefix}-checks-${host.randomHex(4)}`;
       const pw = host.randomHex(24);
@@ -388,24 +407,35 @@ export function dockerOps(cfg: GuardConfig, host: Host, ctx: DeployContext) {
           '--read-only', '--tmpfs', '/tmp:rw,exec,nosuid,nodev,size=4g', '--cap-drop', 'ALL', '--security-opt', 'no-new-privileges', '--user', runAs,
           '-v', `${join(cfg.evolveDir, 'slot', 'run-checks.sh')}:/guard/run-checks.sh:ro`,
           '-e', 'TEST_DATABASE_URL', '-e', 'E2E_DATABASE_URL', '-e', 'PGUSER=postgres', '-e', 'AXION_REQUIRE_SOCKET_TEST=1',
-          '-e', 'AXION_E2E_SCRIPTS',
+          // step 4: scripts mode adds its two names; the values are only in the environment, like every other one
+          ...(scriptsMode ? ['-e', 'AXION_CHECKS_MODE', '-e', 'AXION_E2E_SCRIPTS', '-e', 'AXION_SERVER_TESTS'] : ['-e', 'AXION_E2E_SCRIPTS']),
           '-v', `${cfg.repo}:/repo.git:ro`, '-e', 'GIT_DIR=/repo.git', '-e', 'GIT_WORK_TREE=/app',
           '-v', `${vol}:/var/run/postgresql`, '-v', `${out}:/out`, n.checks(tag), 'bash', '/guard/run-checks.sh'], {
           env: {
             TEST_DATABASE_URL: `postgresql://postgres:${pw}@${pg}:5432/axion_test`,
             E2E_DATABASE_URL: `postgresql://postgres:${pw}@${pg}:5432/axion_e2e`,
-            AXION_E2E_SCRIPTS: e2eScripts.join(' '),
+            ...(scriptsMode
+              ? { AXION_CHECKS_MODE: 'scripts', AXION_E2E_SCRIPTS: files.scripts.join(' '), AXION_SERVER_TESTS: files.serverTests.join(' ') }
+              : { AXION_E2E_SCRIPTS: o.scripts.join(' ') }),
           },
           timeoutMs: cfg.checksTimeoutMs,
         });
         const log = `${r.stdout}\n${r.stderr}`.trim().slice(-4000);
         const summary = await readSummary(join(out, 'summary.json'));
+        if (scriptsMode) {
+          // a failing test is a non-zero container exit here, and normal; only the summary tells a result from an error
+          if (!summary) throw new Error(`no summary.json (checks container exit ${r.code}): ${log.slice(-1500)}`);
+          const results = resultsFromSummary(summary, files);
+          return { ok: results.every((x) => x.pass), passed: results.filter((x) => x.pass).length, log, results };
+        }
         if (!summary) return { ok: false, passed: 0, log: `no summary.json (checks container exit ${r.code}): ${log}` };
         return { ok: r.code === 0 && summary.ok === true, passed: summary.passed as number, log };
       } finally {
         // -v: postgres:16-alpine declares VOLUME /var/lib/postgresql/data; without it every run leaks an anonymous volume.
-        // The checks image goes right after its run, passed or not (I7: it is the biggest image and never used again).
-        await cleanup([['rm', '-f', '-v', run, pg], ['volume', 'rm', vol], ['network', 'rm', net], ['image', 'rm', n.checks(tag)]]);
+        // The checks image goes right after its run, passed or not (I7: it is the biggest image and never used again);
+        // in scripts mode the app image too (P2: a test run never deploys it)
+        await cleanup([['rm', '-f', '-v', run, pg], ['volume', 'rm', vol], ['network', 'rm', net], ['image', 'rm', n.checks(tag)],
+          ...(scriptsMode ? [['image', 'rm', n.app(tag)]] : [])]);
         await rm(out, { recursive: true, force: true });
       }
     },

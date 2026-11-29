@@ -27,9 +27,20 @@
 #                      this base; the deletion is a protected hit), the Guard leaves each such listed script out of
 #                      AXION_E2E_SCRIPTS and names it, in the needs_owner reason before and in the checks detail after.
 #                      The other scripts still run.
+#   AXION_CHECKS_MODE  full (default) or scripts (step 4, `axion-guard test`: the proof check and the benchmark). Scripts mode
+#                      skips server-typecheck, the full server-tests and web-typecheck. It runs each browser script in
+#                      AXION_E2E_SCRIPTS (as browser-checks does; unset or empty = none, no default) and each server test file
+#                      in AXION_SERVER_TESTS (space-separated repo paths matching ^server/test/[A-Za-z0-9_./-]+\.test\.ts$,
+#                      without .. // /./) on its own (vitest run <file>; its result is that file's own entry in vitest's JSON
+#                      report, since vitest's file filter is a substring match). A server file that does not load (it does not
+#                      compile, or imports what the commit lacks) has a non-zero exit: it fails. A listed file missing from
+#                      the tree, or a refused name, fails the step and is in missing/badNames (the Guard calls that an error,
+#                      never a failing test). At least one file must be listed. Any other mode value: exit 2.
 #   CHECKS_OUT (default /out), VITEST_MAX_WORKERS (default 8)
-# Out: $CHECKS_OUT/vitest.json, $CHECKS_OUT/summary.json { passed, failed, skipped, seconds, ok, steps, e2e }, where e2e is
-#      { scripts: { <name>: { exit, seconds } }, missing: [...], badNames: [...] }; $CHECKS_OUT/e2e/<name>/{api,vite}.log
+# Out: $CHECKS_OUT/vitest.json, $CHECKS_OUT/summary.json { mode, passed, failed, skipped, seconds, ok, steps, e2e }, where e2e is
+#      { scripts: { <name>: { exit, seconds } }, missing: [...], badNames: [...] }; $CHECKS_OUT/e2e/<name>/{api,vite}.log.
+#      Scripts mode adds tests: { <repo path>: { exit, seconds, reported? } } (reported:false: vitest's report has no entry
+#      for the file) with missing/badNames for both kinds; passed/failed count files. $CHECKS_OUT/server-tests/<n>.json.
 # Exit 0 only if every step passed. Every step runs even after a failure, so one run reports everything.
 set -uo pipefail
 APP=/app
@@ -73,6 +84,9 @@ if [ -z "${PW_CHROME:-}" ]; then
   export PW_CHROME
 fi
 
+# S4-RUN-BEGIN (from here to the end; test-run.test.ts runs it on its own against a fake /app with a fake node)
+CHECKS_MODE="${AXION_CHECKS_MODE:-full}"
+case "$CHECKS_MODE" in full|scripts) ;; *) echo "run-checks: AXION_CHECKS_MODE must be full or scripts, got '$CHECKS_MODE'" >&2; exit 2 ;; esac
 declare -A RC SECS
 ORDER=()
 step() { # step <name> <dir> <command...>
@@ -88,19 +102,23 @@ rm -f "$OUT/vitest.json"
 # Every tool is started with `node <lockfile package's own entry>`, never through npm/npx: npm reads a project .npmrc
 # (node-options=--require …, script-shell) from the candidate's tree, which would run candidate code inside the judge
 # before the tests (found in the fix wave). The commands equal package.json's (protected) "typecheck" scripts.
-step server-typecheck server node node_modules/typescript/bin/tsc --noEmit -p .
-step server-tests server node node_modules/vitest/vitest.mjs run --reporter=json --outputFile="$OUT/vitest.json" --maxWorkers="${VITEST_MAX_WORKERS:-8}"
-step web-typecheck web node node_modules/typescript/bin/tsc --noEmit -p .
+if [ "$CHECKS_MODE" = full ]; then
+  step server-typecheck server node node_modules/typescript/bin/tsc --noEmit -p .
+  step server-tests server node node_modules/vitest/vitest.mjs run --reporter=json --outputFile="$OUT/vitest.json" --maxWorkers="${VITEST_MAX_WORKERS:-8}"
+  step web-typecheck web node node_modules/typescript/bin/tsc --noEmit -p .
+fi
 # G1-SELECT-BEGIN (the selection; e2e-scripts.test.ts runs this block on its own)
 # only plain script names that exist in the candidate reach api-e2e.sh (it runs an argument with a space as a command).
 # Unset: the default. Set, it must name at least one script on one line (m1: a value of only spaces, or one with a newline,
 # which `read` would cut at the first line, fails the step instead of silently running fewer scripts).
 E2E_RUN=(); E2E_MISSING=(); E2E_BAD=(); E2E_ENV_ERR=""
-if [ -z "${AXION_E2E_SCRIPTS+set}" ]; then E2E_SCRIPTS=(api-auth-flow.mjs)
+# scripts mode (step 4): unset or empty means no browser script (the server test files may be all there is)
+if [ -z "${AXION_E2E_SCRIPTS+set}" ]; then
+  if [ "${CHECKS_MODE:-full}" = scripts ]; then E2E_SCRIPTS=(); else E2E_SCRIPTS=(api-auth-flow.mjs); fi
 else
   case "$AXION_E2E_SCRIPTS" in *$'\n'*|*$'\r'*) E2E_ENV_ERR="contains a line break" ;; esac
   read -r -a E2E_SCRIPTS <<< "$AXION_E2E_SCRIPTS"
-  [ -z "$E2E_ENV_ERR" ] && [ ${#E2E_SCRIPTS[@]} -eq 0 ] && E2E_ENV_ERR="names no script"
+  [ -z "$E2E_ENV_ERR" ] && [ ${#E2E_SCRIPTS[@]} -eq 0 ] && [ "${CHECKS_MODE:-full}" != scripts ] && E2E_ENV_ERR="names no script"
 fi
 for s in "${E2E_SCRIPTS[@]}"; do
   if ! [[ "$s" =~ ^[A-Za-z0-9_-][A-Za-z0-9._-]*\.mjs$ ]]; then E2E_BAD+=("$s")
@@ -133,8 +151,48 @@ browser_checks() {
 step browser-scripts web browser_scripts
 if [ ${#E2E_RUN[@]} -gt 0 ]; then step browser-checks web browser_checks "${E2E_RUN[@]}"; fi
 
+# step 4, scripts mode: the listed server test files, each on its own vitest run (after the browser scripts, as in full mode)
+SRV_RUN=(); SRV_MISSING=(); SRV_BAD=(); SRV_ENV_ERR=""
+if [ "$CHECKS_MODE" = scripts ]; then
+  case "${AXION_SERVER_TESTS:-}" in *$'\n'*|*$'\r'*) SRV_ENV_ERR="contains a line break" ;; esac
+  read -r -a SRV_TESTS <<< "${AXION_SERVER_TESTS:-}"
+  for f in "${SRV_TESTS[@]}"; do
+    if ! [[ "$f" =~ ^server/test/[A-Za-z0-9_./-]+\.test\.ts$ ]] || [[ "$f" == *..* || "$f" == *//* || "$f" == */./* ]]; then SRV_BAD+=("$f")
+    elif [ ! -f "$APP/$f" ]; then SRV_MISSING+=("$f")
+    elif [[ " ${SRV_RUN[*]} " != *" $f "* ]]; then SRV_RUN+=("$f"); fi
+  done
+  [ -z "$SRV_ENV_ERR" ] && [ ${#E2E_SCRIPTS[@]} -eq 0 ] && [ ${#SRV_TESTS[@]} -eq 0 ] && SRV_ENV_ERR="names no file (AXION_E2E_SCRIPTS and AXION_SERVER_TESTS are both empty)"
+  [ -n "$SRV_ENV_ERR" ] && SRV_BAD+=("(AXION_SERVER_TESTS $SRV_ENV_ERR)")
+fi
+server_test_names() { # like browser_scripts: every listed file that cannot run fails this step, with one line each
+  local f
+  [ -n "$SRV_ENV_ERR" ] && echo "run-checks: scripts mode: AXION_SERVER_TESTS $SRV_ENV_ERR"
+  for f in "${SRV_BAD[@]}"; do [[ "$f" == "(AXION_SERVER_TESTS "* ]] || echo "run-checks: server test path refused: '$f' (must match ^server/test/[A-Za-z0-9_./-]+\.test\.ts\$, no .. // /./)"; done
+  for f in "${SRV_MISSING[@]}"; do echo "run-checks: server test $f is missing from the tree"; done
+  [ ${#SRV_BAD[@]} -eq 0 ] && [ ${#SRV_MISSING[@]} -eq 0 ]
+}
+# each file on its own vitest run (a JSON report per file), one result line per file in server-tests/results.tsv
+server_test_files() {
+  local f r t i=0 rc=0
+  mkdir -p "$OUT/server-tests" || return 2
+  : > "$OUT/server-tests/results.tsv"
+  for f in "$@"; do
+    i=$((i + 1)); t=$(date +%s)
+    node node_modules/vitest/vitest.mjs run --reporter=json --outputFile="$OUT/server-tests/$i.json" --maxWorkers="${VITEST_MAX_WORKERS:-8}" "${f#server/}"; r=$?
+    printf '%s\t%s\t%s\t%s\n' "$f" "$r" "$(( $(date +%s) - t ))" "$i" >> "$OUT/server-tests/results.tsv"
+    echo "== server test $f: vitest exit $r"
+    [ "$r" -eq 0 ] || rc=1
+  done
+  return $rc
+}
+if [ "$CHECKS_MODE" = scripts ]; then
+  step server-test-names server server_test_names
+  if [ ${#SRV_RUN[@]} -gt 0 ]; then step server-test-files server server_test_files "${SRV_RUN[@]}"; fi
+fi
+
 SECONDS_TOTAL=$(( $(date +%s) - T0 ))
 E2E_MISSING_LIST=$(printf '%s\n' "${E2E_MISSING[@]}"); E2E_BAD_LIST=$(printf '%s\n' "${E2E_BAD[@]}")
+SRV_MISSING_LIST=$(printf '%s\n' "${SRV_MISSING[@]}"); SRV_BAD_LIST=$(printf '%s\n' "${SRV_BAD[@]}")
 STEPS_JSON="{"; ok=true
 for n in "${ORDER[@]}"; do
   STEPS_JSON+="\"$n\":{\"exit\":${RC[$n]},\"seconds\":${SECS[$n]}},"
@@ -142,12 +200,15 @@ for n in "${ORDER[@]}"; do
 done
 STEPS_JSON="${STEPS_JSON%,}}"
 
-# counts are the server tests' (vitest.json); a missing or unreadable file counts as one failure
-OUT="$OUT" STEPS_JSON="$STEPS_JSON" OK="$ok" SECS_TOTAL="$SECONDS_TOTAL" E2E_MISSING_LIST="$E2E_MISSING_LIST" E2E_BAD_LIST="$E2E_BAD_LIST" node -e '
+# counts are the server tests' (vitest.json); a missing or unreadable file counts as one failure. Scripts mode: no full
+# suite ran, so the counts are the listed files' (see the header)
+OUT="$OUT" APP="$APP" MODE="$CHECKS_MODE" STEPS_JSON="$STEPS_JSON" OK="$ok" SECS_TOTAL="$SECONDS_TOTAL" E2E_MISSING_LIST="$E2E_MISSING_LIST" E2E_BAD_LIST="$E2E_BAD_LIST" \
+  SRV_MISSING_LIST="$SRV_MISSING_LIST" SRV_BAD_LIST="$SRV_BAD_LIST" node -e '
 const fs = require("node:fs");
 const out = process.env.OUT;
+const scriptsMode = process.env.MODE === "scripts";
 let passed = 0, failed = 1, skipped = 0, failures = [];
-try {
+if (!scriptsMode) try {
   const v = JSON.parse(fs.readFileSync(out + "/vitest.json", "utf8"));
   passed = v.numPassedTests; failed = v.numFailedTests; skipped = (v.numPendingTests || 0) + (v.numTodoTests || 0);
   for (const f of v.testResults || []) {
@@ -165,7 +226,39 @@ try {
     e2e.scripts[name] = { exit: Number(exit), seconds: Number(secs) };
   }
 } catch { /* no browser script ran */ }
-const summary = { passed, failed, skipped, seconds: Number(process.env.SECS_TOTAL), ok: process.env.OK === "true", steps: JSON.parse(process.env.STEPS_JSON), e2e };
+const summary = { mode: scriptsMode ? "scripts" : "full", passed, failed, skipped, seconds: Number(process.env.SECS_TOTAL), ok: process.env.OK === "true", steps: JSON.parse(process.env.STEPS_JSON), e2e };
+if (scriptsMode) {
+  // step 4: one entry per listed file that ran, keyed by repo path; a file that did not report has no entry
+  const tests = {};
+  for (const [name, r] of Object.entries(e2e.scripts)) tests["web/scripts/" + name] = r;
+  try {
+    for (const l of lines(fs.readFileSync(out + "/server-tests/results.tsv", "utf8"))) {
+      const [file, rc, secs, i] = l.split("\t");
+      const r = { exit: Number(rc), seconds: Number(secs) };
+      let rep = null;
+      try { rep = JSON.parse(fs.readFileSync(out + "/server-tests/" + i + ".json", "utf8")); } catch { /* no report */ }
+      const all = (rep && rep.testResults) || [];
+      const own = all.find((f) => f.name === process.env.APP + "/" + file);
+      if (!own) {
+        // vitest did not get as far as this file (a crash or a config error): not a result (the Guard calls it an error)
+        r.reported = false;
+        failures.push(file + ": not in vitest report (vitest exit " + rc + ")");
+      } else {
+        // its own entry decides (the filter may have matched other files too); with only this file in the run, a non-zero
+        // exit (an unhandled error) fails it as well. A file that did not load (no compile) is status failed: exit non-zero
+        const bad = own.status !== "passed" || (own.assertionResults || []).some((a) => a.status === "failed");
+        r.exit = bad ? (r.exit !== 0 ? r.exit : 1) : (all.length === 1 ? r.exit : 0);
+        if (bad) failures.push(file + ": " + (String(own.message || "").split("\n")[0] || (own.assertionResults || []).filter((a) => a.status === "failed").map((a) => a.fullName).join("; ")));
+      }
+      tests[file] = r;
+    }
+  } catch { /* no server test ran */ }
+  summary.tests = tests;
+  summary.missing = [...e2e.missing.map((n) => "web/scripts/" + n), ...lines(process.env.SRV_MISSING_LIST)];
+  summary.badNames = [...e2e.badNames, ...lines(process.env.SRV_BAD_LIST)];
+  summary.passed = Object.values(tests).filter((r) => r.exit === 0 && r.reported !== false).length;
+  summary.failed = Object.values(tests).length - summary.passed;
+}
 fs.writeFileSync(out + "/summary.json", JSON.stringify(summary, null, 2) + "\n");
 console.log("== summary " + JSON.stringify({ ...summary, e2e: undefined }));
 for (const f of failures.slice(0, 50)) console.log("   FAILED " + f);
@@ -173,5 +266,9 @@ for (const f of failures.slice(0, 50)) console.log("   FAILED " + f);
 for (const [n, r] of Object.entries(e2e.scripts)) if (r.exit !== 0) console.log("   FAILED browser script " + n + " (exit " + r.exit + ")");
 for (const n of e2e.missing) console.log("   MISSING browser script web/scripts/" + n + " (in the Guard set, not in the candidate)");
 for (const n of e2e.badNames) console.log("   REFUSED browser script name " + JSON.stringify(n));
+if (scriptsMode) {
+  for (const n of lines(process.env.SRV_MISSING_LIST)) console.log("   MISSING server test " + n);
+  for (const n of lines(process.env.SRV_BAD_LIST)) console.log("   REFUSED server test path " + JSON.stringify(n));
+}
 '
 [ "$ok" = true ] && exit 0 || exit 1

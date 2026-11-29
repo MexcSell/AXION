@@ -38,6 +38,7 @@ import { E2E_SCRIPT_NAME_RE, removedE2eScripts, selectE2eScripts } from './e2e-s
 import type { ChangeStatus } from './classify.ts';
 import { readState, writeState, STEPS } from './state.ts';
 import type { GuardState, Slot, Step } from './state.ts';
+import type { TestFileResult } from './test-run.ts';
 
 export { STEPS };
 export type { Step, Slot, GuardState, ChangeStatus };
@@ -52,11 +53,15 @@ export class Busy extends Error {
 export type Change = { path: string; status: ChangeStatus; oldPath?: string };
 export type Outcome = 'live' | 'rejected' | 'rolled_back' | 'needs_owner';
 
-/** One line of evolve history: a step's start/end, or the deploy's outcome (event 'outcome'). */
+/**
+ * One line of evolve history: a step's start/end, or the deploy's outcome (event 'outcome'). Step 4: `axion-guard test`
+ * writes only `test` start/end lines (never an outcome; `test` is not in STEPS, so it is never a deploy's step); its end
+ * line carries `results` (test-run.ts).
+ */
 export type HistoryEntry = {
   at: string;
   sha: string;
-  step: Step;
+  step: Step | 'test';
   event: 'start' | 'end' | 'outcome';
   ok?: boolean;
   detail?: string;
@@ -67,6 +72,8 @@ export type HistoryEntry = {
   image?: string;
   hits?: string[];
   base?: string;
+  /** `test` end (ok:true): one result per file, keyed by repo path */
+  results?: TestFileResult[];
 };
 
 export interface Effects {

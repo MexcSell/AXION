@@ -11,6 +11,7 @@ import type { Host } from './host.ts';
 import { gitOps } from './effects-git.ts';
 import { dockerOps } from './effects-docker.ts';
 import type { DeployContext } from './effects-docker.ts';
+import type { TestFileResult, TestFiles } from './test-run.ts';
 
 export { renderFrontConf } from './effects-docker.ts';
 export type { DeployContext };
@@ -25,6 +26,8 @@ export type GuardEffects = Effects & {
   moveMain(sha: string, old: string): Promise<void>;
   /** the image reference a slot's container was created from; null when the container is missing */
   slotImage(slot: 'blue' | 'green'): Promise<string | null>;
+  /** `axion-guard test` (step 4): the scripts-mode checks of a built image; removes its checks and app image */
+  testChecks(image: string, t: TestFiles): Promise<{ results: TestFileResult[] }>;
 };
 
 function pidAlive(pid: number): boolean {
@@ -113,7 +116,12 @@ export function makeEffects(cfg: GuardConfig, host: Host, ctx: DeployContext): G
     },
     isAncestor: (a, b) => git.isAncestor(a, b),
     build: (sha) => d.build(sha),
-    checks: (image, e2eScripts) => d.checks(image, e2eScripts),
+    checks: (image, e2eScripts) => d.checks(image, { mode: 'full', scripts: e2eScripts }),
+    async testChecks(image, t) {
+      const r = await d.checks(image, { mode: 'scripts', scripts: t.scripts, serverTests: t.serverTests });
+      if (!r.results) throw new Error('checks in scripts mode returned no results');
+      return { results: r.results };
+    },
     bootOffline: (image) => d.bootOffline(image),
     backup: () => d.backup(),
     migrate: (image) => d.migrate(image),

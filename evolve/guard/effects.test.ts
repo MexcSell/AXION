@@ -650,6 +650,68 @@ test('checks: internal network, throw-away postgres (300 connections) with the s
   }
 });
 
+test('checks scripts mode (step 4, P2): -e AXION_CHECKS_MODE/AXION_E2E_SCRIPTS/AXION_SERVER_TESTS with the values in env only; results by repo path; the app image removed too', async () => {
+  const cfg = tmpCfg();
+  const SRV = 'server/test/evolve2-web-files-limit.test.ts';
+  const summary = { mode: 'scripts', passed: 1, failed: 1, ok: false, steps: {}, missing: [], badNames: [],
+    tests: { 'web/scripts/api-c05.mjs': { exit: 0, seconds: 30 }, [SRV]: { exit: 1, seconds: 5 } } };
+  const host = (sum: unknown | null) => fakeHost((c) => {
+    const a = c.args;
+    if (c.cmd === 'id') return idUser(c);
+    if (a[0] === 'run' && a.includes(`axion-checks:${TAG}`)) {
+      const out = a.find((x) => x.endsWith(':/out'))!.slice(0, -':/out'.length);
+      if (sum !== null) writeFileSync(join(out, 'summary.json'), JSON.stringify(sum));
+      return { code: 1, stdout: '== summary\n' };
+    }
+    return undefined;
+  });
+  const f = host(summary);
+  const r = await makeEffects(cfg, f.host, { frontPort: 5290, database: 'axion' }).testChecks(TAG, { scripts: ['api-c05.mjs'], serverTests: [SRV] });
+  assert.deepEqual(r.results, [
+    { file: 'web/scripts/api-c05.mjs', kind: 'script', pass: true, seconds: 30 }, { file: SRV, kind: 'server', pass: false, seconds: 5 },
+  ], 'a non-zero container exit with a summary is a result, not an error');
+  const id = 'axion-checks-00000001';
+  const run = f.calls.find((c) => c.args.includes(`axion-checks:${TAG}`))!;
+  const out = run.args[run.args.indexOf(`${id}-sock:/var/run/postgresql`) + 2].split(':')[0];
+  // the same argv as a deploy's checks, with the two scripts-mode names added next to AXION_E2E_SCRIPTS
+  assert.deepEqual(run.args, [
+    'run', '--name', `${id}-run`, '--network', id, ...LOG, '--shm-size=1g',
+    '--read-only', '--tmpfs', '/tmp:rw,exec,nosuid,nodev,size=4g', '--cap-drop', 'ALL', '--security-opt', 'no-new-privileges', '--user', '998:997',
+    '-v', `${join(cfg.evolveDir, 'slot', 'run-checks.sh')}:/guard/run-checks.sh:ro`,
+    '-e', 'TEST_DATABASE_URL', '-e', 'E2E_DATABASE_URL', '-e', 'PGUSER=postgres', '-e', 'AXION_REQUIRE_SOCKET_TEST=1',
+    '-e', 'AXION_CHECKS_MODE', '-e', 'AXION_E2E_SCRIPTS', '-e', 'AXION_SERVER_TESTS',
+    '-v', `${cfg.repo}:/repo.git:ro`, '-e', 'GIT_DIR=/repo.git', '-e', 'GIT_WORK_TREE=/app',
+    '-v', `${id}-sock:/var/run/postgresql`, '-v', `${out}:/out`, `axion-checks:${TAG}`, 'bash', '/guard/run-checks.sh',
+  ]);
+  assert.ok(!run.args.some((x) => /^AXION_(CHECKS_MODE|E2E_SCRIPTS|SERVER_TESTS)=/.test(x) || x.includes(SRV)), 'values only in env');
+  const pw = f.calls.find((c) => c.env?.POSTGRES_PASSWORD)!.env!.POSTGRES_PASSWORD;
+  assert.deepEqual(run.env, {
+    TEST_DATABASE_URL: `postgresql://postgres:${pw}@${id}-pg:5432/axion_test`,
+    E2E_DATABASE_URL: `postgresql://postgres:${pw}@${id}-pg:5432/axion_e2e`,
+    AXION_CHECKS_MODE: 'scripts', AXION_E2E_SCRIPTS: 'api-c05.mjs', AXION_SERVER_TESTS: SRV,
+  });
+  assert.deepEqual(f.lines().slice(-5), [`docker rm -f -v ${id}-run ${id}-pg`, `docker volume rm ${id}-sock`, `docker network rm ${id}`,
+    `docker image rm axion-checks:${TAG}`, `docker image rm axion-app:${TAG}`]);
+  assert.ok(!existsSync(out));
+  // P2: no browser script is fine when server tests are given (AXION_E2E_SCRIPTS is then empty, not unset)
+  const g = host({ ...summary, tests: { [SRV]: { exit: 0, seconds: 5 } } });
+  const only = await makeEffects(cfg, g.host, { frontPort: 5290, database: 'axion' }).testChecks(TAG, { scripts: [], serverTests: [SRV] });
+  assert.deepEqual(only.results.map((x) => x.pass), [true]);
+  assert.equal(g.calls.find((c) => c.args.includes(`axion-checks:${TAG}`))!.env?.AXION_E2E_SCRIPTS, '');
+  // no summary.json: an error (never a failing result); everything removed, the app image included
+  const h = host(null);
+  await assert.rejects(makeEffects(cfg, h.host, { frontPort: 5290, database: 'axion' }).testChecks(TAG, { scripts: ['api-c05.mjs'], serverTests: [] }),
+    /no summary\.json \(checks container exit 1\)/);
+  assert.equal(h.lines().at(-1), `docker image rm axion-app:${TAG}`);
+  // the adapter refuses what may not reach a command line, before any docker call
+  for (const bad of [{ scripts: [], serverTests: [] }, { scripts: ['a b.mjs'], serverTests: [] }, { scripts: [], serverTests: ['server/test/../x.test.ts'] },
+    { scripts: [], serverTests: [SRV, SRV] }]) {
+    const k = fakeHost(idUser);
+    await assert.rejects(makeEffects(cfg, k.host, { frontPort: 5290, database: 'axion' }).testChecks(TAG, bad), /checks: /);
+    assert.deepEqual(k.lines(), [], JSON.stringify(bad));
+  }
+});
+
 test('bootOffline: candidate on its own internal network with a throw-away postgres, migrate on start, health ok; removed afterwards', async () => {
   for (const healthy of [true, false]) {
     const f = fakeHost((c) => {
@@ -1053,8 +1115,9 @@ test('Dockerfiles (I2): no stage that holds candidate files is built with a netw
   assert.ok(script.includes('APP=/app') && !script.includes('$(dirname "$0")'), 'run-checks.sh works from /guard (outside /app)');
   assert.ok(!/>\s*"\$APP\/server\/\.env"/.test(script), 'no write into /app');
   // no npm/npx in the judge: a candidate .npmrc (node-options) would preload code into it
-  const steps = script.split('\n').filter((l) => l.startsWith('step '));
-  assert.equal(steps.length, 4);
+  // every step call, the conditional ones too (step 4: the full-mode steps are inside `if full`, scripts mode adds two)
+  const steps = script.split('\n').filter((l) => /^\s*(if .*; then )?step /.test(l));
+  assert.equal(steps.length, 7);
   for (const l of steps) assert.ok(!/\b(npm|npx)\b/.test(l), l);
   assert.ok(script.includes('unset NODE_OPTIONS NODE_PATH'));
 });
