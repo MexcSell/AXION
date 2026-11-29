@@ -12,8 +12,7 @@
 //   gates passed and every judge test passed. The ref and the tree are removed right after.
 // No reviewer (S4-R5). Solved/failed, the failing step, engineer seconds and the changed-file count go to `bench-result`.
 // Before each task (and before `bench-start`) the run stops when the loop could claim now (C7: `claimable` and under the
-// day cap, or a thumbs-down revert request waiting), on PAUSED, a quota pause, a run halt, the Settings pause or a stop
-// signal: `bench-end stopped`, never `done`, so a partial run is never used for a decision. A busy Guard is waited for in
+// day cap), on PAUSED, a quota pause, a run halt, the Settings pause or a stop signal: `bench-end stopped`, never `done`, so a partial run is never used for a decision. A busy Guard is waited for in
 // place (never a failed task); any other Guard error ends the run `error` (a run of false zeros must never be cached).
 // History: only `bench` lines (never claim/deploy/end with B-* ids: the day cap, signals and the scorecard read those). At
 // runner start (and before a manual run) every run whose start line has no end line is closed `stopped` (M14).
@@ -196,8 +195,9 @@ export const runIdAt = (now: number) => `b${new Date(now).toISOString().replace(
 
 /**
  * C7: why a bench must stop now, or null. A stop signal, PAUSED, the quota pause or a run halt (stopReason), the Settings ›
- * Evolution pause, or the loop could claim now: `claimable` (or a thumbs-down revert request waiting to be filed) while the
- * day's claims are under the cap in force. Anything that cannot be read is a stop (fail closed: a real change may wait).
+ * Evolution pause, or the loop could claim now: `claimable` while the day's claims are under the cap in force. Anything that
+ * cannot be read is a stop (fail closed: a real change may wait). A thumbs-down revert request in `config` is NOT a stop: one
+ * the runner cannot file stays listed (parked in memory only), and would stop every bench for good; a filed one is claimable.
  */
 export async function benchStopReason(fx: RunnerEffects): Promise<string | null> {
   const why = await stopReason(fx);
@@ -216,7 +216,6 @@ export async function benchStopReason(fx: RunnerEffects): Promise<string | null>
   if (c.halted !== undefined) return `a run halt is active (${c.halted.slice(0, 160)})`;
   if (claimsToday(await fx.readHistory(), fx.now()) >= changesPerDay) return null; // the day cap: nothing could be claimed today
   if (c.claimable) return 'a mission is claimable: the loop claims it in the next tick';
-  if (cfg.revertRequests.length > 0) return 'a thumbs-down revert request waits: the loop files and claims it in the next tick';
   return null;
 }
 
@@ -263,6 +262,16 @@ type TaskAnswer = { kind: 'result'; r: TaskResult } | { kind: 'stop'; why: strin
  * makes the score unusable (no task set, a refused bench-start, a Guard error, a runner error).
  */
 export async function runBench(fx: RunnerEffects, o: { strategy: { version: number; engineerGuidance: string }; split: BenchSplit; purpose: BenchPurpose }): Promise<BenchOutcome> {
+  try {
+    return await benchRun(fx, o);
+  } catch (e) {
+    // only a failure before bench-start gets here (a history append, a kill-switch read): no run row exists
+    const secrets = await fx.secrets().catch(() => [] as string[]);
+    return { kind: 'error', text: secrets.length ? `the bench could not start: ${capGuidance(msg(e), secrets).slice(0, 300)}` : 'the bench could not start (details withheld: no secrets to redact them with)' };
+  }
+}
+
+async function benchRun(fx: RunnerEffects, o: { strategy: { version: number; engineerGuidance: string }; split: BenchSplit; purpose: BenchPurpose }): Promise<BenchOutcome> {
   const secrets = await fx.secrets().catch(() => [] as string[]);
   if (secrets.length === 0) return { kind: 'error', text: 'the runner could not read its secrets (secrets/*.env); no bench without redaction' };
   const red = (s: string) => capGuidance(s, secrets);

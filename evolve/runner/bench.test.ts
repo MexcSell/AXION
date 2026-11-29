@@ -172,9 +172,9 @@ test('bench stops between tasks when a mission is claimable: state stopped, neve
   assert.deepEqual(await runBench(h.fx, { strategy: STRATEGY, split: 'train', purpose: 'manual' }), { kind: 'stopped' });
   assert.ok(!h.calls.some((c) => c.cmd === 'bench-start'));
 
-  // a waiting thumbs-down revert request, PAUSED between tasks: stopped too
+  // a thumbs-down request listed in config is no stop (one the runner cannot file stays listed); PAUSED between tasks is
   const i = fakeBench({ revertRequests: 1 });
-  assert.equal((await runBench(i.fx, { strategy: STRATEGY, split: 'train', purpose: 'cycle' })).kind, 'stopped');
+  assert.equal((await runBench(i.fx, { strategy: STRATEGY, split: 'train', purpose: 'cycle' })).kind, 'done');
   const j = fakeBench({ paused: (n) => (n >= 2 ? 'paused by the owner' : null) });
   assert.equal((await runBench(j.fx, { strategy: STRATEGY, split: 'train', purpose: 'cycle' })).kind, 'stopped');
   assert.deepEqual(ends(j.calls).map((e) => e.state), ['stopped']);
@@ -290,9 +290,13 @@ test('M14: at start every bench run left running (start line, no end line) is en
   assert.equal(g.history.filter((e) => e.outcome === 'stopped').length, 0);
 });
 
-test('benchStopReason: a halt or a failing claimable check is a stop (fail closed); nothing claimable is no stop', async () => {
+test('benchStopReason: a halt or a failing claimable check is a stop (fail closed); nothing claimable is no stop; runBench never throws', async () => {
   const f = fakeBench();
   assert.equal(await benchStopReason(f.fx), null);
+  const g = fakeBench();
+  (g.fx as unknown as { appendHistory: () => Promise<never> }).appendHistory = async () => { throw new Error('disk full'); };
+  const r = await runBench(g.fx, { strategy: STRATEGY, split: 'train', purpose: 'cycle' });
+  assert.match(r.kind === 'error' ? r.text : '', /could not start: disk full/);
   (f.fx.missions as unknown as { claimable: () => Promise<unknown> }).claimable = async () => ({ claimable: false, halted: 'run halt: tests' });
   assert.match(String(await benchStopReason(f.fx)), /run halt is active/);
   (f.fx.missions as unknown as { claimable: () => Promise<unknown> }).claimable = async () => { throw new Error('exit 2'); };

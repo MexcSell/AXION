@@ -659,8 +659,12 @@ describe('step 4 (Task 5): the replay benchmark through the real mission CLI', (
     expect(r).toEqual({ kind: 'stopped' });
     expect(f.bodies.filter((b) => b.code !== 0)).toEqual([]);
     expect(await runs()).toMatchObject([{ state: 'stopped', purpose: 'cycle', solved: 1, total: 1 }]);
-    // the real mission is claimable now (the next tick claims it)
+    // the real mission is claimable now, and the next tick claims it (the bench lines in history change nothing there)
     expect((await runCli(['claimable'], { pool: t.pool })).out).toEqual({ claimable: true });
+    const next = await once(f.fx, { inject: false });
+    expect(next.kind === 'change' && next.outcome.outcome, JSON.stringify(f.bodies.filter((b) => b.code !== 0))).toBe('live');
+    expect(f.bodies.filter((b) => b.code !== 0)).toEqual([]);
+    expect(f.history.filter((h) => h.event === 'claim')).toHaveLength(1);
 
     // a run an earlier runner left running (its start line, no end line): ended stopped at the next start
     const g = fakeRunner();
