@@ -208,3 +208,24 @@ scratch copy, where the typecheck passed, and checked the syntax of the 14 brows
    - Docker user-namespace mode (R37/R42).
 5. The runner is still running, with **ideas off** since 20:57Z (S3-R19). It takes only your requests. Turn ideas back
    on in Settings › Evolution.
+
+## After the report: G1 fixed (2026-11-29)
+
+- **What changed:** the Guard now runs the agents' browser tests. Live since 11:26Z as `e055b9e1`; you ran the approval.
+  - It runs `api-auth-flow.mjs`, the installed regression list (the 15 agent scripts), and every new or changed
+    `web/scripts/*.mjs`.
+  - Each script runs on its own, in API mode.
+  - Approving a change that deletes a listed script drops that script, and the reason and the detail both name it.
+- **The scripts needed fixing.** Running them for real showed that 11 of the 15 could not pass as written, not just the
+  4 the review found. All of them are fixed, and the Retry tests now fail if Retry sends nothing.
+  - One dead branch was removed from M-155.
+  - A test helper (`web/scripts/_mission.mjs`) and an e2e-only task harness were added.
+- **The engineer prompt** now says exactly how its scripts will be run.
+- **Proof:**
+  - 4 real check runs before the deploy, each 4956/0 with all scripts passing;
+  - the live deploy's own checks: 4956 passed and the 17 scripts.
+  - The work went through review, one fix round and two re-reviews; the last re-review was clean.
+- **Ideas are back on** (G1-R8). Expect more rejections at first: agent tests now have to really pass.
+- **Incident I-G1-1:** an unexplained redeploy of the same live commit `5bc100b4` (00:49Z). It came from neither the
+  runner nor Claude Code, and it was harmless.
+

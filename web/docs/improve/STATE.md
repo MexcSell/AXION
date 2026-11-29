@@ -4,9 +4,11 @@
 - Report: `web/docs/evolve/step3-report.md`; evidence: `web/docs/evolve/step3-evidence/`.
 - The run: 14 GM ideas, 13 live (M-147…M-160 except M-157, rejected by its checks), probe 1441/1441 minutes 200, 0 rollbacks,
   no intervention. Chat not measured: no chat message at all since 2026-11-26 10:01Z (before the container cutover).
-- Live after the run: blue `5bc100b4` (M-160), schema 66. Runner still running, ideas OFF since 20:57Z (ruling S3-R19, because of G1), 12 changes/day. Probe timer stopped.
-- **Open finding G1:** the Guard's browser-check step runs only `api-auth-flow.mjs` (`evolve/slot/run-checks.sh`), so the
-  agents' own `web/scripts/*.mjs` tests never run (15 live changes). The fix is protected Guard code, so it needs the owner.
+- Live after the run: blue `5bc100b4` (M-160), schema 66. Runner running, 12 changes/day (ideas were off 2026-11-28 20:57Z → 2026-11-29 for G1). Probe timer stopped.
+- **G1 fixed, live 2026-11-29 11:26Z** (`e055b9e1`, owner-approved): the Guard runs `api-auth-flow.mjs` + its installed
+  regression list `evolve/e2e-scripts.txt` (the 15 agent scripts) + every `web/scripts/*.mjs` the candidate adds or changes,
+  each with `DATA_MODE=api`; an approved deletion drops a listed script and is named. The engineer prompt has the contract.
+  Ideas back ON (ruling G1-R8). Ledger: `.superpowers/sdd/2026-11-29-g1/progress.md`.
 - Ledger: `.superpowers/sdd/2026-11-27-step3-plan/progress.md` in `/home/luca/AXION-evolve` (git-ignored).
 - Approving protected changes: Claude Code's permission check blocks it from running `axion-guard deploy --approve`; the
   owner runs approvals.
