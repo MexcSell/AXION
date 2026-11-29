@@ -19,7 +19,7 @@
 //     task with the requests joined in history order and the union of their tests as the judge (S4-R13). A mission is in at
 //     most one task.
 // Then the Guard decides (`axion-guard test`, the results from its history `test` end event, P3), on trees shaped like the
-// engineer's (S4-R26: no web/docs/, no evolve/bench/, no candidate's test files, the task's judge files laid back on): one
+// engineer's (S4-R26: no web/docs/, no evolve/bench/, no evolve/e2e-scripts.txt, no candidate's test files, the task's judge files laid back on): one
 // run of B with every judge test (a judge test that fails on B becomes the task's `hiddenTests`, S4-R13), and one run per task
 // of the reverted tree (pushed as incoming/bench-build-<task>). A task is kept only if its revert applies, at least one judge
 // test fails on the reverted tree, and every kept judge test passes on B. Every skipped mission is written with why.
@@ -31,7 +31,7 @@ import { mkdtempSync, readFileSync, realpathSync, rmSync, statSync, writeFileSyn
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { fileKind, judgeArgs, TASK_ID_RE } from '../runner/bench.ts';
+import { BENCH_DROP_PATHS, fileKind, judgeArgs, TASK_ID_RE } from '../runner/bench.ts';
 import { parseTestEnd } from '../runner/proof.ts';
 import type { BenchTask, BenchTaskSet } from '../runner/bench.ts';
 
@@ -135,8 +135,11 @@ type Prepared = { mission: string; pos: number; commits: { sha: string; parent: 
 type Pending = { id: string; missions: string[]; request: string; tree: string; revertPatch: string; judge: string[] };
 type Revert = { ok: true; tree: string; patch: string } | { ok: false; why: string; conflicts: string[] };
 
-/** S4-R26: what every bench tree lacks besides the test files (the docs describe the past missions' fixes; the task set) */
-export const TREE_DROP_DIRS = ['web/docs', 'evolve/bench'];
+/**
+ * S4-R26: what every bench tree lacks besides the test files (the docs describe the past missions' fixes; the task set; m3: the
+ * e2e list, which names the judge scripts): the runner's own list, so both build the same tree shape
+ */
+export const TREE_DROP_DIRS = BENCH_DROP_PATHS;
 
 /** the product revert of `commits` (in history order; applied newest first) on `base`, in a temporary index: the reverted tree and its patch */
 function revertOn(git: Git, base: string, commits: Prepared['commits']): Revert {

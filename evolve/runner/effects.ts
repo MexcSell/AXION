@@ -35,7 +35,7 @@ import { CAPS, CLI_ENV_DIR, CONTAINER_PREFIXES, DB_USER, WORKER_USER, GUARD_BIN,
 import type { RunnerPaths } from './config.ts';
 import { parseTestEnd, PROOF_REF_PREFIX, VACUOUS_SCRIPT, vacuousPath } from './proof.ts';
 import type { GuardTestAnswer } from './proof.ts';
-import { BENCH_DIR, RUN_ID_RE, SCRIPT_TEST_RE, SERVER_TEST_RE, TASK_ID_RE } from './bench.ts';
+import { BENCH_DIR, BENCH_DROP_PATHS, RUN_ID_RE, SCRIPT_TEST_RE, SERVER_TEST_RE, TASK_ID_RE } from './bench.ts';
 import type { BenchCli, BenchRunRow, CliStrategyRow } from './bench.ts';
 import { proposerDrops, scrubber } from './selfimprove.ts';
 import type { EvidenceMission, SelfImproveCli } from './selfimprove.ts';
@@ -850,7 +850,7 @@ export function makeEffects(o: EffectsOptions): RunnerEffects {
    * never a pass; exit 1 with a structured `failedStep: 'build'` on an ok:false end event is `build` (S4-R27: the commit's own
    * image build failed); anything else is an error. A history that shrank meanwhile or an end event of another sha fails closed.
    */
-  async function guardTest(ref: string, scripts: string[], serverTests: string[], approve?: { sha: string; base: string }): Promise<GuardTestAnswer> {
+  async function guardTest(ref: string, scripts: string[], serverTests: string[], approve?: { sha: string; base: string }, base?: string): Promise<GuardTestAnswer> {
     const names = scripts.map((x) => (x.startsWith('web/scripts/') ? x.slice('web/scripts/'.length) : x));
     const bad = names.filter((x) => !E2E_SCRIPT_NAME_RE.test(x) || x.startsWith('_')); // a _helper is never a test
     if (bad.length) return { kind: 'error', text: `not a browser test script name: ${bad.slice(0, 5).map((x) => JSON.stringify(x.slice(0, 80))).join(', ')}` };
@@ -864,8 +864,13 @@ export function makeEffects(o: EffectsOptions): RunnerEffects {
       try { assertSha(approve.sha, 'test approve sha'); assertSha(approve.base, 'test approve base'); } catch (e) { return { kind: 'error', text: msg(e) }; }
       if (approve.sha !== sha) return { kind: 'error', text: `the approval names ${approve.sha.slice(0, 12)}, but ${ref} is at ${sha.slice(0, 12)}` };
     }
+    if (base !== undefined) {
+      // S4-R34: the bench's judge runs classify against the bench base (an approval is bound to live: never both)
+      try { assertSha(base, 'test base'); } catch (e) { return { kind: 'error', text: msg(e) }; }
+      if (approve) return { kind: 'error', text: 'a test run against --base carries no approval' };
+    }
     const args = ['test', ref, ...(names.length ? ['--scripts', names.join(',')] : []), ...(serverTests.length ? ['--server-tests', serverTests.join(',')] : []),
-      ...(approve ? ['--approve', approve.sha, '--approve-base', approve.base] : [])];
+      ...(approve ? ['--approve', approve.sha, '--approve-base', approve.base] : []), ...(base !== undefined ? ['--base', base] : [])];
     const offset = await sizeOf(P.guardHistory);
     await mkdir(guardLogDir, { recursive: true, mode: 0o700 });
     await chmod(guardLogDir, 0o700);
@@ -1403,7 +1408,7 @@ export function makeEffects(o: EffectsOptions): RunnerEffects {
     },
 
     // ---- step 4 (Task 4): the proof check ----
-    guardTest: (ref, scripts, serverTests, approve) => guardTest(ref, scripts, serverTests, approve),
+    guardTest: (ref, scripts, serverTests, approve, base) => guardTest(ref, scripts, serverTests, approve, base),
     async baseWithTests(base, cand, paths) {
       assertSha(base, 'proof base');
       assertSha(cand, 'proof candidate');
@@ -1471,16 +1476,17 @@ export function makeEffects(o: EffectsOptions): RunnerEffects {
       await mkdir(join(dir, 'tree'), { recursive: true, mode: 0o700 });
       await chmod(join(benchRoot, run), 0o700);
       await mkdir(join(dir, 'objects'), { recursive: true, mode: 0o700 });
-      // the prepared commit (C8), in the scratch objects: base, the revert (index only), the test files of `drop`, web/docs/ (the
-      // past missions' fixes are described there, S4-R26) and evolve/bench/ removed
+      // the prepared commit (C8), in the scratch objects: base, the revert (index only), the test files of `drop` and
+      // BENCH_DROP_PATHS removed (web/docs/: the past missions' fixes are described there, S4-R26; evolve/bench/; m3:
+      // evolve/e2e-scripts.txt, which names the judge scripts)
       const tree = join(dir, 'tree');
       const lit = { GIT_LITERAL_PATHSPECS: '1' };
       await gitMust(['read-tree', base], { changeDir: dir, tree });
       if (revertPatch.trim() !== '') await gitMust(['apply', '--cached', '--binary', '-'], { changeDir: dir, tree, input: revertPatch });
-      await gitMust(['rm', '-r', '-q', '--cached', '--ignore-unmatch', '--', ...drop, 'web/docs', 'evolve/bench'], { changeDir: dir, tree, env: lit });
+      await gitMust(['rm', '-r', '-q', '--cached', '--ignore-unmatch', '--', ...drop, ...BENCH_DROP_PATHS], { changeDir: dir, tree, env: lit });
       const t = await gitMust(['write-tree'], { changeDir: dir, tree });
       const sha = await gitMust(['commit-tree', t, '-p', base, '-F', '-'], { changeDir: dir, env: AUTHOR,
-        input: `bench ${run}: ${task} prepared (the revert applied; its judge files and evolve/bench/ removed)\n` });
+        input: `bench ${run}: ${task} prepared (the revert applied; the judge files, web/docs/, evolve/bench/ and evolve/e2e-scripts.txt removed)\n` });
       assertSha(sha, 'commit-tree (bench prepare)');
       const tar = join(dir, 'tree.tar');
       try {
@@ -1490,12 +1496,23 @@ export function makeEffects(o: EffectsOptions): RunnerEffects {
       await must('chown', ['-R', '-h', await workerIds(), tree], { timeoutMs: TIMING.gitMs });
       return { changeDir: dir, sha };
     },
-    async benchJudgeCommit({ changeDir, parent, files, message }) {
+    async benchJudgeCommit({ changeDir, parent, files, remove, message }) {
       assertSha(parent, 'judge parent');
+      for (const p of remove) {
+        if (!SCRIPT_TEST_RE.test(p) && !SERVER_TEST_RE.test(p) && !BENCH_DROP_PATHS.includes(p)) throw new Error(`not a path a bench tree removes: ${JSON.stringify(p).slice(0, 200)}`);
+      }
       // directly in repo.git (after importObjects): a fresh index of its own, the judge files' blobs written there
       const env = { GIT_INDEX_FILE: join(changeDir, 'judge-index'), GIT_LITERAL_PATHSPECS: '1' };
       await rm(env.GIT_INDEX_FILE, { force: true });
       await gitMust(['read-tree', parent], { env });
+      // S4-R34: every file at or under a removed path goes first (bare repo: ls-tree lists them; an --index-info entry of mode 0
+      // removes one from the index)
+      if (remove.length > 0) {
+        const r = await git(['ls-tree', '-r', '-z', '--name-only', '--full-tree', parent, '--', ...remove], { env });
+        if (r.code !== 0) throw new Error(`git ls-tree (bench judge): ${tail(r.stderr) || `exit ${r.code}`}`);
+        const gone = r.stdout.split('\0').filter((x) => x !== '');
+        if (gone.length > 0) await gitMust(['update-index', '-z', '--index-info'], { env, input: gone.map((x) => `0 ${'0'.repeat(40)}\t${x}\0`).join('') });
+      }
       for (const [path, content] of Object.entries(files)) {
         if (!SCRIPT_TEST_RE.test(path) && !SERVER_TEST_RE.test(path)) throw new Error(`not a judge test path: ${JSON.stringify(path).slice(0, 200)}`);
         const blob = await gitMust(['hash-object', '-w', '--stdin'], { env, input: content });

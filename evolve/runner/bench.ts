@@ -3,13 +3,15 @@
 // the judge. One run gives every task of one split to the engineer with one strategy's guidance and counts the solved ones.
 //
 // One task (the runner holds runner.lock the whole run; nothing a bench makes is ever deployed):
-//   the prepared commit (C8, S4-R26: bench base + the revert − every task's judge and hidden tests − web/docs/ − evolve/bench/,
-//   its own commit: the engineer's base, so
+//   the prepared commit (C8, S4-R26: bench base + the revert − every task's judge and hidden tests − web/docs/ − evolve/bench/
+//   − evolve/e2e-scripts.txt (m3: it names judge scripts), its own commit: the engineer's base, so
 //   the gates see only the engineer's work) exported to <root>/bench/<run>/<task>/tree → engineer (web-dev-01, a synthetic
 //   mission B-<task> with the task's request, the strategy's guidance, the real change's caps) → the commit → the diff gates
-//   (protected paths, flags, secret scan: any hit fails the task) → importObjects → typecheck → the judge commit (the judge
+//   (protected paths, flags, secret scan, S4-R34: a file at a path the prepared commit removed: any hit fails the task) →
+//   importObjects → typecheck → the judge commit (every path the prepared commit removed taken out again, then the judge
 //   files laid on the engineer's commit, overwriting whatever it put there) at incoming/evolve-bench-<run>-<task> →
-//   `axion-guard test` with the judge tests (the results come from the Guard's history `test` end event, P3) → solved = the
+//   `axion-guard test --base <bench base>` with the judge tests (S4-R34: classified against the bench base the trees descend
+//   from, not the moving live commit; the results come from the Guard's history `test` end event, P3) → solved = the
 //   gates passed and every judge test passed. The ref and the tree are removed right after.
 // No reviewer (S4-R5). Solved/failed, the failing step, engineer seconds and the changed-file count go to `bench-result`.
 // Before each task (and before `bench-start`) the run stops when the loop could claim now (C7: `claimable` and under the
@@ -56,10 +58,21 @@ export type BenchTaskSet = { benchBase: string; built: string; tasks: BenchTask[
 
 /**
  * S4-R26: the test files no bench tree holds: the judge and hidden tests of every task of the set (both splits) and the
- * set's dropTests (the prepared commit also drops web/docs/ and evolve/bench/: effects.ts benchPrepare)
+ * set's dropTests (the prepared commit also drops BENCH_DROP_PATHS: effects.ts benchPrepare)
  */
 export function benchDropList(set: BenchTaskSet): string[] {
   return [...new Set([...set.dropTests, ...set.tasks.flatMap((t) => [...t.judgeTests, ...t.hiddenTests])])].sort();
+}
+
+/**
+ * S4-R26, m3: what every bench tree lacks besides the test files: web/docs/ (the docs describe the past missions' fixes),
+ * evolve/bench/ (the task set) and evolve/e2e-scripts.txt (it names the judge scripts). build-tasks shapes its trees the same.
+ */
+export const BENCH_DROP_PATHS = ['web/docs', 'evolve/bench', 'evolve/e2e-scripts.txt'];
+
+/** S4-R34: whether `path` is one the prepared commit removed (a `drop` test file or a BENCH_DROP_PATHS file or directory) */
+export function benchRemovedPath(path: string, drop: string[]): boolean {
+  return [...drop, ...BENCH_DROP_PATHS].some((d) => path === d || path.startsWith(`${d}/`));
 }
 
 /** S4-R11: manual bench runs per UTC day (the CLI's bench-start refuses a third as well) */
@@ -178,8 +191,11 @@ export interface BenchEffects {
    * <root>/bench/<run>/<task> (scratch objects), and its tree exported to <that dir>/tree for the Workshop user
    */
   benchPrepare(o: { run: string; task: string; base: string; revertPatch: string; drop: string[] }): Promise<{ changeDir: string; sha: string }>;
-  /** the judge commit: `parent`'s tree with `files` laid on top (overwriting), in repo.git (after importObjects) */
-  benchJudgeCommit(o: { changeDir: string; parent: string; files: Record<string, string>; message: string }): Promise<string>;
+  /**
+   * the judge commit: `parent`'s tree without every file at or under a `remove` path (S4-R34), then `files` laid on top
+   * (overwriting), in repo.git (after importObjects)
+   */
+  benchJudgeCommit(o: { changeDir: string; parent: string; files: Record<string, string>; remove: string[]; message: string }): Promise<string>;
   // guardTest (`axion-guard test`, shared with the proof check) is declared once, in RunnerEffects (loop.ts)
   /** removes <root>/bench/<run>/<task>, <root>/bench/<run>, or (no run) everything under <root>/bench */
   benchRemove(o?: { run: string; task?: string }): Promise<void>;
@@ -407,19 +423,24 @@ async function runTask(fx: RunnerEffects, c: { run: string; task: BenchTask; bas
     fx.log(`bench ${t.id}: secret gate hit (${g.secretHits.length}); tree and scratch objects deleted`);
     return unsolved('gates', secs, d.files.length);
   }
-  if (g.protectedHits.length > 0 || g.flags.length > 0) return unsolved('gates', secs, d.files.length);
+  // S4-R34: a file at a path the prepared commit removed (another task's judge test, a hidden test, web/docs/, evolve/bench/,
+  // the e2e list) is refused: the Guard would see it as a change of the bench base's file, and the tree must keep its shape
+  const atRemoved = d.files.filter((f) => f.status !== 'D' && benchRemovedPath(f.path, c.drop)).map((f) => f.path);
+  if (atRemoved.length > 0) fx.log(`bench ${t.id}: the engineer wrote ${atRemoved.length} file(s) at paths the bench tree removed; gates failed`);
+  if (g.protectedHits.length > 0 || g.flags.length > 0 || atRemoved.length > 0) return unsolved('gates', secs, d.files.length);
   await fx.importObjects(changeDir, c.base, sha);
   const tc = await fx.typecheck({ changeDir, sha, name: m.id });
   if (!tc.ok && tc.ran === false) return { kind: 'error', text: `the typecheck did not run (${tc.log.slice(-300)})` };
   if (!tc.ok) return unsolved('typecheck', secs, d.files.length);
 
   // ---- the judge: the judge files on top of the engineer's commit, at an incoming/evolve-bench-* ref (P1) ----
-  const judged = await fx.benchJudgeCommit({ changeDir, parent: sha, files: t.judgeFiles, message: `bench ${c.run}: the judge tests of ${t.id}\n` });
+  // S4-R34: every removed path taken out again before the judge files go on (the gates refused any engineer file there)
+  const judged = await fx.benchJudgeCommit({ changeDir, parent: sha, files: t.judgeFiles, remove: [...c.drop, ...BENCH_DROP_PATHS], message: `bench ${c.run}: the judge tests of ${t.id}\n` });
   const ref = benchRef(c.run, t.id);
   await fx.setRef(ref, judged);
   let a: GuardTestAnswer | { kind: 'stop'; why: string };
   try {
-    a = await guardTestWaiting(fx, ref, t.judgeTests);
+    a = await guardTestWaiting(fx, ref, t.judgeTests, c.base);
   } finally {
     await fx.deleteRef(ref).catch((e: unknown) => fx.log(`bench ${t.id}: deleting ${ref} failed (${msg(e).slice(0, 160)})`));
   }
@@ -434,11 +455,11 @@ async function runTask(fx: RunnerEffects, c: { run: string; task: BenchTask; bas
 }
 
 /** busy (exit 4) is waited for in place (TIMING.busyWaitMs, at most busyMaxMs), with the kill switches checked between waits */
-async function guardTestWaiting(fx: RunnerEffects, ref: string, judge: string[]): Promise<GuardTestAnswer | { kind: 'stop'; why: string }> {
+async function guardTestWaiting(fx: RunnerEffects, ref: string, judge: string[], base: string): Promise<GuardTestAnswer | { kind: 'stop'; why: string }> {
   const { scripts, serverTests } = judgeArgs(judge);
   const t0 = fx.now();
   for (;;) {
-    const a = await fx.guardTest(ref, scripts, serverTests);
+    const a = await fx.guardTest(ref, scripts, serverTests, undefined, base);
     if (a.kind !== 'busy') return a;
     if (fx.now() - t0 + TIMING.busyWaitMs > TIMING.busyMaxMs) return { kind: 'error', text: `the Guard stayed busy for ${Math.round(TIMING.busyMaxMs / 60_000)} min` };
     await fx.sleep(TIMING.busyWaitMs);

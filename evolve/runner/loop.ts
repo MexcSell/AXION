@@ -315,9 +315,10 @@ export interface RunnerEffects extends BenchEffects, SelfImproveEffects {
    * (ok:true) for the ref's commit, read from the offset taken before the start, results keyed by repo path (P3: never stdout);
    * busy: exit 4; build: exit 1 with failedStep 'build' on that end event (S4-R27: the bench's unsolved('build')); error:
    * anything else (exit 3: needsOwner, S4-R25; a shrunk history or another sha fails closed). `approve` (S4-R25, only after the
-   * owner's approval): `--approve <sha> --approve-base <base>`.
+   * owner's approval): `--approve <sha> --approve-base <base>`. `base` (S4-R34, the bench's judge runs only): `--base <sha>`, the
+   * Guard classifies against that commit (it must be live or an ancestor of live); never together with `approve`.
    */
-  guardTest(ref: string, scripts: string[], serverTests: string[], approve?: { sha: string; base: string }): Promise<GuardTestAnswer>;
+  guardTest(ref: string, scripts: string[], serverTests: string[], approve?: { sha: string; base: string }, base?: string): Promise<GuardTestAnswer>;
   /** a commit in repo.git on `base`: the base tree with `paths` as in `cand` (a path absent in `cand` is left out) */
   baseWithTests(base: string, cand: string, paths: string[]): Promise<string>;
   /** P11, `once --inject-vacuous` only: a commit on `parent` adding web/scripts/inject-vacuous-<mission>.mjs, which exits 0 */

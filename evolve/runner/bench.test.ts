@@ -66,7 +66,7 @@ function fakeBench(plan: Plan = {}) {
   let now = NOW;
   let checks = 0;
   let quota: { until: number; reason: string } | null = null;
-  const guardCalls: { ref: string; scripts: string[]; serverTests: string[] }[] = [];
+  const guardCalls: { ref: string; scripts: string[]; serverTests: string[]; approve?: unknown; base?: string }[] = [];
   const taskOf = (dir: string) => dir.split('/').at(-1)!;
   const tasks = plan.tasks ?? [task('t1'), task('t2'), task('t3', 'holdout')];
   const cfg = (): CliConfig => ({ settings: SETTINGS, revertRequests: Array.from({ length: plan.revertRequests ?? 0 }, () => ({ mission: 'M-1', commit: 'c'.repeat(40), by: 'u' })), queuedIdeas: 0 });
@@ -117,11 +117,11 @@ function fakeBench(plan: Plan = {}) {
       const ran = plan.typecheckRan ?? true;
       return { ok: ran && (plan.typecheck?.(taskOf(o.changeDir)) ?? true), ran, log: ran ? 'tsc' : 'the typecheck did not finish: docker: daemon gone' };
     },
-    async benchJudgeCommit(o: { parent: string; files: Record<string, string> }) { calls.push({ cmd: 'judge-commit', body: o.files }); return 'f'.repeat(40); },
+    async benchJudgeCommit(o: { parent: string; files: Record<string, string>; remove: string[] }) { calls.push({ cmd: 'judge-commit', body: o.files }); calls.push({ cmd: 'judge-remove', body: o.remove }); return 'f'.repeat(40); },
     async setRef(ref: string, sha: string) { refs.set(ref, sha); },
     async deleteRef(ref: string) { refs.delete(ref); },
-    async guardTest(ref: string, scripts: string[], serverTests: string[]) {
-      guardCalls.push({ ref, scripts, serverTests });
+    async guardTest(ref: string, scripts: string[], serverTests: string[], approve?: unknown, base?: string) {
+      guardCalls.push({ ref, scripts, serverTests, approve, base });
       assert.ok(refs.has(ref), 'the judge ref exists while the Guard tests it');
       const t = /-(t\d+)$/.exec(ref)![1];
       return plan.guard?.(t, guardCalls.length) ?? { kind: 'ok', results: new Map(tasks.find((x) => x.id === t)!.judgeTests.map((p) => [p, true])) };
@@ -159,12 +159,17 @@ test('a train run: every train task engineered, gated, typechecked and judged; d
   assert.deepEqual(f.guardCalls.map((g) => [g.ref.replace(String(start.id), 'R'), g.scripts, g.serverTests]),
     [['incoming/evolve-bench-R-t1', ['api-t1.mjs'], []], ['incoming/evolve-bench-R-t2', ['api-t2.mjs'], []]]);
   assert.equal(f.refs.size, 0);
+  // S4-R34: classified against the bench base (--base), never with an approval
+  assert.deepEqual(f.guardCalls.map((g) => [g.approve, g.base]), [[undefined, BASE], [undefined, BASE]]);
   assert.deepEqual(f.calls.filter((c) => c.cmd === 'judge-commit').map((c) => c.body), [{ 'web/scripts/api-t1.mjs': '// judge of t1\n' }, { 'web/scripts/api-t2.mjs': '// judge of t2\n' }]);
   // C8: the gates see only the engineer's work: the diff base is the prepared commit, never the bench base
   assert.ok(f.calls.filter((c) => c.cmd === 'diff').every((c) => (c.body as { base: string }).base !== BASE));
   // S4-R26: every task's judge and hidden tests (both splits) and the set's dropTests leave every tree
   const all = ['web/scripts/api-skipped.mjs', 'web/scripts/api-t1-hidden.mjs', 'web/scripts/api-t1.mjs', 'web/scripts/api-t2-hidden.mjs', 'web/scripts/api-t2.mjs', 'web/scripts/api-t3-hidden.mjs', 'web/scripts/api-t3.mjs'];
   assert.deepEqual(f.calls.filter((c) => c.cmd === 'prepare').map((c) => (c.body as { drop: string[] }).drop), [all, all]);
+  // S4-R34: the judge commit takes every removed path out again (the drop list, web/docs/, evolve/bench/, the e2e list)
+  const rm = [...all, 'web/docs', 'evolve/bench', 'evolve/e2e-scripts.txt'];
+  assert.deepEqual(f.calls.filter((c) => c.cmd === 'judge-remove').map((c) => c.body), [rm, rm]);
   // every task tree removed, then the run's directory
   assert.deepEqual(f.removed.map((x) => (typeof x === 'object' && x && 'task' in x ? (x as { task: string }).task : 'run')), ['t1', 't2', 'run']);
   // history: bench lines only (never claim/deploy/end with B-* ids: the day cap, signals and the scorecard read those)
@@ -218,6 +223,22 @@ test('a gates failure counts as not solved, with failedStep gates (a flag, a pro
   const g = fakeBench({ typecheck: (t) => t !== 't1', engineer: (t) => (t === 't2' ? { ok: false, report: '', timedOut: true } : { ok: true, report: 'r', timedOut: false }) });
   await runBench(g.fx, { strategy: STRATEGY, split: 'train', purpose: 'cycle' });
   assert.deepEqual(results(g.calls).map((b) => [b.taskId, b.failedStep]), [['t1', 'typecheck'], ['t2', 'engineer']]);
+});
+
+test('S4-R34: an engineer file at a path the bench tree removed fails the gates (unsolved, failedStep gates); the Guard never runs for it', async () => {
+  const at = (path: string, status: 'A' | 'M' | 'R' = 'A') => ({ text: `diff --git a/${path} b/${path}\nnew file mode 100644\n--- /dev/null\n+++ b/${path}\n@@ -0,0 +1 @@\n+// x\n`, files: [{ path: 'web/src/x.ts', status: 'M' as const }, { path, status }], stat: '' });
+  const paths = ['web/scripts/api-t2.mjs', 'web/scripts/api-t3-hidden.mjs', 'web/scripts/api-skipped.mjs', 'web/docs/notes.md', 'evolve/e2e-scripts.txt', 'web/scripts/api-t1.mjs'];
+  for (const p of paths) {
+    const f = fakeBench({ tasks: [task('t1'), task('t2'), task('t3', 'holdout')], diff: (t) => (t === 't1' ? at(p, p.startsWith('web/scripts') ? 'R' : 'A') : at('web/src/y.ts', 'M')) });
+    const r = await runBench(f.fx, { strategy: STRATEGY, split: 'train', purpose: 'cycle' });
+    assert.equal(r.kind, 'done', p);
+    assert.deepEqual(results(f.calls).map((b) => [b.taskId, b.solved, b.failedStep]), [['t1', false, 'gates'], ['t2', true, null]], p);
+    assert.deepEqual(f.guardCalls.map((g) => g.ref.slice(-2)), ['t2'], p);
+  }
+  // a deleted file is never a write; a path that only starts like a removed one is not removed
+  const g = fakeBench({ diff: () => ({ ...at('web/docsx/a.md'), files: [{ path: 'web/docsx/a.md', status: 'A' as const }, { path: 'web/src/z.ts', status: 'D' as const }] }) });
+  await runBench(g.fx, { strategy: STRATEGY, split: 'train', purpose: 'cycle' });
+  assert.deepEqual(results(g.calls).map((b) => b.solved), [true, true]);
 });
 
 test('the caps: a third manual run of the UTC day is refused before anything runs; a bench-start cap refusal too (S4-R11, S4-R23)', async () => {
@@ -398,6 +419,7 @@ function realWorld(o: { guardBin?: string } = {}) {
     'server/test/helpers.ts': 'export {};\n',
     'evolve/bench/tasks.json': '{"secret":"the task set"}\n',
     'web/docs/evolve/step3-review.md': 'M-148: the fix is the aria-live region in LedgerTab\n',
+    'evolve/e2e-scripts.txt': '# (M-151)\napi-a.mjs\napi-other-task.mjs\n',
     'web/scripts/api-other-task.mjs': '// another task\'s judge\n',
     'web/scripts/api-a-hidden.mjs': '// a hidden test of this task\n',
   };
@@ -417,7 +439,7 @@ function realWorld(o: { guardBin?: string } = {}) {
   return { root, repo, base, revertPatch, fx, paths, tasksFile };
 }
 
-test('the engineer tree lacks the judge files and evolve/bench: the prepared commit (C8) is B + the revert − the judge files − evolve/bench/', { skip: !isRoot && 'needs root (chown)' }, async () => {
+test('the engineer tree lacks the judge files and evolve/bench: the prepared commit (C8) is B + the revert − the judge files − evolve/bench/ − evolve/e2e-scripts.txt', { skip: !isRoot && 'needs root (chown)' }, async () => {
   const w = realWorld();
   const run = 'b20261129100000-abcdef';
   const p = await w.fx.benchPrepare({ run, task: 't7', base: w.base, revertPatch: w.revertPatch,
@@ -428,6 +450,7 @@ test('the engineer tree lacks the judge files and evolve/bench: the prepared com
   assert.ok(!existsSync(join(tree, 'server', 'test', 'a.test.ts')), 'no server judge file');
   assert.ok(!existsSync(join(tree, 'evolve', 'bench')), 'no evolve/bench/');
   assert.ok(!existsSync(join(tree, 'web', 'docs')), 'no web/docs/ (S4-R26: the past fixes are described there)');
+  assert.ok(!existsSync(join(tree, 'evolve', 'e2e-scripts.txt')), 'no evolve/e2e-scripts.txt (m3: it names the judge scripts)');
   assert.ok(!existsSync(join(tree, 'web', 'scripts', 'api-other-task.mjs')), 'no other task\'s judge');
   assert.ok(!existsSync(join(tree, 'web', 'scripts', 'api-a-hidden.mjs')), 'no hidden test');
   assert.ok(!existsSync(join(tree, '.git')));
@@ -450,12 +473,25 @@ test('the engineer tree lacks the judge files and evolve/bench: the prepared com
   assert.equal(git(w.repo, ['rev-parse', `${sha}^^`]), w.base);
 
   // the judge commit: the judge files laid on top, overwriting the engineer's file at that path
-  const judged = await w.fx.benchJudgeCommit({ changeDir: p.changeDir, parent: sha!, files: { 'web/scripts/api-a.mjs': '// the judge of a\n', 'server/test/a.test.ts': '// a server judge\n' }, message: 'judge\n' });
+  const remove = ['server/test/a.test.ts', 'web/scripts/api-a-hidden.mjs', 'web/scripts/api-a.mjs', 'web/scripts/api-other-task.mjs', 'web/docs', 'evolve/bench', 'evolve/e2e-scripts.txt'];
+  const judged = await w.fx.benchJudgeCommit({ changeDir: p.changeDir, parent: sha!, files: { 'web/scripts/api-a.mjs': '// the judge of a\n', 'server/test/a.test.ts': '// a server judge\n' }, remove, message: 'judge\n' });
   assert.equal(git(w.repo, ['show', `${judged}:web/scripts/api-a.mjs`]), '// the judge of a');
   assert.equal(git(w.repo, ['show', `${judged}:server/test/a.test.ts`]), '// a server judge');
   assert.equal(git(w.repo, ['show', `${judged}:web/src/a.ts`]), 'export const a = 1;\nexport const FEATURE = 2;');
   assert.equal(git(w.repo, ['rev-parse', `${judged}^`]), sha);
-  await assert.rejects(w.fx.benchJudgeCommit({ changeDir: p.changeDir, parent: sha!, files: { 'web/src/a.ts': 'x' }, message: 'm\n' }), /not a judge test path/);
+  await assert.rejects(w.fx.benchJudgeCommit({ changeDir: p.changeDir, parent: sha!, files: { 'web/src/a.ts': 'x' }, remove: [], message: 'm\n' }), /not a judge test path/);
+  await assert.rejects(w.fx.benchJudgeCommit({ changeDir: p.changeDir, parent: sha!, files: {}, remove: ['web/src'], message: 'm\n' }), /not a path a bench tree removes/);
+  // S4-R34: engineer files at removed paths (another task's judge, a hidden test, web/docs/, evolve/bench/, the e2e list) are
+  // taken out of the judge commit; the tree keeps the prepared shape (the gates refuse such a change before this anyway)
+  for (const [f, c] of [['web/scripts/api-other-task.mjs', 'x'], ['web/scripts/api-a-hidden.mjs', 'x'], ['web/docs/evolve/step3-review.md', 'x'], ['evolve/bench/tasks.json', 'x'], ['evolve/e2e-scripts.txt', 'x']]) {
+    mkdirSync(join(tree, f, '..'), { recursive: true });
+    writeFileSync(join(tree, f), c);
+  }
+  const sha2 = await w.fx.commit({ changeDir: p.changeDir, parent: sha!, message: 'evolve(B-t7): y\n' });
+  await w.fx.importObjects(p.changeDir, w.base, sha2!);
+  const judged2 = await w.fx.benchJudgeCommit({ changeDir: p.changeDir, parent: sha2!, files: { 'web/scripts/api-a.mjs': '// the judge of a\n', 'server/test/a.test.ts': '// a server judge\n' }, remove, message: 'judge\n' });
+  assert.deepEqual(git(w.repo, ['ls-tree', '-r', '--name-only', judged2]).split('\n').sort(),
+    ['server/test/a.test.ts', 'server/test/helpers.ts', 'web/scripts/_helper.mjs', 'web/scripts/api-a.mjs', 'web/src/a.ts']);
   await assert.rejects(w.fx.benchPrepare({ run: '../x', task: 't7', base: w.base, revertPatch: '', drop: [] }), /invalid bench run/);
 
   // removal: one task, one run, and the startup sweep takes whatever is left under <root>/bench
@@ -505,6 +541,14 @@ if (m[0] === 'ok') appendFileSync(process.env.HIST, JSON.stringify({ at: new Dat
   assert.equal(a.kind, 'ok');
   assert.deepEqual(a.kind === 'ok' ? [...a.results] : null, [['web/scripts/api-a.mjs', true], ['server/test/a.test.ts', false]], 'from the history, not the stdout line');
   assert.deepEqual(JSON.parse(readFileSync(argvFile, 'utf8')), ['test', ref, '--scripts', 'api-a.mjs', '--server-tests', 'server/test/a.test.ts']);
+  // S4-R34: the bench's base goes as --base; never together with an approval
+  await w.fx.guardTest(ref, ['api-a.mjs'], [], undefined, w.base);
+  assert.deepEqual(JSON.parse(readFileSync(argvFile, 'utf8')), ['test', ref, '--scripts', 'api-a.mjs', '--base', w.base]);
+  writeFileSync(argvFile, 'untouched');
+  for (const [ap, b] of [[undefined, 'main'], [{ sha: w.base, base: w.base }, w.base]] as const) {
+    assert.equal((await w.fx.guardTest(ref, ['api-a.mjs'], [], ap, b)).kind, 'error');
+  }
+  assert.equal(readFileSync(argvFile, 'utf8'), 'untouched', 'refused before the Guard ran');
   // a repo path is taken as its script name (Task 4 may pass either)
   await w.fx.guardTest(ref, ['web/scripts/api-a.mjs'], []);
   assert.deepEqual(JSON.parse(readFileSync(argvFile, 'utf8')), ['test', ref, '--scripts', 'api-a.mjs']);
