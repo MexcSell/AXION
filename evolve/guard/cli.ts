@@ -5,6 +5,7 @@
 //                            [--no-expect-leader] [--drain <s>=5]
 //   axion-guard status | rollback | revert | history [n=20] | front-port <port>
 //   axion-guard test <ref> [--scripts a.mjs,b.mjs] [--server-tests server/test/x.test.ts,...] [--approve <sha> --approve-base <sha>]
+//                          [--base <sha>]
 //
 // test (step 4, test-run.ts): runs the chosen test files on one commit in the checks image, read-only: under the lock it
 // classifies the commit against the live one (S4-R25, the installed protected.txt, as deploy), builds it and runs only those
@@ -14,7 +15,8 @@
 // the Guard's own preparation failed, S4-R27), 3 when a protected path was added, modified, copied or renamed to (S4-R32: a
 // deletion is allowed in test) and no approval of exactly this commit on exactly the live commit was given (nothing built; the end line has
 // outcome needs_owner, hits, base), 4 busy. --approve and --approve-base go together here (no default base). It never
-// writes an outcome line or touches state.json, slots, front, evolve/main.
+// writes an outcome line or touches state.json, slots, front, evolve/main. S4-R34: --base <sha> classifies against <sha>
+// instead, only when it is the live commit or an ancestor of it (else exit 1, failedStep classify); not with --approve.
 //
 // revert: go back to the previous commit after a deploy that passed its watch (the previous slot is started again, the
 // front switched to it, evolve/main moved back by compare-and-swap). Only when nothing is deploying and a previous
@@ -57,7 +59,7 @@ export type Command =
   | { cmd: 'revert' }
   | { cmd: 'history'; n: number }
   | { cmd: 'front-port'; port: number }
-  | { cmd: 'test'; ref: string; scripts: string[]; serverTests: string[]; approve?: string; approveBase?: string }
+  | { cmd: 'test'; ref: string; scripts: string[]; serverTests: string[]; approve?: string; approveBase?: string; base?: string }
   | {
     cmd: 'deploy'; ref: string; approve?: string; approveBase?: string; watchS: number; frontPort?: number; database?: string;
     expectLeader: boolean; drainS: number;
@@ -72,8 +74,10 @@ export const USAGE = `usage: axion-guard <command>
   axion-guard history [n=20]
   axion-guard front-port <port>
   axion-guard test <ref> [--scripts a.mjs,b.mjs] [--server-tests server/test/x.test.ts,...] [--approve <sha> --approve-base <sha>]
+                           [--base <sha>]
                            (runs only these files on that commit in the checks image; prints {sha, results, ok};
-                           a protected change needs --approve <its sha> --approve-base <the live sha>, else exit 3)
+                           a protected change needs --approve <its sha> --approve-base <the live sha>, else exit 3;
+                           --base classifies against that commit, which must be live or an ancestor of live)
 --front-port defaults to state.json's (first time 5290); --database defaults to axion and must be given while the live slot
 uses another database; --approve-base defaults to the live commit now.
 exit codes: 0 live/done/test ran, 1 rejected/rolled back/error, 2 usage, 3 needs the owner's approval (deploy and test), 4 another axion-guard holds the lock`;
@@ -153,8 +157,14 @@ function parseTest(args: string[]): Command {
   let ref: string | undefined;
   const lists: { scripts?: string[]; serverTests?: string[] } = {};
   const appr: { approve?: string; approveBase?: string } = {};
+  let base: string | undefined;
   for (let i = 0; i < args.length; i++) {
     const a = args[i];
+    if (a === '--base') {
+      if (base !== undefined) throw new UsageError('--base given twice');
+      base = sha(args[++i], a);
+      continue;
+    }
     if (!a.startsWith('-')) {
       if (ref !== undefined) throw new UsageError(`test takes one ref, got ${ref} and ${a}`);
       if (!isPlainRef(a)) throw new UsageError(`not a plain ref or sha: ${JSON.stringify(a)}`);
@@ -179,7 +189,9 @@ function parseTest(args: string[]): Command {
   const p = testFilesProblems(t);
   if (p.length) throw new UsageError(`test: ${p.join('; ')}`);
   if ((appr.approve === undefined) !== (appr.approveBase === undefined)) throw new UsageError('test: --approve and --approve-base go together');
-  return { cmd: 'test', ref, ...t, ...(appr.approve !== undefined ? { approve: appr.approve, approveBase: appr.approveBase } : {}) };
+  // S4-R34: an approval is bound to the live commit; a run against another base carries none
+  if (base !== undefined && appr.approve !== undefined) throw new UsageError('test: --base does not go with --approve');
+  return { cmd: 'test', ref, ...t, ...(appr.approve !== undefined ? { approve: appr.approve, approveBase: appr.approveBase } : {}), ...(base !== undefined ? { base } : {}) };
 }
 
 export function parseArgs(argv: string[]): Command {
@@ -490,7 +502,7 @@ export async function main(argv: string[], deps: MainDeps = {}): Promise<number>
             err(`axion-guard: warning: sweeping leftovers failed: ${msg(e)}`);
           }
           const approve = c.approve !== undefined && c.approveBase !== undefined ? { sha: c.approve, base: c.approveBase } : undefined;
-          const r = await runTest(fx, c.ref, { scripts: c.scripts, serverTests: c.serverTests }, { rules, approve });
+          const r = await runTest(fx, c.ref, { scripts: c.scripts, serverTests: c.serverTests }, { rules, approve, ...(c.base !== undefined ? { base: c.base } : {}) });
           if ('needsOwner' in r) {
             out(JSON.stringify({ sha: r.sha, needsOwner: true, hits: r.hits, base: r.base }));
             out(`needs the owner's approval: protected paths changed: ${r.hits.join(', ')}`);

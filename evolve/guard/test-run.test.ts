@@ -39,7 +39,7 @@ function run(dir: string, f: ReturnType<typeof fakeHost>, argv: string[]) {
  * LIVE → SHA is `diff`, build succeeds unless `failBuild` names the nth docker build (1 = the first) to fail, and the checks
  * container writes `summary`
  */
-function testHost(summary: unknown | null, code = 1, o: { diff?: string; failBuild?: number; lsTree?: string } = {}) {
+function testHost(summary: unknown | null, code = 1, o: { diff?: string; failBuild?: number; lsTree?: string; diffs?: Record<string, string>; ancestors?: string[] } = {}) {
   let builds = 0;
   return fakeHost((c) => {
     const a = c.args;
@@ -51,6 +51,11 @@ function testHost(summary: unknown | null, code = 1, o: { diff?: string; failBui
       if (g === 'rev-parse --verify evolve/main^{commit}' || g === `rev-parse --verify ${SHA}^{commit}`) return { stdout: `${SHA}\n` };
       if (g === 'rev-parse --verify refs/heads/evolve/main^{commit}') return { stdout: `${LIVE}\n` };
       if (g === `diff --name-status -z -M ${LIVE} ${SHA}`) return { stdout: o.diff ?? DIFF_OK };
+      // S4-R34: the diff from another base, and whether a commit is an ancestor of LIVE
+      const dm = /^diff --name-status -z -M ([0-9a-f]{40}) [0-9a-f]{40}$/.exec(g);
+      if (dm && o.diffs?.[dm[1]] !== undefined) return { stdout: o.diffs[dm[1]] };
+      const am = /^merge-base --is-ancestor ([0-9a-f]{40}) ([0-9a-f]{40})$/.exec(g);
+      if (am) return { code: am[2] === LIVE && (o.ancestors ?? []).includes(am[1]) ? 0 : 1 };
       if (g === `ls-tree -r -z --name-only ${SHA}`) return { stdout: o.lsTree ?? `${SRV}\0` };
       if (g.startsWith('archive ')) return {};
       return { code: 128, stderr: `fatal: unexpected git ${g}` };
@@ -302,6 +307,77 @@ test('main test (S4-R25): a protected change → exit 3, the end event {ok:false
   assert.deepEqual(h.map((e) => [e.event, e.ok]), [['start', undefined], ['end', true]]);
   assert.equal(h[1].results?.length, 2);
   assert.ok(f.lines().some((l) => l.startsWith('docker build ')), 'approved: it builds');
+});
+
+test('runTest (S4-R34): --base classifies against that commit when it is live or an ancestor of live; any other base is a classify error, nothing built', async () => {
+  const B = 'a'.repeat(40);
+  const calls: string[] = [];
+  const hist: HistoryEntry[] = [];
+  const fx = (o: Partial<TestEffects> = {}): TestEffects => ({
+    resolve: async () => SHA, liveSha: async () => LIVE,
+    // live moved past B with an approved edit of a protected test: live → SHA shows it as M; B → SHA does not
+    diff: async (b, s) => { calls.push(`diff ${b} ${s}`); return b === LIVE ? [{ path: 'web/scripts/api-x.mjs', status: 'M' }] : [{ path: 'web/src/a.ts', status: 'M' }]; },
+    isAncestor: async (a, b) => { calls.push(`ancestor ${a} ${b}`); return a === B && b === LIVE; },
+    build: async () => { calls.push('build'); return 'tag'; },
+    testChecks: async () => { calls.push('checks'); return { results: [{ file: 'web/scripts/a.mjs', kind: 'script', pass: true, seconds: 1 }] }; },
+    record: async (e) => { hist.push(e); }, ...o,
+  });
+  const one = { scripts: ['a.mjs'], serverTests: [] };
+  const rules = ['modify:web/scripts/**'];
+  // without --base: against live, refused (the review's I1)
+  const r0 = await runTest(fx(), SHA, one, { rules });
+  assert.ok('needsOwner' in r0);
+  assert.deepEqual(calls, [`diff ${LIVE} ${SHA}`]);
+  // --base B (an ancestor of live): against B; it runs
+  calls.length = 0; hist.length = 0;
+  const r1 = await runTest(fx(), SHA, one, { rules, base: B });
+  assert.deepEqual(r1, { sha: SHA, results: [{ file: 'web/scripts/a.mjs', kind: 'script', pass: true, seconds: 1 }], ok: true });
+  assert.deepEqual(calls, [`ancestor ${B} ${LIVE}`, `diff ${B} ${SHA}`, 'build', 'checks']);
+  // --base = live: no ancestor check needed, the same as no --base
+  calls.length = 0;
+  assert.ok('needsOwner' in (await runTest(fx(), SHA, one, { rules, base: LIVE })));
+  assert.deepEqual(calls, [`diff ${LIVE} ${SHA}`]);
+  // a base that is not an ancestor of live (or whose check fails): exit 1's error, failedStep classify; no diff, no build
+  for (const f of [fx(), fx({ isAncestor: async () => { throw new Error('git merge-base: bad object'); } })]) {
+    calls.length = 0; hist.length = 0;
+    await assert.rejects(runTest(f, SHA, one, { rules, base: 'd'.repeat(40) }), (e: unknown) => e instanceof TestFailed && e.failedStep === 'classify');
+    assert.ok(!calls.some((c) => c.startsWith('diff') || c === 'build'), calls.join(' '));
+    assert.deepEqual(hist.map((e) => [e.event, e.ok, e.failedStep]), [['start', undefined, undefined], ['end', false, 'classify']]);
+  }
+  // --base is a full sha and never goes with an approval (both refused before any history line)
+  hist.length = 0;
+  await assert.rejects(runTest(fx(), SHA, one, { rules, base: 'main' }), /full 40-char/);
+  await assert.rejects(runTest(fx(), SHA, one, { rules, base: B, approve: { sha: SHA, base: LIVE } }), /do not go together/);
+  assert.equal(hist.length, 0);
+});
+
+test('main test (S4-R34): live moved past B with a protected M; --base B runs, no --base is exit 3, a base off live\'s history is exit 1 (classify), nothing built', async () => {
+  const B = 'a'.repeat(40);
+  const argv = ['test', SHA, '--scripts', 'api-dimensions-retry.mjs', '--server-tests', SRV];
+  const opts = { diff: `M\0web/scripts/api-ledger-older-error.mjs\0A\0${SRV}\0`, diffs: { [B]: DIFF_OK }, ancestors: [B] };
+  const d0 = root();
+  const f0 = testHost(SUMMARY, 1, opts);
+  assert.equal((await run(d0, f0, argv)).code, 3);
+  const d1 = root();
+  const f1 = testHost(SUMMARY, 1, opts);
+  const r1 = await run(d1, f1, [...argv, '--base', B]);
+  assert.equal(r1.code, 0, r1.err.join('\n'));
+  assert.deepEqual(history(d1).map((e) => [e.event, e.ok]), [['start', undefined], ['end', true]]);
+  assert.ok(f1.lines().some((l) => / merge-base --is-ancestor /.test(l)));
+  const d2 = root();
+  const f2 = testHost(SUMMARY, 1, opts);
+  const r2 = await run(d2, f2, [...argv, '--base', 'd'.repeat(40)]);
+  assert.equal(r2.code, 1);
+  assert.match(r2.err.join('\n'), /neither the live commit .* nor an ancestor/);
+  assert.deepEqual(history(d2).map((e) => [e.event, e.ok, e.failedStep]), [['start', undefined, undefined], ['end', false, 'classify']]);
+  assert.ok(!f2.lines().some((l) => /^docker (build|run)\b/.test(l) || / diff /.test(l)), f2.lines().join('\n'));
+});
+
+test('parseArgs test (S4-R34): --base is a full sha, once, and never with --approve', () => {
+  assert.deepEqual(parseArgs(['test', SHA, '--scripts', 'a.mjs', '--base', LIVE]), { cmd: 'test', ref: SHA, scripts: ['a.mjs'], serverTests: [], base: LIVE });
+  for (const argv of [['--base'], ['--base', 'HEAD'], ['--base', LIVE, '--base', LIVE], ['--base', LIVE, '--approve', SHA, '--approve-base', LIVE]]) {
+    assert.throws(() => parseArgs(['test', SHA, '--scripts', 'a.mjs', ...argv]), UsageError, argv.join(' '));
+  }
 });
 
 test('parseArgs test: --approve and --approve-base are full shas and go together', () => {

@@ -1,4 +1,5 @@
-// `axion-guard test <ref> [--scripts a.mjs,b.mjs] [--server-tests server/test/x.test.ts,...] [--approve <sha> --approve-base <sha>]`
+// `axion-guard test <ref> [--scripts a.mjs,b.mjs] [--server-tests server/test/x.test.ts,...] [--approve <sha> --approve-base <sha>]
+//   [--base <sha>]`
 // (step 4, Task 2): runs chosen test files on one commit in the Guard's checks image, read-only. The runner uses it for the
 // proof check (a new test must fail on the base tree and pass on the candidate) and for judging benchmark tasks.
 //
@@ -20,6 +21,10 @@
 // event carries {ok:false, failedStep:'build', reason, detail}. Any other build() failure is the Guard's own preparation
 // (.dockerignore, info/attributes, git ls-tree/archive, tar, the lockfile stages, the worker user): failedStep 'prepare'.
 // Other errors carry their own failedStep (classify, checks) or none.
+// S4-R34: `--base <sha>` classifies against <sha> instead of the live commit, but only when <sha> is the live commit or an
+// ancestor of it (`git merge-base --is-ancestor`, read under the lock: a commit that was live once, so its content was
+// approved); any other base is an error (failedStep 'classify', exit 1), never a refusal and never a run. The bench judges
+// its trees against the bench base this way (they descend from it, not from live). Without --base: the live commit.
 //
 // It never writes an `event:'outcome'` line (the `outcome` field appears only on the needs_owner refusal's end event; every
 // history reader that counts outcomes filters on event 'outcome'), never writes state.json, never touches the slots, the
@@ -111,6 +116,8 @@ export type TestEffects = {
   liveSha(): Promise<string>;
   /** changed paths from `base` to `sha` (the deploy's diff) */
   diff(base: string, sha: string): Promise<Change[]>;
+  /** S4-R34: whether `a` is an ancestor of `b` (git merge-base --is-ancestor; throws on a git error) */
+  isAncestor(a: string, b: string): Promise<boolean>;
   build(sha: string): Promise<string>;
   /** scripts-mode checks of the built image; removes the checks and the app image it ran (P2) */
   testChecks(image: string, t: TestFiles): Promise<{ results: TestFileResult[] }>;
@@ -122,6 +129,8 @@ export type TestOptions = {
   rules: string[];
   /** the owner's approval: counts only when sha === the resolved commit AND base === the live commit (S4-R25) */
   approve?: { sha: string; base: string };
+  /** S4-R34: classify against this commit (the live commit or an ancestor of it), not the live commit */
+  base?: string;
 };
 
 export type TestOutput = { sha: string; results: TestFileResult[]; ok: boolean };
@@ -167,6 +176,9 @@ export async function runTest(fx: TestEffects, ref: string, t: TestFiles, o: Tes
   if (problems.length) throw new Error(problems.join('; '));
   if (!Array.isArray(o.rules) || !o.rules.every((r) => typeof r === 'string')) throw new Error('rules must be a list of strings');
   if (o.approve && (!SHA_RE.test(o.approve.sha) || !SHA_RE.test(o.approve.base))) throw new Error('the approval needs two full 40-char lowercase shas');
+  if (o.base !== undefined && !SHA_RE.test(o.base)) throw new Error('--base needs a full 40-char lowercase sha');
+  // S4-R34: an approval is bound to the live commit; a test against an older base never carries one
+  if (o.base !== undefined && o.approve) throw new Error('--base and --approve do not go together');
   const sha = await fx.resolve(ref);
   const files = [...t.scripts.map(scriptPath), ...t.serverTests];
   const at = () => new Date().toISOString();
@@ -178,13 +190,19 @@ export async function runTest(fx: TestEffects, ref: string, t: TestFiles, o: Tes
     // S4-R25: the same rule as the deploy's classify step: the live commit to this one, against the installed rules
     const live = await fx.liveSha();
     if (!SHA_RE.test(live)) throw new Error(`liveSha() returned ${JSON.stringify(live)}, not a full commit sha`);
-    const { hits } = classify(testChanges(await fx.diff(live, sha)), o.rules);
+    // S4-R34: or from --base, when that is the live commit or an ancestor of it (read now, under the lock)
+    const from = o.base ?? live;
+    if (from !== live && !(await fx.isAncestor(from, live))) {
+      throw new Error(`--base ${from} is neither the live commit ${live} nor an ancestor of it: axion-guard test classifies only against a commit that was live`);
+    }
+    const { hits } = classify(testChanges(await fx.diff(from, sha)), o.rules);
     const approved = o.approve !== undefined && o.approve.sha === sha && o.approve.base === live;
     // m4: an approved run says so on its end event, with the hits the approval covered
     if (approved && hits.length > 0) audit = { approved: { sha, base: live }, approvedHits: hits };
     if (hits.length > 0 && !approved) {
       const reason = `protected: ${hits.join(', ')}; axion-guard test runs a commit with protected changes only with the owner's approval of commit ${sha} on base ${live}`
-        + (o.approve ? ` (the approval given is of ${o.approve.sha} on base ${o.approve.base})` : '');
+        + (o.approve ? ` (the approval given is of ${o.approve.sha} on base ${o.approve.base})` : '')
+        + (from !== live ? ` (classified against --base ${from})` : '');
       // the head, not the tail: the `protected:` lead and the first hits are what a reader keeps (parseTestEnd keeps 600 chars)
       await fx.record({ at: at(), sha, step: 'test', event: 'end', ok: false, outcome: 'needs_owner', hits, base: live, detail: head(reason) });
       return { sha, needsOwner: true, hits, base: live, reason };
