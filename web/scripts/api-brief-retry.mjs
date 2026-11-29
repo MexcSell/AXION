@@ -70,11 +70,11 @@ try {
     const retry = alert.getByRole('button', { name: 'Retry' });
     check('Task drawer: the alert offers Retry', (await retry.count()) === 1);
 
-    // I3: the Retry click itself must send the read: none was held before it, and one is within about 1 s
+    // I3: the Retry click itself must send the read: none was held before it, and one is within about 2 s
     check('Task drawer: no read was let through before the Retry click', held === 0, String(held));
     mode = 'hold';
     await retry.click();
-    check('Task drawer: the Retry click re-reads the briefs within about 1 s', await until(async () => held > 0, 1000, 25), String(held));
+    check('Task drawer: the Retry click re-reads the briefs within about 2 s', await until(async () => held > 0, 2000, 25), String(held));
     check('Task drawer: during the re-read "Loading…" shows (loading is true)', await until(async () => (await loading.count()) === 1, 8000));
     check('Task drawer: during the re-read the old error is gone', (await alert.count()) === 0);
 

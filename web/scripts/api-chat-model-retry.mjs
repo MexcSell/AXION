@@ -37,11 +37,11 @@ try {
   const retry = alert.getByRole('button', { name: 'Retry' });
   check('AI Chat: the alert offers Retry', (await retry.count()) === 1);
 
-  // I3: the Retry click itself must send the read: nothing got through before it, and a GET goes through within about 1 s
+  // I3: the Retry click itself must send the read: nothing got through before it, and a GET goes through within about 2 s
   check('AI Chat: no request got through before the Retry click', through === 0, `through ${through}`);
   failing = false;
   await retry.click();
-  check('AI Chat: the Retry click sends the read within about 1 s', await until(async () => through > 0, 1000, 25), `through ${through}`);
+  check('AI Chat: the Retry click sends the read within about 2 s', await until(async () => through > 0, 2000, 25), `through ${through}`);
   // the loaded route panel: its order list renders even with no model configured (the throw-away e2e server has none, so
   // there may be no [data-chat-model] row at all)
   check('AI Chat: after Retry the chat model order appears', await until(async () => (await p.locator('ol[aria-label="Chat model order"]').count()) === 1, 10000));

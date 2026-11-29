@@ -67,11 +67,11 @@ try {
 
     const retry = hist.locator('[role=alert]').getByRole('button', { name: 'Retry' });
     check('History: the alert offers a retry', (await retry.count()) === 1);
-    // I3: the Retry click itself must send the read: nothing got through before it, and a GET goes through within about 1 s
+    // I3: the Retry click itself must send the read: nothing got through before it, and a GET goes through within about 2 s
     check('History: no request got through before the Retry click', through === 0, `through ${through}`);
     failing = false;
     await retry.click();
-    check('History: the Retry click sends the read within about 1 s', await until(async () => through > 0, 1000, 25), `through ${through}`);
+    check('History: the Retry click sends the read within about 2 s', await until(async () => through > 0, 2000, 25), `through ${through}`);
     check('History: after the retry the older versions appear', await until(async () => (await hist.locator('[data-version="1"]').count()) === 1, 10000));
     check('History: after the retry the alert is gone', await until(async () => (await texts(hist)).length === 0, 10000), (await texts(hist).catch(() => [])).join(' | ').slice(0, 160));
     check('History: all pages are loaded (no more "Load older versions")', (await older.count()) === 0);

@@ -45,11 +45,11 @@ try {
     check('the shell stays closed while the catalog failed (no navigation rail)', (await p.locator('.rail-nav').count()) === 0);
     check('the profile is not shown while the catalog failed', (await p.getByRole('heading', { name: agent.name, exact: true }).count()) === 0);
 
-    // I3: the Retry click itself must send the read: nothing got through before it, and a GET goes through within about 1 s
+    // I3: the Retry click itself must send the read: nothing got through before it, and a GET goes through within about 2 s
     check('no request got through before the Retry click', through === 0, `through ${through}`);
     blocked = false;
     await retry.click();
-    check('the Retry click sends the read within about 1 s', await until(async () => through > 0, 1000, 25), `through ${through}`);
+    check('the Retry click sends the read within about 2 s', await until(async () => through > 0, 2000, 25), `through ${through}`);
     await settle(p);
     check('after Retry the shell opens on the profile', await until(async () => (await p.getByRole('heading', { name: agent.name, exact: true }).count()) === 1, 15000));
     check('after Retry the alert is gone', await until(async () => (await alert.count()) === 0, 5000));

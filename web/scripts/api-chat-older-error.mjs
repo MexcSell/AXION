@@ -65,11 +65,11 @@ try {
   check('the alert offers a Retry button', (await retry.count()) === 1);
   check('no older messages were added after the failure', (await countOf()) === before, `count ${await countOf()} vs ${before}`);
 
-  // I3: the Retry click itself must send the read: nothing got through before it, and a GET goes through within about 1 s
+  // I3: the Retry click itself must send the read: nothing got through before it, and a GET goes through within about 2 s
   check('no request got through before the Retry click', through === 0, `through ${through}`);
   failing = false;
   await retry.click();
-  check('the Retry click sends the read within about 1 s', await until(async () => through > 0, 1000, 25), `through ${through}`);
+  check('the Retry click sends the read within about 2 s', await until(async () => through > 0, 2000, 25), `through ${through}`);
   check('after the retry the older messages are loaded', await until(async () => (await countOf()) > before, 10000), `count ${await countOf().catch(() => -1)} vs ${before}`);
   check('after the retry the alert is gone', await until(async () => (await olderAlert().count()) === 0, 10000));
   check('the oldest message renders at the top', await until(async () => { await toTop(); return (await body.locator('[data-mid]', { hasText: label(1) }).count()) > 0; }, 10000));

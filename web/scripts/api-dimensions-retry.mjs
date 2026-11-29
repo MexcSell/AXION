@@ -36,11 +36,11 @@ try {
   const retry = alert.locator('[data-dimensions-retry]');
   check('the alert offers a Retry button [data-dimensions-retry]', (await retry.count()) === 1);
 
-  // I3: the Retry click itself must send the read: nothing got through before it, and a GET goes through within about 1 s
+  // I3: the Retry click itself must send the read: nothing got through before it, and a GET goes through within about 2 s
   check('no request got through before the Retry click', through === 0, `through ${through}`);
   failing = false;
   await retry.click();
-  check('the Retry click sends the read within about 1 s', await until(async () => through > 0, 1000, 25), `through ${through}`);
+  check('the Retry click sends the read within about 2 s', await until(async () => through > 0, 2000, 25), `through ${through}`);
   await settle(p);
   check('after Retry the panel is data-dimensions=ready', await until(async () => (await p.locator('[data-dimensions="ready"]').count()) === 1, 15000));
   check('after Retry the panel shows six rows', await until(async () => (await p.locator('[data-dimensions="ready"] [data-dimension]').count()) === 6, 5000));

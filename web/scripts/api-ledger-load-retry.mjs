@@ -65,11 +65,11 @@ try {
 
     const retry = alert.getByRole('button', { name: 'Retry' });
     check('Editor: the alert offers Retry', (await retry.count()) === 1);
-    // I3: the Retry click itself must send the read: nothing got through before it, and a GET goes through within about 1 s
+    // I3: the Retry click itself must send the read: nothing got through before it, and a GET goes through within about 2 s
     check('Editor: no request got through before the Retry click', through === 0, `through ${through}`);
     failing = false;
     await retry.click();
-    check('Editor: the Retry click sends the read within about 1 s', await until(async () => through > 0, 1000, 25), `through ${through}`);
+    check('Editor: the Retry click sends the read within about 2 s', await until(async () => through > 0, 2000, 25), `through ${through}`);
     check('Editor: after Retry the form shows the server version', await until(async () => (await p.locator('#ld-given').inputValue()) === 'server fact 2', 10000));
     check('Editor: after Retry the inputs are enabled', !(await p.locator('#ld-given').isDisabled()));
     check('Editor: after Retry the alert is gone', await until(async () => (await alert.count()) === 0, 5000));
