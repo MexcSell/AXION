@@ -131,3 +131,10 @@
 .evo-ratio > .tnum { min-width: 34px; }
 .evo-ratio-bar { display: block; flex: 1; min-width: 18px; height: 4px; border-radius: 3px; background: var(--panel-3, rgba(255, 255, 255, .06)); overflow: hidden; }
 .evo-ratio-bar i { display: block; height: 100%; border-radius: 3px; background: hsl(var(--h, 150) 70% 55%); box-shadow: 0 0 8px hsl(var(--h, 150) 80% 55% / .6); }
+/* fix round 1 (I3): the scroll boxes take keyboard focus; a decision reason opens to its whole text */
+.evo-strat-scroll:focus-visible, .evo-strat-guidance:focus-visible { outline: 2px solid var(--accent-2); outline-offset: 1px; }
+.evo-strat-reason-btn { all: unset; box-sizing: border-box; display: block; max-width: 100%; cursor: pointer; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; border-radius: 4px; }
+.evo-strat-reason-btn.open { white-space: normal; overflow-wrap: anywhere; }
+.evo-strat-reason-btn:hover { color: var(--text); }
+.evo-strat-reason-btn:focus-visible { outline: 2px solid var(--accent-2); outline-offset: 1px; }
+.evo-strat-table td.evo-strat-reason:has(.open) { white-space: normal; }

@@ -109,7 +109,7 @@ function ActiveCard({ s }: { s: StrategyDto | null }) {
       <button type="button" className="btn sm ghost evo-strat-toggle" aria-expanded={open} aria-controls={id} onClick={() => setOpen((x) => !x)} data-guidance-toggle="">
         {open ? <ChevronUp size={13} aria-hidden /> : <ChevronDown size={13} aria-hidden />}{open ? 'Hide guidance' : 'Show guidance'}
       </button>
-      <motion.div id={id} className="evo-strat-guidance" hidden={!open} data-guidance="" initial={false} animate={open ? { opacity: 1 } : { opacity: 0 }}>
+      <motion.div id={id} className="evo-strat-guidance" hidden={!open} data-guidance="" tabIndex={0} role="region" aria-label={`Guidance of v${s.version}`} initial={false} animate={open ? { opacity: 1 } : { opacity: 0 }}>
         <div className="evo-strat-gl">Engineer guidance</div>
         <pre>{s.engineerGuidance || '—'}</pre>
         <div className="evo-strat-gl">Idea guidance</div>
@@ -119,11 +119,24 @@ function ActiveCard({ s }: { s: StrategyDto | null }) {
   );
 }
 
+/**
+ * A decision reason: one clipped line in the table; pressing it (mouse, keyboard or touch) shows the whole text wrapped. The full text is in
+ * the DOM either way, so a screen reader always reads all of it.
+ */
+function Reason({ text }: { text: string }) {
+  const [open, setOpen] = useState(false);
+  return (
+    <button type="button" className={cx('evo-strat-reason-btn', open && 'open')} aria-expanded={open} onClick={() => setOpen((x) => !x)} title={open ? 'Show one line' : 'Show the whole reason'} data-reason="">
+      {text}
+    </button>
+  );
+}
+
 /** Every version, newest first: version, state, who proposed it, train · holdout, the decision's reason, date. */
 function HistoryTable({ list, runs }: { list: StrategyDto[]; runs: BenchRunDto[] }) {
   if (!list.length) return <div className="dim evo-strat-none">No versions yet.</div>;
   return (
-    <div className="evo-strat-scroll">
+    <div className="evo-strat-scroll" tabIndex={0} role="region" aria-label="Strategy history (scrolls)">
       <table className="table evo-strat-table" aria-label="Strategy history">
         <thead><tr><th scope="col">Version</th><th scope="col">State</th><th scope="col">By</th><th scope="col" title="Tasks solved on the train split · on the holdout split">Train · holdout</th><th scope="col">Reason</th><th scope="col">Date</th></tr></thead>
         <tbody>
@@ -136,7 +149,7 @@ function HistoryTable({ list, runs }: { list: StrategyDto[]; runs: BenchRunDto[]
                 <td><Pill hue={st.hue}><span className="dot sm" />{st.label}</Pill></td>
                 <td><span className="evo-strat-by"><by.icon size={12} aria-hidden />{by.label}</span></td>
                 <td className="tnum">{fmtScore(scoreOf(s, runs, 'train'))} · {fmtScore(scoreOf(s, runs, 'holdout'))}</td>
-                <td className="evo-strat-reason" title={s.decisionReason ?? undefined}>{s.decisionReason ?? <span className="dim">{s.state === 'candidate' ? 'being judged' : '—'}</span>}</td>
+                <td className="evo-strat-reason">{s.decisionReason ? <Reason text={s.decisionReason} /> : <span className="dim">{s.state === 'candidate' ? 'being judged' : '—'}</span>}</td>
                 <td className="dim evo-strat-date"><time dateTime={s.decidedAt ?? s.createdAt}>{day(s.decidedAt ?? s.createdAt)}</time></td>
               </motion.tr>
             );

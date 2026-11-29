@@ -57,7 +57,7 @@ try {
   const sec = p.locator('section[data-strategy]');
   check('Evolution: the Strategy section renders', await until(async () => (await sec.count()) === 1, 15000));
   const active = sec.locator('[data-active-version]');
-  check('Strategy: v1 is shown as the active version', await until(async () => (await active.getAttribute('data-active-version')) === '1', 10000), String(await active.getAttribute('data-active-version').catch(() => null)));
+  check('Strategy: v1 is shown as the active version', await until(async () => (await active.getAttribute('data-active-version')) === '1', 10000), String(await active.getAttribute('data-active-version', { timeout: 500 }).catch(() => null)));
   check('Strategy: the section has a ? help', (await sec.locator('[data-help-key="evolve.strategy"]').count()) === 1);
   check('Strategy: history and bench runs each have a ? help', (await sec.locator('[data-help-key="evolve.strategy.history"]').count()) === 1 && (await sec.locator('[data-help-key="evolve.strategy.bench"]').count()) === 1);
   const guidance = sec.locator('[data-guidance]');
@@ -69,8 +69,13 @@ try {
   const row = (v) => sec.locator(`tr[data-version="${v}"]`);
   check('History: v2 is listed as refused', (await row(2).getAttribute('data-state')) === 'refused' && /Refused/.test(await row(2).innerText()));
   check('History: v3 is listed as retired, v1 as active', (await row(3).getAttribute('data-state')) === 'retired' && (await row(1).getAttribute('data-state')) === 'active');
-  check('History: v1 shows its train · holdout scores (7/12 · 3/5)', /7\/12\s*·\s*3\/5/.test(await row(1).innerText()), await row(1).innerText());
+  check('History: v1 shows its train · holdout scores (7/12 · 3/5)', /7\/12\s*·\s*3\/5/.test(await row(1).innerText({ timeout: 5000 }).catch(() => '')), await row(1).innerText({ timeout: 500 }).catch(() => ''));
   check('History: v2 shows its decision reason', (await row(2).innerText()).includes('not better than v1'));
+  check('History: the scroll box is a keyboard-focusable region', (await sec.locator('[role=region][tabindex="0"][aria-label^="Strategy history"]').count()) === 1);
+  const reason = row(2).locator('button[data-reason]');
+  await reason.press('Enter').catch(() => {});
+  check('History: Enter on a reason opens its whole text', (await reason.getAttribute('aria-expanded', { timeout: 500 }).catch(() => null)) === 'true');
+  await reason.press('Enter').catch(() => {});
   const runs = sec.locator('li[data-run]');
   check('Bench runs: the last 5 runs are listed (state, split, solved/total)', (await runs.count()) === 5 && (await sec.locator('li[data-run="e2e-run-v1-train"]').innerText()).includes('7/12'), String(await runs.count()));
   check('Bench runs: a stopped run is shown as stopped', (await sec.locator('li[data-run="e2e-run-v3-holdout"][data-run-state="stopped"]').count()) === 1);
@@ -130,7 +135,7 @@ try {
   check('Rollback: Activate opens a confirm dialog', await until(async () => (await dlg.count()) === 1 && (await dlg.innerText()).includes('v3'), 5000));
   check('Rollback: nothing changed before the confirm', states[3] === 'retired' && list((await get('/evolve/strategies')).body, 'strategies').find((s) => s.version === 3)?.state === 'retired');
   await dlg.locator('[data-activate-confirm]').click();
-  check('Rollback: the dialog closes after the server accepted', await until(async () => (await dlg.count()) === 0, 10000), (await p.locator('[data-activate-error]').innerText().catch(() => '')));
+  check('Rollback: the dialog closes after the server accepted', await until(async () => (await dlg.count()) === 0, 10000), (await p.locator('[data-activate-error]').innerText({ timeout: 500 }).catch(() => '')));
   const s1 = Object.fromEntries(list((await get('/evolve/strategies')).body, 'strategies').map((s) => [s.version, s.state]));
   check('Rollback: v3 is active and v1 retired on the server', s1[3] === 'active' && s1[1] === 'retired' && s1[2] === 'refused', JSON.stringify(s1));
   check('Rollback: the select now starts on v3 and still never offers v2', await until(async () => (await sel.inputValue()) === '3' && JSON.stringify(await opts()) === '["1","3"]'));

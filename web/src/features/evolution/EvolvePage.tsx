@@ -1,6 +1,6 @@
 import { useMemo, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { Sparkles, CircleCheck, Undo2, CircleX, Timer, Activity, ListChecks } from 'lucide-react';
+import { Sparkles, CircleCheck, Undo2, CircleX, Timer, Activity, ListChecks, RefreshCw } from 'lucide-react';
 import { TopBoard, FrameBody, type KpiItem } from '@/components/layout/PageFrame';
 import { Panel } from '@/components/ui/Panel';
 import { EmptyState } from '@/components/ui/EmptyState';
@@ -37,7 +37,7 @@ function Denied() {
 
 function EvolveBody() {
   const [tab, setTab, tabs] = useTab('evolve');
-  const { data, error, patchChange } = useEvolveScorecard(DAYS);
+  const { data, error, patchChange, refresh } = useEvolveScorecard(DAYS);
   const strategy = useEvolveStrategy();
   const toast = useUI((s) => s.toast);
   const navigate = useNavigate();
@@ -62,6 +62,12 @@ function EvolveBody() {
     finally { setBusyId(null); }
   };
 
+  const scoreError = (
+    <LiveStatus kind="error" data-scorecard-error="">
+      <EmptyState icon={Sparkles} title="Could not load the scorecard" body={error ?? ''} action={<button type="button" className="btn sm" onClick={refresh} data-scorecard-retry=""><RefreshCw size={13} aria-hidden />Retry</button>} />
+    </LiveStatus>
+  );
+
   return (
     <div className="page">
       <TopBoard icon={Sparkles} title="Evolution" help="evolve.page" sub="What AXION changed in itself: the last 14 days, the runner and every change with its thumbs." kpis={kpis}
@@ -70,12 +76,12 @@ function EvolveBody() {
       <FrameBody tab={tab} panel={false}>
         {tab === 'Changes'
           ? (!data
-            ? (error ? <EmptyState icon={Sparkles} title="Could not load the scorecard" body={error} /> : <LiveStatus className="dim">Loading…</LiveStatus>)
+            ? (error ? scoreError : <LiveStatus className="dim">Loading…</LiveStatus>)
             : <ChangesList changes={data.changes} onVote={(c, v) => { void onVote(c, v); }} onOpen={(m) => navigate(`/missions/${m}`)} busyId={busyId} />)
           : (
             <div className="evo-stack">
               {!data
-                ? (error ? <EmptyState icon={Sparkles} title="Could not load the scorecard" body={error} /> : <LiveStatus className="dim">Loading…</LiveStatus>)
+                ? (error ? scoreError : <LiveStatus className="dim">Loading…</LiveStatus>)
                 : <ScorecardView data={data} />}
               {/* step 4: the strategy in use, its history and the last bench runs; loads (and fails) on its own, under the scorecard */}
               <StrategyPanel data={strategy.data} error={strategy.error} loading={strategy.loading} onRetry={strategy.refresh} />
