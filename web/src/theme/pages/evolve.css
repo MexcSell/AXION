@@ -56,3 +56,65 @@
 .evo-thumb.on.down { color: var(--bad); border-color: rgba(var(--bad-rgb), .6); background: rgba(var(--bad-rgb), .14); }
 .evo-revert-note { font-size: 12px; }
 @media (prefers-reduced-motion: reduce) { .evo-thumb { transition: none; } }
+
+/* Evolution step 4: Settings › Evolution columns (Pause + Active strategy, Ideas + Self-improvement) */
+.evo-col { display: grid; gap: var(--gap, 14px); align-content: start; min-width: 0; }
+.evo-self { display: grid; gap: 12px; }
+.evo-rollback { display: grid; gap: 8px; }
+.evo-rollback-sel { flex: 1; min-width: 0; height: 34px; }
+.evo-rollback-note { margin: 0; font-size: 12px; }
+.evo-rollback-cool { margin: 0; font-size: 12.5px; display: flex; align-items: center; gap: 6px; }
+
+/* the Strategy section of the Evolution page: under the scorecard, active · history · last bench runs */
+.evo-stack { display: grid; gap: var(--gap, 14px); align-content: start; }
+/* the day list is a little tighter here, so the scorecard and the Strategy section share one screen at 1440×900 */
+.evo-stack .evo-days { gap: 2px; }
+.evo-strat-sub { font-size: 12px; }
+.evo-strat-error { display: inline-flex; align-items: center; gap: 6px; font-size: 12.5px; flex-wrap: wrap; }
+.evo-strat-loading { font-size: 12.5px; }
+.evo-strat-grid { display: grid; grid-template-columns: minmax(210px, .8fr) minmax(0, 1.8fr) minmax(0, 1.15fr); gap: 12px; align-items: stretch; }
+/* desktop: one fixed-height row; the guidance and the history scroll inside their cards, so opening the guidance never pushes the page */
+@media (min-width: 1101px) { .evo-strat-grid { height: 190px; } .evo-strat-grid > * { overflow: hidden; } }
+@media (max-width: 1100px) { .evo-strat-grid { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); } .evo-strat-active { grid-column: 1 / -1; } }
+@media (max-width: 700px) { .evo-strat-grid { grid-template-columns: minmax(0, 1fr); } }
+.evo-strat-active, .evo-strat-col { min-width: 0; min-height: 0; padding: 8px 12px; border-radius: 12px; border: 1px solid var(--border-soft); background: var(--panel-2); display: flex; flex-direction: column; gap: 7px; }
+.evo-strat-active { position: relative; overflow: hidden; border-color: rgba(var(--good-rgb), .35);
+  background: linear-gradient(160deg, rgba(var(--good-rgb), .10), transparent 55%), var(--panel-2); box-shadow: inset 0 0 18px rgba(var(--good-rgb), .06); }
+.evo-strat-active.empty { font-size: 12.5px; border-color: var(--border-soft); background: var(--panel-2); box-shadow: none; }
+.evo-strat-v { display: flex; align-items: center; gap: 10px; min-width: 0; }
+.evo-strat-num { font-size: 30px; font-weight: 800; line-height: 1; letter-spacing: -.02em; color: var(--text);
+  text-shadow: 0 0 18px rgba(var(--good-rgb), .45); }
+.evo-strat-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; font-size: 12px; min-width: 0; }
+.evo-strat-why { margin: 0; font-size: 12.5px; line-height: 1.45; color: var(--text-2); display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+.evo-strat-toggle { align-self: flex-start; flex: none; }
+.evo-strat-active[data-open='1'] .evo-strat-why { display: none; }
+.evo-strat-guidance { display: grid; gap: 4px; align-content: start; flex: 1; min-height: 0; max-height: 220px; overflow: auto; padding-right: 2px; }
+.evo-strat-guidance[hidden] { display: none; }
+.evo-strat-gl { font-size: 11px; font-weight: 700; letter-spacing: .06em; text-transform: uppercase; color: var(--text-muted); }
+.evo-strat-guidance pre { margin: 0 0 6px; padding: 8px 10px; border-radius: 8px; border: 1px solid var(--border-soft); background: var(--panel); font: 12px/1.5 var(--font-mono, ui-monospace, monospace); white-space: pre-wrap; overflow-wrap: anywhere; color: var(--text-2); }
+.evo-strat-h { gap: 6px; font-size: 12.5px; font-weight: 700; }
+.evo-strat-none { font-size: 12.5px; }
+.evo-strat-scroll { flex: 1; min-height: 0; max-height: 220px; overflow: auto; border-radius: 8px; }
+.evo-strat-table { font-size: 12.5px; table-layout: fixed; }
+.evo-strat-table th { padding: 5px 8px; font-size: 11.5px; background: var(--panel-solid); }
+.evo-strat-table td { padding: 5px 8px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.evo-strat-table th:nth-child(1) { width: 62px; } .evo-strat-table th:nth-child(2) { width: 106px; } .evo-strat-table th:nth-child(3) { width: 68px; }
+.evo-strat-table th:nth-child(4) { width: 104px; } .evo-strat-table th:nth-child(6) { width: 70px; }
+.evo-strat-table td:nth-child(2) { overflow: visible; }
+.evo-strat-table tr[data-state='active'] td { background: rgba(var(--good-rgb), .07); }
+.evo-strat-table tr[data-state='refused'] .evo-strat-reason { color: var(--text-muted); }
+.evo-strat-vc { font-weight: 700; }
+.evo-strat-by { display: inline-flex; align-items: center; gap: 4px; color: var(--text-2); }
+.evo-runs { list-style: none; margin: 0; padding: 0; display: grid; gap: 2px; }
+.evo-run { display: grid; grid-template-columns: 92px 86px minmax(64px, 1fr) 52px; align-items: center; gap: 8px; font-size: 12.5px; padding: 2px 6px; border-radius: 8px; }
+.evo-run:hover { background: var(--panel-hover, rgba(255, 255, 255, .03)); }
+.evo-run-id { display: inline-flex; align-items: center; gap: 6px; min-width: 0; }
+.evo-split { font-size: 10.5px; font-weight: 700; letter-spacing: .05em; text-transform: uppercase; padding: 1px 6px; border-radius: 6px; border: 1px solid var(--border-soft); color: var(--text-muted); }
+.evo-split.train { color: var(--good); border-color: rgba(var(--good-rgb), .4); }
+.evo-split.holdout { color: hsl(265 80% 72%); border-color: hsl(265 70% 60% / .45); }
+.evo-run-min { font-size: 12px; white-space: nowrap; text-align: right; overflow: hidden; text-overflow: ellipsis; }
+.evo-run > .chip { justify-self: start; }
+.evo-ratio { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.evo-ratio > .tnum { min-width: 34px; }
+.evo-ratio-bar { display: block; flex: 1; min-width: 18px; height: 4px; border-radius: 3px; background: var(--panel-3, rgba(255, 255, 255, .06)); overflow: hidden; }
+.evo-ratio-bar i { display: block; height: 100%; border-radius: 3px; background: hsl(var(--h, 150) 70% 55%); box-shadow: 0 0 8px hsl(var(--h, 150) 80% 55% / .6); }
