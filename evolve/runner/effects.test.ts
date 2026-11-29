@@ -821,3 +821,98 @@ test('mission CLI step 3: file --origin revert (--of/--commit/--by in argv, neve
   }
   assert.equal(f.calls.length, n, 'a malformed request never reaches the CLI');
 });
+
+// ---- step 4 (Task 4): the proof check's effects ----
+/** a fake axion-guard: records its argv, appends `lines` to history.jsonl (with `at`), prints `stdout`, exits `code` */
+function fakeGuard(w: ReturnType<typeof world>, o: { code: number; lines?: object[]; stdout?: string }) {
+  const bin = join(w.root, `fake-guard-${randomBytes(3).toString('hex')}.mjs`);
+  const hist = join(w.root, 'history.jsonl');
+  writeFileSync(bin, `#!/usr/bin/env node
+import { appendFileSync, writeFileSync } from 'node:fs';
+writeFileSync(${JSON.stringify(join(w.root, 'guard-argv.json'))}, JSON.stringify(process.argv.slice(2)));
+for (const l of ${JSON.stringify(o.lines ?? [])}) appendFileSync(${JSON.stringify(hist)}, JSON.stringify({ at: new Date().toISOString(), ...l }) + '\\n');
+console.log(${JSON.stringify(o.stdout ?? '')});
+console.error('axion-guard: test log');
+process.exit(${o.code});
+`);
+  chmodSync(bin, 0o755);
+  return makeEffects({ paths: w.paths, guardBin: bin, log: () => {}, uidGid: '999:999' });
+}
+
+test('guardTest: the argv (plain script names, empty lists omitted); results from the history `test` end event of the sha, never stdout; exit 4 busy; errors fail closed', async () => {
+  const w = world();
+  const sha = 'c'.repeat(40);
+  const results = [{ file: 'web/scripts/x-check.mjs', kind: 'script', pass: false, seconds: 3 }, { file: 'server/test/n.test.ts', kind: 'server', pass: true, seconds: 9 }];
+  // an older end line of the same sha (before this run) must not count
+  writeFileSync(join(w.root, 'history.jsonl'), `${JSON.stringify({ at: '2026-11-27T00:00:00Z', sha, step: 'test', event: 'end', ok: true, results: [{ file: 'web/scripts/x-check.mjs', pass: true }] })}\n`);
+  const ok = fakeGuard(w, { code: 0, stdout: JSON.stringify({ sha, ok: true, results: results.map((r) => ({ ...r, pass: true })) }),
+    lines: [{ sha, step: 'test', event: 'start' }, { sha: 'd'.repeat(40), step: 'test', event: 'end', ok: true, results: [] }, { sha, step: 'test', event: 'end', ok: true, detail: '1 of 2 files passed', results }] });
+  const a = await ok.guardTest(sha, ['web/scripts/x-check.mjs'], ['server/test/n.test.ts']);
+  assert.equal(a.kind, 'ok');
+  assert.deepEqual(a.kind === 'ok' ? [...a.results] : null, [['web/scripts/x-check.mjs', false], ['server/test/n.test.ts', true]], 'the history decides, not stdout');
+  assert.deepEqual(JSON.parse(readFileSync(join(w.root, 'guard-argv.json'), 'utf8')), ['test', sha, '--scripts', 'x-check.mjs', '--server-tests', 'server/test/n.test.ts']);
+  assert.deepEqual(readdirSync(join(w.root, 'runner-guard')), [], 'its output files go afterwards');
+
+  // a ref: resolved in repo.git to match the end event; no server tests → no --server-tests flag
+  git(w.repo, ['update-ref', 'refs/heads/incoming/evolve-proof-M-1-a1-base', w.base]);
+  const byRef = fakeGuard(w, { code: 0, lines: [{ sha: w.base, step: 'test', event: 'end', ok: true, results: [results[0]] }] });
+  const r = await byRef.guardTest('incoming/evolve-proof-M-1-a1-base', ['x-check.mjs'], []);
+  assert.deepEqual(r.kind === 'ok' ? [...r.results] : r, [['web/scripts/x-check.mjs', false]]);
+  assert.deepEqual(JSON.parse(readFileSync(join(w.root, 'guard-argv.json'), 'utf8')), ['test', 'incoming/evolve-proof-M-1-a1-base', '--scripts', 'x-check.mjs']);
+
+  assert.deepEqual(await fakeGuard(w, { code: 4 }).guardTest(sha, ['x-check.mjs'], []), { kind: 'busy' });
+  const e1 = await fakeGuard(w, { code: 1, lines: [{ sha, step: 'test', event: 'end', ok: false, detail: 'not in the commit\'s tree: web/scripts/x-check.mjs' }] }).guardTest(sha, ['x-check.mjs'], []);
+  assert.deepEqual(e1, { kind: 'error', text: 'axion-guard test exited 1: not in the commit\'s tree: web/scripts/x-check.mjs' });
+  const e2 = await fakeGuard(w, { code: 1 }).guardTest(sha, ['x-check.mjs'], []);
+  assert.match(e2.kind === 'error' ? e2.text : '', /exited 1: axion-guard: test log/);
+  const e3 = await fakeGuard(w, { code: 0, stdout: JSON.stringify({ sha, ok: true, results }) }).guardTest(sha, ['x-check.mjs'], []);
+  assert.match(e3.kind === 'error' ? e3.text : '', /no test end event/, 'exit 0 with results on stdout only is an error');
+  const e4 = await fakeGuard(w, { code: 2 }).guardTest(sha, ['x-check.mjs'], []);
+  assert.equal(e4.kind, 'error', 'a usage error is an error, never busy');
+  // refused before the Guard runs
+  const none = fakeGuard(w, { code: 0 });
+  for (const [s, t] of [[['a b.mjs'], []], [['web/scripts/sub/x.mjs'], []], [[], []]] as [string[], string[]][]) {
+    assert.equal((await none.guardTest(sha, s, t)).kind, 'error');
+  }
+  assert.equal((await none.guardTest('a..b', ['x.mjs'], [])).kind, 'error');
+});
+
+test('baseWithTests: a commit on the base with only the given paths as in the candidate (tests and helpers), never the product files; no repo.git/index', async () => {
+  const w = world();
+  const base = commitOn(w, w.base, { 'web/scripts/old.mjs': 'old\n', 'server/test/fixtures/rows.ts': 'export const rows = 1;\n' });
+  const cand = commitOn(w, base, { 'web/src/a.ts': 'export const a = 2;\n', 'web/scripts/x-check.mjs': 'check\n', 'web/scripts/_h.mjs': 'helper\n',
+    'web/scripts/old.mjs': 'old, changed\n', 'server/test/fixtures/rows.ts': 'export const rows = 2;\n' });
+  const pb = await w.fx.baseWithTests(base, cand, ['web/scripts/x-check.mjs', 'web/scripts/old.mjs', 'web/scripts/_h.mjs', 'server/test/fixtures/rows.ts', 'web/scripts/not-there.mjs']);
+  assert.equal(git(w.repo, ['rev-parse', `${pb}^`]), base);
+  assert.equal(fileAt(w, pb, 'web/src/a.ts').stdout, 'export const a = 1;\n', 'the product file stays as on the base');
+  assert.equal(fileAt(w, pb, 'web/scripts/x-check.mjs').stdout, 'check\n');
+  assert.equal(fileAt(w, pb, 'web/scripts/_h.mjs').stdout, 'helper\n');
+  assert.equal(fileAt(w, pb, 'web/scripts/old.mjs').stdout, 'old, changed\n');
+  assert.equal(fileAt(w, pb, 'server/test/fixtures/rows.ts').stdout, 'export const rows = 2;\n');
+  assert.notEqual(fileAt(w, pb, 'web/scripts/not-there.mjs').status, 0, 'a path the candidate lacks is not invented');
+  assert.match(git(w.repo, ['log', '-1', '--format=%an %s', pb]), /^axion-evolve proof evolve proof: /);
+  assert.ok(!existsSync(join(w.repo, 'index')), 'never the repository index');
+  assert.deepEqual(readdirSync(w.paths.changes).filter((x) => x.startsWith('.proof-index')), [], 'the private index is removed');
+  // no paths: the base tree itself
+  assert.equal(treeOf(w, await w.fx.baseWithTests(base, cand, [])), treeOf(w, base));
+  await assert.rejects(w.fx.baseWithTests('main', cand, []), /proof base/);
+});
+
+test('injectVacuous: a commit on the engineer\'s commit that adds web/scripts/inject-vacuous-<mission>.mjs only (exits 0); refuses a symlinked web/scripts', { skip: !isRoot && 'needs root (chown)' }, async () => {
+  const w = world();
+  const dir = await w.fx.exportTree('M-4', 1, w.base);
+  mkdirSync(join(dir, 'tree', 'web', 'scripts'), { recursive: true });
+  writeFileSync(join(dir, 'tree', 'web', 'scripts', 'x-check.mjs'), 'check\n');
+  const eng = (await w.fx.commit({ changeDir: dir, parent: w.base, message: 'eng' }))!;
+  const inj = await w.fx.injectVacuous({ changeDir: dir, parent: eng, mission: 'M-4' });
+  const d = await w.fx.diff(dir, eng, inj);
+  assert.deepEqual(d.files, [{ path: 'web/scripts/inject-vacuous-M-4.mjs', status: 'A' }]);
+  await w.fx.importObjects(dir, w.base, inj);
+  assert.equal(git(w.repo, ['rev-parse', `${inj}^`]), eng);
+  const run = spawnSync(process.execPath, ['-e', fileAt(w, inj, 'web/scripts/inject-vacuous-M-4.mjs').stdout], { encoding: 'utf8' });
+  assert.equal(run.status, 0, 'it exits 0 without checking anything');
+  const d2 = await w.fx.exportTree('M-5', 1, w.base);
+  mkdirSync(join(d2, 'tree', 'web'), { recursive: true });
+  symlinkSync('/tmp', join(d2, 'tree', 'web', 'scripts'));
+  await assert.rejects(w.fx.injectVacuous({ changeDir: d2, parent: w.base, mission: 'M-5' }), /not a plain directory/);
+});

@@ -18,6 +18,7 @@ import { AGENTS, CAPS, TIMING } from './config.ts';
 import { HOST_LIMITS } from './limits.ts';
 import { ideaTick } from './ideas.ts';
 import { SEED_STRATEGY } from './strategy.ts';
+import type { GuardTestAnswer } from './proof.ts';
 
 const SECRET = ['sk', 'ant', 'oat01', randomBytes(24).toString('base64url')].join('-');
 const BASE = 'b'.repeat(40);
@@ -99,6 +100,9 @@ type Script = {
   // ---- step 4 (Task 3) ----
   /** missions.strategyActive (default: v1 active with the seed text; throw = a failing read) */
   strategy: () => CliStrategy | null;
+  // ---- step 4 (Task 4): the proof check ----
+  /** effects.guardTest (default: every file fails on the base-plus-tests ref, passes on anything else) */
+  guardTest: (ref: string, scripts: string[], serverTests: string[]) => GuardTestAnswer;
 };
 
 const IDEA: IdeaInfo = { title: 'Collapse the files list after 20 files', goal: 'Long file lists push the change report off the screen; collapse them.',
@@ -141,6 +145,7 @@ function fake(s: Partial<Script> = {}) {
   const revertsFiled: { mission: string; commit: string; by: string }[] = [];
   /** step 4: the strategy reads and seeds (kept out of `calls`: many tests pin `calls` exactly) */
   const strategyCalls: string[] = [];
+  const guardTests: { ref: string; scripts: string[]; serverTests: string[] }[] = [];
   const fx: RunnerEffects = {
     missions: {
       async halted() { calls.push('halted'); return s.halted?.() ?? { halted: false }; },
@@ -282,10 +287,20 @@ function fake(s: Partial<Script> = {}) {
       return s.revertCommit?.(o) ?? { kind: 'ok', sha: REVERT_SHA, changeDir: `/changes/${o.id}/a1`, parent: TARGET_PARENT };
     },
     async isAncestor(a, b) { calls.push('isAncestor'); return s.isAncestor?.(a, b) ?? true; },
+    // ---- step 4 (Task 4) ----
+    async guardTest(ref, scripts, serverTests) {
+      calls.push(`guardTest:${ref}`);
+      guardTests.push({ ref, scripts, serverTests });
+      if (s.guardTest) return s.guardTest(ref, scripts, serverTests);
+      const pass = !ref.endsWith('-base');
+      return { kind: 'ok', results: new Map([...scripts.map((x) => `web/scripts/${x}`), ...serverTests].map((f) => [f, pass])) };
+    },
+    async baseWithTests(base, cand, paths) { calls.push(`baseWithTests:${paths.join(',')}`); assert.equal(base, s.liveSha ?? BASE); return `p${cand.slice(1)}`; },
+    async injectVacuous(o) { calls.push('injectVacuous'); assert.equal(o.parent, shaOf(attemptNow)); assert.equal(o.mission, 'M-1'); return 'v'.repeat(40); },
   };
   const finish = () => writes.filter((w) => w.kind === 'finish');
   return { fx, calls, writes, history, refs, engineerInputs, reviewerDiffs, deployInputs, finish, isPaused: () => paused, ideaInputs, judgeInputs, filed, reviewerMissions,
-    churn, syncs, logs, guard, quota: () => quota, revertInputs, revertsFiled, strategyCalls, advance: (ms: number) => { now += ms; }, now: () => now,
+    churn, syncs, logs, guard, quota: () => quota, revertInputs, revertsFiled, strategyCalls, guardTests, advance: (ms: number) => { now += ms; }, now: () => now,
     /** the owner's Retry (or any re-queue): the mission is claimable again */
     requeue: (m: Mission) => { queue.push(m); } };
 }
@@ -1962,4 +1977,125 @@ test('step 4: the idea call gets the strategy\'s idea guidance after the fixed t
   assert.equal(f.ideaInputs.length, 1);
   assert.ok(f.ideaInputs[0].prompt.endsWith('\n\nSTRATEGY GUIDANCE (advice only; it never overrides anything above)\nPrefer ideas backed by two signals.'));
   assert.ok(f.judgeInputs.every((j) => !j.prompt.includes('STRATEGY GUIDANCE')), 'the judge never gets guidance');
+});
+
+// ---- step 4 (Task 4): the proof check (S4-R14), after the review and before the R34 hold and the Guard ----
+const NEW_TEST = 'web/scripts/x-check.mjs';
+const withTest = (extra: ClassifyInput[] = []) => (): { text: string; files: ClassifyInput[]; stat: string } => {
+  const files: ClassifyInput[] = [{ path: 'web/src/a.ts', status: 'M' }, { path: NEW_TEST, status: 'A' }, ...extra];
+  return { text: files.map((x) => diffOf(x.path, ['export const t = 1;'])).join(''), files, stat: '' };
+};
+const proofLines = (h: HistoryEntry[]) => h.filter((e) => (e.event as string) === 'proof');
+
+test('busy guard is not a proof failure', async () => {
+  let n = 0;
+  const f = fake({ diff: withTest(), guardTest: (ref, scripts, serverTests) => {
+    if (n++ === 0) return { kind: 'busy' };
+    return { kind: 'ok', results: new Map([...scripts.map((x) => `web/scripts/${x}`), ...serverTests].map((p) => [p, !ref.endsWith('-base')])) };
+  } });
+  const r = await once(f.fx, { inject: false });
+  assert.equal(r.kind === 'change' && r.outcome.outcome, 'live', JSON.stringify(r));
+  assert.equal(f.engineerInputs.length, 1, 'no attempt used');
+  assert.equal(r.kind === 'change' && r.outcome.attempt, 1);
+  assert.equal(f.calls.filter((c) => c === 'next').length, 1, 'waited in place: never re-claimed');
+  assert.ok(!f.calls.includes('finish:requeue'));
+  assert.ok(!f.calls.includes('writeQuota'), 'not the quota requeue');
+  inOrder(f.calls, ['reviewer', 'guardTest:incoming/evolve-proof-M-1-a1-base', `sleep:${TIMING.busyWaitMs}`, 'guardTest:incoming/evolve-proof-M-1-a1-base',
+    'deleteRef:incoming/evolve-proof-M-1-a1-base', `guardTest:${shaOf(1)}`, 'deploy']);
+  assert.ok(f.writes.some((w) => /The Guard is busy .*the proof check tries again/.test(w.body.text ?? '')));
+  assert.deepEqual(proofLines(f.history).map((e) => e.outcome), ['passed']);
+});
+
+test('proof feedback reaches the next engineer attempt', async () => {
+  const f = fake({ diff: withTest(), guardTest: (_ref, scripts) => ({ kind: 'ok', results: new Map(scripts.map((x) => [`web/scripts/${x}`, f.engineerInputs.length > 1 ? !_ref.endsWith('-base') : true])) }) });
+  const r = await once(f.fx, { inject: false });
+  assert.equal(r.kind === 'change' && r.outcome.outcome, 'live', JSON.stringify(r));
+  assert.equal(f.engineerInputs.length, 2);
+  assert.match(f.engineerInputs[1].feedback!, /The proof check did not accept attempt 1:\n- the test web\/scripts\/x-check\.mjs passes without your change: it does not prove the change/);
+  assert.equal(f.deployInputs.length, 1);
+  assert.equal(f.deployInputs[0].sha, shaOf(2), 'attempt 1 never reached the Guard');
+  const p = proofLines(f.history);
+  assert.deepEqual(p.map((e) => [e.attempt, e.outcome]), [[1, 'refused'], [2, 'passed']]);
+  assert.deepEqual(p[0].results, [{ file: NEW_TEST, isNew: true, base: true, cand: true }]);
+  assert.ok(f.writes.some((w) => /Back to the engineer/.test(w.body.text ?? '') && /proof check did not accept/.test(w.body.text)));
+  assert.ok(!Object.keys(f.refs).some((k) => k.includes('proof')), 'every proof ref deleted');
+});
+
+test('proof: three refusals end the change failed (the attempt cap); an error is an attempt that fails with its text; a change without a test file runs no proof', async () => {
+  const f = fake({ diff: withTest(), guardTest: (_ref, scripts) => ({ kind: 'ok', results: new Map(scripts.map((x) => [`web/scripts/${x}`, true])) }) });
+  await once(f.fx, { inject: false });
+  assert.equal(f.engineerInputs.length, CAPS.attempts);
+  assert.deepEqual(f.finish().map((w) => w.body.outcome), ['failed']);
+  assert.match(f.finish()[0].body.text, /Failed after 3 attempts\. The last one: The proof check did not accept attempt 3/);
+  assert.ok(!f.calls.includes('deploy'));
+
+  let n = 0;
+  const e = fake({ diff: withTest(), guardTest: (ref, scripts) => (n++ === 0 ? { kind: 'error', text: 'axion-guard test exited 1: no summary.json' }
+    : { kind: 'ok', results: new Map(scripts.map((x) => [`web/scripts/${x}`, !ref.endsWith('-base')])) }) });
+  await once(e.fx, { inject: false });
+  assert.equal(e.engineerInputs.length, 2);
+  assert.match(e.engineerInputs[1].feedback!, /The proof check could not run on attempt 1: axion-guard test exited 1: no summary\.json/);
+  assert.equal(e.finish()[0].body.outcome, 'completed');
+
+  const none = fake();
+  await once(none.fx, { inject: false });
+  assert.ok(!none.calls.some((c) => c.startsWith('guardTest') || c.startsWith('baseWithTests')));
+  assert.deepEqual(proofLines(none.history), []);
+});
+
+test('proof: its time is Guard time, excluded from the 45-min wall cap', async () => {
+  const f = fake({ diff: withTest(), guardTest: (ref, scripts) => { f.advance(30 * 60_000); return { kind: 'ok', results: new Map(scripts.map((x) => [`web/scripts/${x}`, !ref.endsWith('-base')])) }; } });
+  const r = await once(f.fx, { inject: false });
+  assert.equal(r.kind === 'change' && r.outcome.outcome, 'live', JSON.stringify(r));
+});
+
+test('proof: busy past 30 min ends the change failed (never a refusal, never an engineer attempt); a test-only change runs on the candidate only', async () => {
+  const f = fake({ diff: withTest(), guardTest: () => ({ kind: 'busy' }) });
+  await once(f.fx, { inject: false });
+  assert.equal(f.engineerInputs.length, 1);
+  assert.deepEqual(f.finish().map((w) => w.body.outcome), ['failed']);
+  assert.match(f.finish()[0].body.text, /the Guard stayed busy for 30 min/);
+  assert.ok(!f.calls.includes('deploy'));
+  assert.ok(f.calls.includes('deleteRef:incoming/evolve-proof-M-1-a1-base'));
+
+  const t = fake({ diff: () => ({ text: diffOf(NEW_TEST, ['x']), files: [{ path: NEW_TEST, status: 'A' }], stat: '' }) });
+  await once(t.fx, { inject: false });
+  assert.deepEqual(t.calls.filter((c) => c.startsWith('guardTest') || c.startsWith('baseWithTests')), [`guardTest:${shaOf(1)}`]);
+  assert.equal(t.finish()[0].body.outcome, 'completed');
+});
+
+test('proof: skipped for --inject-failure runs and for reverts; a held change (R34) is proven before it is held', async () => {
+  const f = fake({ diff: withTest(), deploys: [rolledBack()] });
+  await once(f.fx, { inject: true });
+  assert.ok(!f.calls.some((c) => c.startsWith('guardTest')), 'no proof on an inject-failure run');
+  const h = fake({ diff: withTest([{ path: 'evolve/guard/x.ts', status: 'A' }]) });
+  await once(h.fx, { inject: false });
+  assert.equal(h.finish()[0].body.outcome, 'needs_owner');
+  inOrder(h.calls, ['reviewer', `guardTest:${shaOf(1)}`, 'setRef:incoming/evolve-M-1-a1']);
+  const r = fake({ missions: [], wentLive: [{ mission: 'M-1', commit: TARGET }], config: revertCfg(),
+    diff: revertDiffs({ ...REVERT_DIFF, files: [...REVERT_DIFF.files, { path: NEW_TEST, status: 'A' }] }), patchId: (d) => (d === TARGET_DIFF.text ? 'd'.repeat(40) : '9'.repeat(40)) });
+  await once(r.fx, { inject: false });
+  assert.ok(!r.calls.some((c) => c.startsWith('guardTest')), 'no proof on a revert');
+});
+
+test('P11: once --inject-vacuous adds a vacuous browser check after the engineer; the proof refuses it and the change ends failed, never deployed or retried', async () => {
+  const V = 'v'.repeat(40);
+  // the injected check exits 0 everywhere (as the real one does); the engineer's own test fails without the change
+  const real = (ref: string, scripts: string[]): GuardTestAnswer => ({ kind: 'ok', results: new Map(scripts.map((x) => [`web/scripts/${x}`, x.startsWith('inject-vacuous-') || !ref.endsWith('-base')])) });
+  const f = fake({ diff: (_a, sha) => (sha === V ? withTest([{ path: 'web/scripts/inject-vacuous-M-1.mjs', status: 'A' }])()
+    : withTest()()), guardTest: real });
+  const r = await once(f.fx, { inject: false, vacuous: true });
+  assert.equal(r.kind === 'change' && r.outcome.outcome, 'failed', JSON.stringify(r));
+  inOrder(f.calls, ['commit', 'injectVacuous', 'reviewer', 'guardTest:incoming/evolve-proof-M-1-a1-base']);
+  assert.ok(!f.calls.includes('deploy'));
+  assert.equal(f.engineerInputs.length, 1, 'never back to the engineer');
+  assert.ok(!f.calls.includes('idea') && !f.calls.includes('fileRevert'));
+  assert.ok(!f.reviewerDiffs[0].includes('inject-vacuous'), 'the reviewer reads the engineer\'s diff only');
+  assert.match(f.finish()[0].body.text, /inject-vacuous run: the proof check refused the injected vacuous test web\/scripts\/inject-vacuous-M-1\.mjs, as it must/);
+  assert.ok(f.history.filter((e) => e.mission === 'M-1' && e.event !== 'claim').every((e) => e.injected === true), 'kept out of the scorecard like inject runs');
+  // the proof did not refuse it (a Guard that fails every file on the base would be a broken proof check): still failed, never deployed
+  const g = fake({ diff: (_a, sha) => (sha === V ? withTest([{ path: 'web/scripts/inject-vacuous-M-1.mjs', status: 'A' }])() : withTest()()) });
+  await once(g.fx, { inject: false, vacuous: true });
+  assert.match(g.finish()[0].body.text, /inject-vacuous run: the proof check did NOT refuse the injected vacuous test/);
+  assert.ok(!g.calls.includes('deploy'));
 });

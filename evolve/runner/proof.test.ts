@@ -1,0 +1,217 @@
+// The proof check (S4-R14, proof.ts): the classification of a change's files, the verdict, the Guard's `test` end event, and
+// runProof against fake effects (busy waits, the base ref deleted after use, the test-only path, errors fail closed).
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { classifyChange, isTestFile, parseTestEnd, proofRef, proofVerdict, runProof, VACUOUS_SCRIPT, vacuousPath } from './proof.ts';
+import type { GuardTestAnswer, ProofFx } from './proof.ts';
+import type { HistoryEntry } from './loop.ts';
+import { TIMING } from './config.ts';
+
+const BASE = 'b'.repeat(40);
+const CAND = 'c'.repeat(40);
+const PB = 'd'.repeat(40);
+
+test('classifyChange: tests, helpers (web/scripts/_*.mjs, server/test non-tests) and product; a deleted test is not counted', () => {
+  const c = classifyChange([
+    { status: 'A', path: 'web/scripts/_x.mjs' },
+    { status: 'A', path: 'server/test/a.test.ts' },
+    { status: 'M', path: 'web/src/x.tsx' },
+    { status: 'D', path: 'web/scripts/old-check.mjs' },
+    { status: 'M', path: 'web/scripts/api-auth-flow.mjs' },
+    { status: 'A', path: 'server/test/sub/deep.test.ts' },
+    { status: 'A', path: 'server/test/fixtures/rows.ts' },
+    { status: 'R', path: 'server/test/renamed.test.ts' },
+    { status: 'A', path: 'web/scripts/sub/nested.mjs' },
+    { status: 'D', path: 'server/src/gone.ts' },
+    { status: 'D', path: 'web/scripts/_gone.mjs' },
+  ]);
+  assert.deepEqual(c.tests, [
+    { path: 'server/test/a.test.ts', isNew: true },
+    { path: 'web/scripts/api-auth-flow.mjs', isNew: false },
+    { path: 'server/test/sub/deep.test.ts', isNew: true },
+    { path: 'server/test/renamed.test.ts', isNew: false },
+  ]);
+  assert.deepEqual(c.helpers, ['web/scripts/_x.mjs', 'server/test/fixtures/rows.ts']);
+  // a deleted product file is still a product change; a nested web/scripts file is not a test file (web/scripts/*.mjs)
+  assert.deepEqual(c.product, ['web/src/x.tsx', 'web/scripts/sub/nested.mjs', 'server/src/gone.ts']);
+  assert.equal(isTestFile('web/scripts/_h.mjs'), false);
+  assert.equal(isTestFile('server/src/x.test.ts'), false);
+  assert.equal(isTestFile('web/scripts/a.mjs'), true);
+});
+
+const m = (o: Record<string, boolean>) => new Map(Object.entries(o));
+
+test('proofVerdict: a new test that passes on the base is refused, with its file named', () => {
+  const v = proofVerdict({ product: ['web/src/x.tsx'], tests: [{ path: 'web/scripts/x.mjs', isNew: true }],
+    base: m({ 'web/scripts/x.mjs': true }), cand: m({ 'web/scripts/x.mjs': true }) });
+  assert.equal(v.ok, false);
+  assert.ok(!v.ok && v.feedback.includes('the test web/scripts/x.mjs passes without your change: it does not prove the change'), JSON.stringify(v));
+});
+
+test('proofVerdict: a changed old test that passes on the base and a new test that fails on the base → ok', () => {
+  const v = proofVerdict({ product: ['web/src/x.tsx'], tests: [{ path: 'web/scripts/old.mjs', isNew: false }, { path: 'server/test/n.test.ts', isNew: true }],
+    base: m({ 'web/scripts/old.mjs': true, 'server/test/n.test.ts': false }), cand: m({ 'web/scripts/old.mjs': true, 'server/test/n.test.ts': true }) });
+  assert.deepEqual(v, { ok: true });
+});
+
+test('proofVerdict: product files and only changed old tests, all passing on the base → refused (at least one must fail on the base)', () => {
+  const v = proofVerdict({ product: ['web/src/x.tsx'], tests: [{ path: 'web/scripts/old.mjs', isNew: false }],
+    base: m({ 'web/scripts/old.mjs': true }), cand: m({ 'web/scripts/old.mjs': true }) });
+  assert.equal(v.ok, false);
+  assert.match(!v.ok ? v.feedback : '', /none of the test files fails without your change/);
+});
+
+test('proofVerdict: a test-only change → only the candidate pass matters', () => {
+  assert.deepEqual(proofVerdict({ product: [], tests: [{ path: 'web/scripts/x.mjs', isNew: true }], base: new Map(), cand: m({ 'web/scripts/x.mjs': true }) }), { ok: true });
+  // the base results, even when given, do not count for a test-only change
+  assert.deepEqual(proofVerdict({ product: [], tests: [{ path: 'web/scripts/x.mjs', isNew: true }], base: m({ 'web/scripts/x.mjs': true }), cand: m({ 'web/scripts/x.mjs': true }) }), { ok: true });
+  const v = proofVerdict({ product: [], tests: [{ path: 'web/scripts/x.mjs', isNew: true }], base: new Map(), cand: m({ 'web/scripts/x.mjs': false }) });
+  assert.equal(v.ok, false);
+  assert.match(!v.ok ? v.feedback : '', /the test web\/scripts\/x\.mjs fails on your change/);
+});
+
+test('proofVerdict: no test files → ok (skipped)', () => {
+  assert.deepEqual(proofVerdict({ product: ['web/src/x.tsx'], tests: [], base: new Map(), cand: new Map() }), { ok: true });
+});
+
+test('proofVerdict: a new test that fails on the candidate → refused; a missing result is never read as a failure on the base', () => {
+  const v = proofVerdict({ product: ['web/src/x.tsx'], tests: [{ path: 'server/test/n.test.ts', isNew: true }],
+    base: m({ 'server/test/n.test.ts': false }), cand: m({ 'server/test/n.test.ts': false }) });
+  assert.equal(v.ok, false);
+  assert.match(!v.ok ? v.feedback : '', /the test server\/test\/n\.test\.ts fails on your change/);
+  const missing = proofVerdict({ product: ['web/src/x.tsx'], tests: [{ path: 'server/test/n.test.ts', isNew: true }], base: new Map(), cand: m({ 'server/test/n.test.ts': true }) });
+  assert.equal(missing.ok, false);
+  assert.match(!missing.ok ? missing.feedback : '', /no result without your change/);
+});
+
+test('parseTestEnd: the newest `test` end line of that sha (torn lines and other shas skipped); results keyed by repo path', () => {
+  const lines = [
+    JSON.stringify({ at: '1', sha: CAND, step: 'test', event: 'start' }),
+    '{"torn',
+    JSON.stringify({ at: '2', sha: BASE, step: 'test', event: 'end', ok: true, results: [{ file: 'web/scripts/x.mjs', kind: 'script', pass: true, seconds: 1 }] }),
+    JSON.stringify({ at: '3', sha: CAND, step: 'checks', event: 'end', ok: true }),
+    JSON.stringify({ at: '4', sha: CAND, step: 'test', event: 'end', ok: true, detail: '1 of 2', results: [
+      { file: 'web/scripts/x.mjs', kind: 'script', pass: false, seconds: 2 }, { file: 'server/test/a.test.ts', kind: 'server', pass: true, seconds: 3 }] }),
+  ].join('\n');
+  const e = parseTestEnd(lines, CAND);
+  assert.ok(e);
+  assert.equal(e.ok, true);
+  assert.deepEqual([...(e.results ?? new Map())], [['web/scripts/x.mjs', false], ['server/test/a.test.ts', true]]);
+  assert.equal(parseTestEnd(lines, PB), null);
+  const bad = parseTestEnd(JSON.stringify({ sha: CAND, step: 'test', event: 'end', ok: true, results: [{ file: 'a', pass: 'yes' }] }), CAND);
+  assert.equal(bad?.results, null, 'a malformed result list is no result list');
+  const failed = parseTestEnd(JSON.stringify({ sha: CAND, step: 'test', event: 'end', ok: false, detail: 'no summary.json' }), CAND);
+  assert.deepEqual(failed, { ok: false, detail: 'no summary.json', results: null });
+});
+
+test('proofRef and the vacuous script', () => {
+  assert.equal(proofRef('M-7', 2), 'incoming/evolve-proof-M-7-a2-base');
+  assert.equal(vacuousPath('M-7'), 'web/scripts/inject-vacuous-M-7.mjs');
+  assert.match(VACUOUS_SCRIPT, /process\.exit\(0\)/);
+});
+
+type Call = { ref: string; scripts: string[]; serverTests: string[] };
+function proofFx(answers: ((c: Call) => GuardTestAnswer)[], o: { stop?: () => string | null } = {}) {
+  const calls: string[] = [];
+  const tests: Call[] = [];
+  const history: Omit<HistoryEntry, 'at'>[] = [];
+  const said: string[] = [];
+  let now = 0;
+  const queue = [...answers];
+  const fx: ProofFx = {
+    async guardTest(ref, scripts, serverTests) {
+      calls.push(`test:${ref}`);
+      const c = { ref, scripts, serverTests };
+      tests.push(c);
+      const a = queue.shift();
+      if (!a) throw new Error('no more answers');
+      return a(c);
+    },
+    async baseWithTests(base, cand, paths) { calls.push(`baseWithTests:${paths.join(',')}`); assert.equal(base, BASE); assert.equal(cand, CAND); return PB; },
+    async setRef(ref, sha) { calls.push(`setRef:${ref}`); assert.equal(sha, PB); },
+    async deleteRef(ref) { calls.push(`deleteRef:${ref}`); },
+    async sleep(ms) { calls.push(`sleep:${ms}`); now += ms; },
+    now: () => now,
+    log() {},
+  };
+  const run = (files: { status: string; path: string }[]) => runProof(fx, {
+    mission: 'M-1', attempt: 1, base: BASE, sha: CAND, files: files as never,
+    hist: async (e) => { history.push(e); }, say: async (t) => { said.push(t); }, stop: async () => o.stop?.() ?? null,
+  });
+  return { fx, calls, tests, history, said, run };
+}
+const all = (pass: boolean) => (c: Call): GuardTestAnswer => ({ kind: 'ok', results: new Map([...c.scripts.map((s) => `web/scripts/${s}`), ...c.serverTests].map((f) => [f, pass])) });
+const FILES = [{ status: 'M', path: 'web/src/x.tsx' }, { status: 'A', path: 'web/scripts/x-check.mjs' }, { status: 'A', path: 'web/scripts/_h.mjs' }, { status: 'A', path: 'server/test/n.test.ts' }];
+
+test('runProof: base-plus-tests (tests + helpers) on the P1 ref, then the candidate by sha; the ref is deleted; a proof history line', async () => {
+  const f = proofFx([all(false), all(true)]);
+  const r = await f.run(FILES);
+  assert.equal(r.kind, 'ok');
+  assert.deepEqual(f.calls, ['baseWithTests:web/scripts/x-check.mjs,server/test/n.test.ts,web/scripts/_h.mjs', 'setRef:incoming/evolve-proof-M-1-a1-base',
+    'test:incoming/evolve-proof-M-1-a1-base', 'deleteRef:incoming/evolve-proof-M-1-a1-base', `test:${CAND}`]);
+  assert.deepEqual(f.tests[0].scripts, ['x-check.mjs'], 'plain names to the Guard (never the helper)');
+  assert.deepEqual(f.tests[0].serverTests, ['server/test/n.test.ts']);
+  assert.equal(f.history.length, 1);
+  assert.equal(f.history[0].event, 'proof');
+  assert.equal(f.history[0].outcome, 'passed');
+  assert.deepEqual(f.history[0].results, [{ file: 'web/scripts/x-check.mjs', isNew: true, base: false, cand: true }, { file: 'server/test/n.test.ts', isNew: true, base: false, cand: true }]);
+});
+
+test('runProof: a vacuous new test is refused with its file named; no test file → skipped without any effect', async () => {
+  const f = proofFx([all(true), all(true)]);
+  const r = await f.run(FILES);
+  assert.equal(r.kind, 'refused');
+  assert.match(r.kind === 'refused' ? r.feedback : '', /web\/scripts\/x-check\.mjs passes without your change/);
+  assert.equal(f.history[0].outcome, 'refused');
+  const s = proofFx([]);
+  assert.deepEqual(await s.run([{ status: 'M', path: 'web/src/x.tsx' }, { status: 'A', path: 'web/scripts/_h.mjs' }]), { kind: 'skipped' });
+  assert.deepEqual(s.calls, []);
+  assert.deepEqual(s.history, []);
+});
+
+test('runProof: a test-only change runs only on the candidate', async () => {
+  const f = proofFx([all(true)]);
+  const r = await f.run([{ status: 'A', path: 'web/scripts/x-check.mjs' }]);
+  assert.equal(r.kind, 'ok');
+  assert.deepEqual(f.calls, [`test:${CAND}`]);
+  assert.deepEqual(f.history[0].results, [{ file: 'web/scripts/x-check.mjs', isNew: true, cand: true }]);
+});
+
+test('runProof: busy waits in place (busyWaitMs) and retries the same run; a stop while waiting; busy past busyMaxMs is `busy`, never a refusal', async () => {
+  const busy = (): GuardTestAnswer => ({ kind: 'busy' });
+  const f = proofFx([busy, busy, all(false), all(true)]);
+  const r = await f.run(FILES);
+  assert.equal(r.kind, 'ok');
+  assert.deepEqual(f.calls.filter((c) => c.startsWith('sleep')), [`sleep:${TIMING.busyWaitMs}`, `sleep:${TIMING.busyWaitMs}`]);
+  assert.equal(f.said.filter((t) => /busy/.test(t)).length, 1, 'said once');
+  assert.ok(f.calls.includes('deleteRef:incoming/evolve-proof-M-1-a1-base'));
+
+  const st = proofFx([busy], { stop: () => 'the runner is paused' });
+  const rs = await st.run(FILES);
+  assert.deepEqual(rs, { kind: 'stopped', why: 'the runner is paused' });
+  assert.ok(st.calls.includes('deleteRef:incoming/evolve-proof-M-1-a1-base'), 'the base ref is deleted on a stop too');
+
+  const n = Math.ceil(TIMING.busyMaxMs / TIMING.busyWaitMs) + 2;
+  const long = proofFx(Array.from({ length: n }, () => busy));
+  const rl = await long.run(FILES);
+  assert.equal(rl.kind, 'busy');
+  assert.match(rl.kind === 'busy' ? rl.text : '', /stayed busy for 30 min/);
+});
+
+test('runProof: an error (the Guard, or building the base commit) is `error`, never a verdict; the ref is still deleted', async () => {
+  const f = proofFx([() => ({ kind: 'error', text: 'axion-guard test exited 1: no summary.json' })]);
+  const r = await f.run(FILES);
+  assert.deepEqual(r, { kind: 'error', text: 'axion-guard test exited 1: no summary.json' });
+  assert.ok(f.calls.includes('deleteRef:incoming/evolve-proof-M-1-a1-base'));
+  assert.equal(f.history[0].outcome, 'error');
+  // a result missing from the Guard's answer fails closed
+  const g = proofFx([() => ({ kind: 'ok', results: new Map() })]);
+  const rg = await g.run(FILES);
+  assert.equal(rg.kind, 'error');
+  assert.match(rg.kind === 'error' ? rg.text : '', /no result for web\/scripts\/x-check\.mjs/);
+  const h = proofFx([]);
+  h.fx.baseWithTests = async () => { throw new Error('git read-tree: bad object'); };
+  const rh = await h.run(FILES);
+  assert.equal(rh.kind, 'error');
+  assert.match(rh.kind === 'error' ? rh.text : '', /bad object/);
+});

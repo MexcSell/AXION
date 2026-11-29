@@ -4,6 +4,8 @@
 //   axion-evolve run                      the service (axion-evolve.service): startup (sweep, reconcile, recover), then poll every 30 s
 //   axion-evolve once [--inject-failure]  startup and at most one change, then exit; --inject-failure (Claude Code's exit demo
 //                                         only) adds the failure commit the Guard's watch must roll back. Never from `run`.
+//   axion-evolve once --inject-vacuous    step 4 (P11): adds a vacuous browser check after the engineer; the proof check must
+//                                         refuse it (the change ends failed, never held or deployed). Never from `run`.
 //   axion-evolve approve <mission>        deploy the change held for the owner (Claude Code / the owner only)
 //   axion-evolve status                   PAUSED, the quota pause, locks, the limits in force, day count, rollback streak,
 //                                         blocked areas, the last history lines
@@ -48,6 +50,7 @@ import { capGuidance, SEED_STRATEGY } from './strategy.ts';
 export const USAGE = `usage: axion-evolve <command>
   axion-evolve run                      (the service: loop forever, poll 30 s)
   axion-evolve once [--inject-failure]  (one change, then exit; --inject-failure: Claude Code's exit demo only)
+  axion-evolve once --inject-vacuous    (one change with a vacuous test the proof check must refuse; a demo only)
   axion-evolve approve <mission>        (deploy the change held for the owner's approval)
   axion-evolve status
   axion-evolve pause [reason…]
@@ -62,7 +65,7 @@ export const USAGE = `usage: axion-evolve <command>
 exit codes: 0 live/noop/done, 1 failed/refused/error, 2 usage, 3 needs the owner's approval, 4 busy, 5 nothing claimed`;
 
 export type Command =
-  | { cmd: 'help' } | { cmd: 'run' } | { cmd: 'once'; inject: boolean } | { cmd: 'approve'; mission: string }
+  | { cmd: 'help' } | { cmd: 'run' } | { cmd: 'once'; inject: boolean; vacuous?: true } | { cmd: 'approve'; mission: string }
   | { cmd: 'status' } | { cmd: 'pause'; reason: string; settings?: true } | { cmd: 'resume'; settings?: true } | { cmd: 'sweep' }
   | { cmd: 'file'; owner: string; text: string } | { cmd: 'ideas'; mode: 'dry-run' | 'on' | 'off' } | { cmd: 'strategy'; action: 'status' };
 
@@ -82,8 +85,8 @@ export function parseArgs(argv: string[]): Command {
     // the service never injects: `run --inject-failure` is a usage error like any other argument
     case 'run': none(); return { cmd: 'run' };
     case 'once':
-      if (rest.length > 1 || (rest.length === 1 && rest[0] !== '--inject-failure')) throw new UsageError('once takes only --inject-failure');
-      return { cmd: 'once', inject: rest[0] === '--inject-failure' };
+      if (rest.length > 1 || (rest.length === 1 && rest[0] !== '--inject-failure' && rest[0] !== '--inject-vacuous')) throw new UsageError('once takes only --inject-failure or --inject-vacuous');
+      return rest[0] === '--inject-vacuous' ? { cmd: 'once', inject: false, vacuous: true } : { cmd: 'once', inject: rest[0] === '--inject-failure' };
     case 'approve':
       if (rest.length !== 1) throw new UsageError('approve takes one mission id');
       return { cmd: 'approve', mission: rest[0] };
@@ -238,8 +241,8 @@ export async function main(argv: string[], deps: MainDeps = {}): Promise<number>
       err('axion-evolve: the runner stopped');
       return 0;
     case 'once': {
-      const r = await once(fx, { inject: c.inject });
-      out(JSON.stringify(r.kind === 'change' ? { kind: 'change', ...r.outcome, ...(c.inject ? { injected: true } : {}) } : r));
+      const r = await once(fx, { inject: c.inject, ...(c.vacuous ? { vacuous: true } : {}) });
+      out(JSON.stringify(r.kind === 'change' ? { kind: 'change', ...r.outcome, ...(c.inject || c.vacuous ? { injected: true } : {}) } : r));
       return onceCode(r);
     }
     case 'approve': {

@@ -9,11 +9,12 @@ test('parseArgs: the commands; run takes nothing (never --inject-failure); once 
   assert.deepEqual(parseArgs(['run']), { cmd: 'run' });
   assert.deepEqual(parseArgs(['once']), { cmd: 'once', inject: false });
   assert.deepEqual(parseArgs(['once', '--inject-failure']), { cmd: 'once', inject: true });
+  assert.deepEqual(parseArgs(['once', '--inject-vacuous']), { cmd: 'once', inject: false, vacuous: true });
   assert.deepEqual(parseArgs(['approve', 'M-12']), { cmd: 'approve', mission: 'M-12' });
   assert.deepEqual(parseArgs(['pause', 'owner', ' says  so']), { cmd: 'pause', reason: 'owner says so' });
   assert.deepEqual(parseArgs([]), { cmd: 'help' });
   assert.deepEqual(parseArgs(['sweep']), { cmd: 'sweep' });
-  for (const bad of [['sweep', 'x'], ['run', '--inject-failure'], ['run', 'x'], ['once', '--inject'], ['once', '--inject-failure', 'x'], ['approve'], ['approve', 'a', 'b'], ['status', 'x'], ['resume', 'x'], ['deploy']]) {
+  for (const bad of [['sweep', 'x'], ['run', '--inject-failure'], ['run', 'x'], ['once', '--inject'], ['once', '--inject-failure', 'x'], ['once', '--inject-failure', '--inject-vacuous'], ['run', '--inject-vacuous'], ['approve'], ['approve', 'a', 'b'], ['status', 'x'], ['resume', 'x'], ['deploy']]) {
     assert.throws(() => parseArgs(bad), UsageError, bad.join(' '));
   }
 });

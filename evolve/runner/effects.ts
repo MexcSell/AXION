@@ -33,6 +33,9 @@ import { SIGNAL_BOUNDS } from './signals.ts';
 import { validRequest } from './revert.ts';
 import { CAPS, CLI_ENV_DIR, CONTAINER_PREFIXES, DB_USER, WORKER_USER, GUARD_BIN, GUARD_LOG_DIR, WORKER_PREFIXES, HISTORY_KEEP, MAX_DIFF_BYTES, REF_PREFIX, SOCKET_DIR, TIMING } from './config.ts';
 import type { RunnerPaths } from './config.ts';
+import { parseTestEnd, VACUOUS_SCRIPT, vacuousPath } from './proof.ts';
+import type { GuardTestAnswer } from './proof.ts';
+import { E2E_SCRIPT_NAME_RE } from '../guard/e2e-scripts.ts';
 
 export type ProcResult = { code: number; stdout: string; stderr: string; truncated: boolean };
 export type ProcOpts = {
@@ -170,6 +173,8 @@ const GIT_SAFE = ['-c', 'core.hooksPath=/dev/null', '-c', 'core.fsmonitor=false'
 const AUTHOR = { GIT_AUTHOR_NAME: 'AXION engineer', GIT_AUTHOR_EMAIL: 'engineer@axion.invalid', GIT_COMMITTER_NAME: 'axion-evolve', GIT_COMMITTER_EMAIL: 'evolve@axion.invalid' };
 /** step 3 (Task 7): the thumbs-down revert's author and committer */
 const REVERTER = { GIT_AUTHOR_NAME: 'axion-evolve revert', GIT_AUTHOR_EMAIL: 'evolve@axion.invalid', GIT_COMMITTER_NAME: 'axion-evolve revert', GIT_COMMITTER_EMAIL: 'evolve@axion.invalid' };
+/** step 4 (Task 4): the proof check's base-plus-tests commit */
+const PROVER = { GIT_AUTHOR_NAME: 'axion-evolve proof', GIT_AUTHOR_EMAIL: 'evolve@axion.invalid', GIT_COMMITTER_NAME: 'axion-evolve proof', GIT_COMMITTER_EMAIL: 'evolve@axion.invalid' };
 const INJECTOR = { GIT_AUTHOR_NAME: 'axion-evolve inject-failure', GIT_AUTHOR_EMAIL: 'evolve@axion.invalid', GIT_COMMITTER_NAME: 'axion-evolve', GIT_COMMITTER_EMAIL: 'evolve@axion.invalid' };
 
 // ---- the exit demo's failure (once --inject-failure only) ----
@@ -653,6 +658,39 @@ export function makeEffects(o: EffectsOptions): RunnerEffects {
     o.signal?.addEventListener('abort', () => { clearTimeout(t); resolve(); }, { once: true });
   });
 
+  /**
+   * step 4 (Task 4): `axion-guard test` (Task 2), started like a deploy (detached, stdout/stderr into files). The answer is the exit
+   * code AND the Guard's history `test` end event for the ref's commit written during this run (P3): stdout never decides.
+   */
+  async function guardTest(ref: string, scripts: string[], serverTests: string[]): Promise<GuardTestAnswer> {
+    const names = scripts.map((x) => (x.startsWith('web/scripts/') ? x.slice('web/scripts/'.length) : x));
+    const bad = names.filter((x) => !E2E_SCRIPT_NAME_RE.test(x));
+    if (bad.length) return { kind: 'error', text: `a browser script name the Guard refuses: ${bad.slice(0, 5).map((x) => JSON.stringify(x.slice(0, 80))).join(', ')}` };
+    if (!isPlainRef(ref)) return { kind: 'error', text: `not a plain ref or sha: ${JSON.stringify(ref.slice(0, 120))}` };
+    if (names.length + serverTests.length === 0) return { kind: 'error', text: 'no test file to run' };
+    let sha: string;
+    try { sha = /^[0-9a-f]{40}$/.test(ref) ? ref : await revParse(`${ref}^{commit}`); } catch (e) { return { kind: 'error', text: `the ref ${ref} cannot be resolved: ${msg(e).slice(0, 200)}` }; }
+    const args = ['test', ref, ...(names.length ? ['--scripts', names.join(',')] : []), ...(serverTests.length ? ['--server-tests', serverTests.join(',')] : [])];
+    const offset = await sizeOf(P.guardHistory);
+    await mkdir(guardLogDir, { recursive: true, mode: 0o700 });
+    await chmod(guardLogDir, 0o700);
+    const stem = join(guardLogDir, `test-${sha.slice(0, 12)}-${hex(4)}`);
+    let code: number;
+    let startErr = '';
+    try { code = await spawnGuard(guardBin, args, `${stem}.out`, `${stem}.err`); } catch (e) { code = 1; startErr = `axion-guard could not be started: ${msg(e)}`; }
+    const stderr = tail(`${await readPart(`${stem}.err`, 'tail', GUARD_READ_MAX)}\n${startErr}`.trim(), 2000);
+    await rm(`${stem}.out`, { force: true });
+    await rm(`${stem}.err`, { force: true });
+    if (code === 4) return { kind: 'busy' };
+    let h = await readFrom(P.guardHistory, offset);
+    if (h.size < offset) h = await readFrom(P.guardHistory, 0); // rotated or truncated meanwhile: the whole file
+    const end = parseTestEnd(h.text, sha);
+    if (code !== 0) return { kind: 'error', text: `axion-guard test exited ${code}: ${end?.detail ?? (stderr || 'no detail')}` };
+    if (!end) return { kind: 'error', text: `axion-guard test exited 0 but its history has no test end event for ${sha.slice(0, 12)}` };
+    if (!end.ok || end.results === null) return { kind: 'error', text: `axion-guard test recorded no results for ${sha.slice(0, 12)}${end.detail ? `: ${end.detail}` : ''}` };
+    return { kind: 'ok', results: end.results };
+  }
+
   const self: RunnerEffects = {
     missions,
     secrets: readSecrets,
@@ -1131,6 +1169,58 @@ export function makeEffects(o: EffectsOptions): RunnerEffects {
     },
     async judge(j) {
       return runJudge(j, exec, await workshopCfg());
+    },
+
+    // ---- step 4 (Task 4): the proof check ----
+    guardTest: (ref, scripts, serverTests) => guardTest(ref, scripts, serverTests),
+    async baseWithTests(base, cand, paths) {
+      assertSha(base, 'proof base');
+      assertSha(cand, 'proof candidate');
+      if (paths.some((p) => p === '' || p.includes('\0') || p.includes('\n'))) throw new Error('baseWithTests: a path is empty or holds a NUL or a newline');
+      // a private index (never repo.git/index); the objects go straight into repo.git (the candidate's are there already)
+      await mkdir(P.changes, { recursive: true, mode: 0o700 });
+      const idx = join(P.changes, `.proof-index-${hex(6)}`);
+      const env = { GIT_INDEX_FILE: idx };
+      try {
+        await gitMust(['read-tree', base], { env });
+        if (paths.length > 0) {
+          const want = new Set(paths);
+          const ls = await gitMust(['ls-tree', '-r', '-z', '--full-tree', cand, '--', ...paths], { env, maxBytes: 16 * 1024 * 1024 });
+          const entries: string[] = [];
+          const found = new Set<string>();
+          for (const l of ls.split('\0')) {
+            if (l === '') continue;
+            const m = /^(\d{6}) (blob|commit|tree) ([0-9a-f]{40})\t(.*)$/s.exec(l);
+            if (!m) throw new Error(`git ls-tree: unexpected line ${JSON.stringify(l.slice(0, 120))}`);
+            if (!want.has(m[4])) continue; // only the exact paths asked for
+            if (m[2] !== 'blob') throw new Error(`baseWithTests: ${JSON.stringify(m[4].slice(0, 120))} is a ${m[2]} in the candidate, not a file`);
+            entries.push(`${m[1]} ${m[3]}\t${m[4]}\0`);
+            found.add(m[4]);
+          }
+          // a path the candidate does not hold is left as it is on the base (classifyChange never lists a deleted file)
+          if (entries.length) await gitMust(['update-index', '-z', '--index-info'], { env, input: entries.join('') });
+        }
+        const tree = await gitMust(['write-tree'], { env });
+        const sha = await gitMust(['commit-tree', tree, '-p', base, '-F', '-'], { env: { ...env, ...PROVER },
+          input: `evolve proof: ${base.slice(0, 12)} with the test files of ${cand.slice(0, 12)}\n\nThe proof check's base-plus-tests tree (S4-R14); never deployed.\n` });
+        assertSha(sha, 'commit-tree (proof)');
+        return sha;
+      } finally {
+        await rm(idx, { force: true });
+      }
+    },
+    async injectVacuous({ changeDir, parent, mission }) {
+      if (!ID_RE.test(mission)) throw new Error(`invalid mission id ${JSON.stringify(mission)}`);
+      const rel = vacuousPath(mission);
+      for (const p of [join(changeDir, 'tree', 'web'), join(changeDir, 'tree', 'web', 'scripts')]) {
+        if (!(await lstat(p)).isDirectory()) throw new Error('inject-vacuous: web/scripts is not a plain directory in the tree');
+      }
+      const file = join(changeDir, 'tree', ...rel.split('/'));
+      if (await lstat(file).then(() => true, () => false)) throw new Error(`inject-vacuous: ${rel} exists in the tree already`);
+      await writeFile(file, VACUOUS_SCRIPT, { flag: 'wx' });
+      const sha = await commitTree(changeDir, parent, `evolve: injected vacuous test (axion-evolve once --inject-vacuous)\n\nThe proof check must refuse ${rel}.\n`, INJECTOR);
+      if (!sha) throw new Error('inject-vacuous: the file produced no change');
+      return sha;
     },
   };
   return self;

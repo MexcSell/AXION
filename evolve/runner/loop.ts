@@ -31,6 +31,11 @@
 // Step 3 (Task 7, C4): a thumbs-down revert mission (origin revert) has one attempt, no engineer and no reviewer: revert.ts
 // builds it in repo.git (prepareRevert: went-live check, noop, conflict, gates), then the same typecheck, R34 hold and Guard;
 // any failure ends it failed (never a next attempt). Its deploy/held lines carry `revertOf`; live → the `reverted` churn entry.
+// Step 4 (Task 4, S4-R14, C6): after the reviewer accepted and before the R34 hold, a change with test files gets the proof check
+// (proof.ts: every new test fails without the product files, every test file passes with them, via `axion-guard test`): refused
+// or an error ⇒ the next attempt with the reason; Guard busy ⇒ wait in place (never an attempt, never a re-claim), past 30 min ⇒
+// failed. Its time is Guard time (off the wall cap). Not for a revert or --inject-failure; `once --inject-vacuous` (P11) adds a
+// vacuous test after the engineer and always ends failed at the proof check (never held, never deployed).
 
 import { gates, loadRules, redactSecrets } from './gates.ts';
 import type { GateResult } from './gates.ts';
@@ -50,6 +55,8 @@ import type { WorkshopRun } from './workshop.ts';
 import type { RawSignals } from './signals.ts';
 import { activeStrategy, seedAtStartup, strategySupported } from './strategy.ts';
 import type { StrategyRead } from './strategy.ts';
+import { classifyChange, runProof, vacuousPath } from './proof.ts';
+import type { GuardTestAnswer, ProofFileResult, ProofRun } from './proof.ts';
 
 export type Refusal = { error: string; [k: string]: unknown };
 export type WriteResult = { ok: true } | { ok: false; refusal: Refusal };
@@ -143,7 +150,9 @@ export type HistoryEntry = {
    *  the next start's reconcile (`since` = when that deploy started) */
   event: 'claim' | 'deploy' | 'retry' | 'held' | 'end' | 'unsettled' | 'pause' | 'resume' | 'note'
     /** step 3: one GM idea call (ideas.ts), its outcome (filed, none, dropped, judged_out, error, quota) and the filed mission */
-    | 'idea';
+    | 'idea'
+    /** step 4 (Task 4): one proof check of an attempt (proof.ts): outcome passed, refused, error or busy, and per-file results */
+    | 'proof';
   mission?: string; attempt?: number; commit?: string; base?: string; ref?: string;
   /** an end's outcome (live, rolled_back, rejected, failed, needs_owner, stopped, gone, error, inject_live, requeued, settled, …) */
   outcome?: string; reason?: string; injected?: boolean; by?: string; since?: string;
@@ -159,6 +168,8 @@ export type HistoryEntry = {
    * DB, now or earlier in this process). Absent for a revert (no engineer) and when no version was ever read (the seed text).
    */
   strategyVersion?: number;
+  /** step 4 (Task 4), on a proof line: each test file's result without the change's product files (base) and with it (cand) */
+  results?: ProofFileResult[];
 };
 export type GuardStep = { step: string; event: 'start' | 'end'; ok?: boolean; detail?: string };
 export type GuardResult = { outcome: string; failedStep?: string; reason?: string; image?: string; hits?: string[]; base?: string };
@@ -265,6 +276,17 @@ export interface RunnerEffects {
   revertCommit(o: { id: string; target: string; live: string; message: string }): Promise<RevertResult>;
   /** `git merge-base --is-ancestor a b` */
   isAncestor(a: string, b: string): Promise<boolean>;
+  // ---- step 4 (Task 4): the proof check (proof.ts) ----
+  /**
+   * `axion-guard test <ref> [--scripts a.mjs,…] [--server-tests server/test/x.test.ts,…]` (Task 2); `scripts` are plain names in
+   * web/scripts/ (a web/scripts/ prefix is dropped). ok: exit 0 and the Guard's history `test` end event for the ref's commit,
+   * results keyed by repo path (P3: never stdout); busy: exit 4; error: anything else.
+   */
+  guardTest(ref: string, scripts: string[], serverTests: string[]): Promise<GuardTestAnswer>;
+  /** a commit in repo.git on `base`: the base tree with `paths` as in `cand` (a path absent in `cand` is left out) */
+  baseWithTests(base: string, cand: string, paths: string[]): Promise<string>;
+  /** P11, `once --inject-vacuous` only: a commit on `parent` adding web/scripts/inject-vacuous-<mission>.mjs, which exits 0 */
+  injectVacuous(o: { changeDir: string; parent: string; mission: string }): Promise<string>;
 }
 
 export type ChangeOutcome = {
@@ -472,6 +494,16 @@ function guardKind(a: DeployAnswer): 'live' | 'rolled_back' | 'rejected' | 'need
   return 'unclear';
 }
 
+/** P11: the end of an `once --inject-vacuous` run (it always ends failed at the proof check: never held, never deployed) */
+function vacuousText(pr: ProofRun, file: string): string {
+  const tail = 'An injected run is never held or deployed; nothing was deployed.';
+  if (pr.kind === 'refused' && pr.results.some((r) => r.file === file && r.base === true)) {
+    return `inject-vacuous run: the proof check refused the injected vacuous test ${file}, as it must:\n${pr.feedback}\n${tail}`;
+  }
+  const what = pr.kind === 'refused' ? `it refused the change, but not for that test: ${pr.feedback}` : pr.kind === 'error' || pr.kind === 'busy' ? `it could not run: ${pr.text}` : `it answered ${pr.kind}`;
+  return `inject-vacuous run: the proof check did NOT refuse the injected vacuous test ${file} (${what}). ${tail}`;
+}
+
 const SECRET_TEXT = 'The change was refused before anything was pushed: it contained a secret value or a credential marker. '
   + 'The tree and the commit were deleted; nothing from it is shown.';
 
@@ -529,7 +561,9 @@ type Deployed = { ref: string; sha: string; base: string; since: string };
  */
 export async function runChange(fx: RunnerEffects, m: Mission, opts: { inject: boolean; limits: Limits;
   /** step 4 (Task 3): the strategy read at the claim (one read per change: every attempt gets the same guidance) */
-  strategy?: StrategyRead }): Promise<ChangeOutcome> {
+  strategy?: StrategyRead;
+  /** P11 (Task 4): `once --inject-vacuous`: a vacuous test on top of the engineer's commit; the proof must refuse it (never deployed) */
+  vacuous?: boolean }): Promise<ChangeOutcome> {
   const t0 = fx.now();
   const lim = opts.limits;
   /** M3: the Guard's time (deploys and busy waits) is not the runner's work: excluded from the wall clock */
@@ -549,7 +583,7 @@ export async function runChange(fx: RunnerEffects, m: Mission, opts: { inject: b
   /** step 3 (Task 7): a thumbs-down revert (one attempt, no engineer, no reviewer; never injected: the tick passes inject false) */
   const isRevert = m.origin === 'revert';
   const maxAttempts = isRevert ? 1 : CAPS.attempts;
-  const hist = (e: Omit<HistoryEntry, 'at'>) => fx.appendHistory({ mission: m.id, ...e, ...(opts.inject ? { injected: true } : {}) });
+  const hist = (e: Omit<HistoryEntry, 'at'>) => fx.appendHistory({ mission: m.id, ...e, ...(opts.inject || opts.vacuous ? { injected: true } : {}) });
   /** the end line (the truth), then the pause rule */
   const done = async (o: ChangeOutcome): Promise<ChangeOutcome> => {
     const reason = red(o.reason).slice(0, 300);
@@ -651,7 +685,8 @@ export async function runChange(fx: RunnerEffects, m: Mission, opts: { inject: b
         message = `evolve(${m.id}): ${m.title.replace(/\s+/g, ' ').trim().slice(0, 60)}\n\nAttempt ${attempt}, written by ${AGENTS.engineer} in the Workshop.\n`;
         const engSha = await fx.commit({ changeDir, parent: base, message });
         if (engSha === null) return await end('failed', 'failed', 'No change: the engineer changed no file, so nothing was committed or deployed.', { state: 'failed', base });
-        sha = opts.inject ? await fx.injectFailure({ changeDir, parent: engSha }) : engSha;
+        sha = opts.inject ? await fx.injectFailure({ changeDir, parent: engSha })
+          : opts.vacuous ? await fx.injectVacuous({ changeDir, parent: engSha, mission: m.id }) : engSha;
         d = await fx.diff(changeDir, base, sha);
         g = gates({ diff: d.text, files: d.files, secrets, report: eng.report, message });
         if (g.secretHits.length > 0) {
@@ -736,6 +771,29 @@ export async function runChange(fx: RunnerEffects, m: Mission, opts: { inject: b
         }
         verdict = `The reviewer (${AGENTS.reviewer}) accepted the change.${rv.concerns.length ? ` Notes: ${rv.concerns.join('; ')}` : ''}`;
         await w.say(AGENTS.reviewer, verdict, { state: 'checking', attempt });
+      }
+
+      // ---- step 4 (S4-R14, C6): the proof check, before the R34 hold and the Guard; never for a revert or --inject-failure ----
+      if (!isRevert && !opts.inject && classifyChange(d.files).tests.length > 0) {
+        await checkpoint('the proof check');
+        const g0 = fx.now();
+        let pr: ProofRun;
+        try {
+          pr = await runProof(fx, { mission: m.id, attempt, base, sha, files: d.files, hist, stop: () => stopReason(fx),
+            say: (text) => w.say(AGENTS.reviewer, text, { state: 'checking', attempt }) });
+        } finally { guardMs += fx.now() - g0; } // Guard time: excluded from the wall cap (S3-R5)
+        if (pr.kind === 'stopped') throw new Stop(`Stopped during the proof check: ${pr.why} (while waiting for the busy Guard).`);
+        if (opts.vacuous) return await end('failed', 'failed', vacuousText(pr, vacuousPath(m.id)), { ...shown, state: 'failed' });
+        if (pr.kind === 'busy') return await end('failed', 'failed', `${pr.text} Nothing was deployed.`, { ...shown, state: 'failed' });
+        if (pr.kind === 'refused' || pr.kind === 'error') {
+          const text = pr.kind === 'refused' ? `The proof check did not accept attempt ${attempt}:\n${red(pr.feedback)}`
+            : `The proof check could not run on attempt ${attempt}: ${red(pr.text)}`;
+          feedback = text;
+          lastRejected = { text, evolve: { state: pr.kind === 'refused' ? 'rejected' : 'failed', commit: sha, base } };
+          if (attempt < maxAttempts) { await w.say(AGENTS.reviewer, `${text}\nBack to the engineer.`, { state: 'working', attempt }); continue; }
+          break;
+        }
+        if (pr.kind === 'ok') await w.say(AGENTS.reviewer, pr.text, { state: 'checking', attempt });
       }
 
       // ---- R34: a protected or flagged change is held only after the typecheck and the review passed ----
@@ -1061,14 +1119,15 @@ function memo<T>(f: () => Promise<T>): () => Promise<T> {
  * settle. Every result ends with the scorecard sync (syncIfChanged, Task 5). The caller holds the runner lock. `cadence`: the
  * 30-min idea cadence applies (`run`; `once` ignores it, G5).
  */
-async function tickLocked(fx: RunnerEffects, inject: boolean, cadence: boolean): Promise<TickResult> {
+async function tickLocked(fx: RunnerEffects, inject: boolean, cadence: boolean, vacuous = false): Promise<TickResult> {
   const t: { limits: Limits | null } = { limits: null };
-  const r = await tickBody(fx, inject, cadence, t);
+  // P11: an inject-vacuous run is an inject run for the tick (no idea round, no revert filed)
+  const r = await tickBody(fx, inject || vacuous, cadence, t, vacuous);
   if (!fx.stopping()) await syncIfChanged(fx, t.limits, r.kind === 'paused' || r.kind === 'halted' ? r.reason : null);
   return r;
 }
 
-async function tickBody(fx: RunnerEffects, inject: boolean, cadence: boolean, t: { limits: Limits | null }): Promise<TickResult> {
+async function tickBody(fx: RunnerEffects, inject: boolean, cadence: boolean, t: { limits: Limits | null }, vacuous = false): Promise<TickResult> {
   const config = memo(() => fx.missions.config());
   // a rollback settled before the settings were read uses their limit; unreadable → the host ceiling (as at startup)
   const limit = async () => {
@@ -1165,7 +1224,8 @@ async function tickBody(fx: RunnerEffects, inject: boolean, cadence: boolean, t:
   } else {
     // a revert is never injected (its lines are not marked injected: approve refuses an injected held entry, churn skips one)
     if (inject && m.origin === 'revert') fx.log(`${m.id} is a revert: --inject-failure does not apply to it; it runs as a plain revert`);
-    out = await runChange(fx, m, { inject: inject && m.origin !== 'revert', limits, ...(strategy ? { strategy } : {}) });
+    out = await runChange(fx, m, { inject: inject && !vacuous && m.origin !== 'revert', limits, ...(strategy ? { strategy } : {}),
+      ...(vacuous && m.origin !== 'revert' ? { vacuous: true } : {}) });
   }
   // I3: a refused write, a finish that threw or a runner error: settle now (reconcile, then recover when nothing is open); N1:
   // also after the "Already live" finish failed
@@ -1206,14 +1266,14 @@ export async function startup(fx: RunnerEffects): Promise<void> {
 }
 
 /** `axion-evolve once`: startup and one tick under one hold of the lock */
-export async function once(fx: RunnerEffects, o: { inject: boolean }): Promise<TickResult> {
+export async function once(fx: RunnerEffects, o: { inject: boolean; /** P11: `--inject-vacuous` */ vacuous?: boolean }): Promise<TickResult> {
   const release = await fx.lock();
   if (!release) return { kind: 'busy' };
   try {
     await startup(fx);
     if (fx.stopping()) return { kind: 'idle' };
     // G5: `once` ignores the idea cadence (back-to-back watched runs each get an idea)
-    return await tickLocked(fx, o.inject, false);
+    return await tickLocked(fx, o.inject, false, o.vacuous === true);
   } finally {
     await release();
   }

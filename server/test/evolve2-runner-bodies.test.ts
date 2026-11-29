@@ -224,6 +224,10 @@ function fakeRunner(plan: Plan = {}) {
     async judge() { return { ok: true, text: '{"ok": true, "concerns": []}', timedOut: false }; },
     async revertCommit(o) { return plan.revertCommit?.(o) ?? { kind: 'noop', why: 'no revert in this test' }; },
     async isAncestor(a, b) { return plan.isAncestor?.(a, b) ?? true; },
+    // step 4 (Task 4): the proof check; these diffs hold no test file, so it never runs here
+    async guardTest() { throw new Error('not in this test'); },
+    async baseWithTests() { throw new Error('not in this test'); },
+    async injectVacuous() { throw new Error('not in this test'); },
   };
   return { fx, bodies, history, refs, churn, wentLive, advance: (ms: number) => { now += ms; }, quota: () => quota };
 }
