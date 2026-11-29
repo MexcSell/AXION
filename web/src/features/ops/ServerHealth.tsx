@@ -6,6 +6,7 @@ import { Chip, Dot } from '@/components/ui/Chips';
 import { IconButton } from '@/components/ui/IconButton';
 import { Tip } from '@/components/ui/Tip';
 import { HelpTrigger } from '@/components/ui/HelpTrigger';
+import { LiveStatus } from '@/components/ui/LiveStatus';
 import { api, ApiFailure } from '@/api/client';
 import { useData } from '@/store/data';
 
@@ -61,7 +62,7 @@ export function ServerHealth() {
     <Panel icon={Server} titleSize="lg" title="AXION server" help="ops.serverHealth" delay={.02} className="ops-server-health"
       sub={h ? `Checked ${ago(h.checkedAt)} · read-only` : 'Read-only status of the API and database'}
       actions={<><Chip hue={err ? 0 : 148} size="sm">{err ? 'unreachable' : 'live data'}</Chip><IconButton size="xs" icon={RefreshCw} label="Refresh now" onClick={() => { void load(); void loadAnchor(); }} className={busy ? 'spin' : undefined} /></>}>
-      {err ? <div className="dim" style={{ fontSize: 13 }}>{err}</div> : (
+      {err ? <LiveStatus kind="error" className="dim" style={{ fontSize: 13 }} data-server-health-error="">{err} <button type="button" className="btn sm ghost" data-server-health-retry onClick={() => void load()} disabled={busy}>Retry</button></LiveStatus> : (
         <div className="grid g-3" data-testid="server-health">
           {tiles.map((t, i) => (
             <motion.div key={t.label} className="subpanel glass-card svc-card" initial={{ opacity: 0, y: 10 }} animate={{ opacity: 1, y: 0 }} transition={{ delay: i * .04 }}>
