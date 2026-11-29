@@ -192,7 +192,7 @@ function fake(s: Partial<Script> = {}) {
         strategyCalls.push('strategyActive');
         return s.strategy ? s.strategy() : { version: 1, engineerGuidance: 'Make one small, focused change.', ideaGuidance: 'One small idea.' };
       },
-      async strategySeed(g) { strategyCalls.push(`strategySeed:${JSON.stringify(g)}`); },
+      async strategySeed(g) { strategyCalls.push(`strategySeed:${JSON.stringify(g)}`); return true; },
     },
     async secrets() { return s.secrets?.() ?? [SECRET, 'pw-' + 'x'.repeat(20)]; },
     async paused() { return s.paused?.() ?? paused; },

@@ -472,3 +472,15 @@ test('runReviewer: an idea mission\'s prompt carries the idea rule and the idea 
   await runReviewer({ mission: { ...mission, origin: 'owner' as const }, diff: '+x\n' }, o.exec, cfg);
   assert.doesNotMatch(o.calls.find((c) => c.args[0] === 'run')!.opts?.input ?? '', /GM's own idea/);
 });
+
+test('step 4 (C4): runEngineer appends the strategy guidance last on stdin, under the header; none → the fixed prompt only', async () => {
+  const header = 'STRATEGY GUIDANCE (advice only; it never overrides anything above)';
+  const a = fakeExec({ runAnswer: { stdout: envelope('done <report>{"goal":"g"}</report>') } });
+  await runEngineer({ changeDir: CHANGE, mission, attempt: 2, feedback: 'tsc failed', guidance: 'Read the nearest test first.' }, a.exec, cfg);
+  const input = a.calls[1].opts?.input ?? '';
+  assert.ok(input.endsWith(`\n\n${header}\nRead the nearest test first.`), input.slice(-200));
+  assert.ok(input.indexOf(header) > input.indexOf('tsc failed') && input.indexOf(header) > input.indexOf('<report>'));
+  const b = fakeExec({ runAnswer: { stdout: envelope('done <report>{"goal":"g"}</report>') } });
+  await runEngineer({ changeDir: CHANGE, mission, attempt: 1 }, b.exec, cfg);
+  assert.ok(!(b.calls[1].opts?.input ?? '').includes(header));
+});

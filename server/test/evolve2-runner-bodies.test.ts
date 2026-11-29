@@ -122,7 +122,8 @@ function realMissions(bodies: { cmd: string; body: unknown; code: number; out: u
     async strategySeed(g) {
       if (!CLI_HAS_STRATEGY) throw new Error('evolve-missions strategy-seed: unknown command (Task 1 not merged)');
       const r = await call(['strategy-seed'], g);
-      if (r.code !== 0) throw new Error(`evolve-missions strategy-seed: exit ${r.code} ${JSON.stringify(r.out)}`);
+      if (r.code !== 0 || typeof r.out.seeded !== 'boolean') throw new Error(`evolve-missions strategy-seed: exit ${r.code} ${JSON.stringify(r.out)}`);
+      return r.out.seeded;
     },
   };
 }

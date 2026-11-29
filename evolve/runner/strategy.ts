@@ -87,8 +87,10 @@ export async function activeStrategy(fx: RunnerEffects, o: { seed?: boolean } = 
     if (o.seed === false) return fallback('the database holds no strategy (not seeded: a dry run writes nothing)');
     if (m.seeded) return fallback('the database holds no active strategy although v1 was seeded');
     try {
-      await fx.missions.strategySeed(seedText(secrets));
+      const wrote = await fx.missions.strategySeed(seedText(secrets));
       m.seeded = true;
+      // a strategy row existed already (none of them active): v1 is not confirmed as the one in force
+      if (!wrote) return fallback('the database holds strategies but none is active; v1 was not written');
       fx.log('strategy: the database held none; v1 (the seed) was written');
       const s: Strategy = { version: 1, ...seedText(secrets) };
       m.last = s;

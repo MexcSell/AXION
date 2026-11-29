@@ -587,7 +587,8 @@ export function makeEffects(o: EffectsOptions): RunnerEffects {
       // the guidance on stdin only (never argv); the CLI writes v1 active only when no strategy exists
       const body = { engineerGuidance: g.engineerGuidance, ideaGuidance: g.ideaGuidance };
       const { code, out } = await cli('strategy-seed', [], JSON.stringify(body));
-      if (code !== 0) throw new Error(`evolve-missions strategy-seed: exit ${code} ${JSON.stringify(out).slice(0, 200)}`);
+      if (code !== 0 || out.ok !== true || typeof out.seeded !== 'boolean') throw new Error(`evolve-missions strategy-seed: exit ${code} ${JSON.stringify(out).slice(0, 200)}`);
+      return out.seeded;
     },
   };
 

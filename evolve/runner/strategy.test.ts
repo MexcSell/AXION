@@ -10,14 +10,14 @@ import type { CliStrategy, RunnerEffects } from './loop.ts';
 const SECRET = ['sk', 'ant', 'oat01', randomBytes(24).toString('base64url')].join('-');
 
 /** only what strategy.ts uses: missions.strategyActive / strategySeed, secrets, log */
-function fx(o: { active: () => CliStrategy | null; seed?: (g: { engineerGuidance: string; ideaGuidance: string }) => void; secrets?: string[] }) {
+function fx(o: { active: () => CliStrategy | null; seed?: (g: { engineerGuidance: string; ideaGuidance: string }) => boolean | void; secrets?: string[] }) {
   const seeds: { engineerGuidance: string; ideaGuidance: string }[] = [];
   const logs: string[] = [];
   let reads = 0;
   const f = {
     missions: {
       async strategyActive() { reads++; return o.active(); },
-      async strategySeed(g: { engineerGuidance: string; ideaGuidance: string }) { seeds.push(g); o.seed?.(g); },
+      async strategySeed(g: { engineerGuidance: string; ideaGuidance: string }) { seeds.push(g); return o.seed?.(g) ?? true; },
     },
     async secrets() { return o.secrets ?? [SECRET]; },
     log(m: string) { logs.push(m); },
@@ -104,6 +104,14 @@ test('the seed is called once when the DB returns null', async () => {
   const d = fx({ active: () => null });
   assert.equal((await activeStrategy(d.fx, { seed: false })).source, 'seed');
   assert.equal(d.seeds.length, 0);
+});
+
+test('a seed the CLI did not write (strategy rows exist, none active) is no confirmed v1: source seed, never seeded again', async () => {
+  const f = fx({ active: () => null, seed: () => false });
+  const s = await activeStrategy(f.fx);
+  assert.equal(s.source, 'seed');
+  await activeStrategy(f.fx);
+  assert.equal(f.seeds.length, 1);
 });
 
 test('C14: a seed that failed at startup is tried again at the next read (before the first claim); never more once it worked', async () => {

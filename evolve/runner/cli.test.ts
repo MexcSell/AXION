@@ -276,7 +276,7 @@ test('step 4: strategy status prints the active version and both guidance slots 
   const fx = {
     missions: {
       async strategyActive() { return answers[i++](); },
-      async strategySeed() { writes.push('strategySeed'); },
+      async strategySeed() { writes.push('strategySeed'); return true; },
     },
     async secrets() { return [secret]; },
     async appendHistory() { writes.push('history'); },

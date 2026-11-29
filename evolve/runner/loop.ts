@@ -128,8 +128,11 @@ export interface MissionCli {
    * does not know the command (an older live image: exit 2 usage) throws an error with `unsupported: true`.
    */
   strategyActive(): Promise<CliStrategy | null>;
-  /** step 4 (Task 3): `strategy-seed`, {engineerGuidance, ideaGuidance} on stdin: v1 active, only if no strategy exists; throws on failure */
-  strategySeed(g: { engineerGuidance: string; ideaGuidance: string }): Promise<void>;
+  /**
+   * step 4 (Task 3): `strategy-seed`, {engineerGuidance, ideaGuidance} on stdin: v1 active, only if no strategy exists. true = it
+   * wrote v1 (the CLI's `seeded`), false = a strategy row existed already; throws on failure
+   */
+  strategySeed(g: { engineerGuidance: string; ideaGuidance: string }): Promise<boolean>;
 }
 
 /** one line of runner-history.jsonl: outcomes and pointers only, never a diff, a report or a secret */
