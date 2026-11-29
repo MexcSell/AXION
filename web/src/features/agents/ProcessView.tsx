@@ -55,8 +55,8 @@ function Card({ c, w, i, g }: { c: ProcessCell; w: ProcessWindow; i: number; g?:
   );
 }
 
-export function ProcessView({ data, error, w, byId }: { data: ProcessDto | null; error: string | null; w: ProcessWindow; byId: (id: string, label?: string) => MetricGuardRow | undefined }) {
-  if (!data) return error ? <LiveStatus kind="error" className="dim">{error}</LiveStatus> : <LiveStatus className="dim">Reading the process figures…</LiveStatus>;
+export function ProcessView({ data, error, w, byId, onRetry }: { data: ProcessDto | null; error: string | null; w: ProcessWindow; byId: (id: string, label?: string) => MetricGuardRow | undefined; onRetry?: () => void }) {
+  if (!data) return error ? <LiveStatus kind="error" className="dim">{error}{onRetry && <> <button type="button" className="btn sm ghost" data-process-retry onClick={onRetry}>Retry</button></>}</LiveStatus> : <LiveStatus className="dim">Reading the process figures…</LiveStatus>;
   const measured = data.cells.filter((c) => c.state !== 'unmeasured');
   const blank = data.cells.filter((c) => c.state === 'unmeasured');
   return (
