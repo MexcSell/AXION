@@ -320,3 +320,44 @@ self-improvement is on, and never while paused, halted or in a quota pause.
 - **S4-R7** 24 h cooling-off after a rollback. Cost: a good candidate waits a day.
 - **S4-R8** The limits in §7. Cost: slow evolution (at most one strategy change a day).
 - **S4-R9** Self-improvement defaults off until the exit check, then on. Cost: none.
+
+## 11. Builder check: answers (controller rulings; they override the sections above where they differ)
+
+- **S4-R10 (anti-gaming, §6.4 step 1 and §6.5):**
+  - **Evidence:** the proposer's evidence **excludes every mission in the task set** and every mission before the bench
+    base. Only missions created after go-live count, up to 30.
+  - **Tree:** its tree is the exported tree **without** `web/scripts/`, `server/test/`, `evolve/bench/` and any
+    `*.test.*`.
+  - **Proof:** the runner records the hash and length of the evidence block and the list of removed tree paths. A test
+    pins that no task id, judge path or `tasks.json` content reaches the call.
+- **S4-R11 (cap, §7):**
+  - The daily cap counts **self-improvement cycles**: 1 per day, ceiling 2. A cycle may make up to 4 split runs
+    (candidate train and holdout, active train and holdout).
+  - The active strategy's train **and** holdout scores are cached per (bench base, version) for 7 days.
+  - Manual `axion-evolve bench` runs have their own cap of 2 per day.
+- **S4-R12 (`idea_guidance`, §6.2/§6.4):**
+  - In step 4 the proposer may change **only `engineer_guidance`**.
+  - `idea_guidance` is carried over unchanged from the parent version. It can be judged only by outcomes (step 6).
+  - The screen refuses a candidate whose `idea_guidance` differs from its parent's.
+- **S4-R13 (task count, §6.3 and exit check 2):** to reach enough tasks, `build-tasks.ts` may:
+  - use the tests as they are at the bench base (G1 fixed them);
+  - turn a stack of missions on the same file into **one** task: revert the stack, with the requests joined in order and
+    the union of their tests as the judge;
+  - drop a judge test that fails on the bench base.
+  The exit threshold becomes **≥ 6 tasks** (≥ 4 train, ≥ 2 holdout). Fewer than 6 fails the exit check honestly.
+- **S4-R14 (proof check, §6.1):**
+  - For a change that touches product files: **every new test file must fail on the base**, every new or changed test
+    file must pass on the candidate, and at least one test file must fail on the base.
+  - An existing test file the change edits may pass on the base.
+  - A change with **no product files** (test-only) skips the fail-on-base part; the Guard still runs it.
+  - Product files = everything that is not a test file or a `_*.mjs` helper.
+- **S4-R15 (when it runs, §6.4):** self-improvement runs in an idle tick only. That is either the day's change cap
+  reached (the `cap` outcome), or no claimable mission with ideas off, or an idea round that filed nothing. It runs at most
+  once per UTC day, and always before the next idea call of that tick.
+- **S4-R16 (`tasks.json` and go-live, §6.3):**
+  - The bench base is the step 4 code commit **B**. `build-tasks.ts` runs on B, and `tasks.json` is added in commit
+    **B+1**, which changes nothing else.
+  - The owner approves one deploy of B+1, which contains B. Reverts computed against B apply unchanged to B+1's tree,
+    because bench trees drop `evolve/bench/`.
+- **S4-R17 (rollback, §6.4/§6.6):** rollback is allowed only to a version that was **active before** (`seed` or
+  `retired`), never to a `candidate` or `refused` one. The API refuses, and the select lists only those.
