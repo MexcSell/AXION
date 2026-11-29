@@ -31,6 +31,8 @@ test('parseArgs: deploy with defaults and with every flag', () => {
   assert.deepEqual(parseArgs(['history']), { cmd: 'history', n: 20 });
   assert.deepEqual(parseArgs(['history', '5']), { cmd: 'history', n: 5 });
   assert.deepEqual(parseArgs(['front-port', '5291']), { cmd: 'front-port', port: 5291 });
+  assert.deepEqual(parseArgs(['test', 'evolve/main', '--scripts', 'a.mjs', '--server-tests', 'server/test/x.test.ts']),
+    { cmd: 'test', ref: 'evolve/main', scripts: ['a.mjs'], serverTests: ['server/test/x.test.ts'] });
   assert.deepEqual(parseArgs(['--help']), { cmd: 'help' });
   assert.deepEqual(parseArgs(['help']), { cmd: 'help' });
   assert.deepEqual(parseArgs([]), { cmd: 'help' });
@@ -45,6 +47,7 @@ test('parseArgs: refuses bad input with a usage error', () => {
     ['deploy', 'main', '--database', 'Axion-1'], ['deploy', 'main', '--approve', 'HEAD'], ['deploy', 'main', '--approve', SHA.toUpperCase()],
     ['deploy', 'main', '--approve-base', LIVE], ['deploy', 'main', '--drain', '-1'], ['deploy', 'main', '--drain', '601'],
     ['deploy', 'a..b'], ['deploy', 'main@{1}'], ['deploy', 'main', '--approve', SHA, '--approve', SHA],
+    ['test'], ['test', 'main'], ['test', 'main', '--scripts', 'x y.mjs'], ['test', 'main', '--server-tests', 'server/test/../a.test.ts'],
     ['history', '0'], ['history', 'x'], ['history', '1', '2'], ['front-port'], ['front-port', 'abc'], ['status', 'extra'], ['rollback', '--force'], ['revert', 'abc'],
   ];
   for (const argv of bad) assert.throws(() => parseArgs(argv), UsageError, argv.join(' '));
@@ -238,7 +241,7 @@ test('main: a held lock → exit 4 (busy) before any command', async () => {
   writeFileSync(join(dir, 'guard.lock'), `${process.pid}\n`);
   const f = fakeHost();
   const c = cli(dir, f);
-  for (const argv of [['deploy', 'evolve/main'], ['rollback'], ['front-port', '5291']]) {
+  for (const argv of [['deploy', 'evolve/main'], ['rollback'], ['front-port', '5291'], ['test', 'evolve/main', '--scripts', 'api-auth-flow.mjs']]) {
     assert.equal(await c.run(argv), 4);
     assert.match(c.err.at(-1)!, /busy|already running/i);
   }

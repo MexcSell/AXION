@@ -1,0 +1,549 @@
+// Step 4 (Task 2): `axion-guard test`: argument rules, results from a summary, the lock, the history lines, and
+// run-checks.sh's scripts mode on its own (a fake /app and a fake node).
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { spawnSync } from 'node:child_process';
+import { main, parseArgs, UsageError } from './cli.ts';
+import { ImageBuildError, isServerTestPath, resultsFromSummary, runTest, SERVER_TEST_RE, summaryFromStdout, TestFailed, testChanges } from './test-run.ts';
+import type { TestEffects } from './test-run.ts';
+import type { HistoryEntry } from './deploy.ts';
+import { fakeHost } from './testing.ts';
+
+const SHA = 'c'.repeat(40);
+const LIVE = 'b'.repeat(40);
+const SRV = 'server/test/evolve2-web-files-limit.test.ts';
+/** the diff live → SHA of the fake repo (git diff --name-status -z -M): a new test file and a product file, none protected */
+const DIFF_OK = `A\0${SRV}\0M\0web/src/app.ts\0`;
+
+function root() {
+  const dir = mkdtempSync(join(tmpdir(), 'guard-test-'));
+  mkdirSync(join(dir, 'repo.git', 'info'), { recursive: true });
+  writeFileSync(join(dir, 'repo.git', 'info', 'attributes'), '* -export-ignore -export-subst\n');
+  return dir;
+}
+const history = (dir: string): HistoryEntry[] => (existsSync(join(dir, 'history.jsonl'))
+  ? readFileSync(join(dir, 'history.jsonl'), 'utf8').trim().split('\n').map((l) => JSON.parse(l) as HistoryEntry) : []);
+
+function run(dir: string, f: ReturnType<typeof fakeHost>, argv: string[]) {
+  const out: string[] = [];
+  const err: string[] = [];
+  return main(argv, { env: { AXION_GUARD_ROOT: dir }, host: f.host, out: (s) => out.push(s), err: (s) => err.push(s) })
+    .then((code) => ({ code, out, err }));
+}
+
+/**
+ * a fake host for one whole test run: git resolves the ref (evolve/main or the sha itself) and the live commit LIVE, the diff
+ * LIVE → SHA is `diff`, build succeeds unless `failBuild` names the nth docker build (1 = the first) to fail, and the checks
+ * container writes `summary`
+ */
+function testHost(summary: unknown | null, code = 1, o: { diff?: string; failBuild?: number; lsTree?: string } = {}) {
+  let builds = 0;
+  return fakeHost((c) => {
+    const a = c.args;
+    if (c.cmd === 'id') return { stdout: a[0] === '-u' ? '998\n' : '997\n' };
+    if (c.cmd === 'tar') return {};
+    if (c.cmd === 'docker' && a[0] === 'build' && ++builds === o.failBuild) return { code: 1, stderr: 'vite: cannot resolve ./x.css' };
+    if (c.cmd === 'git') {
+      const g = a.slice(2).join(' ');
+      if (g === 'rev-parse --verify evolve/main^{commit}' || g === `rev-parse --verify ${SHA}^{commit}`) return { stdout: `${SHA}\n` };
+      if (g === 'rev-parse --verify refs/heads/evolve/main^{commit}') return { stdout: `${LIVE}\n` };
+      if (g === `diff --name-status -z -M ${LIVE} ${SHA}`) return { stdout: o.diff ?? DIFF_OK };
+      if (g === `ls-tree -r -z --name-only ${SHA}`) return { stdout: o.lsTree ?? `${SRV}\0` };
+      if (g.startsWith('archive ')) return {};
+      return { code: 128, stderr: `fatal: unexpected git ${g}` };
+    }
+    if (a[0] === 'run' && a.some((x) => x.startsWith('axion-checks:'))) {
+      // I1: the result is the last stdout line (a summary.json in /out is never read)
+      return { code, stdout: summary === null ? '== summary\n' : `== summary\nAXION-CHECKS-RESULT ${JSON.stringify(summary)}\n` };
+    }
+    return undefined;
+  });
+}
+
+const SUMMARY = {
+  mode: 'scripts', passed: 1, failed: 1, ok: false, steps: {}, missing: [], badNames: [], swept: true,
+  tests: { 'web/scripts/api-dimensions-retry.mjs': { exit: 0, seconds: 41 }, [SRV]: { exit: 1, seconds: 7 } },
+};
+
+test('parseArgs test: comma lists, an empty value means none; bad names, `..`, duplicates and no file at all are usage errors', () => {
+  assert.deepEqual(parseArgs(['test', 'evolve/main', '--scripts', 'a.mjs,b.mjs', '--server-tests', `${SRV},server/test/sub/x.test.ts`]), {
+    cmd: 'test', ref: 'evolve/main', scripts: ['a.mjs', 'b.mjs'], serverTests: [SRV, 'server/test/sub/x.test.ts'],
+  });
+  assert.deepEqual(parseArgs(['test', SHA, '--server-tests', SRV, '--scripts', '']), { cmd: 'test', ref: SHA, scripts: [], serverTests: [SRV] });
+  assert.deepEqual(parseArgs(['test', 'incoming/evolve-proof-m1-a1-base', '--scripts', 'x_helper.mjs']),
+    { cmd: 'test', ref: 'incoming/evolve-proof-m1-a1-base', scripts: ['x_helper.mjs'], serverTests: [] });
+  const bad: string[][] = [
+    ['test'], ['test', '--scripts', 'a.mjs'], ['test', 'main'], ['test', 'main', '--scripts', ''], ['test', 'a', 'b', '--scripts', 'a.mjs'],
+    ['test', 'main', '--scripts', 'web/scripts/a.mjs'], ['test', 'main', '--scripts', '../a.mjs'], ['test', 'main', '--scripts', 'a b.mjs'],
+    ['test', 'main', '--scripts', 'a.js'], ['test', 'main', '--scripts', '_helper.mjs'], ['test', 'main', '--scripts', 'a.mjs,_session.mjs'], ['test', 'main', '--scripts', 'a.mjs,'], ['test', 'main', '--scripts', 'a.mjs,a.mjs'],
+    ['test', 'main', '--scripts', '..mjs'], ['test', 'main', '--scripts'], ['test', 'main', '--scripts', 'a.mjs', '--scripts', 'b.mjs'],
+    ['test', 'main', '--server-tests', 'server/test/../src/x.test.ts'], ['test', 'main', '--server-tests', 'server/test/a..b.test.ts'],
+    ['test', 'main', '--server-tests', 'server/src/x.test.ts'], ['test', 'main', '--server-tests', 'server/test/x.ts'],
+    ['test', 'main', '--server-tests', 'server/test//x.test.ts'], ['test', 'main', '--server-tests', 'server/test/./x.test.ts'],
+    ['test', 'main', '--server-tests', 'server/test/x y.test.ts'], ['test', 'main', '--server-tests', '/app/server/test/x.test.ts'],
+    ['test', 'main', '--server-tests', `${SRV},${SRV}`], ['test', 'main..x', '--scripts', 'a.mjs'], ['test', 'main', '--scripts', 'a.mjs', '--watch', '1'],
+  ];
+  for (const argv of bad) assert.throws(() => parseArgs(argv), UsageError, argv.join(' '));
+  assert.ok(isServerTestPath(SRV) && SERVER_TEST_RE.test(SRV));
+});
+
+test('main test: a bad script name or `..` in a server path → exit 2 with the usage text; nothing runs', async () => {
+  for (const argv of [['test', 'evolve/main', '--scripts', 'x;y.mjs'], ['test', 'evolve/main', '--server-tests', 'server/test/../../etc/x.test.ts']]) {
+    const dir = root();
+    const f = fakeHost();
+    const r = await run(dir, f, argv);
+    assert.equal(r.code, 2, argv.join(' '));
+    assert.match(r.err.join('\n'), /usage: axion-guard/);
+    assert.match(r.err.join('\n'), /axion-guard test <ref>/);
+    assert.equal(f.calls.length, 0);
+    assert.deepEqual(history(dir), []);
+  }
+});
+
+test('resultsFromSummary: one result per requested file, keyed by repo path, in request order; anything untrustworthy throws', () => {
+  const req = { scripts: ['api-dimensions-retry.mjs'], serverTests: [SRV] };
+  assert.deepEqual(resultsFromSummary(SUMMARY, req), [
+    { file: 'web/scripts/api-dimensions-retry.mjs', kind: 'script', pass: true, seconds: 41 },
+    { file: SRV, kind: 'server', pass: false, seconds: 7 },
+  ]);
+  // a compile failure is a result (exit non-zero), not an error
+  assert.equal(resultsFromSummary({ ...SUMMARY, tests: { ...SUMMARY.tests, [SRV]: { exit: 1, seconds: 2 } } }, req)[1].pass, false);
+  const throws: [unknown, RegExp][] = [
+    [{ ...SUMMARY, mode: 'full' }, /scripts mode/], [null, /scripts mode/],
+    [{ ...SUMMARY, missing: [SRV] }, /not in the commit's tree: server\/test/],
+    [{ ...SUMMARY, badNames: ['x y'] }, /refused/],
+    [{ ...SUMMARY, tests: { [SRV]: { exit: 0, seconds: 1 } } }, /no result for web\/scripts\/api-dimensions-retry\.mjs/],
+    [{ ...SUMMARY, tests: { ...SUMMARY.tests, [SRV]: { exit: 1, seconds: 1, reported: false } } }, /no result for server\/test/],
+    [{ ...SUMMARY, tests: { ...SUMMARY.tests, [SRV]: { exit: 'x', seconds: 1 } } }, /no result/],
+    // I1: a report that said passed for a non-zero exit is an error; a container that was not swept cannot be trusted
+    [{ ...SUMMARY, tests: { ...SUMMARY.tests, [SRV]: { exit: 1, seconds: 1, conflict: true } } }, /says passed but vitest exited non-zero/],
+    [{ ...SUMMARY, swept: false }, /did not sweep/], [{ ...SUMMARY, swept: undefined }, /did not sweep/],
+  ];
+  for (const [s, re] of throws) assert.throws(() => resultsFromSummary(s, req), re, JSON.stringify(s));
+});
+
+test('main test end to end (fake host): builds, scripts-mode checks, prints {sha, results, ok}, exit 0 though a file failed; history has only `test` lines', async () => {
+  const dir = root();
+  const f = testHost(SUMMARY);
+  const r = await run(dir, f, ['test', 'evolve/main', '--scripts', 'api-dimensions-retry.mjs', '--server-tests', SRV]);
+  assert.equal(r.code, 0, r.err.join('\n'));
+  const results = [
+    { file: 'web/scripts/api-dimensions-retry.mjs', kind: 'script', pass: true, seconds: 41 },
+    { file: SRV, kind: 'server', pass: false, seconds: 7 },
+  ];
+  assert.deepEqual(r.out, [JSON.stringify({ sha: SHA, results, ok: false })], 'stdout is the one JSON line');
+  const h = history(dir);
+  assert.deepEqual(h.map((e) => [e.step, e.event, e.ok]), [['test', 'start', undefined], ['test', 'end', true]]);
+  assert.ok(h.every((e) => e.sha === SHA));
+  assert.deepEqual(h[1].results, results, 'P3: the per-file results are on the end event');
+  assert.ok(!h.some((e) => e.event === 'outcome' || 'outcome' in e), 'no outcome is ever written');
+  assert.ok(!existsSync(join(dir, 'state.json')), 'state.json is never written');
+  assert.ok(!existsSync(join(dir, 'guard.lock')), 'the lock is released');
+  // the scripts-mode checks: the env names in argv, the values in env; the checks and the app image removed afterwards
+  const checks = f.calls.find((c) => c.cmd === 'docker' && c.args[0] === 'run' && c.args.some((x) => x.startsWith('axion-checks:')))!;
+  const tag = checks.args.find((x) => x.startsWith('axion-checks:'))!.slice('axion-checks:'.length);
+  assert.equal(checks.env?.AXION_CHECKS_MODE, 'scripts');
+  assert.equal(checks.env?.AXION_E2E_SCRIPTS, 'api-dimensions-retry.mjs');
+  assert.equal(checks.env?.AXION_SERVER_TESTS, SRV);
+  assert.ok(f.lines().includes(`docker image rm axion-app:${tag}`), 'P2: the app image goes too');
+  assert.ok(f.lines().includes(`docker image rm axion-checks:${tag}`));
+  // never a slot, the front or evolve/main
+  assert.ok(!f.lines().some((l) => /axion-(blue|green|front)\b|update-ref|evolve\/main\^\{commit\} .*update/.test(l)), f.lines().join('\n'));
+  assert.ok(!f.lines().some((l) => l.includes('update-ref')));
+});
+
+test('main test: every file passing → ok true', async () => {
+  const dir = root();
+  const all = { ...SUMMARY, tests: { ...SUMMARY.tests, [SRV]: { exit: 0, seconds: 7 } } };
+  const r = await run(dir, testHost(all, 0), ['test', 'evolve/main', '--scripts', 'api-dimensions-retry.mjs', '--server-tests', SRV]);
+  assert.equal(r.code, 0);
+  assert.equal((JSON.parse(r.out[0]) as { ok: boolean }).ok, true);
+});
+
+test('main test: a held lock → exit 4 (busy); nothing runs, no history', async () => {
+  const dir = root();
+  writeFileSync(join(dir, 'guard.lock'), `${process.pid}\n`);
+  const f = fakeHost();
+  const r = await run(dir, f, ['test', 'evolve/main', '--server-tests', SRV]);
+  assert.equal(r.code, 4);
+  assert.match(r.err.at(-1)!, /busy|already running/i);
+  assert.equal(f.calls.length, 0);
+  assert.deepEqual(history(dir), []);
+  assert.equal(readFileSync(join(dir, 'guard.lock'), 'utf8').trim(), String(process.pid), 'someone else\'s lock is left alone');
+});
+
+test('main test: no summary.json, or a file without a result → exit 1, end event ok:false without results; never a failing result', async () => {
+  for (const summary of [null, { ...SUMMARY, tests: { 'web/scripts/api-dimensions-retry.mjs': { exit: 0, seconds: 1 } } }, { ...SUMMARY, missing: [SRV] }]) {
+    const dir = root();
+    const f = testHost(summary, 1);
+    const r = await run(dir, f, ['test', 'evolve/main', '--scripts', 'api-dimensions-retry.mjs', '--server-tests', SRV]);
+    assert.equal(r.code, 1, JSON.stringify(summary));
+    assert.deepEqual(r.out, [], 'no result line');
+    const h = history(dir);
+    assert.deepEqual(h.map((e) => [e.step, e.event, e.ok]), [['test', 'start', undefined], ['test', 'end', false]]);
+    assert.equal(h[1].results, undefined);
+    assert.equal(h[1].failedStep, 'checks', 'S4-R27: a checks error is never failedStep build');
+    assert.ok(!h.some((e) => e.event === 'outcome' || 'outcome' in e));
+    const checks = f.calls.find((c) => c.args.some((x) => x.startsWith('axion-checks:')) && c.args[0] === 'run')!;
+    const tag = checks.args.find((x) => x.startsWith('axion-checks:'))!.slice('axion-checks:'.length);
+    assert.ok(f.lines().includes(`docker image rm axion-app:${tag}`), 'the app image goes on an error too');
+  }
+});
+
+test('runTest: an unresolvable ref throws before any history line; a failed build records the end ok:false with failedStep build (S4-R27); other errors their own step', async () => {
+  const hist: HistoryEntry[] = [];
+  const fx = (o: Partial<TestEffects>): TestEffects => ({
+    resolve: async () => SHA, liveSha: async () => LIVE, diff: async () => [], build: async () => 'tag', testChecks: async () => ({ results: [] }),
+    record: async (e) => { hist.push(e); }, ...o,
+  });
+  const one = { scripts: ['a.mjs'], serverTests: [] };
+  const opts = { rules: ['server/migrations/**'] };
+  await assert.rejects(runTest(fx({ resolve: async () => { throw new Error('git rev-parse: unknown revision'); } }), 'nope', one, opts), /unknown revision/);
+  assert.equal(hist.length, 0);
+  await assert.rejects(runTest(fx({ build: async () => { throw new ImageBuildError('app', 'docker build: no space'); } }), 'evolve/main', one, opts),
+    (e: unknown) => e instanceof TestFailed && e.failedStep === 'build' && /no space/.test(e.message));
+  assert.deepEqual(hist.map((e) => [e.step, e.event, e.ok, e.failedStep]), [['test', 'start', undefined, undefined], ['test', 'end', false, 'build']]);
+  assert.match(hist[1].detail ?? '', /no space/);
+  assert.match(hist[1].reason ?? '', /^docker build: no space/);
+  hist.length = 0;
+  // any other build() failure is the Guard's preparation, never the commit's build (S4-R27 ruling)
+  await assert.rejects(runTest(fx({ build: async () => { throw new Error('the Guard\'s installed .dockerignore is missing'); } }), 'evolve/main', one, opts),
+    (e: unknown) => e instanceof TestFailed && e.failedStep === 'prepare');
+  assert.deepEqual([hist[1].ok, hist[1].failedStep], [false, 'prepare']);
+  hist.length = 0;
+  await assert.rejects(runTest(fx({ testChecks: async () => { throw new Error('no summary.json'); } }), 'evolve/main', one, opts),
+    (e: unknown) => e instanceof TestFailed && e.failedStep === 'checks');
+  assert.equal(hist[1].failedStep, 'checks');
+  hist.length = 0;
+  await assert.rejects(runTest(fx({ diff: async () => { throw new Error('git diff: bad object'); } }), 'evolve/main', one, opts),
+    (e: unknown) => e instanceof TestFailed && e.failedStep === 'classify');
+  assert.deepEqual(hist.map((e) => [e.event, e.ok, e.failedStep]), [['start', undefined, undefined], ['end', false, 'classify']]);
+  hist.length = 0;
+  await assert.rejects(runTest(fx({ liveSha: async () => 'main' }), 'evolve/main', one, opts), /not a full commit sha/);
+  assert.equal(hist[1].failedStep, 'classify');
+  await assert.rejects(runTest(fx({}), 'evolve/main', { scripts: [], serverTests: [] }, opts), /names no test file/);
+  await assert.rejects(runTest(fx({}), 'evolve/main', one, { rules: opts.rules, approve: { sha: 'HEAD', base: LIVE } }), /two full 40-char/);
+});
+
+test('runTest (S4-R25): a protected hit is refused before any build unless approved for exactly this sha on exactly the live sha', async () => {
+  const calls: string[] = [];
+  const hist: HistoryEntry[] = [];
+  const fx: TestEffects = {
+    resolve: async () => SHA, liveSha: async () => LIVE,
+    diff: async (b, s) => { calls.push(`diff ${b} ${s}`); return [{ path: 'server/migrations/0099_x.sql', status: 'A' }, { path: 'web/src/a.ts', status: 'M' }]; },
+    build: async () => { calls.push('build'); return 'tag'; },
+    testChecks: async () => { calls.push('checks'); return { results: [{ file: 'web/scripts/a.mjs', kind: 'script', pass: true, seconds: 1 }] }; },
+    record: async (e) => { hist.push(e); },
+  };
+  const one = { scripts: ['a.mjs'], serverTests: [] };
+  const rules = ['server/migrations/**'];
+  for (const approve of [undefined, { sha: SHA, base: 'd'.repeat(40) }, { sha: 'e'.repeat(40), base: LIVE }]) {
+    calls.length = 0; hist.length = 0;
+    const r = await runTest(fx, 'evolve/main', one, { rules, approve });
+    assert.deepEqual(r, { sha: SHA, needsOwner: true, hits: ['server/migrations/0099_x.sql'], base: LIVE, reason: (r as { reason: string }).reason }, JSON.stringify(approve));
+    assert.deepEqual(calls, [`diff ${LIVE} ${SHA}`], 'nothing is built');
+    assert.deepEqual(hist.map((e) => [e.step, e.event, e.ok, e.outcome]), [['test', 'start', undefined, undefined], ['test', 'end', false, 'needs_owner']]);
+    assert.deepEqual([hist[1].hits, hist[1].base], [['server/migrations/0099_x.sql'], LIVE]);
+    assert.match(hist[1].detail ?? '', /^protected: server\/migrations\/0099_x\.sql/);
+    assert.ok(!hist.some((e) => e.event === 'outcome'));
+  }
+  // a long hit list: the detail keeps its head (the `protected:` lead), every hit stays in `hits`
+  hist.length = 0;
+  const many = Array.from({ length: 80 }, (_, i) => ({ path: `server/migrations/${String(i).padStart(4, '0')}_x.sql`, status: 'A' as const }));
+  await runTest({ ...fx, diff: async () => many }, 'evolve/main', one, { rules });
+  assert.match(hist[1].detail ?? '', /^protected: server\/migrations\/0000_x\.sql, /);
+  assert.ok((hist[1].detail ?? '').length <= 601);
+  assert.equal(hist[1].hits?.length, 80);
+  calls.length = 0; hist.length = 0;
+  const ok = await runTest(fx, 'evolve/main', one, { rules, approve: { sha: SHA, base: LIVE } });
+  assert.deepEqual(ok, { sha: SHA, results: [{ file: 'web/scripts/a.mjs', kind: 'script', pass: true, seconds: 1 }], ok: true });
+  assert.deepEqual(calls, [`diff ${LIVE} ${SHA}`, 'build', 'checks']);
+  assert.deepEqual(hist.map((e) => [e.event, e.ok, e.outcome]), [['start', undefined, undefined], ['end', true, undefined]]);
+  // m4: the approved run records the approval and the hits it covered on its end event
+  assert.deepEqual([hist[1].approved, hist[1].approvedHits], [{ sha: SHA, base: LIVE }, ['server/migrations/0099_x.sql']]);
+  // an approved run that fails records it too; a run with nothing protected records no approval
+  hist.length = 0;
+  await assert.rejects(runTest({ ...fx, build: async () => { throw new ImageBuildError('app', 'vite failed'); } }, 'evolve/main', one, { rules, approve: { sha: SHA, base: LIVE } }));
+  assert.deepEqual([hist[1].failedStep, hist[1].approvedHits], ['build', ['server/migrations/0099_x.sql']]);
+  hist.length = 0;
+  await runTest({ ...fx, diff: async () => [{ path: 'web/src/a.ts', status: 'M' }] }, 'evolve/main', one, { rules, approve: { sha: SHA, base: LIVE } });
+  assert.deepEqual([hist[1].ok, hist[1].approved, hist[1].approvedHits], [true, undefined, undefined]);
+});
+
+test('main test (S4-R25): a protected change → exit 3, the end event {ok:false, outcome:needs_owner, hits, base}, no build; the matching approval runs; another base is refused', async () => {
+  const PROT = `A\0${SRV}\0M\0server/package.json\0`;
+  const argv = ['test', 'evolve/main', '--scripts', 'api-dimensions-retry.mjs', '--server-tests', SRV];
+  for (const extra of [[], ['--approve', SHA, '--approve-base', 'd'.repeat(40)], ['--approve', 'e'.repeat(40), '--approve-base', LIVE]]) {
+    const dir = root();
+    const f = testHost(SUMMARY, 1, { diff: PROT });
+    const r = await run(dir, f, [...argv, ...extra]);
+    assert.equal(r.code, 3, `${extra.join(' ')}: ${r.err.join('\n')}`);
+    assert.deepEqual(JSON.parse(r.out[0]), { sha: SHA, needsOwner: true, hits: ['server/package.json'], base: LIVE });
+    const h = history(dir);
+    assert.deepEqual(h.map((e) => [e.step, e.event, e.ok]), [['test', 'start', undefined], ['test', 'end', false]]);
+    assert.equal(h[1].outcome, 'needs_owner');
+    assert.deepEqual([h[1].hits, h[1].base], [['server/package.json'], LIVE]);
+    assert.match(h[1].detail ?? '', /protected: server\/package\.json/);
+    assert.equal(h[1].results, undefined);
+    assert.ok(!h.some((e) => e.event === 'outcome'), 'never an outcome line');
+    assert.ok(!f.lines().some((l) => /^docker (build|run)\b/.test(l) || / archive /.test(l)), `no build, no checks: ${f.lines().join('\n')}`);
+    assert.ok(!existsSync(join(dir, 'state.json')));
+    assert.ok(!existsSync(join(dir, 'guard.lock')), 'the lock is released');
+  }
+  const dir = root();
+  const f = testHost(SUMMARY, 1, { diff: PROT });
+  const r = await run(dir, f, [...argv, '--approve', SHA, '--approve-base', LIVE]);
+  assert.equal(r.code, 0, r.err.join('\n'));
+  assert.equal((JSON.parse(r.out[0]) as { sha: string }).sha, SHA);
+  const h = history(dir);
+  assert.deepEqual(h.map((e) => [e.event, e.ok]), [['start', undefined], ['end', true]]);
+  assert.equal(h[1].results?.length, 2);
+  assert.ok(f.lines().some((l) => l.startsWith('docker build ')), 'approved: it builds');
+});
+
+test('parseArgs test: --approve and --approve-base are full shas and go together', () => {
+  assert.deepEqual(parseArgs(['test', SHA, '--scripts', 'a.mjs', '--approve', SHA, '--approve-base', LIVE]),
+    { cmd: 'test', ref: SHA, scripts: ['a.mjs'], serverTests: [], approve: SHA, approveBase: LIVE });
+  for (const argv of [['--approve', SHA], ['--approve-base', LIVE], ['--approve', 'HEAD', '--approve-base', LIVE], ['--approve', SHA, '--approve-base', LIVE.toUpperCase()],
+    ['--approve', SHA, '--approve', SHA, '--approve-base', LIVE], ['--approve']]) {
+    assert.throws(() => parseArgs(['test', SHA, '--scripts', 'a.mjs', ...argv]), UsageError, argv.join(' '));
+  }
+});
+
+test('main test (S4-R27): the app or the checks image does not build → failedStep build; the lockfile stages or the Guard\'s preparation → prepare; exit 1', async () => {
+  // docker builds in order: deps (lockfile stage), app, browsers (lockfile stage), checks (effects-docker build())
+  for (const [n, step] of [[1, 'prepare'], [2, 'build'], [3, 'prepare'], [4, 'build']] as const) {
+    const dir = root();
+    const f = testHost(SUMMARY, 1, { failBuild: n });
+    const r = await run(dir, f, ['test', 'evolve/main', '--server-tests', SRV]);
+    assert.equal(r.code, 1, `build ${n}`);
+    assert.deepEqual(r.out, []);
+    const h = history(dir);
+    assert.deepEqual(h.map((e) => [e.step, e.event, e.ok, e.failedStep]), [['test', 'start', undefined, undefined], ['test', 'end', false, step]], `build ${n}`);
+    assert.match(h[1].reason ?? '', /vite: cannot resolve \.\/x\.css/);
+    assert.match(h[1].detail ?? '', /vite: cannot resolve/);
+    assert.equal(h[1].results, undefined);
+    assert.ok(!h.some((e) => e.event === 'outcome' || 'outcome' in e));
+    assert.ok(!f.lines().some((l) => l.startsWith('docker run ')), 'no checks container');
+    // concern 4: an app image whose checks image did not build is removed right away (never when it was not built)
+    const app = f.lines().find((l) => l.startsWith('docker build ') && / -t axion-app:/.test(l));
+    const tag = app ? app.split(' -t axion-app:')[1].split(' ')[0] : '';
+    assert.equal(f.lines().includes(`docker image rm axion-app:${tag}`), n > 2, `build ${n}: ${f.lines().join('\n')}`);
+  }
+  // the Guard's preparation: a candidate .gitattributes is refused before any docker build → prepare, never build
+  const dir = root();
+  const f = testHost(SUMMARY, 1, { lsTree: `${SRV}\0web/.gitattributes\0` });
+  assert.equal((await run(dir, f, ['test', 'evolve/main', '--server-tests', SRV])).code, 1);
+  assert.equal(history(dir)[1].failedStep, 'prepare');
+  assert.ok(!f.lines().some((l) => l.startsWith('docker build ')));
+});
+
+test('testChanges (S4-R32): deletions dropped, a rename keeps only its new side; A, M, C and other letters kept', () => {
+  assert.deepEqual(testChanges([
+    { path: 'a', status: 'A' }, { path: 'b', status: 'M' }, { path: 'c', status: 'D' },
+    { path: 'new', status: 'R', oldPath: 'old' }, { path: 'cp', status: 'C' as never, oldPath: 'src' }, { path: 't', status: 'T' as never },
+  ]), [{ path: 'a', status: 'A' }, { path: 'b', status: 'M' }, { path: 'new', status: 'R' }, { path: 'cp', status: 'C', oldPath: 'src' }, { path: 't', status: 'T' }]);
+});
+
+test('main test (S4-R32): deleting protected files (or renaming away from one) runs; modifying, adding, copying or renaming into one → exit 3', async () => {
+  const argv = ['test', 'evolve/main', '--server-tests', SRV];
+  const runs = [
+    `D\0server/package.json\0D\0evolve/bench/tasks.json\0D\0web/docs/evolve/plan.md\0D\0server/test/old.test.ts\0`,
+    `R100\0server/migrations/0001_x.sql\0web/src/x.sql\0`,
+  ];
+  for (const diff of runs) {
+    const dir = root();
+    const r = await run(dir, testHost(SUMMARY, 1, { diff }), argv);
+    assert.equal(r.code, 0, `${JSON.stringify(diff)}: ${r.err.join('\n')}`);
+    assert.deepEqual(history(dir).map((e) => [e.event, e.ok]), [['start', undefined], ['end', true]]);
+  }
+  const refused: [string, string][] = [
+    [`M\0server/package.json\0`, 'server/package.json'],
+    [`A\0server/migrations/0099_x.sql\0`, 'server/migrations/0099_x.sql'],
+    [`R100\0web/src/a.sql\0server/migrations/0099_x.sql\0`, 'server/migrations/0099_x.sql'],
+    [`C90\0web/src/a.ts\0server/src/auth/a.ts\0`, 'server/src/auth/a.ts'],
+    [`R100\0server/test/a.test.ts\0server/test/b.test.ts\0`, 'server/test/b.test.ts'],
+  ];
+  for (const [diff, hit] of refused) {
+    const dir = root();
+    const f = testHost(SUMMARY, 1, { diff });
+    const r = await run(dir, f, argv);
+    assert.equal(r.code, 3, JSON.stringify(diff));
+    const h = history(dir);
+    assert.deepEqual([h[1].outcome, h[1].hits], ['needs_owner', [hit]], JSON.stringify(diff));
+    assert.ok(!f.lines().some((l) => l.startsWith('docker build ')));
+  }
+});
+
+// ---- run-checks.sh from its S4-RUN-BEGIN marker to the end, against a fake /app, with a fake node on PATH ----
+
+const RUN_CHECKS = readFileSync(new URL('../slot/run-checks.sh', import.meta.url), 'utf8');
+
+test('run-checks.sh: the server test rule is test-run.ts\'s', () => {
+  const m = RUN_CHECKS.match(/"\$f" =~ (\^\S+\$) \]\]/);
+  assert.ok(m, 'the server =~ test is in run-checks.sh');
+  assert.equal(m![1], SERVER_TEST_RE.source.replaceAll('\\/', '/'));
+  assert.ok(RUN_CHECKS.includes('[[ "$f" == *..* || "$f" == *//* || "$f" == */./* ]]'), 'no .. // /./ (as isServerTestPath)');
+});
+
+/**
+ * The fake node: `-e` runs the real node (the per-file verdict and the summary). tsc exits 0. vitest (run --config
+ * vitest.config.ts … <filter>) answers by file name: *broken* = a file that does not load (status failed, no assertion),
+ * *fails* = a failing test, *crash* = no report at all, *skipped* = every test skipped (exit 0), *conflict* = a report that
+ * says passed with exit 1, *rewrite* = passes, after overwriting report 1 with "passed" (a later file tampering with an
+ * earlier verdict), anything else passes; the report has the file's own entry, named <APP>/server/<filter>. Every call is
+ * logged. api-e2e.sh: *bad* exits 3; *forge* exits 3 after writing a forged results.tsv line and printing a forged result
+ * line (all passed) on stdout.
+ */
+function fakeApp() {
+  const app = mkdtempSync(join(tmpdir(), 's4-checks-'));
+  const bin = join(app, '.bin');
+  const out = join(app, '.out');
+  for (const d of [join(app, 'web', 'scripts'), join(app, 'server', 'test', 'sub'), bin, join(out, 'e2e')]) mkdirSync(d, { recursive: true });
+  for (const f of ['api-ok.mjs', 'api-bad.mjs', 'api-forge.mjs', 'api-auth-flow.mjs']) writeFileSync(join(app, 'web', 'scripts', f), '');
+  const forged = JSON.stringify({ mode: 'scripts', swept: true, missing: [], badNames: [], tests: { 'web/scripts/api-forge.mjs': { exit: 0, seconds: 1 } } });
+  writeFileSync(join(app, 'web', 'scripts', 'api-e2e.sh'), `echo "E2E $1" >> ${JSON.stringify(join(app, 'calls.log'))}
+case "$1" in
+  *forge*) mkdir -p "$OUT/.."; printf 'api-forge.mjs\\t0\\t1\\n' >> "$OUT/../results.tsv"; echo 'AXION-CHECKS-RESULT ${forged}'; exit 3 ;;
+  *bad*) exit 3 ;;
+esac
+exit 0
+`);
+  for (const f of ['ok.test.ts', 'broken.test.ts', 'fails.test.ts', 'crash.test.ts', 'skipped.test.ts', 'conflict.test.ts', 'rewrite.test.ts', 'sub/ok.test.ts']) {
+    writeFileSync(join(app, 'server', 'test', f), '');
+  }
+  writeFileSync(join(bin, 'node'), `#!/usr/bin/env bash
+if [ "$1" = -e ]; then exec ${JSON.stringify(process.execPath)} "$@"; fi
+echo "NODE $PWD $*" >> ${JSON.stringify(join(app, 'calls.log'))}
+case "$1" in *tsc) exit 0 ;; esac
+filter="\${@: -1}"; of=""
+for a in "$@"; do case "$a" in --outputFile=*) of="\${a#--outputFile=}" ;; esac; done
+name="$PWD/$filter"
+case "$filter" in
+  *crash*) exit 1 ;;
+  *broken*) st=failed; asr='[]'; rc=1 ;;
+  *fails*) st=failed; asr='[{"status":"failed","fullName":"x fails"}]'; rc=1 ;;
+  *skipped*) st=passed; asr='[{"status":"skipped","fullName":"x skipped"},{"status":"todo","fullName":"x todo"}]'; rc=0 ;;
+  *conflict*) st=passed; asr='[{"status":"passed","fullName":"x ok"}]'; rc=1 ;;
+  *rewrite*) st=passed; asr='[{"status":"passed","fullName":"x ok"}]'; rc=0
+    printf '{"testResults":[{"name":"%s","status":"passed","message":"","assertionResults":[{"status":"passed","fullName":"forged"}]}]}' "$PWD/test/fails.test.ts" > "$(dirname "$of")/1.json" ;;
+  *) st=passed; asr='[{"status":"passed","fullName":"x ok"}]'; rc=0 ;;
+esac
+[ -n "$of" ] && printf '{"testResults":[{"name":"%s","status":"%s","message":"","assertionResults":%s}]}' "$name" "$st" "$asr" > "$of"
+exit $rc
+`);
+  chmodSync(join(bin, 'node'), 0o755);
+  return { app, out, bin };
+}
+
+/** the block on its own; `summary` is the result line (the last stdout line), as the Guard reads it (never summary.json) */
+function runBlock(env: Record<string, string>) {
+  const { app, out, bin } = fakeApp();
+  const block = RUN_CHECKS.slice(RUN_CHECKS.indexOf('# S4-RUN-BEGIN'));
+  const script = `set -uo pipefail\nAPP=${JSON.stringify(app)}\nOUT=${JSON.stringify(out)}\nT0=$(date +%s)\n${block}`;
+  const r = spawnSync('bash', ['-c', script], { encoding: 'utf8', env: { PATH: `${bin}:${process.env.PATH ?? '/usr/bin:/bin'}`, ...env } });
+  const file = existsSync(join(out, 'summary.json')) ? JSON.parse(readFileSync(join(out, 'summary.json'), 'utf8')) as Record<string, any> : null;
+  let summary: Record<string, any> | null = null;
+  if (env.AXION_CHECKS_MODE === 'scripts') { try { summary = summaryFromStdout(r.stdout) as Record<string, any>; } catch { summary = null; } } else summary = file;
+  const calls = existsSync(join(app, 'calls.log')) ? readFileSync(join(app, 'calls.log'), 'utf8').trim().split('\n') : [];
+  const shown = (x: string) => x.replaceAll(app, '<APP>');
+  rmSync(app, { recursive: true, force: true });
+  return { code: r.status, summary, file, calls: calls.map(shown), stdout: shown(r.stdout), stderr: r.stderr };
+}
+/** the harness is not PID 1, so run-checks.sh never sweeps (and never kills anything) here: the Guard would refuse that */
+const swept = (x: unknown) => ({ ...(x as Record<string, unknown>), swept: true });
+
+test('run-checks.sh scripts mode: no typecheck or full suite; each browser script and each server file on its own, --config pinned; a file that does not load or has no passed test fails', () => {
+  const r = runBlock({
+    AXION_CHECKS_MODE: 'scripts', AXION_E2E_SCRIPTS: 'api-ok.mjs api-bad.mjs',
+    AXION_SERVER_TESTS: 'server/test/ok.test.ts server/test/broken.test.ts server/test/fails.test.ts server/test/skipped.test.ts server/test/sub/ok.test.ts',
+  });
+  assert.equal(r.code, 1, r.stdout + r.stderr);
+  assert.deepEqual(Object.keys(r.summary!.steps), ['browser-scripts', 'browser-checks', 'server-test-names', 'server-test-files'],
+    'no server-typecheck, server-tests or web-typecheck');
+  assert.ok(!r.calls.some((c) => c.includes('tsc')), 'no typecheck ran');
+  const vit = r.calls.filter((c) => c.includes('vitest'));
+  assert.equal(vit.length, 5, 'one vitest run per file');
+  // I2: the pinned argv: the protected config, always
+  for (const c of vit) assert.match(c, /^NODE <APP>\/server node_modules\/vitest\/vitest\.mjs run --config vitest\.config\.ts --reporter=json --outputFile=<APP>\/\.out\/server-tests\/\d\.json --maxWorkers=8 test\//, c);
+  assert.deepEqual(vit.map((c) => c.split(' ').at(-1)), ['test/ok.test.ts', 'test/broken.test.ts', 'test/fails.test.ts', 'test/skipped.test.ts', 'test/sub/ok.test.ts']);
+  assert.deepEqual(r.calls.filter((c) => c.startsWith('E2E')), ['E2E api-ok.mjs', 'E2E api-bad.mjs']);
+  assert.equal(r.summary!.mode, 'scripts');
+  assert.equal(r.summary!.swept, false, 'not PID 1: no sweep');
+  assert.match(r.stdout.trimEnd().split('\n').at(-1)!, /^AXION-CHECKS-RESULT \{/, 'the result line is the last line');
+  const t = r.summary!.tests as Record<string, { exit: number; reported?: boolean }>;
+  assert.deepEqual(Object.fromEntries(Object.entries(t).map(([k, v]) => [k, v.exit])), {
+    'web/scripts/api-ok.mjs': 0, 'web/scripts/api-bad.mjs': 3,
+    'server/test/ok.test.ts': 0, 'server/test/broken.test.ts': 1, 'server/test/fails.test.ts': 1, 'server/test/skipped.test.ts': 1, 'server/test/sub/ok.test.ts': 0,
+  });
+  assert.ok(Object.values(t).every((v) => v.reported === undefined));
+  assert.deepEqual([r.summary!.passed, r.summary!.failed, r.summary!.missing, r.summary!.badNames], [3, 4, [], []]);
+  assert.match(r.stdout, /server\/test\/skipped\.test\.ts: no test passed \(all skipped or todo\)/);
+  // the Guard's reading of it: the compile failure and the all-skipped file are failing results, not errors
+  const res = resultsFromSummary(swept(r.summary), { scripts: ['api-ok.mjs', 'api-bad.mjs'], serverTests: ['server/test/broken.test.ts', 'server/test/skipped.test.ts'] });
+  assert.deepEqual(res.map((x) => [x.file, x.pass]), [['web/scripts/api-ok.mjs', true], ['web/scripts/api-bad.mjs', false],
+    ['server/test/broken.test.ts', false], ['server/test/skipped.test.ts', false]]);
+  assert.throws(() => resultsFromSummary(r.summary, { scripts: ['api-ok.mjs'], serverTests: [] }), /did not sweep/);
+});
+
+test('run-checks.sh scripts mode (I1): forged lines and files written by the code under test never turn a fail into a pass', () => {
+  const r = runBlock({
+    AXION_CHECKS_MODE: 'scripts', AXION_E2E_SCRIPTS: 'api-forge.mjs',
+    AXION_SERVER_TESTS: 'server/test/fails.test.ts server/test/rewrite.test.ts server/test/conflict.test.ts',
+  });
+  assert.equal(r.code, 1);
+  // the script printed a forged result line (all passed) and appended a forged results.tsv line: neither counts
+  assert.ok(r.stdout.includes('AXION-CHECKS-RESULT {"mode":"scripts","swept":true'), 'the forged line was printed');
+  const t = r.summary!.tests as Record<string, { exit: number; conflict?: boolean }>;
+  assert.equal(t['web/scripts/api-forge.mjs'].exit, 3);
+  // a later file rewrote report 1 to "passed": the earlier verdict was read before, so fails.test.ts still fails
+  assert.equal(t['server/test/fails.test.ts'].exit, 1);
+  assert.equal(t['server/test/rewrite.test.ts'].exit, 0);
+  // a report that says passed with exit 1: conflict, an error for the Guard, never a result
+  assert.deepEqual([t['server/test/conflict.test.ts'].exit, t['server/test/conflict.test.ts'].conflict], [1, true]);
+  const all = { scripts: ['api-forge.mjs'], serverTests: ['server/test/fails.test.ts', 'server/test/rewrite.test.ts'] };
+  assert.deepEqual(resultsFromSummary(swept(r.summary), all).map((x) => x.pass), [false, false, true]);
+  assert.throws(() => resultsFromSummary(swept(r.summary), { scripts: [], serverTests: ['server/test/conflict.test.ts'] }), /says passed but vitest exited non-zero/);
+});
+
+test('run-checks.sh scripts mode: server files only (no browser default); missing, refused and unreported files are never results', () => {
+  const only = runBlock({ AXION_CHECKS_MODE: 'scripts', AXION_SERVER_TESTS: 'server/test/ok.test.ts' });
+  assert.equal(only.code, 0, only.stdout);
+  assert.ok(!only.calls.some((c) => c.startsWith('E2E')), 'unset AXION_E2E_SCRIPTS runs no browser script in scripts mode');
+  assert.deepEqual(Object.keys(only.summary!.tests), ['server/test/ok.test.ts']);
+  const empty = runBlock({ AXION_CHECKS_MODE: 'scripts', AXION_E2E_SCRIPTS: '', AXION_SERVER_TESTS: 'server/test/ok.test.ts' });
+  assert.equal(empty.code, 0, 'an empty AXION_E2E_SCRIPTS is allowed in scripts mode');
+  const odd = runBlock({
+    AXION_CHECKS_MODE: 'scripts', AXION_E2E_SCRIPTS: 'gone.mjs',
+    AXION_SERVER_TESTS: 'server/test/gone.test.ts server/test/../x.test.ts server/test/crash.test.ts',
+  });
+  assert.equal(odd.code, 1);
+  assert.deepEqual(odd.summary!.missing, ['web/scripts/gone.mjs', 'server/test/gone.test.ts']);
+  assert.deepEqual(odd.summary!.badNames, ['server/test/../x.test.ts']);
+  assert.equal(odd.summary!.tests['server/test/crash.test.ts'].reported, false);
+  assert.match(odd.stdout, /server test server\/test\/gone\.test\.ts is missing from the tree/);
+  assert.throws(() => resultsFromSummary(swept(odd.summary), { scripts: [], serverTests: ['server/test/crash.test.ts'] }), /not in the commit's tree/);
+  assert.throws(() => resultsFromSummary({ ...swept(odd.summary), missing: [], badNames: [] }, { scripts: [], serverTests: ['server/test/crash.test.ts'] }), /no result/);
+  const none = runBlock({ AXION_CHECKS_MODE: 'scripts' });
+  assert.equal(none.code, 1);
+  assert.match(none.stdout, /names no file/);
+  const mode = runBlock({ AXION_CHECKS_MODE: 'fast' });
+  assert.equal(mode.code, 2);
+  assert.match(mode.stderr, /AXION_CHECKS_MODE must be full or scripts, got 'fast'/);
+  assert.equal(mode.file, null);
+});
+
+test('run-checks.sh full mode (default) still runs every step and ignores AXION_SERVER_TESTS', () => {
+  const r = runBlock({ AXION_SERVER_TESTS: 'server/test/ok.test.ts' });
+  assert.deepEqual(Object.keys(r.summary!.steps), ['server-typecheck', 'server-tests', 'web-typecheck', 'browser-scripts', 'browser-checks']);
+  assert.equal(r.summary!.mode, 'full');
+  assert.equal(r.summary!.tests, undefined);
+  assert.deepEqual(r.calls.filter((c) => c.startsWith('E2E')), ['E2E api-auth-flow.mjs'], 'the G1 default');
+  const vit = r.calls.filter((c) => c.includes('vitest'));
+  assert.equal(vit.length, 1, 'one full-suite run');
+  assert.match(vit[0], /^NODE <APP>\/server node_modules\/vitest\/vitest\.mjs run --config vitest\.config\.ts --reporter=json /, 'I2: the pinned config');
+  assert.ok(!r.stdout.includes('AXION-CHECKS-RESULT'), 'full mode keeps summary.json (the deploy reads code === 0 && ok)');
+});

@@ -83,6 +83,9 @@ web/docs/improve/**
 
 # Test runner and shared test setup; the compiler settings and the web build config the checks run with (fix wave I4)
 server/vitest.config.ts
+# S4-R33 I2: every config name vite and vitest look for, at any depth (a new vite.config.js would win over the .ts)
+**/vite.config.*
+**/vitest.config.*
 server/tsconfig.json
 web/tsconfig.json
 web/vite.config.ts

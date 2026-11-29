@@ -38,6 +38,7 @@ import { E2E_SCRIPT_NAME_RE, removedE2eScripts, selectE2eScripts } from './e2e-s
 import type { ChangeStatus } from './classify.ts';
 import { readState, writeState, STEPS } from './state.ts';
 import type { GuardState, Slot, Step } from './state.ts';
+import type { TestFileResult } from './test-run.ts';
 
 export { STEPS };
 export type { Step, Slot, GuardState, ChangeStatus };
@@ -52,21 +53,32 @@ export class Busy extends Error {
 export type Change = { path: string; status: ChangeStatus; oldPath?: string };
 export type Outcome = 'live' | 'rejected' | 'rolled_back' | 'needs_owner';
 
-/** One line of evolve history: a step's start/end, or the deploy's outcome (event 'outcome'). */
+/**
+ * One line of evolve history: a step's start/end, or the deploy's outcome (event 'outcome'). Step 4: `axion-guard test`
+ * writes only `test` start/end lines (never an event 'outcome'; `test` is not in STEPS, so it is never a deploy's step); its
+ * end line carries `results` when it ran, `failedStep` (S4-R27: 'build') on an error, and `outcome: 'needs_owner'` with
+ * `hits` and `base` when it refused a protected change (S4-R25) (test-run.ts).
+ */
 export type HistoryEntry = {
   at: string;
   sha: string;
-  step: Step;
+  step: Step | 'test';
   event: 'start' | 'end' | 'outcome';
   ok?: boolean;
   detail?: string;
   /** 'reverted': `axion-guard revert` went back to the previous commit */
   outcome?: Outcome | 'reverted';
-  failedStep?: Step;
+  /** 'prepare': only on a `test` end line (S4-R27: the Guard's own preparation of a build failed, not the commit's image) */
+  failedStep?: Step | 'prepare';
   reason?: string;
   image?: string;
   hits?: string[];
   base?: string;
+  /** `test` end (ok:true): one result per file, keyed by repo path */
+  results?: TestFileResult[];
+  /** `test` end (m4): the owner's approval this run used ({sha, base}) and the protected hits it covered */
+  approved?: { sha: string; base: string };
+  approvedHits?: string[];
 };
 
 export interface Effects {

@@ -20,7 +20,7 @@ test('protected.txt parses to exactly the agreed rule list', () => {
     '.github/**', '.husky/**', '**/.envrc',
     'web/docs/evolve/**', 'web/docs/improve/**',
     '**/package.json', '**/package-lock.json', '**/.npmrc',
-    'server/vitest.config.ts', 'server/tsconfig.json', 'web/tsconfig.json', 'web/vite.config.ts', 'web/security-headers.ts', 'server/test/setup.ts', 'server/test/helpers.ts', 'web/scripts/api-e2e.sh',
+    'server/vitest.config.ts', '**/vite.config.*', '**/vitest.config.*', 'server/tsconfig.json', 'web/tsconfig.json', 'web/vite.config.ts', 'web/security-headers.ts', 'server/test/setup.ts', 'server/test/helpers.ts', 'web/scripts/api-e2e.sh',
     'modify:server/test/**', 'modify:web/scripts/**',
   ]);
 });
@@ -41,7 +41,12 @@ test('plain rules hit any status, including new files', () => {
     'web/.env.local.d/x.txt', 'server/src/evolve-loop/store.ts', 'server/src/evolve-loop/routes.ts', 'shared/contracts/src/evolve-loop.ts']) {
     assert.deepEqual(hit(p, 'A'), [p], p);
   }
-  for (const p of ['server/src/app.ts', 'server/src/healthx.ts', 'web/vite.config.js.md', 'server/src/main.tsx', 'shared/contracts/src/index.ts', 'server/src/evolve-loopx.ts']) assert.deepEqual(hit(p), [], p);
+  // S4-R33 I2: every vite/vitest config name, at any depth and in any status (a new web/vite.config.js would win over the .ts)
+  for (const p of ['web/vite.config.js', 'web/vite.config.mjs', 'web/vite.config.mts', 'server/vitest.config.mts', 'server/vitest.config.js',
+    'server/vite.config.ts', 'web/vitest.config.ts', 'vite.config.cjs', 'shared/contracts/vitest.config.cts']) {
+    assert.deepEqual(hit(p, 'A'), [p], p);
+  }
+  for (const p of ['server/src/app.ts', 'server/src/healthx.ts', 'web/src/vite.configs.ts', 'web/vite-config.ts', 'server/src/main.tsx', 'shared/contracts/src/index.ts', 'server/src/evolve-loopx.ts']) assert.deepEqual(hit(p), [], p);
 });
 
 test('**/ rules match at the repo root and at any depth', () => {

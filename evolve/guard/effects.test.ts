@@ -650,6 +650,86 @@ test('checks: internal network, throw-away postgres (300 connections) with the s
   }
 });
 
+test('checks scripts mode (step 4, P2): -e AXION_CHECKS_MODE/AXION_E2E_SCRIPTS/AXION_SERVER_TESTS with the values in env only; results by repo path; the app image removed too', async () => {
+  const cfg = tmpCfg();
+  const SRV = 'server/test/evolve2-web-files-limit.test.ts';
+  const summary = { mode: 'scripts', passed: 1, failed: 1, ok: false, steps: {}, missing: [], badNames: [], swept: true,
+    tests: { 'web/scripts/api-c05.mjs': { exit: 0, seconds: 30 }, [SRV]: { exit: 1, seconds: 5 } } };
+  const line = (x: unknown) => `AXION-CHECKS-RESULT ${JSON.stringify(x)}`;
+  /** I1: the verdict is only the last stdout line; a summary.json in /out (all passed) is never read */
+  const host = (sum: unknown | null, code = 1, stdout?: string) => fakeHost((c) => {
+    const a = c.args;
+    if (c.cmd === 'id') return idUser(c);
+    if (a[0] === 'run' && a.includes(`axion-checks:${TAG}`)) {
+      const out = a.find((x) => x.endsWith(':/out'))!.slice(0, -':/out'.length);
+      writeFileSync(join(out, 'summary.json'), JSON.stringify({ ...summary, tests: { 'web/scripts/api-c05.mjs': { exit: 0, seconds: 1 }, [SRV]: { exit: 0, seconds: 1 } } }));
+      return { code, stdout: stdout ?? (sum === null ? '== summary\n' : `== summary\n${line(sum)}\n`) };
+    }
+    return undefined;
+  });
+  const f = host(summary);
+  const r = await makeEffects(cfg, f.host, { frontPort: 5290, database: 'axion' }).testChecks(TAG, { scripts: ['api-c05.mjs'], serverTests: [SRV] });
+  assert.deepEqual(r.results, [
+    { file: 'web/scripts/api-c05.mjs', kind: 'script', pass: true, seconds: 30 }, { file: SRV, kind: 'server', pass: false, seconds: 5 },
+  ], 'a non-zero container exit with a summary is a result, not an error');
+  const id = 'axion-checks-00000001';
+  const run = f.calls.find((c) => c.args.includes(`axion-checks:${TAG}`))!;
+  const out = run.args[run.args.indexOf(`${id}-sock:/var/run/postgresql`) + 2].split(':')[0];
+  // the same argv as a deploy's checks, with the two scripts-mode names added next to AXION_E2E_SCRIPTS
+  assert.deepEqual(run.args, [
+    'run', '--name', `${id}-run`, '--network', id, ...LOG, '--shm-size=1g',
+    '--read-only', '--tmpfs', '/tmp:rw,exec,nosuid,nodev,size=4g', '--cap-drop', 'ALL', '--security-opt', 'no-new-privileges', '--user', '998:997',
+    '-v', `${join(cfg.evolveDir, 'slot', 'run-checks.sh')}:/guard/run-checks.sh:ro`,
+    '-e', 'TEST_DATABASE_URL', '-e', 'E2E_DATABASE_URL', '-e', 'PGUSER=postgres', '-e', 'AXION_REQUIRE_SOCKET_TEST=1',
+    '-e', 'AXION_CHECKS_MODE', '-e', 'AXION_E2E_SCRIPTS', '-e', 'AXION_SERVER_TESTS',
+    '-v', `${cfg.repo}:/repo.git:ro`, '-e', 'GIT_DIR=/repo.git', '-e', 'GIT_WORK_TREE=/app',
+    '-v', `${id}-sock:/var/run/postgresql`, '-v', `${out}:/out`, `axion-checks:${TAG}`, 'bash', '/guard/run-checks.sh',
+  ]);
+  assert.ok(!run.args.some((x) => /^AXION_(CHECKS_MODE|E2E_SCRIPTS|SERVER_TESTS)=/.test(x) || x.includes(SRV)), 'values only in env');
+  const pw = f.calls.find((c) => c.env?.POSTGRES_PASSWORD)!.env!.POSTGRES_PASSWORD;
+  assert.deepEqual(run.env, {
+    TEST_DATABASE_URL: `postgresql://postgres:${pw}@${id}-pg:5432/axion_test`,
+    E2E_DATABASE_URL: `postgresql://postgres:${pw}@${id}-pg:5432/axion_e2e`,
+    AXION_CHECKS_MODE: 'scripts', AXION_E2E_SCRIPTS: 'api-c05.mjs', AXION_SERVER_TESTS: SRV,
+  });
+  assert.deepEqual(f.lines().slice(-5), [`docker rm -f -v ${id}-run ${id}-pg`, `docker volume rm ${id}-sock`, `docker network rm ${id}`,
+    `docker image rm axion-checks:${TAG}`, `docker image rm axion-app:${TAG}`]);
+  assert.ok(!existsSync(out));
+  // P2: no browser script is fine when server tests are given (AXION_E2E_SCRIPTS is then empty, not unset)
+  const g = host({ ...summary, tests: { [SRV]: { exit: 0, seconds: 5 } } }, 0);
+  const only = await makeEffects(cfg, g.host, { frontPort: 5290, database: 'axion' }).testChecks(TAG, { scripts: [], serverTests: [SRV] });
+  assert.deepEqual(only.results.map((x) => x.pass), [true]);
+  assert.equal(g.calls.find((c) => c.args.includes(`axion-checks:${TAG}`))!.env?.AXION_E2E_SCRIPTS, '');
+  // no result line: an error (never a failing result); everything removed, the app image included
+  const h = host(null);
+  await assert.rejects(makeEffects(cfg, h.host, { frontPort: 5290, database: 'axion' }).testChecks(TAG, { scripts: ['api-c05.mjs'], serverTests: [] }),
+    /no result line last .*\(checks container exit 1\)/);
+  assert.equal(h.lines().at(-1), `docker image rm axion-app:${TAG}`);
+  // I1 (S4-R33): what the code under test can print or write never decides
+  const pass = { ...summary, passed: 2, failed: 0, tests: { 'web/scripts/api-c05.mjs': { exit: 0, seconds: 30 }, [SRV]: { exit: 0, seconds: 5 } } };
+  const two = { scripts: ['api-c05.mjs'], serverTests: [SRV] };
+  const fx = (sum: unknown | null, code: number, stdout?: string) => makeEffects(cfg, host(sum, code, stdout).host, { frontPort: 5290, database: 'axion' }).testChecks(TAG, two);
+  // a forged result line printed earlier (all passed) is ignored: only the last line counts
+  const forged = await fx(null, 1, `${line(pass)}\nvitest output\n${line(summary)}\n`);
+  assert.deepEqual(forged.results.map((x) => x.pass), [true, false]);
+  // the result line is not the last line (something printed after it): an error
+  await assert.rejects(fx(null, 0, `${line(pass)}\nforged tail\n`), /no result line last/);
+  // results that disagree with the container's exit code: an error, both ways
+  await assert.rejects(fx(pass, 1), /disagree with the checks container's exit 1/);
+  await assert.rejects(fx(summary, 0), /disagree with the checks container's exit 0/);
+  // not swept (run-checks.sh was not PID 1), or a report that said passed for a non-zero exit: an error, never a result
+  await assert.rejects(fx({ ...pass, swept: false }, 0), /did not sweep/);
+  await assert.rejects(fx({ ...summary, tests: { ...summary.tests, [SRV]: { exit: 1, seconds: 5, conflict: true } } }, 1), /says passed but vitest exited non-zero/);
+  assert.deepEqual((await fx(pass, 0)).results.map((x) => x.pass), [true, true]);
+  // the adapter refuses what may not reach a command line, before any docker call
+  for (const bad of [{ scripts: [], serverTests: [] }, { scripts: ['a b.mjs'], serverTests: [] }, { scripts: [], serverTests: ['server/test/../x.test.ts'] },
+    { scripts: [], serverTests: [SRV, SRV] }]) {
+    const k = fakeHost(idUser);
+    await assert.rejects(makeEffects(cfg, k.host, { frontPort: 5290, database: 'axion' }).testChecks(TAG, bad), /checks: /);
+    assert.deepEqual(k.lines(), [], JSON.stringify(bad));
+  }
+});
+
 test('bootOffline: candidate on its own internal network with a throw-away postgres, migrate on start, health ok; removed afterwards', async () => {
   for (const healthy of [true, false]) {
     const f = fakeHost((c) => {
@@ -1033,12 +1113,15 @@ test('Dockerfiles (I2): no stage that holds candidate files is built with a netw
   assert.deepEqual(app.map((s) => s.name), ['deps', '']);
   // the stage built with a network (--target deps) copies only the lockfiles
   for (const l of app[0].lines.filter((x) => /^COPY/i.test(x))) assert.match(l, /^COPY (server|web)\/package\.json \1\/package-lock\.json \1\/$/);
-  assert.ok(app[1].lines.includes('COPY . .') && app[1].lines.some((l) => l.includes('npm run build')));
+  // S4-R33 I2: the web build names the protected config (vite would pick a sibling vite.config.js first); no npm
+  const webBuild = 'RUN cd web && HOME=/tmp node node_modules/typescript/bin/tsc --noEmit -p . && HOME=/tmp node node_modules/vite/bin/vite.js build --config vite.config.ts';
+  assert.ok(app[1].lines.includes('COPY . .') && app[1].lines.includes(webBuild));
+  assert.ok(!app[1].lines.some((l) => /\bnpm run\b/.test(l)));
   assert.ok(!app[1].lines.some((l) => /^COPY --chown/.test(l)), '/app stays root-owned');
   // R31: the candidate's web build runs as the build-arg uid (the Guard's worker user), never as node (uid 1000)
   const userLines = [...app, ...stages(read('checks.Dockerfile'))].flatMap((s) => s.lines).filter((l) => /^USER /i.test(l));
   assert.ok(!userLines.some((l) => /\bnode\b|\b1000\b/.test(l)), userLines.join(' | '));
-  const build = app[1].lines.findIndex((l) => l.includes('npm run build'));
+  const build = app[1].lines.indexOf(webBuild);
   assert.equal(app[1].lines.slice(0, build).filter((l) => /^USER /.test(l)).at(-1), 'USER ${AXION_BUILD_UID}:${AXION_BUILD_GID}');
   assert.ok(app[1].lines.includes('ARG AXION_BUILD_UID=65534') && !app[0].lines.some((l) => l.includes('AXION_BUILD')), 'declared after the deps stage only');
   const ws = stages(read('workshop.Dockerfile'));
@@ -1053,9 +1136,18 @@ test('Dockerfiles (I2): no stage that holds candidate files is built with a netw
   assert.ok(script.includes('APP=/app') && !script.includes('$(dirname "$0")'), 'run-checks.sh works from /guard (outside /app)');
   assert.ok(!/>\s*"\$APP\/server\/\.env"/.test(script), 'no write into /app');
   // no npm/npx in the judge: a candidate .npmrc (node-options) would preload code into it
-  const steps = script.split('\n').filter((l) => l.startsWith('step '));
-  assert.equal(steps.length, 4);
+  // every step call, the conditional ones too (step 4: the full-mode steps are inside `if full`, scripts mode adds two)
+  const steps = script.split('\n').filter((l) => /^\s*(if .*; then )?step(_here)? /.test(l));
+  assert.equal(steps.length, 7);
   for (const l of steps) assert.ok(!/\b(npm|npx)\b/.test(l), l);
+  // S4-R33 I2: every vitest run of the checks names the protected config; so does api-e2e.sh's vite and the slot's preview
+  const vitestRuns = script.split('\n').filter((l) => l.includes('node_modules/vitest/vitest.mjs run'));
+  assert.equal(vitestRuns.length, 2);
+  for (const l of vitestRuns) assert.ok(l.includes('vitest.mjs run --config vitest.config.ts '), l);
+  const e2e = readFileSync(new URL('../../web/scripts/api-e2e.sh', import.meta.url), 'utf8').split('\n').filter((l) => l.includes('vite/bin/vite.js'));
+  assert.deepEqual(e2e.map((l) => /vite\.js --config vite\.config\.ts --host 127\.0\.0\.1 /.test(l)), [true]);
+  const entry = readFileSync(new URL('../slot/entry.mjs', import.meta.url), 'utf8');
+  assert.ok(entry.includes("'vite.js'), 'preview', '--config', 'vite.config.ts', '--host', '0.0.0.0', '--port', '4190', '--strictPort']"));
   assert.ok(script.includes('unset NODE_OPTIONS NODE_PATH'));
 });
 
