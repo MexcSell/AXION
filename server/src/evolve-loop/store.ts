@@ -381,13 +381,13 @@ export async function endBenchRun(c: Tx, tenant: string, b: { runId: string; sta
   return 'ok';
 }
 
-/** The newest `done` run of this version, split and bench base that ended within `maxAgeDays`, with its per-task results (for the runner). */
+/** The newest `done` run of this version, split and bench base that ended within `maxAgeDays`. Per-task results for a train run only; a holdout run gets `results: null` (C9, anti-gaming). */
 export async function cachedBenchRun(db: Q, tenant: string, q: { strategyVersion: number; split: BenchSplit; benchBase: string; maxAgeDays: number; now: number }): Promise<BenchRunDto | null> {
   const r = (await db.query(`select ${RUN_COLS} from evolve_bench_runs where tenant_id = $1 and strategy_version = $2 and split = $3 and bench_base = $4 and state = 'done'
       and ended_at > $5::timestamptz order by ended_at desc, id desc limit 1`,
   [tenant, q.strategyVersion, q.split, q.benchBase, new Date(q.now - q.maxAgeDays * 86_400_000).toISOString()])).rows[0];
   if (!r) return null;
-  return runDto(r, (await resultsOf(db, tenant, [r.id])).get(r.id) ?? []);
+  return runDto(r, r.split === 'train' ? (await resultsOf(db, tenant, [r.id])).get(r.id) ?? [] : null);
 }
 
 /** Runs of this purpose started since UTC midnight of `now` (whatever their state). */
@@ -414,8 +414,9 @@ export interface EvidenceMission {
 
 /**
  * The outcomes of the improve missions created after `since` and not in `exclude` (S4-R10: no task-set mission, nothing before the bench base),
- * newest first, at most `limit`. Only missions the runner has claimed (they have an evolve record). Text is clipped, not redacted: the runner
- * redacts (C2). No request text, no member data.
+ * newest first, at most `limit`. Only missions the runner has claimed (they have an evolve record). No member data. The title can hold the
+ * start of an owner's request (an owner mission's title is cut from its text). Nothing here is redacted, the title included: text is only
+ * clipped, and the runner redacts the whole output before any prompt sees it (C2).
  */
 export async function strategyEvidence(db: Q, tenant: string, q: { since: string; exclude: string[]; limit: number }): Promise<EvidenceMission[]> {
   const C = EVIDENCE_CAPS;

@@ -54,7 +54,7 @@
  *                                    {error:'cap', count}   (a third manual run of the UTC day; S4-R11)
  *   bench-result       stdin {runId, taskId, solved, failedStep, engineerSeconds, filesChanged} → {ok:true} | exit 1 {error:'no_such_run'|'run_not_running'}
  *   bench-end          stdin {runId, state:'done'|'stopped'|'error', solved, total, engineerSeconds} → {ok:true} | exit 1 (as bench-result)
- *   bench-cached       stdin {strategyVersion, split, benchBase, maxAgeDays? (1..7, default 7)} → {run: BenchRunDto (with every task's result) | null}
+ *   bench-cached       stdin {strategyVersion, split, benchBase, maxAgeDays? (1..7, default 7)} → {run: BenchRunDto | null}   per-task results for a train run only (holdout: results null)
  *                                    the newest `done` run that ended within maxAgeDays
  *   bench-count-today  stdin {purpose} → {count}   runs of that purpose started since UTC midnight, whatever their state
  *   strategy-evidence  stdin {since: ISO, excludeMissions: M-id[], limit? (1..30, default 30)} → {missions: EvidenceMission[]}   the outcomes of

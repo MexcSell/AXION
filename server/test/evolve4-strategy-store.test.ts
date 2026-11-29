@@ -18,6 +18,8 @@ import { CEILINGS } from '../../evolve/runner/config.ts';
 const MIG = join(dirname(fileURLToPath(import.meta.url)), '..', 'migrations');
 const read = (f: string) => readFileSync(join(MIG, f), 'utf8');
 const UP = '0067_evolve_strategy.up.sql', DOWN = '0067_evolve_strategy.down.sql';
+/** An added column is nullable, or not null WITH a default (a bare not null fails on existing rows and the old image's inserts). */
+const addColumnOk = (s: string) => /^alter table (evolve_settings|evolve_changes) add column \w+ \w+(\(\d+\))?\b/i.test(s) && (!/\bnot\s+null\b/i.test(s) || /\bnot\s+null\s+default\s+\S+/i.test(s));
 const statements = (sql: string) => sql.replace(/--[^\n]*/g, '').split(';').map((s) => s.trim()).filter(Boolean);
 const TENANT = 't-1';
 const BASE = 'a'.repeat(40);
@@ -36,7 +38,12 @@ describe('migration 0067', () => {
   it('is expand-only: create table/index and add column only; the down file drops exactly what it created', () => {
     const up = statements(read(UP));
     for (const s of up) expect(s, s.slice(0, 80)).toMatch(/^(create table|create index|create unique index|alter table \w+ add column)\b/i);
-    for (const s of up.filter((x) => /^alter table/i.test(x))) expect(s, s).toMatch(/^alter table (evolve_settings|evolve_changes) add column \w+ \w+(\(\d+\))?( not null default \S+| null)?\b/i);
+    for (const s of up.filter((x) => /^alter table/i.test(x))) expect(addColumnOk(s), s).toBe(true);
+    // the check is not vacuous: a bare not null, or a column on another table, is refused
+    expect(addColumnOk('alter table evolve_settings add column x int not null')).toBe(false);
+    expect(addColumnOk('alter table evolve_settings add column x int not null check (x > 0)')).toBe(false);
+    expect(addColumnOk('alter table missions add column x int')).toBe(false);
+    expect(addColumnOk('alter table evolve_settings add column x int not null default 1')).toBe(true);
     for (const tb of ['evolve_strategies', 'evolve_bench_runs', 'evolve_bench_results']) expect(up.some((s) => new RegExp(`^create table ${tb}\\s*\\(`, 'i').test(s)), tb).toBe(true);
     expect(up.join('\n')).not.toMatch(/\b(drop|rename|alter column)\b/i);
     const down = statements(read(DOWN));
@@ -138,7 +145,7 @@ describe('settings and scorecard rows', () => {
 });
 
 describe('bench runs', () => {
-  it('train runs carry per-task results, holdout runs only aggregates; the cache gives the runner every result of a done run', async () => {
+  it('train runs carry per-task results, holdout runs only aggregates, in the list and in the cache', async () => {
     await setup();
     await tx(t.pool, (c) => seedStrategy(c, TENANT, G));
     await tx(t.pool, async (c) => {
@@ -161,7 +168,10 @@ describe('bench runs', () => {
     ]);
     expect(holdout).toMatchObject({ results: null, solved: 1, total: 2, state: 'done', purpose: 'cycle', benchBase: BASE });
     expect(holdout.endedAt).not.toBeNull();
-    const cached = await cachedBenchRun(t.pool, TENANT, { strategyVersion: 1, split: 'holdout', benchBase: BASE, maxAgeDays: 7, now: Date.now() });
-    expect(cached?.results?.map((r) => r.taskId)).toEqual(['T-1', 'T-2']);
+    const cachedTrain = await cachedBenchRun(t.pool, TENANT, { strategyVersion: 1, split: 'train', benchBase: BASE, maxAgeDays: 7, now: Date.now() });
+    expect(cachedTrain?.results?.map((r) => r.taskId)).toEqual(['T-1', 'T-2']);
+    // the cache never hands out a holdout run's per-task results (C9, anti-gaming): aggregates only
+    const cachedHoldout = await cachedBenchRun(t.pool, TENANT, { strategyVersion: 1, split: 'holdout', benchBase: BASE, maxAgeDays: 7, now: Date.now() });
+    expect(cachedHoldout).toMatchObject({ id: 'r-holdout', split: 'holdout', solved: 1, total: 2, results: null });
   });
 });
