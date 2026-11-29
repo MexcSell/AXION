@@ -69,6 +69,19 @@
 .evo-stack { display: grid; gap: var(--gap, 14px); align-content: start; }
 /* the day list is a little tighter here, so the scorecard and the Strategy section share one screen at 1440×900 */
 .evo-stack .evo-days { gap: 2px; }
+/* desktop: three columns (day bars | numbers + tests | runner), so a reported runner does not make the scorecard taller than the day bars */
+@media (min-width: 1101px) {
+  .evo-stack .evo-score { grid-template-columns: minmax(0, 1.2fr) minmax(0, 1fr) minmax(0, 1fr); grid-template-rows: auto 1fr; align-items: stretch; }
+  .evo-stack .evo-score [aria-label='Tests passed'] { display: flex; flex-direction: column; }
+  .evo-stack .evo-score [aria-label='Tests passed'] .evo-spark { flex: 1; height: auto; min-height: 56px; }
+  .evo-stack .evo-side { display: contents; }
+  .evo-stack .evo-score > [aria-label='Changes per day'] { grid-column: 1; grid-row: 1 / span 2; }
+  .evo-stack .evo-score [aria-label='Headline numbers'] { grid-column: 2; grid-row: 1; }
+  .evo-stack .evo-score [aria-label='Tests passed'] { grid-column: 2; grid-row: 2; }
+  .evo-stack .evo-score [aria-label='Runner status'] { grid-column: 3; grid-row: 1 / span 2; }
+  .evo-stack .evo-runner > div { grid-template-columns: 128px minmax(0, 1fr); }
+}
+.evo-stack .evo-runner .chip { white-space: normal; height: auto; min-height: 22px; text-align: left; }
 .evo-strat-sub { font-size: 12px; }
 .evo-strat-error { display: inline-flex; align-items: center; gap: 6px; font-size: 12.5px; flex-wrap: wrap; }
 .evo-strat-loading { font-size: 12.5px; }

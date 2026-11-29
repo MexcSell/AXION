@@ -42,8 +42,18 @@ try {
   const states = Object.fromEntries(list(s0.body, 'strategies').map((s) => [s.version, s.state]));
   check('GET /evolve/strategies: v1 active, v2 refused, v3 retired', s0.status === 200 && states[1] === 'active' && states[2] === 'refused' && states[3] === 'retired', `${s0.status} ${JSON.stringify(states)}`);
 
-  // 1. the Strategy section on the Evolution page
+  // 1. the Strategy section on the Evolution page. The e2e database has no runner report and no changes, which is the shortest
+  // scorecard; the fit is checked against a full one (a paused runner with every line, 14 busy days, a test sparkline)
+  const now = new Date().toISOString();
+  const fullScorecard = {
+    days: 14, perDay: Array.from({ length: 14 }, (_, i) => ({ day: new Date(Date.now() - (13 - i) * 86400000).toISOString().slice(0, 10), live: i % 3, rolledBack: i % 4 === 0 ? 1 : 0, rejected: i % 5 === 0 ? 2 : 0, needsOwner: 0 })),
+    rollback: { count: 3, medianS: 130, maxS: 400 }, tests: Array.from({ length: 8 }, (_, i) => ({ at: now, passed: 4900 + i * 7 })), liveRate7d: 0.6, thumbs: { up: 4, down: 1 }, changes: [],
+    runner: { at: now, paused: 'quota: usage limit reached on Claude 1', quotaUntil: now, streak: 1, changesToday: 3, limits: { changesPerDay: 12, wallMinutes: 45, engineerMinutes: 30, rollbacksToPause: 2, ideasEnabled: true }, blockedAreas: ['server', 'evolve', 'web/src/features/mission'], lastIdeaAt: now },
+  };
+  const scoreRe = /\/api\/v1\/evolve\/scorecard(\?|$)/;
+  await p.route(scoreRe, (route) => (route.request().method() === 'GET' ? route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(fullScorecard) }) : route.continue()));
   await goto('/evolve?tab=scorecard');
+  check('Evolution: the full scorecard rendered (runner card with its lines)', await until(async () => (await p.locator('.evo-runner[data-paused="1"]').count()) === 1, 15000));
   const sec = p.locator('section[data-strategy]');
   check('Evolution: the Strategy section renders', await until(async () => (await sec.count()) === 1, 15000));
   const active = sec.locator('[data-active-version]');
@@ -67,6 +77,9 @@ try {
   check('Evolution: the page fits one screen at 1440×900 (main does not scroll)', (await fits()) <= 2, String(await fits()));
   const box = await sec.boundingBox();
   check('Evolution: the Strategy section is on screen without scrolling', !!box && box.y + box.height <= 900 + 1, box ? `bottom ${Math.round(box.y + box.height)}` : 'no box');
+  const region = await p.evaluate(() => { const r = [...document.querySelectorAll('main .fit-scroll')].find((e) => e.offsetParent); return r ? r.scrollHeight - r.clientHeight : -1; });
+  check('Evolution: the scorecard and the Strategy section need no scrolling in the page body', region >= 0 && region <= 2, String(region));
+  await p.unroute(scoreRe).catch(() => {});
 
   // 2. a failed strategies load: role=alert with Retry; the Retry click itself re-reads (the failure holds until then: StrictMode)
   const re = /\/api\/v1\/evolve\/strategies(\?|$)/;
