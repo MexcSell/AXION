@@ -114,6 +114,7 @@ export class TestFailed extends Error {
 
 const msg = (e: unknown) => (e instanceof Error ? e.message : String(e));
 const tail = (s: string, n = 600) => (s.length > n ? `…${s.slice(-n)}` : s);
+const head = (s: string, n = 600) => (s.length > n ? `${s.slice(0, n)}…` : s);
 const SHA_RE = /^[0-9a-f]{40}$/;
 
 /**
@@ -140,7 +141,8 @@ export async function runTest(fx: TestEffects, ref: string, t: TestFiles, o: Tes
     if (hits.length > 0 && !approved) {
       const reason = `protected: ${hits.join(', ')}; axion-guard test runs a commit with protected changes only with the owner's approval of commit ${sha} on base ${live}`
         + (o.approve ? ` (the approval given is of ${o.approve.sha} on base ${o.approve.base})` : '');
-      await fx.record({ at: at(), sha, step: 'test', event: 'end', ok: false, outcome: 'needs_owner', hits, base: live, detail: tail(reason) });
+      // the head, not the tail: the `protected:` lead and the first hits are what a reader keeps (parseTestEnd keeps 600 chars)
+      await fx.record({ at: at(), sha, step: 'test', event: 'end', ok: false, outcome: 'needs_owner', hits, base: live, detail: head(reason) });
       return { sha, needsOwner: true, hits, base: live, reason };
     }
     phase = 'build';

@@ -243,6 +243,13 @@ test('runTest (S4-R25): a protected hit is refused before any build unless appro
     assert.match(hist[1].detail ?? '', /^protected: server\/migrations\/0099_x\.sql/);
     assert.ok(!hist.some((e) => e.event === 'outcome'));
   }
+  // a long hit list: the detail keeps its head (the `protected:` lead), every hit stays in `hits`
+  hist.length = 0;
+  const many = Array.from({ length: 80 }, (_, i) => ({ path: `server/migrations/${String(i).padStart(4, '0')}_x.sql`, status: 'A' as const }));
+  await runTest({ ...fx, diff: async () => many }, 'evolve/main', one, { rules });
+  assert.match(hist[1].detail ?? '', /^protected: server\/migrations\/0000_x\.sql, /);
+  assert.ok((hist[1].detail ?? '').length <= 601);
+  assert.equal(hist[1].hits?.length, 80);
   calls.length = 0; hist.length = 0;
   const ok = await runTest(fx, 'evolve/main', one, { rules, approve: { sha: SHA, base: LIVE } });
   assert.deepEqual(ok, { sha: SHA, results: [{ file: 'web/scripts/a.mjs', kind: 'script', pass: true, seconds: 1 }], ok: true });
