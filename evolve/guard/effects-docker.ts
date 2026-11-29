@@ -16,7 +16,7 @@ import type { GuardConfig } from './config.ts';
 import type { Host, RunOpts, RunResult } from './host.ts';
 import { assertSha } from './effects-git.ts';
 import { E2E_SCRIPT_NAME_RE } from './e2e-scripts.ts';
-import { ImageBuildError, resultsFromSummary, testFilesProblems } from './test-run.ts';
+import { ImageBuildError, resultsFromSummary, summaryFromStdout, testFilesProblems } from './test-run.ts';
 import type { TestFileResult, TestFiles } from './test-run.ts';
 import { envFileValue, errTail, imageTag, parseHealth, readSummary, renderFrontConf, resolveRunAs, writeAtomic } from './effects-util.ts';
 
@@ -430,13 +430,23 @@ export function dockerOps(cfg: GuardConfig, host: Host, ctx: DeployContext) {
           timeoutMs: cfg.checksTimeoutMs,
         });
         const log = `${r.stdout}\n${r.stderr}`.trim().slice(-4000);
-        const summary = await readSummary(join(out, 'summary.json'));
         if (scriptsMode) {
-          // a failing test is a non-zero container exit here, and normal; only the summary tells a result from an error
-          if (!summary) throw new Error(`no summary.json (checks container exit ${r.code}): ${log.slice(-1500)}`);
-          const results = resultsFromSummary(summary, files);
-          return { ok: results.every((x) => x.pass), passed: results.filter((x) => x.pass).length, log, results };
+          // I1 (S4-R33): a failing test is a non-zero container exit here, and normal. The verdicts come only from the result
+          // line run-checks.sh prints last on stdout (built from its own shell variables after killing every other process);
+          // never from a file in /out, which the code under test can write. They must agree with the container's exit code.
+          let results: TestFileResult[];
+          try {
+            results = resultsFromSummary(summaryFromStdout(r.stdout), files);
+          } catch (e) {
+            throw new Error(`${e instanceof Error ? e.message : String(e)} (checks container exit ${r.code}): ${log.slice(-1500)}`);
+          }
+          const allPass = results.every((x) => x.pass);
+          if (allPass !== (r.code === 0)) {
+            throw new Error(`the checks' results (${allPass ? 'every file passed' : 'a file failed'}) disagree with the checks container's exit ${r.code}`);
+          }
+          return { ok: allPass, passed: results.filter((x) => x.pass).length, log, results };
         }
+        const summary = await readSummary(join(out, 'summary.json'));
         if (!summary) return { ok: false, passed: 0, log: `no summary.json (checks container exit ${r.code}): ${log}` };
         return { ok: r.code === 0 && summary.ok === true, passed: summary.passed as number, log };
       } finally {

@@ -76,6 +76,9 @@ export type HistoryEntry = {
   base?: string;
   /** `test` end (ok:true): one result per file, keyed by repo path */
   results?: TestFileResult[];
+  /** `test` end (m4): the owner's approval this run used ({sha, base}) and the protected hits it covered */
+  approved?: { sha: string; base: string };
+  approvedHits?: string[];
 };
 
 export interface Effects {

@@ -7,7 +7,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { main, parseArgs, UsageError } from './cli.ts';
-import { ImageBuildError, isServerTestPath, resultsFromSummary, runTest, SERVER_TEST_RE, TestFailed, testChanges } from './test-run.ts';
+import { ImageBuildError, isServerTestPath, resultsFromSummary, runTest, SERVER_TEST_RE, summaryFromStdout, TestFailed, testChanges } from './test-run.ts';
 import type { TestEffects } from './test-run.ts';
 import type { HistoryEntry } from './deploy.ts';
 import { fakeHost } from './testing.ts';
@@ -56,16 +56,15 @@ function testHost(summary: unknown | null, code = 1, o: { diff?: string; failBui
       return { code: 128, stderr: `fatal: unexpected git ${g}` };
     }
     if (a[0] === 'run' && a.some((x) => x.startsWith('axion-checks:'))) {
-      const out = a.find((x) => x.endsWith(':/out'))!.slice(0, -':/out'.length);
-      if (summary !== null) writeFileSync(join(out, 'summary.json'), JSON.stringify(summary));
-      return { code, stdout: '== summary\n' };
+      // I1: the result is the last stdout line (a summary.json in /out is never read)
+      return { code, stdout: summary === null ? '== summary\n' : `== summary\nAXION-CHECKS-RESULT ${JSON.stringify(summary)}\n` };
     }
     return undefined;
   });
 }
 
 const SUMMARY = {
-  mode: 'scripts', passed: 1, failed: 1, ok: false, steps: {}, missing: [], badNames: [],
+  mode: 'scripts', passed: 1, failed: 1, ok: false, steps: {}, missing: [], badNames: [], swept: true,
   tests: { 'web/scripts/api-dimensions-retry.mjs': { exit: 0, seconds: 41 }, [SRV]: { exit: 1, seconds: 7 } },
 };
 
@@ -74,12 +73,12 @@ test('parseArgs test: comma lists, an empty value means none; bad names, `..`, d
     cmd: 'test', ref: 'evolve/main', scripts: ['a.mjs', 'b.mjs'], serverTests: [SRV, 'server/test/sub/x.test.ts'],
   });
   assert.deepEqual(parseArgs(['test', SHA, '--server-tests', SRV, '--scripts', '']), { cmd: 'test', ref: SHA, scripts: [], serverTests: [SRV] });
-  assert.deepEqual(parseArgs(['test', 'incoming/evolve-proof-m1-a1-base', '--scripts', '_helper.mjs']),
-    { cmd: 'test', ref: 'incoming/evolve-proof-m1-a1-base', scripts: ['_helper.mjs'], serverTests: [] });
+  assert.deepEqual(parseArgs(['test', 'incoming/evolve-proof-m1-a1-base', '--scripts', 'x_helper.mjs']),
+    { cmd: 'test', ref: 'incoming/evolve-proof-m1-a1-base', scripts: ['x_helper.mjs'], serverTests: [] });
   const bad: string[][] = [
     ['test'], ['test', '--scripts', 'a.mjs'], ['test', 'main'], ['test', 'main', '--scripts', ''], ['test', 'a', 'b', '--scripts', 'a.mjs'],
     ['test', 'main', '--scripts', 'web/scripts/a.mjs'], ['test', 'main', '--scripts', '../a.mjs'], ['test', 'main', '--scripts', 'a b.mjs'],
-    ['test', 'main', '--scripts', 'a.js'], ['test', 'main', '--scripts', 'a.mjs,'], ['test', 'main', '--scripts', 'a.mjs,a.mjs'],
+    ['test', 'main', '--scripts', 'a.js'], ['test', 'main', '--scripts', '_helper.mjs'], ['test', 'main', '--scripts', 'a.mjs,_session.mjs'], ['test', 'main', '--scripts', 'a.mjs,'], ['test', 'main', '--scripts', 'a.mjs,a.mjs'],
     ['test', 'main', '--scripts', '..mjs'], ['test', 'main', '--scripts'], ['test', 'main', '--scripts', 'a.mjs', '--scripts', 'b.mjs'],
     ['test', 'main', '--server-tests', 'server/test/../src/x.test.ts'], ['test', 'main', '--server-tests', 'server/test/a..b.test.ts'],
     ['test', 'main', '--server-tests', 'server/src/x.test.ts'], ['test', 'main', '--server-tests', 'server/test/x.ts'],
@@ -119,6 +118,9 @@ test('resultsFromSummary: one result per requested file, keyed by repo path, in 
     [{ ...SUMMARY, tests: { [SRV]: { exit: 0, seconds: 1 } } }, /no result for web\/scripts\/api-dimensions-retry\.mjs/],
     [{ ...SUMMARY, tests: { ...SUMMARY.tests, [SRV]: { exit: 1, seconds: 1, reported: false } } }, /no result for server\/test/],
     [{ ...SUMMARY, tests: { ...SUMMARY.tests, [SRV]: { exit: 'x', seconds: 1 } } }, /no result/],
+    // I1: a report that said passed for a non-zero exit is an error; a container that was not swept cannot be trusted
+    [{ ...SUMMARY, tests: { ...SUMMARY.tests, [SRV]: { exit: 1, seconds: 1, conflict: true } } }, /says passed but vitest exited non-zero/],
+    [{ ...SUMMARY, swept: false }, /did not sweep/], [{ ...SUMMARY, swept: undefined }, /did not sweep/],
   ];
   for (const [s, re] of throws) assert.throws(() => resultsFromSummary(s, req), re, JSON.stringify(s));
 });
@@ -260,6 +262,15 @@ test('runTest (S4-R25): a protected hit is refused before any build unless appro
   assert.deepEqual(ok, { sha: SHA, results: [{ file: 'web/scripts/a.mjs', kind: 'script', pass: true, seconds: 1 }], ok: true });
   assert.deepEqual(calls, [`diff ${LIVE} ${SHA}`, 'build', 'checks']);
   assert.deepEqual(hist.map((e) => [e.event, e.ok, e.outcome]), [['start', undefined, undefined], ['end', true, undefined]]);
+  // m4: the approved run records the approval and the hits it covered on its end event
+  assert.deepEqual([hist[1].approved, hist[1].approvedHits], [{ sha: SHA, base: LIVE }, ['server/migrations/0099_x.sql']]);
+  // an approved run that fails records it too; a run with nothing protected records no approval
+  hist.length = 0;
+  await assert.rejects(runTest({ ...fx, build: async () => { throw new ImageBuildError('app', 'vite failed'); } }, 'evolve/main', one, { rules, approve: { sha: SHA, base: LIVE } }));
+  assert.deepEqual([hist[1].failedStep, hist[1].approvedHits], ['build', ['server/migrations/0099_x.sql']]);
+  hist.length = 0;
+  await runTest({ ...fx, diff: async () => [{ path: 'web/src/a.ts', status: 'M' }] }, 'evolve/main', one, { rules, approve: { sha: SHA, base: LIVE } });
+  assert.deepEqual([hist[1].ok, hist[1].approved, hist[1].approvedHits], [true, undefined, undefined]);
 });
 
 test('main test (S4-R25): a protected change → exit 3, the end event {ok:false, outcome:needs_owner, hits, base}, no build; the matching approval runs; another base is refused', async () => {
@@ -379,18 +390,31 @@ test('run-checks.sh: the server test rule is test-run.ts\'s', () => {
 });
 
 /**
- * The fake node: `-e` runs the real node (the summary). tsc exits 0. vitest (run <filter>) answers by file name: *broken*
- * = a file that does not load (status failed, no assertion), *fails* = a failing test, *crash* = no report at all, anything
- * else passes; the report has the file's own entry, named <APP>/server/<filter>. Every call is logged.
+ * The fake node: `-e` runs the real node (the per-file verdict and the summary). tsc exits 0. vitest (run --config
+ * vitest.config.ts … <filter>) answers by file name: *broken* = a file that does not load (status failed, no assertion),
+ * *fails* = a failing test, *crash* = no report at all, *skipped* = every test skipped (exit 0), *conflict* = a report that
+ * says passed with exit 1, *rewrite* = passes, after overwriting report 1 with "passed" (a later file tampering with an
+ * earlier verdict), anything else passes; the report has the file's own entry, named <APP>/server/<filter>. Every call is
+ * logged. api-e2e.sh: *bad* exits 3; *forge* exits 3 after writing a forged results.tsv line and printing a forged result
+ * line (all passed) on stdout.
  */
 function fakeApp() {
   const app = mkdtempSync(join(tmpdir(), 's4-checks-'));
   const bin = join(app, '.bin');
   const out = join(app, '.out');
   for (const d of [join(app, 'web', 'scripts'), join(app, 'server', 'test', 'sub'), bin, join(out, 'e2e')]) mkdirSync(d, { recursive: true });
-  for (const f of ['api-ok.mjs', 'api-bad.mjs', 'api-auth-flow.mjs']) writeFileSync(join(app, 'web', 'scripts', f), '');
-  writeFileSync(join(app, 'web', 'scripts', 'api-e2e.sh'), `echo "E2E $1" >> ${JSON.stringify(join(app, 'calls.log'))}\ncase "$1" in *bad*) exit 3 ;; esac\nexit 0\n`);
-  for (const f of ['ok.test.ts', 'broken.test.ts', 'fails.test.ts', 'crash.test.ts', 'sub/ok.test.ts']) writeFileSync(join(app, 'server', 'test', f), '');
+  for (const f of ['api-ok.mjs', 'api-bad.mjs', 'api-forge.mjs', 'api-auth-flow.mjs']) writeFileSync(join(app, 'web', 'scripts', f), '');
+  const forged = JSON.stringify({ mode: 'scripts', swept: true, missing: [], badNames: [], tests: { 'web/scripts/api-forge.mjs': { exit: 0, seconds: 1 } } });
+  writeFileSync(join(app, 'web', 'scripts', 'api-e2e.sh'), `echo "E2E $1" >> ${JSON.stringify(join(app, 'calls.log'))}
+case "$1" in
+  *forge*) mkdir -p "$OUT/.."; printf 'api-forge.mjs\\t0\\t1\\n' >> "$OUT/../results.tsv"; echo 'AXION-CHECKS-RESULT ${forged}'; exit 3 ;;
+  *bad*) exit 3 ;;
+esac
+exit 0
+`);
+  for (const f of ['ok.test.ts', 'broken.test.ts', 'fails.test.ts', 'crash.test.ts', 'skipped.test.ts', 'conflict.test.ts', 'rewrite.test.ts', 'sub/ok.test.ts']) {
+    writeFileSync(join(app, 'server', 'test', f), '');
+  }
   writeFileSync(join(bin, 'node'), `#!/usr/bin/env bash
 if [ "$1" = -e ]; then exec ${JSON.stringify(process.execPath)} "$@"; fi
 echo "NODE $PWD $*" >> ${JSON.stringify(join(app, 'calls.log'))}
@@ -402,6 +426,10 @@ case "$filter" in
   *crash*) exit 1 ;;
   *broken*) st=failed; asr='[]'; rc=1 ;;
   *fails*) st=failed; asr='[{"status":"failed","fullName":"x fails"}]'; rc=1 ;;
+  *skipped*) st=passed; asr='[{"status":"skipped","fullName":"x skipped"},{"status":"todo","fullName":"x todo"}]'; rc=0 ;;
+  *conflict*) st=passed; asr='[{"status":"passed","fullName":"x ok"}]'; rc=1 ;;
+  *rewrite*) st=passed; asr='[{"status":"passed","fullName":"x ok"}]'; rc=0
+    printf '{"testResults":[{"name":"%s","status":"passed","message":"","assertionResults":[{"status":"passed","fullName":"forged"}]}]}' "$PWD/test/fails.test.ts" > "$(dirname "$of")/1.json" ;;
   *) st=passed; asr='[{"status":"passed","fullName":"x ok"}]'; rc=0 ;;
 esac
 [ -n "$of" ] && printf '{"testResults":[{"name":"%s","status":"%s","message":"","assertionResults":%s}]}' "$name" "$st" "$asr" > "$of"
@@ -411,43 +439,74 @@ exit $rc
   return { app, out, bin };
 }
 
+/** the block on its own; `summary` is the result line (the last stdout line), as the Guard reads it (never summary.json) */
 function runBlock(env: Record<string, string>) {
   const { app, out, bin } = fakeApp();
   const block = RUN_CHECKS.slice(RUN_CHECKS.indexOf('# S4-RUN-BEGIN'));
   const script = `set -uo pipefail\nAPP=${JSON.stringify(app)}\nOUT=${JSON.stringify(out)}\nT0=$(date +%s)\n${block}`;
   const r = spawnSync('bash', ['-c', script], { encoding: 'utf8', env: { PATH: `${bin}:${process.env.PATH ?? '/usr/bin:/bin'}`, ...env } });
-  const summary = existsSync(join(out, 'summary.json')) ? JSON.parse(readFileSync(join(out, 'summary.json'), 'utf8')) as Record<string, any> : null;
+  const file = existsSync(join(out, 'summary.json')) ? JSON.parse(readFileSync(join(out, 'summary.json'), 'utf8')) as Record<string, any> : null;
+  let summary: Record<string, any> | null = null;
+  if (env.AXION_CHECKS_MODE === 'scripts') { try { summary = summaryFromStdout(r.stdout) as Record<string, any>; } catch { summary = null; } } else summary = file;
   const calls = existsSync(join(app, 'calls.log')) ? readFileSync(join(app, 'calls.log'), 'utf8').trim().split('\n') : [];
-  const shown = (s: string) => s.replaceAll(app, '<APP>');
+  const shown = (x: string) => x.replaceAll(app, '<APP>');
   rmSync(app, { recursive: true, force: true });
-  return { code: r.status, summary, calls: calls.map(shown), stdout: shown(r.stdout), stderr: r.stderr };
+  return { code: r.status, summary, file, calls: calls.map(shown), stdout: shown(r.stdout), stderr: r.stderr };
 }
+/** the harness is not PID 1, so run-checks.sh never sweeps (and never kills anything) here: the Guard would refuse that */
+const swept = (x: unknown) => ({ ...(x as Record<string, unknown>), swept: true });
 
-test('run-checks.sh scripts mode: no typecheck or full suite; each browser script and each server file on its own; a file that does not load fails', () => {
+test('run-checks.sh scripts mode: no typecheck or full suite; each browser script and each server file on its own, --config pinned; a file that does not load or has no passed test fails', () => {
   const r = runBlock({
     AXION_CHECKS_MODE: 'scripts', AXION_E2E_SCRIPTS: 'api-ok.mjs api-bad.mjs',
-    AXION_SERVER_TESTS: 'server/test/ok.test.ts server/test/broken.test.ts server/test/fails.test.ts server/test/sub/ok.test.ts',
+    AXION_SERVER_TESTS: 'server/test/ok.test.ts server/test/broken.test.ts server/test/fails.test.ts server/test/skipped.test.ts server/test/sub/ok.test.ts',
   });
   assert.equal(r.code, 1, r.stdout + r.stderr);
   assert.deepEqual(Object.keys(r.summary!.steps), ['browser-scripts', 'browser-checks', 'server-test-names', 'server-test-files'],
     'no server-typecheck, server-tests or web-typecheck');
   assert.ok(!r.calls.some((c) => c.includes('tsc')), 'no typecheck ran');
   const vit = r.calls.filter((c) => c.includes('vitest'));
-  assert.equal(vit.length, 4, 'one vitest run per file');
-  assert.ok(vit.every((c) => c.startsWith('NODE <APP>/server node_modules/vitest/vitest.mjs run --reporter=json --outputFile=')), vit.join('\n'));
-  assert.deepEqual(vit.map((c) => c.split(' ').at(-1)), ['test/ok.test.ts', 'test/broken.test.ts', 'test/fails.test.ts', 'test/sub/ok.test.ts']);
+  assert.equal(vit.length, 5, 'one vitest run per file');
+  // I2: the pinned argv: the protected config, always
+  for (const c of vit) assert.match(c, /^NODE <APP>\/server node_modules\/vitest\/vitest\.mjs run --config vitest\.config\.ts --reporter=json --outputFile=<APP>\/\.out\/server-tests\/\d\.json --maxWorkers=8 test\//, c);
+  assert.deepEqual(vit.map((c) => c.split(' ').at(-1)), ['test/ok.test.ts', 'test/broken.test.ts', 'test/fails.test.ts', 'test/skipped.test.ts', 'test/sub/ok.test.ts']);
   assert.deepEqual(r.calls.filter((c) => c.startsWith('E2E')), ['E2E api-ok.mjs', 'E2E api-bad.mjs']);
   assert.equal(r.summary!.mode, 'scripts');
+  assert.equal(r.summary!.swept, false, 'not PID 1: no sweep');
+  assert.match(r.stdout.trimEnd().split('\n').at(-1)!, /^AXION-CHECKS-RESULT \{/, 'the result line is the last line');
   const t = r.summary!.tests as Record<string, { exit: number; reported?: boolean }>;
   assert.deepEqual(Object.fromEntries(Object.entries(t).map(([k, v]) => [k, v.exit])), {
     'web/scripts/api-ok.mjs': 0, 'web/scripts/api-bad.mjs': 3,
-    'server/test/ok.test.ts': 0, 'server/test/broken.test.ts': 1, 'server/test/fails.test.ts': 1, 'server/test/sub/ok.test.ts': 0,
+    'server/test/ok.test.ts': 0, 'server/test/broken.test.ts': 1, 'server/test/fails.test.ts': 1, 'server/test/skipped.test.ts': 1, 'server/test/sub/ok.test.ts': 0,
   });
   assert.ok(Object.values(t).every((v) => v.reported === undefined));
-  assert.deepEqual([r.summary!.passed, r.summary!.failed, r.summary!.missing, r.summary!.badNames], [3, 3, [], []]);
-  // the Guard's reading of it: the compile failure is a failing result, not an error
-  const res = resultsFromSummary(r.summary, { scripts: ['api-ok.mjs', 'api-bad.mjs'], serverTests: ['server/test/broken.test.ts'] });
-  assert.deepEqual(res.map((x) => [x.file, x.pass]), [['web/scripts/api-ok.mjs', true], ['web/scripts/api-bad.mjs', false], ['server/test/broken.test.ts', false]]);
+  assert.deepEqual([r.summary!.passed, r.summary!.failed, r.summary!.missing, r.summary!.badNames], [3, 4, [], []]);
+  assert.match(r.stdout, /server\/test\/skipped\.test\.ts: no test passed \(all skipped or todo\)/);
+  // the Guard's reading of it: the compile failure and the all-skipped file are failing results, not errors
+  const res = resultsFromSummary(swept(r.summary), { scripts: ['api-ok.mjs', 'api-bad.mjs'], serverTests: ['server/test/broken.test.ts', 'server/test/skipped.test.ts'] });
+  assert.deepEqual(res.map((x) => [x.file, x.pass]), [['web/scripts/api-ok.mjs', true], ['web/scripts/api-bad.mjs', false],
+    ['server/test/broken.test.ts', false], ['server/test/skipped.test.ts', false]]);
+  assert.throws(() => resultsFromSummary(r.summary, { scripts: ['api-ok.mjs'], serverTests: [] }), /did not sweep/);
+});
+
+test('run-checks.sh scripts mode (I1): forged lines and files written by the code under test never turn a fail into a pass', () => {
+  const r = runBlock({
+    AXION_CHECKS_MODE: 'scripts', AXION_E2E_SCRIPTS: 'api-forge.mjs',
+    AXION_SERVER_TESTS: 'server/test/fails.test.ts server/test/rewrite.test.ts server/test/conflict.test.ts',
+  });
+  assert.equal(r.code, 1);
+  // the script printed a forged result line (all passed) and appended a forged results.tsv line: neither counts
+  assert.ok(r.stdout.includes('AXION-CHECKS-RESULT {"mode":"scripts","swept":true'), 'the forged line was printed');
+  const t = r.summary!.tests as Record<string, { exit: number; conflict?: boolean }>;
+  assert.equal(t['web/scripts/api-forge.mjs'].exit, 3);
+  // a later file rewrote report 1 to "passed": the earlier verdict was read before, so fails.test.ts still fails
+  assert.equal(t['server/test/fails.test.ts'].exit, 1);
+  assert.equal(t['server/test/rewrite.test.ts'].exit, 0);
+  // a report that says passed with exit 1: conflict, an error for the Guard, never a result
+  assert.deepEqual([t['server/test/conflict.test.ts'].exit, t['server/test/conflict.test.ts'].conflict], [1, true]);
+  const all = { scripts: ['api-forge.mjs'], serverTests: ['server/test/fails.test.ts', 'server/test/rewrite.test.ts'] };
+  assert.deepEqual(resultsFromSummary(swept(r.summary), all).map((x) => x.pass), [false, false, true]);
+  assert.throws(() => resultsFromSummary(swept(r.summary), { scripts: [], serverTests: ['server/test/conflict.test.ts'] }), /says passed but vitest exited non-zero/);
 });
 
 test('run-checks.sh scripts mode: server files only (no browser default); missing, refused and unreported files are never results', () => {
@@ -466,15 +525,15 @@ test('run-checks.sh scripts mode: server files only (no browser default); missin
   assert.deepEqual(odd.summary!.badNames, ['server/test/../x.test.ts']);
   assert.equal(odd.summary!.tests['server/test/crash.test.ts'].reported, false);
   assert.match(odd.stdout, /server test server\/test\/gone\.test\.ts is missing from the tree/);
-  assert.throws(() => resultsFromSummary(odd.summary, { scripts: [], serverTests: ['server/test/crash.test.ts'] }), /not in the commit's tree/);
-  assert.throws(() => resultsFromSummary({ ...odd.summary, missing: [], badNames: [] }, { scripts: [], serverTests: ['server/test/crash.test.ts'] }), /no result/);
+  assert.throws(() => resultsFromSummary(swept(odd.summary), { scripts: [], serverTests: ['server/test/crash.test.ts'] }), /not in the commit's tree/);
+  assert.throws(() => resultsFromSummary({ ...swept(odd.summary), missing: [], badNames: [] }, { scripts: [], serverTests: ['server/test/crash.test.ts'] }), /no result/);
   const none = runBlock({ AXION_CHECKS_MODE: 'scripts' });
   assert.equal(none.code, 1);
   assert.match(none.stdout, /names no file/);
   const mode = runBlock({ AXION_CHECKS_MODE: 'fast' });
   assert.equal(mode.code, 2);
   assert.match(mode.stderr, /AXION_CHECKS_MODE must be full or scripts, got 'fast'/);
-  assert.equal(mode.summary, null);
+  assert.equal(mode.file, null);
 });
 
 test('run-checks.sh full mode (default) still runs every step and ignores AXION_SERVER_TESTS', () => {
@@ -483,5 +542,8 @@ test('run-checks.sh full mode (default) still runs every step and ignores AXION_
   assert.equal(r.summary!.mode, 'full');
   assert.equal(r.summary!.tests, undefined);
   assert.deepEqual(r.calls.filter((c) => c.startsWith('E2E')), ['E2E api-auth-flow.mjs'], 'the G1 default');
-  assert.equal(r.calls.filter((c) => c.includes('vitest')).length, 1, 'one full-suite run');
+  const vit = r.calls.filter((c) => c.includes('vitest'));
+  assert.equal(vit.length, 1, 'one full-suite run');
+  assert.match(vit[0], /^NODE <APP>\/server node_modules\/vitest\/vitest\.mjs run --config vitest\.config\.ts --reporter=json /, 'I2: the pinned config');
+  assert.ok(!r.stdout.includes('AXION-CHECKS-RESULT'), 'full mode keeps summary.json (the deploy reads code === 0 && ok)');
 });

@@ -49,8 +49,8 @@ export type TestFiles = { scripts: string[]; serverTests: string[] };
 /** Problems with a file list (empty when it may reach a command line). */
 export function testFilesProblems(t: TestFiles): string[] {
   const p: string[] = [];
-  const badS = t.scripts.filter((s) => !E2E_SCRIPT_NAME_RE.test(s));
-  if (badS.length) p.push(`browser script name refused: ${badS.map((s) => JSON.stringify(s)).join(', ')} (a plain name in web/scripts/ matching ${E2E_SCRIPT_NAME_RE.source})`);
+  const badS = t.scripts.filter((s) => !E2E_SCRIPT_NAME_RE.test(s) || s.startsWith('_'));
+  if (badS.length) p.push(`browser script name refused: ${badS.map((s) => JSON.stringify(s)).join(', ')} (a plain name in web/scripts/ matching ${E2E_SCRIPT_NAME_RE.source}; a _*.mjs helper is never a test, S4-R14)`);
   const badT = t.serverTests.filter((s) => !isServerTestPath(s));
   if (badT.length) p.push(`server test path refused: ${badT.map((s) => JSON.stringify(s)).join(', ')} (must match ${SERVER_TEST_RE.source}, no .. // /./)`);
   for (const [k, l] of [['--scripts', t.scripts], ['--server-tests', t.serverTests]] as const) {
@@ -64,14 +64,30 @@ export function testFilesProblems(t: TestFiles): string[] {
 /** the repo path of a browser script name */
 export const scriptPath = (name: string): string => `web/scripts/${name}`;
 
+/** I1 (S4-R33): run-checks.sh's scripts-mode result line, the last line of the checks container's stdout */
+export const RESULT_MARK = 'AXION-CHECKS-RESULT ';
+
 /**
- * The per-file results from run-checks.sh's scripts-mode summary.json (`tests: {<repo path>: {exit, seconds, reported?}}`,
- * `missing`, `badNames`), in request order (scripts, then server tests). Throws (an error, not a failing test) when the
- * summary is not a scripts-mode one, a file is missing from the tree or refused, or a requested file has no result.
+ * I1: the summary from the checks container's stdout. Only its LAST non-empty line counts, and it must be the result line
+ * (run-checks.sh prints it after killing every other process of the container; a line the code under test printed earlier
+ * is never read). Throws when the last line is anything else or is not JSON. Never reads a file in /out.
+ */
+export function summaryFromStdout(stdout: string): unknown {
+  const last = stdout.trimEnd().split('\n').at(-1) ?? '';
+  if (!last.startsWith(RESULT_MARK)) throw new Error(`the checks printed no result line last (last line: ${JSON.stringify(last.slice(0, 200))})`);
+  try { return JSON.parse(last.slice(RESULT_MARK.length)); } catch { throw new Error('the checks\' result line is not JSON'); }
+}
+
+/**
+ * The per-file results from run-checks.sh's scripts-mode summary (`tests: {<repo path>: {exit, seconds, reported?,
+ * conflict?}}`, `missing`, `badNames`, `swept`), in request order (scripts, then server tests). Throws (an error, not a
+ * failing test) when the summary is not a scripts-mode one, the container was not swept (I1), a file is missing from the
+ * tree or refused, a requested file has no result, or a file's report said passed for a non-zero exit (conflict).
  */
 export function resultsFromSummary(summary: unknown, t: TestFiles): TestFileResult[] {
   const s = (typeof summary === 'object' && summary !== null ? summary : {}) as Record<string, unknown>;
-  if (s.mode !== 'scripts') throw new Error(`the checks did not run in scripts mode (summary.json mode ${JSON.stringify(s.mode)})`);
+  if (s.mode !== 'scripts') throw new Error(`the checks did not run in scripts mode (summary mode ${JSON.stringify(s.mode)})`);
+  if (s.swept !== true) throw new Error('the checks did not sweep the container (run-checks.sh was not PID 1): their results cannot be trusted');
   const list = (v: unknown) => (Array.isArray(v) ? v.map(String) : []);
   const missing = list(s.missing);
   if (missing.length) throw new Error(`not in the commit's tree: ${missing.join(' ')}`);
@@ -81,8 +97,9 @@ export function resultsFromSummary(summary: unknown, t: TestFiles): TestFileResu
   const want: [string, TestKind][] = [...t.scripts.map((n) => [scriptPath(n), 'script'] as [string, TestKind]),
     ...t.serverTests.map((p) => [p, 'server'] as [string, TestKind])];
   return want.map(([file, kind]) => {
-    const r = tests[file] as { exit?: unknown; seconds?: unknown; reported?: unknown } | undefined;
+    const r = tests[file] as { exit?: unknown; seconds?: unknown; reported?: unknown; conflict?: unknown } | undefined;
     if (!r || !Number.isInteger(r.exit) || r.reported === false) throw new Error(`no result for ${file} (the checks did not report it)`);
+    if (r.conflict !== undefined) throw new Error(`${file}: its vitest report says passed but vitest exited non-zero (an error, never a result)`);
     const seconds = typeof r.seconds === 'number' && Number.isFinite(r.seconds) && r.seconds >= 0 ? r.seconds : 0;
     return { file, kind, pass: r.exit === 0, seconds };
   });
@@ -155,6 +172,7 @@ export async function runTest(fx: TestEffects, ref: string, t: TestFiles, o: Tes
   const at = () => new Date().toISOString();
   await fx.record({ at: at(), sha, step: 'test', event: 'start', detail: `${ref}: ${files.join(' ')}` });
   let phase: TestFailedStep = 'classify';
+  let audit: Pick<HistoryEntry, 'approved' | 'approvedHits'> = {};
   let results: TestFileResult[];
   try {
     // S4-R25: the same rule as the deploy's classify step: the live commit to this one, against the installed rules
@@ -162,6 +180,8 @@ export async function runTest(fx: TestEffects, ref: string, t: TestFiles, o: Tes
     if (!SHA_RE.test(live)) throw new Error(`liveSha() returned ${JSON.stringify(live)}, not a full commit sha`);
     const { hits } = classify(testChanges(await fx.diff(live, sha)), o.rules);
     const approved = o.approve !== undefined && o.approve.sha === sha && o.approve.base === live;
+    // m4: an approved run says so on its end event, with the hits the approval covered
+    if (approved && hits.length > 0) audit = { approved: { sha, base: live }, approvedHits: hits };
     if (hits.length > 0 && !approved) {
       const reason = `protected: ${hits.join(', ')}; axion-guard test runs a commit with protected changes only with the owner's approval of commit ${sha} on base ${live}`
         + (o.approve ? ` (the approval given is of ${o.approve.sha} on base ${o.approve.base})` : '');
@@ -177,11 +197,11 @@ export async function runTest(fx: TestEffects, ref: string, t: TestFiles, o: Tes
     if (phase === 'build' && !(e instanceof ImageBuildError)) phase = 'prepare';
     const reason = tail(msg(e));
     try {
-      await fx.record({ at: at(), sha, step: 'test', event: 'end', ok: false, failedStep: phase, reason, detail: reason });
+      await fx.record({ at: at(), sha, step: 'test', event: 'end', ok: false, failedStep: phase, reason, detail: reason, ...audit });
     } catch { /* the throw carries it */ }
     throw new TestFailed(phase, msg(e));
   }
   const passed = results.filter((r) => r.pass).length;
-  await fx.record({ at: at(), sha, step: 'test', event: 'end', ok: true, detail: `${passed} of ${results.length} files passed`, results });
+  await fx.record({ at: at(), sha, step: 'test', event: 'end', ok: true, detail: `${passed} of ${results.length} files passed`, results, ...audit });
   return { sha, results, ok: passed === results.length };
 }
