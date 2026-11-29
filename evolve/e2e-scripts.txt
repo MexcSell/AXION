@@ -21,3 +21,6 @@ api-chat-model-retry.mjs
 api-ledger-diff-retry.mjs
 api-brief-retry.mjs
 api-dimensions-retry.mjs
+
+# Evolution step 4: the Strategy section of Settings › Evolution (the versions, the bench runs, the rollback select)
+api-evolve-strategy.mjs

@@ -96,7 +96,7 @@ test('the list is read from the Guard\'s installed evolve/ (config), never from 
   assert.ok(!cfg.e2eScriptsFile.startsWith(cfg.repo), 'not inside the Guard\'s repository of candidates');
 });
 
-test('the repository\'s e2e-scripts.txt parses, holds the 15 agent scripts that exist, and not api-flows.mjs (R6)', () => {
+test('the repository\'s e2e-scripts.txt parses, holds the 15 agent scripts and the step 4 Strategy script (m4), all existing, and not api-flows.mjs (R6)', () => {
   const list = parseE2eList(REPO_LIST);
   const agent = [
     'api-livestatus-loading.mjs', 'h6-live-loading.mjs', 'api-brief-error-alert.mjs', 'api-ledger-error-alert.mjs',
@@ -105,6 +105,7 @@ test('the repository\'s e2e-scripts.txt parses, holds the 15 agent scripts that 
     'api-chat-model-retry.mjs', 'api-ledger-diff-retry.mjs', 'api-brief-retry.mjs', 'api-dimensions-retry.mjs',
   ];
   for (const a of agent) assert.ok(list.includes(a), a);
+  assert.ok(list.includes('api-evolve-strategy.mjs'), 'm4: the Settings › Evolution Strategy section stays checked on every deploy');
   assert.ok(!list.includes('api-flows.mjs'));
   for (const s of list) readFileSync(new URL(`../../web/scripts/${s}`, import.meta.url)); // throws if a listed script is missing
 });
