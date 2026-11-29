@@ -148,10 +148,32 @@ export class TestFailed extends Error {
 /**
  * S4-R27: build() throws this (and only this) when the docker build of the commit's app image or checks image failed: the
  * commit's own fault. Every other build() failure is the Guard's preparation (failedStep 'prepare').
+ * m9: "failed" means candidateBuildFailed() of the build's output: a RUN step of the Dockerfile exited non-zero and nothing
+ * points at the host. A timeout, a daemon or disk fault, a killed step or a failure outside a RUN step is not the commit's
+ * (failedStep 'prepare': the runner's error, never an unsolved bench task).
  */
 export class ImageBuildError extends Error {
   readonly image: 'app' | 'checks';
   constructor(image: 'app' | 'checks', message: string) { super(message); this.image = image; }
+}
+
+/** m9: the legacy builder's (DOCKER_BUILDKIT=0, as build() runs it) and BuildKit's words for a RUN step that exited non-zero */
+const STEP_FAILED_RE = /returned a non-zero code: (\d+)|did not complete successfully: exit code: (\d+)/g;
+/** m9: words that point at the host, not at the commit: a full disk, an I/O error, the daemon unreachable or gone */
+const HOST_FAULT_RE = /no space left on device|\bENOSPC\b|input\/output error|\bEIO\b|cannot connect to the docker daemon|error during connect|is the docker daemon running/i;
+
+/**
+ * m9: whether a failed `docker build`'s output (stderr and stdout) shows the commit's own fault: the last RUN step failure it
+ * reports exited with a code below 128 (128+ is a signal: 137 is the OOM killer), and no host fault is named anywhere. Fail
+ * safe: anything else is the Guard's (an error, never a score). Code under test can print a host-fault word on purpose; that
+ * only turns its own run into an error.
+ */
+export function candidateBuildFailed(output: string): boolean {
+  const steps = [...output.matchAll(STEP_FAILED_RE)];
+  const last = steps.at(-1);
+  if (!last) return false;
+  const code = Number(last[1] ?? last[2]);
+  return Number.isInteger(code) && code > 0 && code < 128 && !HOST_FAULT_RE.test(output);
 }
 
 /**

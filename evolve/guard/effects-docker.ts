@@ -16,7 +16,7 @@ import type { GuardConfig } from './config.ts';
 import type { Host, RunOpts, RunResult } from './host.ts';
 import { assertSha } from './effects-git.ts';
 import { E2E_SCRIPT_NAME_RE } from './e2e-scripts.ts';
-import { ImageBuildError, resultsFromSummary, summaryFromStdout, testFilesProblems } from './test-run.ts';
+import { candidateBuildFailed, ImageBuildError, resultsFromSummary, summaryFromStdout, testFilesProblems } from './test-run.ts';
 import type { TestFileResult, TestFiles } from './test-run.ts';
 import { envFileValue, errTail, imageTag, parseHealth, readSummary, renderFrontConf, resolveRunAs, writeAtomic } from './effects-util.ts';
 
@@ -344,9 +344,17 @@ export function dockerOps(cfg: GuardConfig, host: Host, ctx: DeployContext) {
         const deps = n.build(`${tag}-deps`);
         const browsers = n.build(`${tag}-browsers`);
         const b = (args: string[]) => must(['build', '--force-rm', ...args, base], { timeoutMs: cfg.buildTimeoutMs, env: BUILD_ENV });
-        /** S4-R27: the candidate's own image builds; their failure is an ImageBuildError (the lockfile stages are not) */
+        /**
+         * S4-R27: the candidate's own image builds; their failure is an ImageBuildError (the lockfile stages are not). m9: only
+         * when the output shows a failed RUN step of the commit (candidateBuildFailed); a timeout (host.run throws), a daemon or
+         * disk fault, a killed step is a plain error (failedStep 'prepare')
+         */
         const own = async (image: 'app' | 'checks', args: string[]) => {
-          try { await b(args); } catch (e) { throw new ImageBuildError(image, msg(e)); }
+          const r = await docker(['build', '--force-rm', ...args, base], { timeoutMs: cfg.buildTimeoutMs, env: BUILD_ENV });
+          if (r.code === 0) return;
+          const text = `docker build: ${errTail(r)}`;
+          if (candidateBuildFailed(`${r.stderr}\n${r.stdout}`)) throw new ImageBuildError(image, text);
+          throw new Error(`${text} (not a failed build step of the commit: the Guard's or the host's fault)`);
         };
         // R31: the candidate's web build (its vite.config.ts) runs as the worker user, never as the image's node (uid 1000)
         const [buildUid, buildGid] = (await worker()).split(':');

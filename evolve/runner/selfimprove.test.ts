@@ -86,6 +86,8 @@ type Plan = {
   settingsNow?: () => DbSettings | null;
   /** after each judge run of the bench (strategy version, task) */
   onJudge?: (v: number, t: string) => void;
+  /** the Guard's answer for strategy v on task t instead of the judge results (m9) */
+  guard?: (v: number, t: string) => { kind: 'error'; text: string } | { kind: 'build'; text: string } | undefined;
 };
 
 function fake(plan: Plan = {}) {
@@ -118,7 +120,7 @@ function fake(plan: Plan = {}) {
     async strategyActivate() { return { ok: true as const, version: 1, retired: 2 }; },
     async benchStart(b: (typeof benchStarts)[number]) { calls.push(`benchStart:v${b.strategyVersion}:${b.split}`); benchStarts.push(b); benchVersion = b.strategyVersion; return { ok: true as const }; },
     async benchResult() { return { ok: true as const }; },
-    async benchEnd() { return { ok: true as const }; },
+    async benchEnd(e: { state: string }) { calls.push(`benchEnd:v${benchVersion}:${e.state}`); return { ok: true as const }; },
     async benchCountToday() { return 0; },
     async benchCached(q: { strategyVersion: number; split: string; benchBase: string; maxAgeDays?: number }) { calls.push(`benchCached:v${q.strategyVersion}:${q.split}`); return plan.cached?.(q) ?? null; },
     async settingsSet() {},
@@ -169,6 +171,8 @@ function fake(plan: Plan = {}) {
     async guardTest(ref: string) {
       const t = /-(t\d+)$/.exec(ref)![1];
       plan.onJudge?.(benchVersion, t);
+      const g = plan.guard?.(benchVersion, t);
+      if (g) return g;
       return { kind: 'ok' as const, results: new Map(tasks.find((x) => x.id === t)!.judgeTests.map((p) => [p, solve(benchVersion, t)])) };
     },
     async benchRemove() {},
@@ -419,6 +423,19 @@ test('a stopped bench → outcome stopped, no decision; an error → error, no d
     assert.equal((await tick(h))?.outcome, 'error');
     assert.ok(!h.calls.includes('propose'));
   }
+});
+
+test('m9: a Guard fault in the active\'s fresh run ends that run and the cycle error: never scored, no decision, nothing cached; only the candidate\'s own build failure is unsolved', async () => {
+  const f = fake({ guard: (v) => (v === 1 ? { kind: 'error', text: 'axion-guard test exited 1: docker build: no space left on device' } : undefined) });
+  assert.deepEqual(await tick(f), { kind: 'self-improve', outcome: 'error', version: 2 });
+  assert.deepEqual(f.decides.filter((d) => d.state === 'active'), []);
+  assert.ok(f.calls.includes('benchEnd:v2:done') && f.calls.includes('benchEnd:v1:error'), f.calls.join(' '));
+  assert.ok(!f.calls.includes('benchEnd:v1:done'), 'the errored run is never a done (cached) run');
+  assert.match(String(cycleLines(f.history).at(-1)!.reason), /the active's train run failed: .*no space left on device; no decision/);
+  // a failedStep 'build' (the commit's own build) is a score: the active's run is done, that task unsolved
+  const g = fake({ guard: (v, t) => (v === 1 && t === 't148' ? { kind: 'build', text: 'vite: cannot resolve ./x.css' } : undefined) });
+  await tick(g);
+  assert.ok(g.calls.includes('benchEnd:v1:done'), g.calls.join(' '));
 });
 
 test('the cached active score is reused within 7 days (train with results, holdout aggregates); a cache that does not match the task set is benched again', async () => {

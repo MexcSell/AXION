@@ -7,7 +7,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { main, parseArgs, UsageError } from './cli.ts';
-import { ImageBuildError, isServerTestPath, resultsFromSummary, runTest, SERVER_TEST_RE, summaryFromStdout, TestFailed, testChanges } from './test-run.ts';
+import { candidateBuildFailed, ImageBuildError, isServerTestPath, resultsFromSummary, runTest, SERVER_TEST_RE, summaryFromStdout, TestFailed, testChanges } from './test-run.ts';
 import type { TestEffects } from './test-run.ts';
 import type { HistoryEntry } from './deploy.ts';
 import { fakeHost } from './testing.ts';
@@ -39,13 +39,20 @@ function run(dir: string, f: ReturnType<typeof fakeHost>, argv: string[]) {
  * LIVE → SHA is `diff`, build succeeds unless `failBuild` names the nth docker build (1 = the first) to fail, and the checks
  * container writes `summary`
  */
-function testHost(summary: unknown | null, code = 1, o: { diff?: string; failBuild?: number; lsTree?: string; diffs?: Record<string, string>; ancestors?: string[] } = {}) {
+/** the legacy builder's output of a RUN step of the candidate that failed (DOCKER_BUILDKIT=0) */
+const STEP_FAIL = 'Step 9/12 : RUN cd web && vite build\n ---> Running in 0123456789ab\nvite: cannot resolve ./x.css\nThe command \'/bin/sh -c cd web && vite build\' returned a non-zero code: 1';
+
+function testHost(summary: unknown | null, code = 1, o: { diff?: string; failBuild?: number; lsTree?: string; diffs?: Record<string, string>; ancestors?: string[];
+  buildFail?: { code: number; stderr: string } | 'timeout' } = {}) {
   let builds = 0;
   return fakeHost((c) => {
     const a = c.args;
     if (c.cmd === 'id') return { stdout: a[0] === '-u' ? '998\n' : '997\n' };
     if (c.cmd === 'tar') return {};
-    if (c.cmd === 'docker' && a[0] === 'build' && ++builds === o.failBuild) return { code: 1, stderr: 'vite: cannot resolve ./x.css' };
+    if (c.cmd === 'docker' && a[0] === 'build' && ++builds === o.failBuild) {
+      if (o.buildFail === 'timeout') throw new Error('docker build timed out after 1800000 ms');
+      return o.buildFail ?? { code: 1, stderr: STEP_FAIL };
+    }
     if (c.cmd === 'git') {
       const g = a.slice(2).join(' ');
       if (g === 'rev-parse --verify evolve/main^{commit}' || g === `rev-parse --verify ${SHA}^{commit}`) return { stdout: `${SHA}\n` };
@@ -409,12 +416,33 @@ test('main test (S4-R27): the app or the checks image does not build → failedS
     const tag = app ? app.split(' -t axion-app:')[1].split(' ')[0] : '';
     assert.equal(f.lines().includes(`docker image rm axion-app:${tag}`), n > 2, `build ${n}: ${f.lines().join('\n')}`);
   }
+  // m9: a host fault in the candidate's own image build is never the commit's: a full disk, the daemon gone, a killed step
+  // (137: the OOM killer), a timeout, a failure outside a RUN step → prepare (the runner's error, never an unsolved task)
+  for (const fail of [{ code: 1, stderr: `${STEP_FAIL.replace('vite: cannot', 'ENOSPC: no space left on device, cannot')}` },
+    { code: 1, stderr: 'Cannot connect to the Docker daemon at unix:///var/run/docker.sock. Is the docker daemon running?' },
+    { code: 1, stderr: STEP_FAIL.replace('code: 1', 'code: 137') }, { code: 1, stderr: 'COPY failed: failed to copy files: input/output error' },
+    { code: 1, stderr: 'vite: cannot resolve ./x.css' }, 'timeout'] as const) {
+    const d = root();
+    const h = testHost(SUMMARY, 1, { failBuild: 2, buildFail: fail });
+    assert.equal((await run(d, h, ['test', 'evolve/main', '--server-tests', SRV])).code, 1);
+    assert.equal(history(d)[1].failedStep, 'prepare', JSON.stringify(fail));
+  }
   // the Guard's preparation: a candidate .gitattributes is refused before any docker build → prepare, never build
   const dir = root();
   const f = testHost(SUMMARY, 1, { lsTree: `${SRV}\0web/.gitattributes\0` });
   assert.equal((await run(dir, f, ['test', 'evolve/main', '--server-tests', SRV])).code, 1);
   assert.equal(history(dir)[1].failedStep, 'prepare');
   assert.ok(!f.lines().some((l) => l.startsWith('docker build ')));
+});
+
+test('candidateBuildFailed (m9): a RUN step that exited 1..127 with no host fault named; anything else is not the commit\'s', () => {
+  assert.ok(candidateBuildFailed(STEP_FAIL));
+  assert.ok(candidateBuildFailed('#12 ERROR: process "/bin/sh -c npm run build" did not complete successfully: exit code: 2'));
+  for (const bad of ['', 'vite: cannot resolve ./x.css', STEP_FAIL.replace('code: 1', 'code: 137'), STEP_FAIL.replace('code: 1', 'code: 0'),
+    `${STEP_FAIL}\nwrite /var/lib/docker/tmp: no space left on device`, `npm ERR! code ENOSPC\n${STEP_FAIL}`, `EIO: i/o\n${STEP_FAIL}`,
+    'error during connect: Post "http://docker/build": EOF', 'failed to compute cache key: "/x" not found']) {
+    assert.equal(candidateBuildFailed(bad), false, bad);
+  }
 });
 
 test('testChanges (S4-R32): deletions dropped, a rename keeps only its new side; A, M, C and other letters kept', () => {

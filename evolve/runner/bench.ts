@@ -18,7 +18,9 @@
 // day cap), on PAUSED, a quota pause, a run halt, the Settings pause or a stop signal: `bench-end stopped`, never `done`, so a partial run is never used for a decision. A busy Guard is waited for in
 // place (never a failed task). S4-R27: an infrastructure failure (the engineer's docker/CLI/API failing, a typecheck that
 // never ran, a commit or diff that threw, a Guard error) ends the run `error`: never cached, never a decision. A Guard build
-// failure the candidate's code caused (its history end event: failedStep 'build') is unsolved with failedStep 'build'.
+// failure the candidate's code caused (its history end event: failedStep 'build') is unsolved with failedStep 'build'. m9:
+// the Guard says 'build' only for a failed RUN step of the commit's own image; a timeout, disk, daemon or killed step is
+// 'prepare', so a host fault in any run (the active's fresh run included) is that run's error, never a score.
 // History: only `bench` lines (never claim/deploy/end with B-* ids: the day cap, signals and the scorecard read those). At
 // runner start (and before a manual run) every run whose start line has no end line is closed `stopped` (M14).
 
