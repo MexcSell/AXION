@@ -15,7 +15,7 @@ import { useData, allApprovals, useVisibleMissions } from '@/store/data';
 import { AGENTS } from '@/data/agents';
 import { Segmented } from '@/components/ui/Form';
 import { isApi } from '@/api/mode';
-import { useScorecard, rowOf, fmtRow, trendOf } from '@/api/scorecard';
+import { useScorecard, rowOf, fmtRow, trendOf, bumpScorecard } from '@/api/scorecard';
 import { useThroughput } from '@/api/throughput';
 import { ThroughputChart } from '@/components/viz/ThroughputChart';
 import { IconButton } from '@/components/ui/IconButton';
@@ -127,7 +127,7 @@ export function CompanyScorecard() {
             <span className="row" style={{ gap: 2 }} onClick={(e) => e.stopPropagation()}><GuardTrigger compact g={mg.byId('scorecard.throughput')} /><HelpTrigger k="scorecard.throughput" /></span>
           </div>
         )}
-        {!shown && (error ? <LiveStatus key="err" kind="error" className="dim sc-empty">{error}</LiveStatus> : <LiveStatus key="load" className="dim sc-empty">Reading the scorecard…</LiveStatus>)}
+        {!shown && (error ? <LiveStatus key="err" kind="error" className="dim sc-empty">{error} <button type="button" className="btn sm ghost" data-scorecard-retry onClick={bumpScorecard}>Retry</button></LiveStatus> : <LiveStatus key="load" className="dim sc-empty">Reading the scorecard…</LiveStatus>)}
       </div>
       <footer className="sc-foot">
         <span className="dim ellipsis">{shown ? range(shown) : WINDOW_LABEL[win]} · visible missions</span>
