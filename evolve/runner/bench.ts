@@ -7,7 +7,8 @@
 //   − evolve/e2e-scripts.txt (m3: it names judge scripts), its own commit: the engineer's base, so
 //   the gates see only the engineer's work) exported to <root>/bench/<run>/<task>/tree → engineer (web-dev-01, a synthetic
 //   mission B-<task> with the task's request, the strategy's guidance, the real change's caps) → the commit → the diff gates
-//   (protected paths, flags, secret scan, S4-R34: a file at a path the prepared commit removed: any hit fails the task) →
+//   (protected paths, flags, secret scan, S4-R34: a file at a path the prepared commit removed, other than this task's own
+//   judge paths (S4-R36: the judge commit overwrites those): any hit fails the task) →
 //   importObjects → typecheck → the judge commit (every path the prepared commit removed taken out again, then the judge
 //   files laid on the engineer's commit, overwriting whatever it put there) at incoming/evolve-bench-<run>-<task> →
 //   `axion-guard test --base <bench base>` with the judge tests (S4-R34: classified against the bench base the trees descend
@@ -430,7 +431,8 @@ async function runTask(fx: RunnerEffects, c: { run: string; task: BenchTask; bas
   }
   // S4-R34: a file at a path the prepared commit removed (another task's judge test, a hidden test, web/docs/, evolve/bench/,
   // the e2e list) is refused: the Guard would see it as a change of the bench base's file, and the tree must keep its shape
-  const atRemoved = d.files.filter((f) => f.status !== 'D' && benchRemovedPath(f.path, c.drop)).map((f) => f.path);
+  // S4-R36: a file at this task's own judge path is exempt: the judge commit overwrites it with the judge's content
+  const atRemoved = d.files.filter((f) => f.status !== 'D' && benchRemovedPath(f.path, c.drop) && !t.judgeTests.includes(f.path)).map((f) => f.path);
   if (atRemoved.length > 0) fx.log(`bench ${t.id}: the engineer wrote ${atRemoved.length} file(s) at paths the bench tree removed; gates failed`);
   if (g.protectedHits.length > 0 || g.flags.length > 0 || atRemoved.length > 0) return unsolved('gates', secs, d.files.length);
   await fx.importObjects(changeDir, c.base, sha);

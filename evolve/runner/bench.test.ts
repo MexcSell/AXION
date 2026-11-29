@@ -244,15 +244,24 @@ test('a gates failure counts as not solved, with failedStep gates (a flag, a pro
   assert.deepEqual(results(g.calls).map((b) => [b.taskId, b.failedStep]), [['t1', 'typecheck'], ['t2', 'engineer']]);
 });
 
-test('S4-R34: an engineer file at a path the bench tree removed fails the gates (unsolved, failedStep gates); the Guard never runs for it', async () => {
+test('S4-R34/S4-R36: an engineer file at a path the bench tree removed fails the gates (unsolved, failedStep gates; the Guard never runs for it), except at the task\'s own judge path', async () => {
   const at = (path: string, status: 'A' | 'M' | 'R' = 'A') => ({ text: `diff --git a/${path} b/${path}\nnew file mode 100644\n--- /dev/null\n+++ b/${path}\n@@ -0,0 +1 @@\n+// x\n`, files: [{ path: 'web/src/x.ts', status: 'M' as const }, { path, status }], stat: '' });
-  const paths = ['web/scripts/api-t2.mjs', 'web/scripts/api-t3-hidden.mjs', 'web/scripts/api-skipped.mjs', 'web/docs/notes.md', 'evolve/e2e-scripts.txt', 'web/scripts/api-t1.mjs'];
+  const paths = ['web/scripts/api-t2.mjs', 'web/scripts/api-t1-hidden.mjs', 'web/scripts/api-t3-hidden.mjs', 'web/scripts/api-skipped.mjs', 'web/docs/notes.md', 'evolve/bench/x.json', 'evolve/e2e-scripts.txt'];
   for (const p of paths) {
     const f = fakeBench({ tasks: [task('t1'), task('t2'), task('t3', 'holdout')], diff: (t) => (t === 't1' ? at(p, p.startsWith('web/scripts') ? 'R' : 'A') : at('web/src/y.ts', 'M')) });
     const r = await runBench(f.fx, { strategy: STRATEGY, split: 'train', purpose: 'cycle' });
     assert.equal(r.kind, 'done', p);
     assert.deepEqual(results(f.calls).map((b) => [b.taskId, b.solved, b.failedStep]), [['t1', false, 'gates'], ['t2', true, null]], p);
     assert.deepEqual(f.guardCalls.map((g) => g.ref.slice(-2)), ['t2'], p);
+  }
+  // S4-R36: a file at the task's own judge path is not refused: the judge commit overwrites it; it is judged (always status A:
+  // the prepared tree lacks the file, so the engineer can only add it)
+  for (const status of ['A'] as const) {
+    const j = fakeBench({ tasks: [task('t1'), task('t2'), task('t3', 'holdout')], diff: (t) => at(`web/scripts/api-${t}.mjs`, status) });
+    assert.equal((await runBench(j.fx, { strategy: STRATEGY, split: 'train', purpose: 'cycle' })).kind, 'done');
+    assert.deepEqual(results(j.calls).map((b) => [b.taskId, b.solved, b.failedStep]), [['t1', true, null], ['t2', true, null]], status);
+    assert.deepEqual(j.guardCalls.map((g) => g.ref.slice(-2)), ['t1', 't2']);
+    assert.deepEqual(j.calls.filter((c) => c.cmd === 'judge-commit').map((c) => c.body), [{ 'web/scripts/api-t1.mjs': '// judge of t1\n' }, { 'web/scripts/api-t2.mjs': '// judge of t2\n' }], 'the judge content wins');
   }
   // a deleted file is never a write; a path that only starts like a removed one is not removed
   const g = fakeBench({ diff: () => ({ ...at('web/docsx/a.md'), files: [{ path: 'web/docsx/a.md', status: 'A' as const }, { path: 'web/src/z.ts', status: 'D' as const }] }) });
