@@ -145,7 +145,7 @@ function fake(s: Partial<Script> = {}) {
   const revertsFiled: { mission: string; commit: string; by: string }[] = [];
   /** step 4: the strategy reads and seeds (kept out of `calls`: many tests pin `calls` exactly) */
   const strategyCalls: string[] = [];
-  const guardTests: { ref: string; scripts: string[]; serverTests: string[] }[] = [];
+  const guardTests: { ref: string; scripts: string[]; serverTests: string[]; approve?: { sha: string; base: string } }[] = [];
   const fx: RunnerEffects = {
     missions: {
       async halted() { calls.push('halted'); return s.halted?.() ?? { halted: false }; },
@@ -288,9 +288,9 @@ function fake(s: Partial<Script> = {}) {
     },
     async isAncestor(a, b) { calls.push('isAncestor'); return s.isAncestor?.(a, b) ?? true; },
     // ---- step 4 (Task 4) ----
-    async guardTest(ref, scripts, serverTests) {
+    async guardTest(ref, scripts, serverTests, approve) {
       calls.push(`guardTest:${ref}`);
-      guardTests.push({ ref, scripts, serverTests });
+      guardTests.push({ ref, scripts, serverTests, ...(approve ? { approve } : {}) });
       if (s.guardTest) return s.guardTest(ref, scripts, serverTests);
       const pass = !ref.endsWith('-base');
       return { kind: 'ok', results: new Map([...scripts.map((x) => `web/scripts/${x}`), ...serverTests].map((f) => [f, pass])) };
@@ -2068,14 +2068,10 @@ test('proof: busy past 30 min ends the change failed (never a refusal, never an 
   assert.equal(t.finish()[0].body.outcome, 'completed');
 });
 
-test('proof: skipped for --inject-failure runs and for reverts; a held change (R34) is proven before it is held', async () => {
+test('proof: skipped for --inject-failure runs and for reverts', async () => {
   const f = fake({ diff: withTest(), deploys: [rolledBack()] });
   await once(f.fx, { inject: true });
   assert.ok(!f.calls.some((c) => c.startsWith('guardTest')), 'no proof on an inject-failure run');
-  const h = fake({ diff: withTest([{ path: 'evolve/guard/x.ts', status: 'A' }]) });
-  await once(h.fx, { inject: false });
-  assert.equal(h.finish()[0].body.outcome, 'needs_owner');
-  inOrder(h.calls, ['reviewer', `guardTest:${shaOf(1)}`, 'setRef:incoming/evolve-M-1-a1']);
   const r = fake({ missions: [], wentLive: [{ mission: 'M-1', commit: TARGET }], config: revertCfg(),
     diff: revertDiffs({ ...REVERT_DIFF, files: [...REVERT_DIFF.files, { path: NEW_TEST, status: 'A' }] }), patchId: (d) => (d === TARGET_DIFF.text ? 'd'.repeat(40) : '9'.repeat(40)) });
   await once(r.fx, { inject: false });
@@ -2102,4 +2098,65 @@ test('P11: once --inject-vacuous adds a vacuous browser check after the engineer
   await once(g.fx, { inject: false, vacuous: true });
   assert.match(g.finish()[0].body.text, /inject-vacuous run: the proof check did NOT refuse the injected vacuous test/);
   assert.ok(!g.calls.includes('deploy'));
+});
+
+// ---- S4-R25 (fix round 1, C1): a change the gates hit is never built before the owner's approval; approve proves it ----
+const LOCKED = [{ path: 'server/package.json', status: 'M' as const }, { path: 'server/package-lock.json', status: 'M' as const }];
+
+test('S4-R25: a protected lockfile change with a new test is held unproven: guardTest never runs before the approval', async () => {
+  const h = fake({ diff: withTest(LOCKED) });
+  await once(h.fx, { inject: false });
+  assert.equal(h.finish()[0].body.outcome, 'needs_owner');
+  assert.ok(!h.calls.some((c) => c.startsWith('guardTest') || c.startsWith('baseWithTests')), h.calls.join(' → '));
+  assert.deepEqual(proofLines(h.history), []);
+  assert.equal(h.refs['incoming/evolve-M-1-a1'], shaOf(1), 'held at its ref');
+  // an inject-vacuous run with a hit ends before the typecheck (never held, never built)
+  const v = fake({ diff: withTest(LOCKED) });
+  await once(v.fx, { inject: false, vacuous: true });
+  assert.match(v.finish()[0].body.text, /^inject-vacuous run: the engineer's change needs the owner/);
+  assert.ok(!v.calls.includes('typecheck') && !v.calls.some((c) => c.startsWith('guardTest')));
+});
+
+test('S4-R25: approve proves the held change with the approval flags before the deploy; passed → deployed', async () => {
+  const h = fake({ diff: withTest(LOCKED) });
+  await once(h.fx, { inject: false });
+  const r = await approve(h.fx, 'M-1');
+  assert.equal(r.code, 0, r.message);
+  inOrder(h.calls, ['approved', 'baseWithTests:web/scripts/x-check.mjs', 'guardTest:incoming/evolve-proof-M-1-a1-base', 'deleteRef:incoming/evolve-proof-M-1-a1-base',
+    `guardTest:${shaOf(1)}`, 'deploy', 'finish:completed']);
+  assert.deepEqual(h.guardTests.map((t) => t.approve), [{ sha: `p${shaOf(1).slice(1)}`, base: BASE }, { sha: shaOf(1), base: BASE }]);
+  assert.deepEqual(proofLines(h.history).map((e) => [e.outcome, e.by]), [['passed', 'approve']]);
+  assert.equal(h.engineerInputs.length, 1);
+});
+
+test('S4-R25: a refused proof at approve ends the change failed with the feedback (no engineer attempt, nothing deployed); an error keeps it held', async () => {
+  const h = fake({ diff: withTest(LOCKED), guardTest: (_ref, scripts) => ({ kind: 'ok', results: new Map(scripts.map((x) => [`web/scripts/${x}`, true])) }) });
+  await once(h.fx, { inject: false });
+  const r = await approve(h.fx, 'M-1');
+  assert.equal(r.code, 1);
+  assert.ok(!h.calls.includes('deploy'));
+  assert.equal(h.engineerInputs.length, 1, 'never back to the engineer after the approval');
+  const fin = h.finish().at(-1)!;
+  assert.equal(fin.body.outcome, 'failed');
+  assert.equal(fin.body.evolve.state, 'rejected');
+  assert.match(fin.body.text, /The proof check did not accept the approved change .*\n- the test web\/scripts\/x-check\.mjs passes without your change: it does not prove the change/);
+  assert.equal(h.history.at(-1)!.event, 'end');
+  assert.equal(h.history.at(-1)!.outcome, 'rejected');
+  assert.ok(!('incoming/evolve-M-1-a1' in h.refs), 'the held ref goes');
+  assert.equal((await approve(h.fx, 'M-1')).code, 1, 'handled: a second approve finds nothing to deploy');
+
+  let n = 0;
+  const e = fake({ diff: withTest(LOCKED), guardTest: (ref, scripts) => (n++ === 0 ? { kind: 'error', needsOwner: true, text: 'needs_owner: axion-guard test refused it' }
+    : { kind: 'ok', results: new Map(scripts.map((x) => [`web/scripts/${x}`, !ref.endsWith('-base')])) }) });
+  await once(e.fx, { inject: false });
+  const re = await approve(e.fx, 'M-1');
+  assert.equal(re.code, 1);
+  assert.match(re.message, /could not run \(needs_owner: axion-guard test refused it\)/);
+  assert.ok(!e.calls.includes('deploy'));
+  assert.equal(e.finish().at(-1)!.body.outcome, 'needs_owner');
+  assert.equal(e.history.at(-1)!.event, 'held', 'still held');
+  assert.equal(e.refs['incoming/evolve-M-1-a1'], shaOf(1));
+  const again = await approve(e.fx, 'M-1');
+  assert.equal(again.code, 0, again.message);
+  assert.ok(e.calls.includes('deploy'));
 });

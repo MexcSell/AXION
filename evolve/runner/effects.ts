@@ -33,7 +33,7 @@ import { SIGNAL_BOUNDS } from './signals.ts';
 import { validRequest } from './revert.ts';
 import { CAPS, CLI_ENV_DIR, CONTAINER_PREFIXES, DB_USER, WORKER_USER, GUARD_BIN, GUARD_LOG_DIR, WORKER_PREFIXES, HISTORY_KEEP, MAX_DIFF_BYTES, REF_PREFIX, SOCKET_DIR, TIMING } from './config.ts';
 import type { RunnerPaths } from './config.ts';
-import { parseTestEnd, VACUOUS_SCRIPT, vacuousPath } from './proof.ts';
+import { parseTestEnd, PROOF_REF_PREFIX, VACUOUS_SCRIPT, vacuousPath } from './proof.ts';
 import type { GuardTestAnswer } from './proof.ts';
 import { E2E_SCRIPT_NAME_RE } from '../guard/e2e-scripts.ts';
 
@@ -662,7 +662,7 @@ export function makeEffects(o: EffectsOptions): RunnerEffects {
    * step 4 (Task 4): `axion-guard test` (Task 2), started like a deploy (detached, stdout/stderr into files). The answer is the exit
    * code AND the Guard's history `test` end event for the ref's commit written during this run (P3): stdout never decides.
    */
-  async function guardTest(ref: string, scripts: string[], serverTests: string[]): Promise<GuardTestAnswer> {
+  async function guardTest(ref: string, scripts: string[], serverTests: string[], approve?: { sha: string; base: string }): Promise<GuardTestAnswer> {
     const names = scripts.map((x) => (x.startsWith('web/scripts/') ? x.slice('web/scripts/'.length) : x));
     const bad = names.filter((x) => !E2E_SCRIPT_NAME_RE.test(x));
     if (bad.length) return { kind: 'error', text: `a browser script name the Guard refuses: ${bad.slice(0, 5).map((x) => JSON.stringify(x.slice(0, 80))).join(', ')}` };
@@ -670,7 +670,12 @@ export function makeEffects(o: EffectsOptions): RunnerEffects {
     if (names.length + serverTests.length === 0) return { kind: 'error', text: 'no test file to run' };
     let sha: string;
     try { sha = /^[0-9a-f]{40}$/.test(ref) ? ref : await revParse(`${ref}^{commit}`); } catch (e) { return { kind: 'error', text: `the ref ${ref} cannot be resolved: ${msg(e).slice(0, 200)}` }; }
-    const args = ['test', ref, ...(names.length ? ['--scripts', names.join(',')] : []), ...(serverTests.length ? ['--server-tests', serverTests.join(',')] : [])];
+    if (approve) {
+      try { assertSha(approve.sha, 'test approve sha'); assertSha(approve.base, 'test approve base'); } catch (e) { return { kind: 'error', text: msg(e) }; }
+      if (approve.sha !== sha) return { kind: 'error', text: `the approval names ${approve.sha.slice(0, 12)}, but ${ref} is at ${sha.slice(0, 12)}` };
+    }
+    const args = ['test', ref, ...(names.length ? ['--scripts', names.join(',')] : []), ...(serverTests.length ? ['--server-tests', serverTests.join(',')] : []),
+      ...(approve ? ['--approve', approve.sha, '--approve-base', approve.base] : [])];
     const offset = await sizeOf(P.guardHistory);
     await mkdir(guardLogDir, { recursive: true, mode: 0o700 });
     await chmod(guardLogDir, 0o700);
@@ -685,6 +690,8 @@ export function makeEffects(o: EffectsOptions): RunnerEffects {
     let h = await readFrom(P.guardHistory, offset);
     if (h.size < offset) h = await readFrom(P.guardHistory, 0); // rotated or truncated meanwhile: the whole file
     const end = parseTestEnd(h.text, sha);
+    // S4-R25: exit 3 = the ref holds protected changes and no (matching) approval was given; never a pass
+    if (code === 3) return { kind: 'error', needsOwner: true, text: `needs_owner: axion-guard test refused ${sha.slice(0, 12)} without the owner's approval (protected changes)${end?.detail ? `: ${end.detail}` : ''}` };
     if (code !== 0) return { kind: 'error', text: `axion-guard test exited ${code}: ${end?.detail ?? (stderr || 'no detail')}` };
     if (!end) return { kind: 'error', text: `axion-guard test exited 0 but its history has no test end event for ${sha.slice(0, 12)}` };
     if (!end.ok || end.results === null) return { kind: 'error', text: `axion-guard test recorded no results for ${sha.slice(0, 12)}${end.detail ? `: ${end.detail}` : ''}` };
@@ -810,6 +817,15 @@ export function makeEffects(o: EffectsOptions): RunnerEffects {
       for (const e of await readdir(P.changes)) {
         await rm(join(P.changes, e), { recursive: true, force: true });
         removed.push(join(P.changes, e));
+      }
+      // step 4 (Task 4, M4): the proof check's base-plus-tests refs (P1) a killed runner left (kept while a Guard still runs)
+      if (existsSync(P.repo) && !(await guardBusy())) {
+        const fr = await git(['for-each-ref', '--format=%(refname)', `refs/heads/${PROOF_REF_PREFIX}*`]); // a glob: a literal pattern matches only up to a slash
+        if (fr.code !== 0) log(`sweep: git for-each-ref failed: ${tail(fr.stderr)}`);
+        for (const full of fr.code === 0 ? fr.stdout.split('\n').map((l) => l.trim()).filter((l) => l.startsWith(`refs/heads/${PROOF_REF_PREFIX}`)) : []) {
+          const d = await git(['update-ref', '-d', full]);
+          if (d.code === 0) removed.push(full); else log(`sweep: git update-ref -d ${full}: ${tail(d.stderr)}`);
+        }
       }
       return removed;
     },
@@ -1172,7 +1188,7 @@ export function makeEffects(o: EffectsOptions): RunnerEffects {
     },
 
     // ---- step 4 (Task 4): the proof check ----
-    guardTest: (ref, scripts, serverTests) => guardTest(ref, scripts, serverTests),
+    guardTest: (ref, scripts, serverTests, approve) => guardTest(ref, scripts, serverTests, approve),
     async baseWithTests(base, cand, paths) {
       assertSha(base, 'proof base');
       assertSha(cand, 'proof candidate');
@@ -1194,6 +1210,8 @@ export function makeEffects(o: EffectsOptions): RunnerEffects {
             if (!m) throw new Error(`git ls-tree: unexpected line ${JSON.stringify(l.slice(0, 120))}`);
             if (!want.has(m[4])) continue; // only the exact paths asked for
             if (m[2] !== 'blob') throw new Error(`baseWithTests: ${JSON.stringify(m[4].slice(0, 120))} is a ${m[2]} in the candidate, not a file`);
+            // M3: regular files only; a symlink (120000) could point at a product path the base lacks (a structural "fails on base")
+            if (m[1] !== '100644' && m[1] !== '100755') throw new Error(`baseWithTests: ${JSON.stringify(m[4].slice(0, 120))} has mode ${m[1]} in the candidate (a symlink?); only regular files are laid on the base`);
             entries.push(`${m[1]} ${m[3]}\t${m[4]}\0`);
             found.add(m[4]);
           }

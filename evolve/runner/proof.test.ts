@@ -110,8 +110,8 @@ test('proofRef and the vacuous script', () => {
   assert.match(VACUOUS_SCRIPT, /process\.exit\(0\)/);
 });
 
-type Call = { ref: string; scripts: string[]; serverTests: string[] };
-function proofFx(answers: ((c: Call) => GuardTestAnswer)[], o: { stop?: () => string | null } = {}) {
+type Call = { ref: string; scripts: string[]; serverTests: string[]; approve?: { sha: string; base: string } };
+function proofFx(answers: ((c: Call) => GuardTestAnswer)[], o: { stop?: () => string | null; approveBase?: string } = {}) {
   const calls: string[] = [];
   const tests: Call[] = [];
   const history: Omit<HistoryEntry, 'at'>[] = [];
@@ -119,9 +119,9 @@ function proofFx(answers: ((c: Call) => GuardTestAnswer)[], o: { stop?: () => st
   let now = 0;
   const queue = [...answers];
   const fx: ProofFx = {
-    async guardTest(ref, scripts, serverTests) {
+    async guardTest(ref, scripts, serverTests, approve) {
       calls.push(`test:${ref}`);
-      const c = { ref, scripts, serverTests };
+      const c = { ref, scripts, serverTests, ...(approve ? { approve } : {}) };
       tests.push(c);
       const a = queue.shift();
       if (!a) throw new Error('no more answers');
@@ -137,6 +137,7 @@ function proofFx(answers: ((c: Call) => GuardTestAnswer)[], o: { stop?: () => st
   const run = (files: { status: string; path: string }[]) => runProof(fx, {
     mission: 'M-1', attempt: 1, base: BASE, sha: CAND, files: files as never,
     hist: async (e) => { history.push(e); }, say: async (t) => { said.push(t); }, stop: async () => o.stop?.() ?? null,
+    ...(o.approveBase ? { approveBase: o.approveBase } : {}),
   });
   return { fx, calls, tests, history, said, run };
 }
@@ -214,4 +215,28 @@ test('runProof: an error (the Guard, or building the base commit) is `error`, ne
   const rh = await h.run(FILES);
   assert.equal(rh.kind, 'error');
   assert.match(rh.kind === 'error' ? rh.text : '', /bad object/);
+});
+
+test('runProof (fix round 1): a stop between the base run and the candidate run starts no candidate build and writes a `stopped` line', async () => {
+  let stop: string | null = null;
+  const f = proofFx([(c) => { stop = 'the runner is paused (PAUSED: x)'; return all(false)(c); }], { stop: () => stop });
+  const r = await f.run(FILES);
+  assert.deepEqual(r, { kind: 'stopped', why: 'the runner is paused (PAUSED: x)' });
+  assert.ok(!f.calls.includes(`test:${CAND}`), 'no candidate run');
+  assert.equal(f.history.length, 1);
+  assert.equal(f.history[0].outcome, 'stopped');
+  assert.deepEqual(f.history[0].results, [{ file: 'web/scripts/x-check.mjs', isNew: true, base: false }, { file: 'server/test/n.test.ts', isNew: true, base: false }], 'the base results are kept');
+  // a stop while waiting for a busy Guard writes the line too
+  const b = proofFx([() => ({ kind: 'busy' })], { stop: () => 'the runner is stopping' });
+  assert.equal((await b.run(FILES)).kind, 'stopped');
+  assert.deepEqual(b.history.map((e) => e.outcome), ['stopped']);
+});
+
+test('runProof (S4-R25): after the approval each run carries --approve <its own sha> --approve-base <live>; before it, none', async () => {
+  const f = proofFx([all(false), all(true)], { approveBase: BASE });
+  assert.equal((await f.run(FILES)).kind, 'ok');
+  assert.deepEqual(f.tests.map((t) => t.approve), [{ sha: PB, base: BASE }, { sha: CAND, base: BASE }]);
+  const g = proofFx([all(false), all(true)]);
+  await g.run(FILES);
+  assert.ok(g.tests.every((t) => !('approve' in t)));
 });

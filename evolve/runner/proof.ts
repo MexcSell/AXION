@@ -19,7 +19,8 @@ import type { ClassifyInput } from '../guard/classify.ts';
 import type { HistoryEntry, RunnerEffects } from './loop.ts';
 import { REF_PREFIX, TIMING } from './config.ts';
 
-export type GuardTestAnswer = { kind: 'ok'; results: Map<string, boolean> } | { kind: 'busy' } | { kind: 'error'; text: string };
+/** error with needsOwner (S4-R25): exit 3, the Guard refused a ref with protected changes run without the owner's approval */
+export type GuardTestAnswer = { kind: 'ok'; results: Map<string, boolean> } | { kind: 'busy' } | { kind: 'error'; text: string; needsOwner?: true };
 export type ProofTest = { path: string; isNew: boolean };
 export type Classified = { product: string[]; tests: ProofTest[]; helpers: string[] };
 /** one test file's results on the runner-history `proof` line (base absent for a test-only change or a run that did not happen) */
@@ -107,7 +108,8 @@ export function parseTestEnd(text: string, sha: string): { ok: boolean; detail?:
 }
 
 /** P1: the base-plus-tests ref (fits fullRef's incoming/evolve- rule); deleted after its run */
-export const proofRef = (mission: string, attempt: number) => `${REF_PREFIX}proof-${mission}-a${attempt}-base`;
+export const PROOF_REF_PREFIX = `${REF_PREFIX}proof-`;
+export const proofRef = (mission: string, attempt: number) => `${PROOF_REF_PREFIX}${mission}-a${attempt}-base`;
 
 // ---- P11: `axion-evolve once --inject-vacuous` (Claude Code's exit demo of the proof check) ----
 export const vacuousPath = (mission: string) => `${SCRIPTS}inject-vacuous-${mission}.mjs`;
@@ -137,7 +139,12 @@ const msg = (e: unknown) => (e instanceof Error ? e.message : String(e));
  * mission line, `stop` the kill switches (loop.ts stopReason). Nothing happens, not even a line, when the change has no test file.
  */
 export async function runProof(fx: ProofFx, o: { mission: string; attempt: number; base: string; sha: string; files: ClassifyInput[];
-  hist: (e: Omit<HistoryEntry, 'at'>) => Promise<void>; say: (text: string) => Promise<void>; stop: () => Promise<string | null> }): Promise<ProofRun> {
+  hist: (e: Omit<HistoryEntry, 'at'>) => Promise<void>; say: (text: string) => Promise<void>; stop: () => Promise<string | null>;
+  /**
+   * S4-R25: the live commit when the owner approved this change (`axion-evolve approve`): each run passes `--approve <its sha>
+   * --approve-base <live>` (the base-plus-tests commit holds only a subset of the approved change's files). Absent before approval.
+   */
+  approveBase?: string }): Promise<ProofRun> {
   const c = classifyChange(o.files);
   if (c.tests.length === 0) return { kind: 'skipped' };
   const scripts = c.tests.filter((t) => t.path.startsWith(SCRIPTS)).map((t) => t.path.slice(SCRIPTS.length));
@@ -150,10 +157,11 @@ export async function runProof(fx: ProofFx, o: { mission: string; attempt: numbe
 
   let saidBusy = false;
   type Ran = { kind: 'ok'; results: Map<string, boolean> } | Exclude<ProofRun, { kind: 'skipped' | 'ok' | 'refused' }>;
-  const runOn = async (ref: string): Promise<Ran> => {
+  const runOn = async (ref: string, sha: string): Promise<Ran> => {
     const t0 = fx.now();
     for (;;) {
-      const a = await fx.guardTest(ref, scripts, serverTests);
+      const a = o.approveBase !== undefined ? await fx.guardTest(ref, scripts, serverTests, { sha, base: o.approveBase })
+        : await fx.guardTest(ref, scripts, serverTests);
       if (a.kind === 'error') return a;
       if (a.kind === 'ok') {
         const missing = c.tests.find((t) => !a.results.has(t.path));
@@ -177,7 +185,7 @@ export async function runProof(fx: ProofFx, o: { mission: string; attempt: numbe
     ...(base?.has(t.path) ? { base: base.get(t.path) } : {}),
     ...(cand?.has(t.path) ? { cand: cand.get(t.path) } : {}),
   }));
-  const line = (outcome: 'passed' | 'refused' | 'error' | 'busy', results: ProofFileResult[], reason?: string) => o.hist({
+  const line = (outcome: 'passed' | 'refused' | 'error' | 'busy' | 'stopped', results: ProofFileResult[], reason?: string) => o.hist({
     event: 'proof', attempt: o.attempt, commit: o.sha, base: o.base, outcome, results, ...(reason ? { reason: reason.slice(0, 300) } : {}),
   });
 
@@ -187,22 +195,27 @@ export async function runProof(fx: ProofFx, o: { mission: string; attempt: numbe
     let r: Ran;
     try {
       r = await (async (): Promise<Ran> => {
+        let pb: string;
         try {
-          await fx.setRef(ref, await fx.baseWithTests(o.base, o.sha, [...c.tests.map((t) => t.path), ...c.helpers]));
+          pb = await fx.baseWithTests(o.base, o.sha, [...c.tests.map((t) => t.path), ...c.helpers]);
+          await fx.setRef(ref, pb);
         } catch (e) {
           return { kind: 'error', text: `the base-plus-tests commit could not be built: ${msg(e).slice(0, 400)}` };
         }
-        return runOn(ref);
+        return runOn(ref, pb);
       })();
     } finally {
       await fx.deleteRef(ref).catch((x: unknown) => fx.log(`deleteRef ${ref}: ${msg(x)}`));
     }
-    if (r.kind === 'stopped') return r;
+    if (r.kind === 'stopped') { await line('stopped', fileResults(null, null), r.why); return r; }
     if (r.kind !== 'ok') { await line(r.kind, fileResults(null, null), r.text); return r; }
     base = r.results;
+    // M5: a pause or stop during the base run (minutes) must not start the candidate's build
+    const why = await o.stop();
+    if (why) { await line('stopped', fileResults(base, null), why); return { kind: 'stopped', why }; }
   }
-  const cr = await runOn(o.sha);
-  if (cr.kind === 'stopped') return cr;
+  const cr = await runOn(o.sha, o.sha);
+  if (cr.kind === 'stopped') { await line('stopped', fileResults(base, null), cr.why); return cr; }
   if (cr.kind !== 'ok') { await line(cr.kind, fileResults(base, null), cr.text); return cr; }
   const results = fileResults(base, cr.results);
   const v = proofVerdict({ product: c.product, tests: c.tests, base: base ?? new Map(), cand: cr.results });

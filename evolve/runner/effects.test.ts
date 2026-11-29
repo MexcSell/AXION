@@ -916,3 +916,51 @@ test('injectVacuous: a commit on the engineer\'s commit that adds web/scripts/in
   symlinkSync('/tmp', join(d2, 'tree', 'web', 'scripts'));
   await assert.rejects(w.fx.injectVacuous({ changeDir: d2, parent: w.base, mission: 'M-5' }), /not a plain directory/);
 });
+
+test('guardTest (S4-R25): exit 3 is the error needs_owner, never a pass; --approve <sha> --approve-base <live> in the argv; an approval of another sha is refused', async () => {
+  const w = world();
+  const sha = 'c'.repeat(40);
+  const results = [{ file: 'web/scripts/x-check.mjs', kind: 'script', pass: true, seconds: 1 }];
+  const no = await fakeGuard(w, { code: 3, lines: [{ sha, step: 'test', event: 'end', ok: false, outcome: 'needs_owner', detail: 'protected: server/package.json' }] })
+    .guardTest(sha, ['x-check.mjs'], []);
+  assert.deepEqual(no, { kind: 'error', needsOwner: true, text: 'needs_owner: axion-guard test refused cccccccccccc without the owner\'s approval (protected changes): protected: server/package.json' });
+  // exit 3 even with a (forged) results line is never ok
+  const forged = await fakeGuard(w, { code: 3, lines: [{ sha, step: 'test', event: 'end', ok: true, results }] }).guardTest(sha, ['x-check.mjs'], []);
+  assert.equal(forged.kind, 'error');
+  const ok = await fakeGuard(w, { code: 0, lines: [{ sha, step: 'test', event: 'end', ok: true, results }] }).guardTest(sha, ['x-check.mjs'], [], { sha, base: w.base });
+  assert.equal(ok.kind, 'ok');
+  assert.deepEqual(JSON.parse(readFileSync(join(w.root, 'guard-argv.json'), 'utf8')), ['test', sha, '--scripts', 'x-check.mjs', '--approve', sha, '--approve-base', w.base]);
+  const other = await fakeGuard(w, { code: 0 }).guardTest(sha, ['x-check.mjs'], [], { sha: 'd'.repeat(40), base: w.base });
+  assert.match(other.kind === 'error' ? other.text : '', /the approval names dddddddddddd/);
+});
+
+test('baseWithTests (M3): a symlink test or helper is refused (only modes 100644 and 100755 are laid on the base)', async () => {
+  const w = world();
+  const idx = join(w.root, 'idx-link');
+  const env = { PATH: process.env.PATH, GIT_DIR: w.repo, GIT_INDEX_FILE: idx, GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: '/dev/null', HOME: '/nonexistent',
+    GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 't@t', GIT_COMMITTER_NAME: 't', GIT_COMMITTER_EMAIL: 't@t' };
+  const run = (args: string[], input?: string) => { const r = spawnSync('git', args, { env, encoding: 'utf8', input }); assert.equal(r.status, 0, r.stderr); return r.stdout.trim(); };
+  run(['read-tree', w.base]);
+  run(['update-index', '--add', '--cacheinfo', `120000,${run(['hash-object', '-w', '--stdin'], '../src/a.ts')},web/scripts/_link.mjs`]);
+  run(['update-index', '--add', '--cacheinfo', `100755,${run(['hash-object', '-w', '--stdin'], 'x\n')},web/scripts/exec.mjs`]);
+  const cand = run(['commit-tree', run(['write-tree']), '-p', w.base, '-F', '-'], 'links\n');
+  await assert.rejects(w.fx.baseWithTests(w.base, cand, ['web/scripts/_link.mjs']), /mode 120000/);
+  const pb = await w.fx.baseWithTests(w.base, cand, ['web/scripts/exec.mjs']);
+  assert.match(git(w.repo, ['ls-tree', pb, 'web/scripts/exec.mjs']), /^100755 /);
+});
+
+test('sweep (M4): removes stale incoming/evolve-proof-* refs (never another ref); kept while a Guard runs', async () => {
+  const w = world({ proc: dockerFake(() => ({ code: 0, stdout: '' })).proc });
+  git(w.repo, ['update-ref', 'refs/heads/incoming/evolve-proof-M-1-a2-base', w.base]);
+  git(w.repo, ['update-ref', 'refs/heads/incoming/evolve-M-1-a2', w.base]);
+  writeFileSync(w.paths.guardLock, `${process.pid}\n`);
+  await w.fx.sweep();
+  assert.match(git(w.repo, ['for-each-ref', '--format=%(refname)']), /evolve-proof-M-1-a2-base/, 'a live Guard may still use it');
+  writeFileSync(w.paths.guardLock, '999999999\n');
+  const removed = await w.fx.sweep();
+  assert.ok(removed.includes('refs/heads/incoming/evolve-proof-M-1-a2-base'));
+  const left = git(w.repo, ['for-each-ref', '--format=%(refname)']);
+  assert.doesNotMatch(left, /evolve-proof-/);
+  assert.match(left, /refs\/heads\/incoming\/evolve-M-1-a2/);
+  assert.match(left, /refs\/heads\/evolve\/main/);
+});

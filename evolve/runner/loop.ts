@@ -280,9 +280,10 @@ export interface RunnerEffects {
   /**
    * `axion-guard test <ref> [--scripts a.mjs,…] [--server-tests server/test/x.test.ts,…]` (Task 2); `scripts` are plain names in
    * web/scripts/ (a web/scripts/ prefix is dropped). ok: exit 0 and the Guard's history `test` end event for the ref's commit,
-   * results keyed by repo path (P3: never stdout); busy: exit 4; error: anything else.
+   * results keyed by repo path (P3: never stdout); busy: exit 4; error: anything else (exit 3: needsOwner, S4-R25). `approve`
+   * (S4-R25, only after the owner's approval): `--approve <sha> --approve-base <base>`.
    */
-  guardTest(ref: string, scripts: string[], serverTests: string[]): Promise<GuardTestAnswer>;
+  guardTest(ref: string, scripts: string[], serverTests: string[], approve?: { sha: string; base: string }): Promise<GuardTestAnswer>;
   /** a commit in repo.git on `base`: the base tree with `paths` as in `cand` (a path absent in `cand` is left out) */
   baseWithTests(base: string, cand: string, paths: string[]): Promise<string>;
   /** P11, `once --inject-vacuous` only: a commit on `parent` adding web/scripts/inject-vacuous-<mission>.mjs, which exits 0 */
@@ -732,8 +733,8 @@ export async function runChange(fx: RunnerEffects, m: Mission, opts: { inject: b
       /** who reports the gates and the typecheck: the reviewer's desk, or the GM for a revert (it has no reviewer) */
       const checker = isRevert ? AGENTS.gm : AGENTS.reviewer;
       const hits = [...g.protectedHits.map((p) => `protected: ${p}`), ...g.flags.map((f) => `flag: ${f}`)];
-      if (hits.length > 0 && opts.inject) {
-        return await end('failed', 'failed', `inject-failure run: the engineer's change needs the owner (${hits.length}: ${hits.slice(0, 5).join('; ')}). `
+      if (hits.length > 0 && (opts.inject || opts.vacuous)) {
+        return await end('failed', 'failed', `${opts.vacuous ? 'inject-vacuous' : 'inject-failure'} run: the engineer's change needs the owner (${hits.length}: ${hits.slice(0, 5).join('; ')}). `
           + 'An injected commit is never held for approval, so nothing was kept or deployed.', { ...shown, state: 'failed', hits });
       }
       const n = `${files.length} file${files.length === 1 ? '' : 's'}`;
@@ -774,7 +775,9 @@ export async function runChange(fx: RunnerEffects, m: Mission, opts: { inject: b
       }
 
       // ---- step 4 (S4-R14, C6): the proof check, before the R34 hold and the Guard; never for a revert or --inject-failure ----
-      if (!isRevert && !opts.inject && classifyChange(d.files).tests.length > 0) {
+      // S4-R25: a change the gates hit (protected paths or flags) is never built before the owner's approval: it is held below
+      // unproven, and `approve` proves it (with the approval flags) before its deploy
+      if (!isRevert && !opts.inject && hits.length === 0 && classifyChange(d.files).tests.length > 0) {
         await checkpoint('the proof check');
         const g0 = fx.now();
         let pr: ProofRun;
@@ -916,6 +919,62 @@ export async function runChange(fx: RunnerEffects, m: Mission, opts: { inject: b
     for (const ref of pushed) if (ref !== heldRef) await fx.deleteRef(ref).catch((x) => fx.log(`deleteRef ${ref}: ${msg(x)}`));
     await fx.removeChange(m.id).catch((x) => fx.log(`removeChange ${m.id}: ${msg(x)}`));
   }
+}
+
+/** approve reads the held change's diff from repo.git (no change directory: no scratch objects; the diff writes nothing there) */
+const APPROVE_DIFF_DIR = '/nonexistent/axion-evolve-approve';
+
+/**
+ * S4-R25 (b): `axion-evolve approve` proves a held change with test files after the owner's approval and before the deploy, with
+ * the approval flags (a revert has no proof). null = proven or nothing to prove: the deploy goes on. Otherwise the answer to return:
+ * refused → the change ends failed with the feedback (no engineer attempt after an approval); error, busy past 30 min → nothing
+ * deployed, the change stays held and the mission waits for the approval again (the same command works again); a stop → failed;
+ * a refused mission write → gone.
+ */
+async function approveProof(fx: RunnerEffects, w: ReturnType<typeof writer>, o: { id: string; attempt: number; live: string;
+  held: { ref: string; commit: string; base: string; origin?: string; revertOf?: HistoryEntry['revertOf'] }; tags: Partial<HistoryEntry> }):
+  Promise<{ code: number; message: string; settle: boolean } | null> {
+  const { id, attempt, held } = o;
+  if (held.revertOf || held.origin === 'revert') return null;
+  const endLine = (outcome: string, reason: string) => fx.appendHistory({ event: 'end', mission: id, attempt, ref: held.ref, commit: held.commit, outcome, reason: w.red(reason).slice(0, 300), by: 'approve' });
+  let pr: ProofRun;
+  try {
+    const d = await fx.diff(APPROVE_DIFF_DIR, held.base, held.commit);
+    if (classifyChange(d.files).tests.length === 0) return null;
+    pr = await runProof(fx, { mission: id, attempt, base: held.base, sha: held.commit, files: d.files, approveBase: o.live, stop: () => stopReason(fx),
+      hist: (e) => fx.appendHistory({ mission: id, ...e, by: 'approve', ...(e.reason ? { reason: w.red(e.reason).slice(0, 300) } : {}) }),
+      say: (text) => w.say(AGENTS.reviewer, text, { state: 'deploying', attempt }) });
+  } catch (e) {
+    if (!w.gone) throw e;
+    await endLine('gone', `mission write refused: ${w.gone.error}`);
+    return { code: 1, message: `the mission refused a write during the proof check (${w.gone.error}); nothing deployed`, settle: true };
+  }
+  if (pr.kind === 'ok' || pr.kind === 'skipped') {
+    if (pr.kind === 'ok') await w.say(AGENTS.reviewer, pr.text, { state: 'deploying', attempt }).catch(() => { /* w.gone: the deploy's say sees it */ });
+    return null;
+  }
+  const fin = async (outcome: FinishBody['outcome'], text: string, evolve: FinishEvolve) => !(await w.finish(outcome, text, evolve).catch((e) => {
+    fx.log(`${id}: finish ${outcome} failed (${w.red(msg(e)).slice(0, 200)})`); return false;
+  }));
+  if (pr.kind === 'refused') {
+    const text = `The proof check did not accept the approved change ${short(held.commit)}:\n${pr.feedback}\nNothing was deployed. A change is not sent back to the engineer after the owner's approval: Retry the mission for a fresh change.`;
+    await endLine('rejected', text);
+    const settle = await fin('failed', text, { attempt, commit: held.commit, base: held.base, state: 'rejected' });
+    await fx.deleteRef(held.ref).catch(() => {});
+    return { code: 1, message: w.red(text.split('\n')[0]), settle };
+  }
+  if (pr.kind === 'stopped') {
+    const text = `Stopped during the proof check of the approved change: ${pr.why}. Nothing was deployed.`;
+    const settle = await fin('failed', text, { attempt, state: 'failed' });
+    await endLine('stopped', text);
+    return { code: 1, message: w.red(text), settle };
+  }
+  // error or busy: not the change's fault; it stays held for another approve
+  const text = `The proof check of the approved change could not run (${pr.text}); nothing was deployed. The change ${short(held.commit)} stays held at ${held.ref}. To try again: axion-evolve approve ${id}`;
+  await endLine(pr.kind, text);
+  await fx.appendHistory({ event: 'held', mission: id, attempt, ref: held.ref, commit: held.commit, base: held.base, ...o.tags });
+  const settle = await fin('needs_owner', text, { attempt, commit: held.commit, base: held.base });
+  return { code: pr.kind === 'busy' ? 4 : 1, message: w.red(text), settle };
 }
 
 /**
@@ -1370,6 +1429,9 @@ export async function approve(fx: RunnerEffects, id: string): Promise<{ code: nu
     const since = new Date(fx.now()).toISOString();
     const tags = { ...(held.patchId ? { patchId: held.patchId } : {}), ...(held.areas ? { areas: held.areas } : {}), ...(held.origin ? { origin: held.origin } : {}),
       ...(held.revertOf ? { revertOf: held.revertOf } : {}) };
+    // S4-R25 (b): the proof check of a held change runs only now, after the owner's approval, before its deploy
+    const pa = await approveProof(fx, w, { id, attempt, held: { ref: held.ref, commit: held.commit, base: held.base, origin: held.origin, revertOf: held.revertOf }, live, tags });
+    if (pa) { if (pa.settle) needSettle = true; return { code: pa.code, message: pa.message }; }
     await fx.appendHistory({ event: 'deploy', mission: id, attempt, ref: held.ref, commit: held.commit, base: held.base, by: 'approve', since, ...tags });
     let a: DeployAnswer;
     // a refusal here (the mission left running right after `approved`) means: deploy nothing
