@@ -22,8 +22,11 @@
 #                      commit. Unset: the default api-auth-flow.mjs (ruling R6: api-flows.mjs still asserts the DEMO missions
 #                      retired in d637bc6c, so it is in neither the default nor the list). Step browser-scripts fails when a
 #                      name is not a plain script name (^[A-Za-z0-9_-][A-Za-z0-9._-]*\.mjs$), when the value is set but names no
-#                      script or has a line break, or when the candidate has no such file: a change cannot drop a regression
-#                      script by deleting or renaming it. The other scripts still run.
+#                      script or has a line break, or when the candidate has no such file: without the owner's approval a
+#                      change cannot drop a regression script by deleting or renaming it. With it (approval of this commit on
+#                      this base; the deletion is a protected hit), the Guard leaves each such listed script out of
+#                      AXION_E2E_SCRIPTS and names it, in the needs_owner reason before and in the checks detail after.
+#                      The other scripts still run.
 #   CHECKS_OUT (default /out), VITEST_MAX_WORKERS (default 8)
 # Out: $CHECKS_OUT/vitest.json, $CHECKS_OUT/summary.json { passed, failed, skipped, seconds, ok, steps, e2e }, where e2e is
 #      { scripts: { <name>: { exit, seconds } }, missing: [...], badNames: [...] }; $CHECKS_OUT/e2e/<name>/{api,vite}.log

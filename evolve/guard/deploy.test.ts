@@ -576,6 +576,13 @@ test('I1: an approved deploy that deletes a listed browser script drops it from 
   const held = await deploy(s.fx, s.req);
   assert.equal(held.outcome, 'needs_owner');
   assert.ok(!s.names().includes('checks'));
+  // r1-m4: the reason the owner approves says that approving drops the listed script
+  assert.match(held.reason ?? '', /; approving also drops these listed browser regression scripts from the checks \(the change deletes them\): api-c05\.mjs$/);
+  // a protected hit that removes no listed script says nothing about drops
+  const plain = setup({ diff: [{ path: 'web/scripts/api-unlisted.mjs', status: 'D' }] }, INITIAL);
+  const pr = await deploy(plain.fx, plain.req);
+  assert.equal(pr.outcome, 'needs_owner');
+  assert.ok(!/approving also drops/.test(pr.reason ?? ''), pr.reason);
   const a = setup({ diff: [{ path: 'web/scripts/api-c05.mjs', status: 'D' }, { path: 'web/src/pages/Home.tsx', status: 'M' }] }, INITIAL);
   const r = await deploy(a.fx, { ...a.req, approvedSha: SHA, approvedBase: LIVE });
   assert.equal(r.outcome, 'live');

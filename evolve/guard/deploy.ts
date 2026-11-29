@@ -34,7 +34,7 @@
 //   record         if liveSha() === deploying.sha (advance happened): only clear `deploying`. Otherwise as for `watch`.
 
 import { classify, touches } from './classify.ts';
-import { E2E_SCRIPT_NAME_RE, selectE2eScripts } from './e2e-scripts.ts';
+import { E2E_SCRIPT_NAME_RE, removedE2eScripts, selectE2eScripts } from './e2e-scripts.ts';
 import type { ChangeStatus } from './classify.ts';
 import { readState, writeState, STEPS } from './state.ts';
 import type { GuardState, Slot, Step } from './state.ts';
@@ -287,9 +287,12 @@ async function run(fx: Effects, req: DeployRequest): Promise<DeployResult> {
     // the owner's approval is bound to this commit on this base; if either moved, it is void
     const approved = req.approvedSha === sha && req.approvedBase === live;
     if (hits.length > 0 && !approved) {
+      // r1-m4: say before the approval what it also does: each listed regression script the diff removes leaves the checks
+      const drops = removedE2eScripts(req.e2eScripts, changes);
       result = {
         outcome: 'needs_owner', hits, base: live,
-        reason: `protected paths changed (${hits.join(', ')}); needs the owner's approval of commit ${sha} on base ${live}`,
+        reason: `protected paths changed (${hits.join(', ')}); needs the owner's approval of commit ${sha} on base ${live}`
+          + (drops.length ? `; approving also drops these listed browser regression scripts from the checks (the change deletes them): ${drops.join(' ')}` : ''),
       };
       await save(withoutDeploying(base));
     } else {
