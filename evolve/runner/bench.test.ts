@@ -38,7 +38,7 @@ const task = (id: string, split: 'train' | 'holdout' = 'train', judge = [`web/sc
   judgeTests: judge, judgeFiles: Object.fromEntries(judge.map((p) => [p, `// judge of ${id}\n`])), hiddenTests: [`web/scripts/api-${id}-hidden.mjs`], split,
 });
 const SETTINGS = { changesPerDay: 12, wallMinutes: 45, engineerMinutes: 30, rollbacksToPause: 2, ideasEnabled: false, paused: false, pauseReason: null,
-  updatedAt: null, updatedBy: null, selfImproveEnabled: false, benchCyclesPerDay: 1, lastRollbackAt: null };
+  updatedAt: null, updatedBy: null, selfImproveEnabled: true, benchCyclesPerDay: 1, lastRollbackAt: null };
 
 type Plan = {
   tasks?: BenchTask[];
@@ -56,6 +56,8 @@ type Plan = {
   typecheckRan?: boolean;
   paused?: (n: number) => string | null;
   revertRequests?: number;
+  /** the Settings the CLI answers before the n-th claimable check (m1) */
+  settings?: (n: number) => Partial<typeof SETTINGS>;
 };
 
 function fakeBench(plan: Plan = {}) {
@@ -72,7 +74,7 @@ function fakeBench(plan: Plan = {}) {
   const cfg = (): CliConfig => ({ settings: SETTINGS, revertRequests: Array.from({ length: plan.revertRequests ?? 0 }, () => ({ mission: 'M-1', commit: 'c'.repeat(40), by: 'u' })), queuedIdeas: 0 });
   const missions = {
     async halted() { calls.push({ cmd: 'halted' }); return { halted: false }; },
-    async config() { return cfg(); },
+    async config() { return { ...cfg(), settings: { ...SETTINGS, ...plan.settings?.(checks) } }; },
     async claimable() { calls.push({ cmd: 'claimable' }); return { claimable: plan.claimable?.(checks++) ?? (checks++, false) }; },
     async benchCountToday(purpose: string) { calls.push({ cmd: 'bench-count-today', body: { purpose } }); return plan.countToday ?? 0; },
     async benchStart(b: unknown) { calls.push({ cmd: 'bench-start', body: b }); return plan.benchStart?.() ?? { ok: true }; },
@@ -205,6 +207,23 @@ test('bench stops between tasks when a mission is claimable: state stopped, neve
   const j = fakeBench({ paused: (n) => (n >= 2 ? 'paused by the owner' : null) });
   assert.equal((await runBench(j.fx, { strategy: STRATEGY, split: 'train', purpose: 'cycle' })).kind, 'stopped');
   assert.deepEqual(ends(j.calls).map((e) => e.state), ['stopped']);
+});
+
+test('m1: switching self-improvement off, or the Settings pause, between tasks stops a cycle\'s run (stopped, never done); a manual run ignores the switch', async () => {
+  // claimable check 0 = before bench-start, 1 = before t1, 2 = before t2
+  const f = fakeBench({ settings: (n) => (n >= 2 ? { selfImproveEnabled: false } : {}) });
+  assert.deepEqual(await runBench(f.fx, { strategy: STRATEGY, split: 'train', purpose: 'cycle' }), { kind: 'stopped' });
+  assert.deepEqual(ends(f.calls).map((e) => [e.state, e.total]), [['stopped', 1]]);
+  assert.match(String(f.history.at(-1)!.reason), /before t2: self-improvement was switched off/);
+  assert.equal(f.calls.filter((c) => c.cmd === 'engineer').length, 1);
+  const p = fakeBench({ settings: (n) => (n >= 2 ? { paused: true, pauseReason: 'owner away' } : {}) });
+  assert.deepEqual(await runBench(p.fx, { strategy: STRATEGY, split: 'train', purpose: 'cycle' }), { kind: 'stopped' });
+  assert.match(String(p.history.at(-1)!.reason), /before t2: paused in Settings › Evolution: owner away/);
+  // an absent field (an older image's settings) is off for a cycle's run
+  const a = fakeBench({ settings: () => ({ selfImproveEnabled: undefined as unknown as boolean }) });
+  assert.deepEqual(await runBench(a.fx, { strategy: STRATEGY, split: 'train', purpose: 'cycle' }), { kind: 'stopped' });
+  const m = fakeBench({ settings: () => ({ selfImproveEnabled: false }) });
+  assert.equal((await runBench(m.fx, { strategy: STRATEGY, split: 'train', purpose: 'manual' })).kind, 'done');
 });
 
 test('a gates failure counts as not solved, with failedStep gates (a flag, a protected path, a secret); the Guard never runs for it', async () => {

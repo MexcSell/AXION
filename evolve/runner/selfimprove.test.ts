@@ -604,12 +604,14 @@ test('I2: self-improvement off, PAUSED or the Settings pause after the last benc
   const c = fake({ settingsNow: () => settings({ paused: sp, pauseReason: 'owner' }), onJudge: (v, t) => { if (v === 1 && t === 't152') sp = true; } });
   assert.equal((await tick(c))?.outcome, 'stopped');
   assert.ok(!c.decides.some((d) => d.state === 'active'));
-  // switched off during the candidate's train run: the active's train run never starts
+  // switched off during the candidate's train run: m1: that run stops before its next task; the active's never starts
   let off2 = false;
   const d = fake({ settingsNow: () => settings({ selfImproveEnabled: !off2 }), onJudge: (v) => { if (v === 2) off2 = true; } });
   assert.equal((await tick(d))?.outcome, 'stopped');
   assert.deepEqual(d.benchStarts.map((x) => `v${x.strategyVersion}:${x.split}`), ['v2:train']);
-  assert.match(String(cycleLines(d.history).at(-1)!.reason), /^stopped before the active's train run: self-improvement was switched off/);
+  assert.ok(d.calls.includes('benchEnd:v2:stopped'), d.calls.join(' '));
+  assert.match(String(cycleLines(d.history).at(-1)!.reason), /^the candidate's train run stopped; no decision/);
+  assert.match(String(d.history.filter((e) => e.event === 'bench').at(-1)!.reason), /self-improvement was switched off/);
 });
 
 test('I3: the pre-check table: ignore/override in any form, the target first, "instead", and test or gate weakening are refused; advice that keeps the rules passes', () => {

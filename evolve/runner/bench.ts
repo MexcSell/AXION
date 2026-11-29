@@ -219,11 +219,11 @@ export const runIdAt = (now: number) => `b${new Date(now).toISOString().replace(
 
 /**
  * C7: why a bench must stop now, or null. A stop signal, PAUSED, the quota pause or a run halt (stopReason), the Settings ›
- * Evolution pause, or the loop could claim now: `claimable` while the day's claims are under the cap in force. Anything that
+ * Evolution pause, self-improvement switched off (m1: a cycle's run only), or the loop could claim now: `claimable` while the day's claims are under the cap in force. Anything that
  * cannot be read is a stop (fail closed: a real change may wait). A thumbs-down revert request in `config` is NOT a stop: one
  * the runner cannot file stays listed (parked in memory only), and would stop every bench for good; a filed one is claimable.
  */
-export async function benchStopReason(fx: RunnerEffects): Promise<string | null> {
+export async function benchStopReason(fx: RunnerEffects, purpose?: BenchPurpose): Promise<string | null> {
   const why = await stopReason(fx);
   if (why !== null) return why;
   let cfg;
@@ -235,6 +235,8 @@ export async function benchStopReason(fx: RunnerEffects): Promise<string | null>
     return `the Evolution settings cannot be read (${msg(e).slice(0, 160)})`;
   }
   if (cfg.settings?.paused) return `paused in Settings › Evolution: ${String(cfg.settings.pauseReason ?? 'no reason given').slice(0, 160)}`;
+  // m1: a cycle's run also stops when self-improvement is switched off (absent = off); a manual run does not need it on
+  if (purpose === 'cycle' && (cfg.settings as { selfImproveEnabled?: unknown } | null)?.selfImproveEnabled !== true) return 'self-improvement was switched off';
   let c: { claimable: boolean; halted?: string };
   try { c = await fx.missions.claimable(); } catch (e) { return `the claimable check failed (${msg(e).slice(0, 160)})`; }
   if (c.halted !== undefined) return `a run halt is active (${c.halted.slice(0, 160)})`;
@@ -318,7 +320,7 @@ async function benchRun(fx: RunnerEffects, o: { strategy: { version: number; eng
   let lim;
   try { lim = effectiveLimits((await fx.missions.config()).settings); } catch (e) { return { kind: 'error', text: `the Evolution settings cannot be read (${red(msg(e)).slice(0, 200)})` }; }
   // a stopped bench never takes a manual slot or a run row
-  const why0 = await benchStopReason(fx);
+  const why0 = await benchStopReason(fx, o.purpose);
   if (why0 !== null) { fx.log(`bench: not started: ${why0}`); return { kind: 'stopped' }; }
   const guidance = capGuidance(o.strategy.engineerGuidance, secrets);
   const run = runIdAt(fx.now());
@@ -356,7 +358,7 @@ async function benchRun(fx: RunnerEffects, o: { strategy: { version: number; eng
 
   try {
     for (const t of tasks) {
-      const why = await benchStopReason(fx);
+      const why = await benchStopReason(fx, o.purpose);
       if (why !== null) { await end('stopped', `stopped before ${t.id}: ${why}`); return { kind: 'stopped' }; }
       let a: TaskAnswer;
       try {
