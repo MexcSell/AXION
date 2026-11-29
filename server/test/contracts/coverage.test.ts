@@ -34,7 +34,7 @@ import { insertMissionRefs } from '../c83-refs.ts';
 import { saveTrajectory } from '../../src/trajectory/recorder.ts';
 import { TRAJECTORIES } from '../phaseA/trajectory-fixtures.ts';
 import { runFixture } from '../phaseA/trajectory-executor.ts';
-import { upsertChanges, writeRunnerStatus, recordRevert } from '../../src/evolve-loop/store.ts';
+import { upsertChanges, writeRunnerStatus, recordRevert, seedStrategy, insertCandidate, decideStrategy, startBenchRun, recordBenchResult, endBenchRun } from '../../src/evolve-loop/store.ts';
 const ST = { baseline: 'No change: keep the current chart as it is.', expectedCost: 'No added cost is expected in this test.' }; // c64: every proposal states a baseline and its expected cost
 
 /**
@@ -673,6 +673,34 @@ describe('API coverage run', () => {
       await tx(t.app.db, (c) => recordRevert(c, 't-1', { commit: 'e'.repeat(40), ofMission: evOwner, missionId: evIdea, by: A.adminId }));
       await call(admin, 'PUT', '/evolve/changes/:id/thumb', `/evolve/changes/${evOwner}/thumb`, { body: { vote: 'down' } });
       await call(admin, 'GET', '/evolve/scorecard', '/evolve/scorecard', { query: '?days=14' });
+    }
+
+    // evolution step 4: the strategy versions, bench runs and the rollback. The runner's CLI is played by the store: v1 seed, v2 and v3
+    // promoted in turn (v1 and v2 retired), a train run with per-task results and a holdout run (aggregates only), then a rollback to v2.
+    {
+      const base = 'b'.repeat(40);
+      const bench = (runIds: string[]) => ({ benchBase: base, trainSolved: 3, trainTotal: 5, holdoutSolved: 1, holdoutTotal: 2, engineerSeconds: 900, runIds });
+      await tx(t.app.db, (c) => seedStrategy(c, 't-1', { engineerGuidance: 'Read the nearest tests first.', ideaGuidance: 'Prefer small changes.' }));
+      for (const parent of [1, 2]) {
+        const v = (await tx(t.app.db, (c) => insertCandidate(c, 't-1', { parentVersion: parent, engineerGuidance: `Guidance v${parent + 1}.`, ideaGuidance: 'Prefer small changes.', rationale: 'fewer gate failures', proposedBy: 'gm' })))!;
+        await tx(t.app.db, async (c) => {
+          await startBenchRun(c, 't-1', { id: `cov-${v}-train`, strategyVersion: v, split: 'train', benchBase: base, purpose: 'cycle' });
+          await recordBenchResult(c, 't-1', { runId: `cov-${v}-train`, taskId: 'T-1', solved: true, failedStep: null, engineerSeconds: 300, filesChanged: 2 });
+          await recordBenchResult(c, 't-1', { runId: `cov-${v}-train`, taskId: 'T-2', solved: false, failedStep: 'gates', engineerSeconds: 200, filesChanged: 1 });
+          await endBenchRun(c, 't-1', { runId: `cov-${v}-train`, state: 'done', solved: 1, total: 2, engineerSeconds: 500 });
+          await startBenchRun(c, 't-1', { id: `cov-${v}-holdout`, strategyVersion: v, split: 'holdout', benchBase: base, purpose: 'cycle' });
+          await recordBenchResult(c, 't-1', { runId: `cov-${v}-holdout`, taskId: 'T-9', solved: true, failedStep: null, engineerSeconds: 100, filesChanged: 1 });
+          await endBenchRun(c, 't-1', { runId: `cov-${v}-holdout`, state: 'done', solved: 1, total: 1, engineerSeconds: 100 });
+          await decideStrategy(c, 't-1', { version: v, state: 'active', reason: 'train +1, no regression', bench: bench([`cov-${v}-train`, `cov-${v}-holdout`]), now: Date.now() });
+        });
+      }
+      await call(admin, 'GET', '/evolve/strategies', '/evolve/strategies');
+      await call(admin, 'GET', '/evolve/bench-runs', '/evolve/bench-runs');
+      await call(admin, 'POST', '/evolve/strategies/:version/activate', '/evolve/strategies/2/activate');
+      // lastRollbackAt is set now, in every settings answer
+      await call(admin, 'PUT', '/evolve/settings', '/evolve/settings', { body: { selfImproveEnabled: true, benchCyclesPerDay: 2 } });
+      await call(admin, 'POST', '/evolve/pause', '/evolve/pause', { body: { paused: false } });
+      await call(admin, 'GET', '/evolve/settings', '/evolve/settings');
     }
 
     // ---- member sweep: EVERY checked route is replayed as a member, with the real ids and bodies of its happy call.

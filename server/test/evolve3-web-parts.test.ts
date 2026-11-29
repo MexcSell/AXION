@@ -19,7 +19,8 @@ import type { EvolveInfo } from '../../web/src/data/types.ts';
 
 const html = (el: unknown): string => renderToStaticMarkup(el);
 const settings = (o: Partial<EvolveSettings> = {}): EvolveSettings => ({
-  changesPerDay: 12, wallMinutes: 45, engineerMinutes: 30, rollbacksToPause: 2, ideasEnabled: false, paused: false, pauseReason: null, updatedAt: null, updatedBy: null, ...o,
+  changesPerDay: 12, wallMinutes: 45, engineerMinutes: 30, rollbacksToPause: 2, ideasEnabled: false, paused: false, pauseReason: null, updatedAt: null, updatedBy: null,
+  selfImproveEnabled: false, benchCyclesPerDay: 1, lastRollbackAt: null, ...o,
 });
 const runner = (o: Partial<EvolveRunnerStatus> = {}): EvolveRunnerStatus => ({
   at: '2026-11-27T10:00:00.000Z', paused: null, quotaUntil: null, streak: 1, changesToday: 3,

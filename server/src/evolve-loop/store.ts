@@ -1,11 +1,13 @@
 import type { Db, Tx } from '../db.ts';
+import { advisoryXactLock } from '../locks.ts';
 import type {
   EvolveSettings, EvolveSettingsPatch, EvolveRunnerStatus, EvolveChangeDto, EvolveScorecardDto, EvolveOrigin, EvolveVote,
+  StrategyDto, StrategyBench, StrategyState, BenchRunDto, BenchResultDto, BenchSplit, BenchPurpose, BenchRunState,
 } from '../../../shared/contracts/src/evolve-loop.ts';
 
 /**
  * Evolution step 3: every SQL statement on the tables of migration 0066 (evolve_settings, evolve_changes, evolve_runner_status,
- * evolve_thumbs, evolve_reverts). Used by the admin API (routes.ts) and by the host runner's mission CLI. Protected
+ * evolve_thumbs, evolve_reverts); step 4: and of migration 0067 (evolve_strategies, evolve_bench_runs, evolve_bench_results). Used by the admin API (routes.ts) and by the host runner's mission CLI. Protected
  * (evolve/protected.txt): the kill switch and the limits the runner trusts are read here.
  * Only types come from the contracts (`import type`); the defaults below are literals, equal to the column defaults of 0066.
  * Nothing here validates or audits: the API and the CLI validate their input and write their own audit rows in the same transaction.
@@ -15,22 +17,26 @@ type Q = Db | Tx;
 const DEFAULTS: EvolveSettings = {
   changesPerDay: 12, wallMinutes: 45, engineerMinutes: 30, rollbacksToPause: 2,
   ideasEnabled: false, paused: false, pauseReason: null, updatedAt: null, updatedBy: null,
+  selfImproveEnabled: false, benchCyclesPerDay: 1, lastRollbackAt: null,
 };
 /** The settings columns a patch may write (a fixed map: no caller text reaches the SQL). */
 const COLUMNS = {
   changesPerDay: 'changes_per_day', wallMinutes: 'wall_minutes', engineerMinutes: 'engineer_minutes', rollbacksToPause: 'rollbacks_to_pause', ideasEnabled: 'ideas_enabled',
+  selfImproveEnabled: 'self_improve_enabled', benchCyclesPerDay: 'bench_cycles_per_day',
 } as const satisfies Record<keyof EvolveSettingsPatch, string>;
 const ORIGINS: readonly EvolveOrigin[] = ['owner', 'idea', 'revert'];
 const iso = (v: unknown): string => new Date(v as string).toISOString();
 
 /** The settings, or the defaults when no row exists. */
 export async function readSettings(db: Q, tenant: string): Promise<EvolveSettings> {
-  const r = (await db.query(`select changes_per_day, wall_minutes, engineer_minutes, rollbacks_to_pause, ideas_enabled, paused, pause_reason, updated_by, updated_at
+  const r = (await db.query(`select changes_per_day, wall_minutes, engineer_minutes, rollbacks_to_pause, ideas_enabled, paused, pause_reason, updated_by, updated_at,
+    self_improve_enabled, bench_cycles_per_day, last_rollback_at
     from evolve_settings where tenant_id = $1`, [tenant])).rows[0];
   if (!r) return { ...DEFAULTS };
   return {
     changesPerDay: r.changes_per_day, wallMinutes: r.wall_minutes, engineerMinutes: r.engineer_minutes, rollbacksToPause: r.rollbacks_to_pause,
     ideasEnabled: r.ideas_enabled, paused: r.paused, pauseReason: r.pause_reason ?? null, updatedAt: iso(r.updated_at), updatedBy: r.updated_by ?? null,
+    selfImproveEnabled: r.self_improve_enabled, benchCyclesPerDay: r.bench_cycles_per_day, lastRollbackAt: r.last_rollback_at ? iso(r.last_rollback_at) : null,
   };
 }
 
@@ -58,20 +64,23 @@ export async function setPause(c: Tx, tenant: string, paused: boolean, reason: s
 export interface ChangeRow {
   commit: string; at: string; outcome: string;
   failedStep?: string; mission?: string; origin?: string; testsPassed?: number; rollbackSeconds?: number; reason?: string;
+  /** step 4 (P4): the strategy version the change was made with (from the runner-history claim line) */
+  strategyVersion?: number;
 }
 
-/** Inserts or updates rows by (commit, outcome time). A known mission and origin are kept when a later row has none. Returns the row count. */
+/** Inserts or updates rows by (commit, outcome time). A known mission, origin and strategy version are kept when a later row has none. Returns the row count. */
 export async function upsertChanges(c: Tx, tenant: string, rows: ChangeRow[]): Promise<number> {
   const byKey = new Map<string, ChangeRow>(); // one statement may not touch a row twice: the last copy of a key wins
   for (const r of rows) byKey.set(`${r.commit}|${new Date(r.at).getTime()}`, r);
   if (!byKey.size) return 0;
   const recs = [...byKey.values()].map((r) => ({ commit: r.commit, at: r.at, outcome: r.outcome, failed_step: r.failedStep ?? null, mission_id: r.mission ?? null,
-    origin: r.origin ?? null, tests_passed: r.testsPassed ?? null, rollback_seconds: r.rollbackSeconds ?? null, reason: r.reason ?? null }));
-  const res = await c.query(`insert into evolve_changes (tenant_id, commit, outcome_at, outcome, failed_step, mission_id, origin, tests_passed, rollback_seconds, reason)
-    select $1, x.commit, x.at, x.outcome, x.failed_step, x.mission_id, x.origin, x.tests_passed, x.rollback_seconds, x.reason
-      from jsonb_to_recordset($2::jsonb) as x(commit text, at timestamptz, outcome text, failed_step text, mission_id text, origin text, tests_passed int, rollback_seconds int, reason text)
+    origin: r.origin ?? null, tests_passed: r.testsPassed ?? null, rollback_seconds: r.rollbackSeconds ?? null, reason: r.reason ?? null, strategy_version: r.strategyVersion ?? null }));
+  const res = await c.query(`insert into evolve_changes (tenant_id, commit, outcome_at, outcome, failed_step, mission_id, origin, tests_passed, rollback_seconds, reason, strategy_version)
+    select $1, x.commit, x.at, x.outcome, x.failed_step, x.mission_id, x.origin, x.tests_passed, x.rollback_seconds, x.reason, x.strategy_version
+      from jsonb_to_recordset($2::jsonb) as x(commit text, at timestamptz, outcome text, failed_step text, mission_id text, origin text, tests_passed int, rollback_seconds int, reason text, strategy_version int)
     on conflict (tenant_id, commit, outcome_at) do update set outcome = excluded.outcome, failed_step = excluded.failed_step,
       mission_id = coalesce(excluded.mission_id, evolve_changes.mission_id), origin = coalesce(excluded.origin, evolve_changes.origin),
+      strategy_version = coalesce(excluded.strategy_version, evolve_changes.strategy_version),
       tests_passed = excluded.tests_passed, rollback_seconds = excluded.rollback_seconds, reason = excluded.reason`, [tenant, JSON.stringify(recs)]);
   return res.rowCount ?? 0;
 }
@@ -195,4 +204,239 @@ export async function scorecard(db: Q, tenant: string, days: number, viewerId: s
     changes: changes.map(changeDto),
     runner: await readRunnerStatus(db, tenant),
   };
+}
+
+// ---- step 4: the versioned strategy (evolve_strategies) and the replay benchmark (evolve_bench_runs, evolve_bench_results)
+
+/** One writer at a time per tenant on the strategy rows (seed, candidate, decide, rollback): the version numbers and the one active row. */
+const lockStrategies = (c: Tx, tenant: string) => advisoryXactLock(c, 'evolve-strategies:' + tenant);
+
+/** S4-R17: a rollback may pick a version that was active before (the seed, or a retired version), never the active one itself. */
+const canActivate = (r: Record<string, any>): boolean => r.state !== 'active' && (r.proposed_by === 'seed' || r.state === 'retired');
+
+function strategyDto(r: Record<string, any>): StrategyDto {
+  return {
+    version: r.version, parentVersion: r.parent_version ?? null, engineerGuidance: r.engineer_guidance, ideaGuidance: r.idea_guidance, rationale: r.rationale,
+    proposedBy: r.proposed_by, state: r.state as StrategyState, createdAt: iso(r.created_at), decidedAt: r.decided_at ? iso(r.decided_at) : null,
+    decisionReason: r.decision_reason ?? null, bench: (r.bench ?? null) as StrategyBench | null, canActivate: canActivate(r),
+  };
+}
+const STRATEGY_COLS = 'version, parent_version, engineer_guidance, idea_guidance, rationale, proposed_by, state, created_at, decided_at, decision_reason, bench';
+
+/** The versions, newest first, at most `limit`. */
+export async function listStrategies(db: Q, tenant: string, limit = 50): Promise<StrategyDto[]> {
+  return (await db.query(`select ${STRATEGY_COLS} from evolve_strategies where tenant_id = $1 order by version desc limit $2`, [tenant, limit])).rows.map(strategyDto);
+}
+
+export async function readStrategy(db: Q, tenant: string, version: number): Promise<StrategyDto | null> {
+  const r = (await db.query(`select ${STRATEGY_COLS} from evolve_strategies where tenant_id = $1 and version = $2`, [tenant, version])).rows[0];
+  return r ? strategyDto(r) : null;
+}
+
+export async function activeStrategy(db: Q, tenant: string): Promise<StrategyDto | null> {
+  const r = (await db.query(`select ${STRATEGY_COLS} from evolve_strategies where tenant_id = $1 and state = 'active'`, [tenant])).rows[0];
+  return r ? strategyDto(r) : null;
+}
+
+/** Version 1, active, proposed by 'seed', only while the tenant has no strategy row at all. True when it was written. */
+export async function seedStrategy(c: Tx, tenant: string, s: { engineerGuidance: string; ideaGuidance: string }): Promise<boolean> {
+  await lockStrategies(c, tenant);
+  const r = await c.query(`insert into evolve_strategies (tenant_id, version, parent_version, engineer_guidance, idea_guidance, rationale, proposed_by, state, decided_at, decision_reason)
+    select $1, 1, null, $2, $3, 'the guidance lines of the step 3 prompts', 'seed', 'active', now(), 'seed'
+     where not exists (select 1 from evolve_strategies where tenant_id = $1)
+    on conflict do nothing`, [tenant, s.engineerGuidance, s.ideaGuidance]);
+  return r.rowCount === 1;
+}
+
+/** A new candidate (the next version number) from an existing parent; null when the parent does not exist. */
+export async function insertCandidate(c: Tx, tenant: string, s: { parentVersion: number; engineerGuidance: string; ideaGuidance: string; rationale: string; proposedBy: string }): Promise<number | null> {
+  await lockStrategies(c, tenant);
+  const r = (await c.query(`insert into evolve_strategies (tenant_id, version, parent_version, engineer_guidance, idea_guidance, rationale, proposed_by, state)
+    select $1, (select coalesce(max(version), 0) + 1 from evolve_strategies where tenant_id = $1), p.version, $3, $4, $5, $6, 'candidate'
+      from evolve_strategies p where p.tenant_id = $1 and p.version = $2
+    returning version`, [tenant, s.parentVersion, s.engineerGuidance, s.ideaGuidance, s.rationale, s.proposedBy])).rows[0];
+  return r ? (r.version as number) : null;
+}
+
+/** S4-R7: no promotion within this long after a rollback. */
+export const COOLING_OFF_MS = 24 * 3_600_000;
+
+export type DecideResult =
+  | { kind: 'ok'; state: 'active' | 'refused'; retired: number | null }
+  | { kind: 'refused'; error: 'no_such_strategy' | 'not_candidate' | 'cooling_off' | 'parent_not_active' | 'idea_changed'; reason: string };
+
+/**
+ * Records the decision on a candidate, in the caller's transaction. `refused`: the candidate is refused with the reason. `active`: the old
+ * active is retired and the candidate becomes active (retired first: the partial unique index is checked per statement). A promotion is
+ * refused (nothing written) within 24 h of a rollback (S4-R7), when the active strategy is no longer the candidate's parent (a rollback or
+ * another promotion came in between: the bench compared it with another version), or when its idea guidance differs from the parent's (S4-R12).
+ */
+export async function decideStrategy(c: Tx, tenant: string, d: { version: number; state: 'active' | 'refused'; reason: string; bench: StrategyBench | null; now: number }): Promise<DecideResult> {
+  await lockStrategies(c, tenant);
+  const cand = (await c.query(`select version, parent_version, idea_guidance, state from evolve_strategies where tenant_id = $1 and version = $2`, [tenant, d.version])).rows[0];
+  if (!cand) return { kind: 'refused', error: 'no_such_strategy', reason: `no strategy version ${d.version}` };
+  if (cand.state !== 'candidate') return { kind: 'refused', error: 'not_candidate', reason: `version ${d.version} is ${cand.state}, not a candidate` };
+  const decide = (state: string) => c.query(`update evolve_strategies set state = $3, decided_at = now(), decision_reason = $4, bench = $5::jsonb where tenant_id = $1 and version = $2`,
+    [tenant, d.version, state, d.reason, d.bench === null ? null : JSON.stringify(d.bench)]);
+  if (d.state === 'refused') { await decide('refused'); return { kind: 'ok', state: 'refused', retired: null }; }
+  const s = await readSettings(c, tenant);
+  if (s.lastRollbackAt && d.now - Date.parse(s.lastRollbackAt) < COOLING_OFF_MS) {
+    const until = new Date(Date.parse(s.lastRollbackAt) + COOLING_OFF_MS).toISOString();
+    return { kind: 'refused', error: 'cooling_off', reason: `cooling-off: a rollback at ${s.lastRollbackAt}; no promotion before ${until} (S4-R7)` };
+  }
+  const active = (await c.query(`select version, idea_guidance from evolve_strategies where tenant_id = $1 and state = 'active'`, [tenant])).rows[0];
+  if (!active || active.version !== cand.parent_version) {
+    return { kind: 'refused', error: 'parent_not_active', reason: `the active strategy is ${active ? `v${active.version}` : 'none'}, not the candidate's parent v${cand.parent_version}` };
+  }
+  if (active.idea_guidance !== cand.idea_guidance) return { kind: 'refused', error: 'idea_changed', reason: 'the idea guidance differs from the parent\'s (S4-R12: only the engineer guidance may change)' };
+  await c.query(`update evolve_strategies set state = 'retired' where tenant_id = $1 and version = $2`, [tenant, active.version]);
+  await decide('active');
+  return { kind: 'ok', state: 'active', retired: active.version as number };
+}
+
+/** A cycle's bench run started less than this long ago and still `running` blocks a rollback (an older one was left behind by a crash). */
+export const BENCH_RUNNING_MAX_MS = 12 * 3_600_000;
+
+export type ActivateResult = { kind: 'ok'; retired: number | null; strategy: StrategyDto } | { kind: 'unknown' | 'never_active' | 'already_active' | 'busy' };
+
+/**
+ * The rollback (S4-R17), in the caller's transaction: only to a version that was active before (`canActivate`). The current active is
+ * retired and the target becomes active; `last_rollback_at` is set (it starts the 24 h cooling-off of promotions; settings' updated_by and
+ * updated_at are left alone). `busy` while a self-improvement cycle's bench run is `running` (C9). The caller audits.
+ */
+export async function activateStrategy(c: Tx, tenant: string, version: number, by: { name: string }): Promise<ActivateResult> {
+  await lockStrategies(c, tenant);
+  const t = (await c.query(`select version, proposed_by, state from evolve_strategies where tenant_id = $1 and version = $2`, [tenant, version])).rows[0];
+  if (!t) return { kind: 'unknown' };
+  if (t.state === 'active') return { kind: 'already_active' };
+  if (!canActivate(t)) return { kind: 'never_active' };
+  const busy = (await c.query(`select 1 from evolve_bench_runs where tenant_id = $1 and purpose = 'cycle' and state = 'running' and started_at > now() - make_interval(secs => $2) limit 1`,
+    [tenant, BENCH_RUNNING_MAX_MS / 1000])).rowCount;
+  if (busy) return { kind: 'busy' };
+  const old = (await c.query(`update evolve_strategies set state = 'retired' where tenant_id = $1 and state = 'active' returning version`, [tenant])).rows[0];
+  await c.query(`update evolve_strategies set state = 'active', decided_at = now(), decision_reason = $3 where tenant_id = $1 and version = $2`,
+    [tenant, version, `rolled back to this version by ${by.name}`.slice(0, 600)]);
+  await c.query(`insert into evolve_settings (tenant_id, last_rollback_at) values ($1, now()) on conflict (tenant_id) do update set last_rollback_at = excluded.last_rollback_at`, [tenant]);
+  return { kind: 'ok', retired: (old?.version as number | undefined) ?? null, strategy: (await readStrategy(c, tenant, version))! };
+}
+
+// ---- bench runs
+
+const RUN_COLS = 'id, strategy_version, split, bench_base, state, purpose, solved, total, engineer_seconds, started_at, ended_at';
+function resultDto(r: Record<string, any>): BenchResultDto {
+  return { taskId: r.task_id, solved: r.solved, failedStep: r.failed_step ?? null, engineerSeconds: r.engineer_seconds, filesChanged: r.files_changed };
+}
+function runDto(r: Record<string, any>, results: BenchResultDto[] | null): BenchRunDto {
+  return {
+    id: r.id, strategyVersion: r.strategy_version, split: r.split as BenchSplit, benchBase: String(r.bench_base), state: r.state as BenchRunState, purpose: r.purpose as BenchPurpose,
+    solved: r.solved, total: r.total, engineerSeconds: r.engineer_seconds, startedAt: iso(r.started_at), endedAt: r.ended_at ? iso(r.ended_at) : null, results,
+  };
+}
+async function resultsOf(db: Q, tenant: string, runIds: string[]): Promise<Map<string, BenchResultDto[]>> {
+  const out = new Map<string, BenchResultDto[]>();
+  if (!runIds.length) return out;
+  const rows = (await db.query(`select run_id, task_id, solved, failed_step, engineer_seconds, files_changed from evolve_bench_results
+    where tenant_id = $1 and run_id = any($2::text[]) order by run_id, task_id`, [tenant, runIds])).rows;
+  for (const r of rows) { const l = out.get(r.run_id) ?? []; l.push(resultDto(r)); out.set(r.run_id, l); }
+  return out;
+}
+
+/** The latest `limit` runs, newest first. Per-task results for train runs only; a holdout run shows its aggregates only (§6.5, C9). */
+export async function listBenchRuns(db: Q, tenant: string, limit = 30): Promise<BenchRunDto[]> {
+  const runs = (await db.query(`select ${RUN_COLS} from evolve_bench_runs where tenant_id = $1 order by started_at desc, id desc limit $2`, [tenant, limit])).rows;
+  const res = await resultsOf(db, tenant, runs.filter((r) => r.split === 'train').map((r) => r.id));
+  return runs.map((r) => runDto(r, r.split === 'train' ? res.get(r.id) ?? [] : null));
+}
+
+export async function startBenchRun(c: Tx, tenant: string, b: { id: string; strategyVersion: number; split: BenchSplit; benchBase: string; purpose: BenchPurpose }): Promise<'ok' | 'exists' | 'no_strategy'> {
+  if (!(await c.query('select 1 from evolve_strategies where tenant_id = $1 and version = $2', [tenant, b.strategyVersion])).rowCount) return 'no_strategy';
+  const r = await c.query(`insert into evolve_bench_runs (tenant_id, id, strategy_version, split, bench_base, state, purpose) values ($1, $2, $3, $4, $5, 'running', $6)
+    on conflict (id) do nothing`, [tenant, b.id, b.strategyVersion, b.split, b.benchBase, b.purpose]);
+  return r.rowCount === 1 ? 'ok' : 'exists';
+}
+
+/** The run's state, locked; null when the tenant has no such run. */
+async function lockRun(c: Tx, tenant: string, id: string): Promise<string | null> {
+  return ((await c.query('select state from evolve_bench_runs where tenant_id = $1 and id = $2 for update', [tenant, id])).rows[0]?.state as string | undefined) ?? null;
+}
+
+/** One task's result (a repeated task id replaces the earlier one); only on a running run. */
+export async function recordBenchResult(c: Tx, tenant: string, b: { runId: string; taskId: string; solved: boolean; failedStep: string | null; engineerSeconds: number; filesChanged: number }): Promise<'ok' | 'no_run' | 'not_running'> {
+  const st = await lockRun(c, tenant, b.runId);
+  if (st === null) return 'no_run';
+  if (st !== 'running') return 'not_running';
+  await c.query(`insert into evolve_bench_results (tenant_id, run_id, task_id, solved, failed_step, engineer_seconds, files_changed) values ($1, $2, $3, $4, $5, $6, $7)
+    on conflict (run_id, task_id) do update set solved = excluded.solved, failed_step = excluded.failed_step, engineer_seconds = excluded.engineer_seconds, files_changed = excluded.files_changed`,
+  [tenant, b.runId, b.taskId, b.solved, b.failedStep, b.engineerSeconds, b.filesChanged]);
+  return 'ok';
+}
+
+/** Ends a running run (done, stopped or error) with its aggregates. */
+export async function endBenchRun(c: Tx, tenant: string, b: { runId: string; state: Exclude<BenchRunState, 'running'>; solved: number; total: number; engineerSeconds: number }): Promise<'ok' | 'no_run' | 'not_running'> {
+  const st = await lockRun(c, tenant, b.runId);
+  if (st === null) return 'no_run';
+  if (st !== 'running') return 'not_running';
+  await c.query(`update evolve_bench_runs set state = $3, solved = $4, total = $5, engineer_seconds = $6, ended_at = now() where tenant_id = $1 and id = $2`,
+    [tenant, b.runId, b.state, b.solved, b.total, b.engineerSeconds]);
+  return 'ok';
+}
+
+/** The newest `done` run of this version, split and bench base that ended within `maxAgeDays`. Per-task results for a train run only; a holdout run gets `results: null` (C9, anti-gaming). */
+export async function cachedBenchRun(db: Q, tenant: string, q: { strategyVersion: number; split: BenchSplit; benchBase: string; maxAgeDays: number; now: number }): Promise<BenchRunDto | null> {
+  const r = (await db.query(`select ${RUN_COLS} from evolve_bench_runs where tenant_id = $1 and strategy_version = $2 and split = $3 and bench_base = $4 and state = 'done'
+      and ended_at > $5::timestamptz order by ended_at desc, id desc limit 1`,
+  [tenant, q.strategyVersion, q.split, q.benchBase, new Date(q.now - q.maxAgeDays * 86_400_000).toISOString()])).rows[0];
+  if (!r) return null;
+  return runDto(r, r.split === 'train' ? (await resultsOf(db, tenant, [r.id])).get(r.id) ?? [] : null);
+}
+
+/** Runs of this purpose started since UTC midnight of `now` (whatever their state). */
+export async function benchRunsToday(db: Q, tenant: string, purpose: BenchPurpose, now: number): Promise<number> {
+  const d = new Date(now); d.setUTCHours(0, 0, 0, 0);
+  return (await db.query('select count(*)::int as n from evolve_bench_runs where tenant_id = $1 and purpose = $2 and started_at >= $3::timestamptz', [tenant, purpose, d.toISOString()])).rows[0].n as number;
+}
+
+// ---- the proposer's evidence (S4-R10)
+
+/** Whose timeline lines are not feedback: the engineer's own and the runner's claim lines (evolve/runner/config.ts AGENTS, the CLI's ACTOR). */
+export const EVIDENCE_NOT_FEEDBACK = ['web-dev-01', 'axion-evolve'];
+export const EVIDENCE_CAPS = { feedbackLines: 6, feedbackChars: 500, title: 120, reason: 300 } as const;
+
+export interface EvidenceMission {
+  id: string; title: string; origin: string; status: string; state: string | null;
+  attempts: number; failedStep: string | null; guardReason: string | null;
+  /** the end states of this mission's earlier changes (a re-claim), oldest first */
+  earlier: string[];
+  /** the newest timeline lines of the reviewer, the gates, the proof check and the Guard (not the engineer's), oldest first, each clipped */
+  feedback: { by: string; text: string }[];
+  createdAt: string;
+}
+
+/**
+ * The outcomes of the improve missions created after `since` and not in `exclude` (S4-R10: no task-set mission, nothing before the bench base),
+ * newest first, at most `limit`. Only missions the runner has claimed (they have an evolve record). No member data. The title can hold the
+ * start of an owner's request (an owner mission's title is cut from its text). Nothing here is redacted, the title included: text is only
+ * clipped, and the runner redacts the whole output before any prompt sees it (C2).
+ */
+export async function strategyEvidence(db: Q, tenant: string, q: { since: string; exclude: string[]; limit: number }): Promise<EvidenceMission[]> {
+  const C = EVIDENCE_CAPS;
+  const rows = (await db.query(`select m.id, left(r.title, ${C.title}) as title, coalesce(m.presentation->>'origin', 'owner') as origin, m.status, m.created_at,
+        m.presentation->'evolve'->>'state' as state, m.presentation->'evolve'->>'attempt' as attempt,
+        left(m.presentation->'evolve'->'guard'->>'failedStep', 80) as failed_step, left(m.presentation->'evolve'->'guard'->>'reason', ${C.reason}) as guard_reason,
+        (select coalesce(jsonb_agg(h->>'state' order by o) filter (where jsonb_typeof(h) = 'object' and h->>'state' is not null), '[]'::jsonb) from jsonb_array_elements(case when jsonb_typeof(m.presentation->'evolve'->'history') = 'array'
+            then m.presentation->'evolve'->'history' else '[]'::jsonb end) with ordinality as x(h, o)) as earlier,
+        (select coalesce(jsonb_agg(jsonb_build_object('by', left(y.e->>'by', 40), 'text', left(y.e->>'text', ${C.feedbackChars})) order by y.o), '[]'::jsonb)
+           from (select e, o from jsonb_array_elements(case when jsonb_typeof(m.presentation->'staffing'->'log') = 'array' then m.presentation->'staffing'->'log' else '[]'::jsonb end)
+                   with ordinality as x(e, o)
+                  where jsonb_typeof(e) = 'object' and coalesce(e->>'by', '') <> all($3::text[]) and e ? 'text'
+                  order by o desc limit ${C.feedbackLines}) y) as feedback
+      from missions m join mission_revisions r on r.mission_id = m.id and r.revision = m.current_revision
+     where m.tenant_id = $1 and m.deleted_at is null and r.kind = 'improve' and m.presentation ? 'evolve'
+       and m.created_at > $2::timestamptz and not (m.id = any($4::text[]))
+     order by m.created_at desc, m.id desc limit $5`, [tenant, q.since, EVIDENCE_NOT_FEEDBACK, q.exclude, q.limit])).rows;
+  return rows.map((m) => ({
+    id: m.id, title: m.title, origin: m.origin, status: m.status, state: m.state ?? null, attempts: Number(m.attempt ?? 0) || 0,
+    failedStep: m.failed_step ?? null, guardReason: m.guard_reason ?? null, earlier: (m.earlier as unknown[]).map((x) => String(x)),
+    feedback: m.feedback as { by: string; text: string }[], createdAt: iso(m.created_at),
+  }));
 }

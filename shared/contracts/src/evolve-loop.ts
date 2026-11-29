@@ -11,6 +11,11 @@ export const EVOLVE_LIMITS = {
   rollbacksToPause: { min: 1, max: 2, default: 2 },
 } as const;
 export type EvolveLimitKey = keyof typeof EVOLVE_LIMITS;
+/**
+ * Step 4 (S4-R11): self-improvement cycles per UTC day. Its own constant: the default (1) is below the ceiling (2), unlike EVOLVE_LIMITS,
+ * whose defaults are the ceilings. The host copy is BENCH_CYCLES_CEILING in evolve/runner/limits.ts (pinned equal by evolve4-strategy-store.test.ts).
+ */
+export const EVOLVE_BENCH_CYCLES = { min: 0, max: 2, default: 1 } as const;
 /** One pause-reason cap everywhere: the API, the DB check, the CLI and the runner. */
 export const EVOLVE_PAUSE_REASON_MAX = 200;
 /** The outcomes a scorecard row can record (the evolve_changes check). */
@@ -25,13 +30,19 @@ export interface EvolveSettings {
   changesPerDay: number; wallMinutes: number; engineerMinutes: number; rollbacksToPause: number;
   ideasEnabled: boolean; paused: boolean;
   pauseReason: string | null;
+  /** step 4: the self-improvement cycle (off by default, S4-R9) */
+  selfImproveEnabled: boolean;
+  /** step 4: self-improvement cycles per UTC day, within EVOLVE_BENCH_CYCLES (S4-R11) */
+  benchCyclesPerDay: number;
+  /** step 4: the last rollback of the active strategy; no promotion within 24 h of it (S4-R7) */
+  lastRollbackAt: string | null;
   /** null while no settings row exists (the defaults) */
   updatedAt: string | null;
   /** the user id of the administrator who last changed them */
   updatedBy: string | null;
 }
-/** PUT /evolve/settings: any subset; every number within EVOLVE_LIMITS. Pause is its own route. */
-export type EvolveSettingsPatch = Partial<Pick<EvolveSettings, EvolveLimitKey | 'ideasEnabled'>>;
+/** PUT /evolve/settings: any subset; every number within EVOLVE_LIMITS (benchCyclesPerDay within EVOLVE_BENCH_CYCLES). Pause is its own route. */
+export type EvolveSettingsPatch = Partial<Pick<EvolveSettings, EvolveLimitKey | 'ideasEnabled' | 'selfImproveEnabled' | 'benchCyclesPerDay'>>;
 
 /** What the host runner last reported (copied in by its sync). */
 export interface EvolveRunnerStatus {
@@ -82,3 +93,75 @@ export interface EvolveScorecardDto {
   changes: EvolveChangeDto[];
   runner: EvolveRunnerStatus | null;
 }
+
+// ---- step 4: the versioned strategy and the replay benchmark (migration 0067)
+
+/** A strategy slot (engineer or idea guidance) holds at most this many characters (S4-R3). */
+export const STRATEGY_SLOT_MAX = 4000;
+export const STRATEGY_STATES = ['candidate', 'active', 'refused', 'retired'] as const;
+export type StrategyState = (typeof STRATEGY_STATES)[number];
+export const BENCH_SPLITS = ['train', 'holdout'] as const;
+export type BenchSplit = (typeof BENCH_SPLITS)[number];
+export const BENCH_RUN_STATES = ['running', 'done', 'stopped', 'error'] as const;
+export type BenchRunState = (typeof BENCH_RUN_STATES)[number];
+export const BENCH_PURPOSES = ['cycle', 'manual'] as const;
+export type BenchPurpose = (typeof BENCH_PURPOSES)[number];
+
+/**
+ * The bench scores recorded with a decision (`strategy-decide`): the candidate's own aggregates only, never per-task holdout results (§6.5).
+ * Holdout is null when the train check refused the candidate first (the holdouts run only after it passes).
+ */
+export interface StrategyBench {
+  benchBase: string;
+  trainSolved: number; trainTotal: number;
+  holdoutSolved: number | null; holdoutTotal: number | null;
+  /** the candidate's engineer time over the runs of the decision */
+  engineerSeconds: number;
+  /** the bench runs the decision used (the candidate's and the active's) */
+  runIds: string[];
+}
+
+export interface StrategyDto {
+  version: number;
+  parentVersion: number | null;
+  engineerGuidance: string;
+  ideaGuidance: string;
+  rationale: string;
+  /** 'seed', 'gm', or the user id of an administrator */
+  proposedBy: string;
+  state: StrategyState;
+  createdAt: string;
+  decidedAt: string | null;
+  decisionReason: string | null;
+  bench: StrategyBench | null;
+  /** S4-R17: a rollback may pick it (it was active before: the seed or a retired version; never the active one itself) */
+  canActivate: boolean;
+}
+
+export interface BenchResultDto {
+  taskId: string;
+  solved: boolean;
+  /** where an unsolved task stopped (e.g. 'gates', 'judge'), or null */
+  failedStep: string | null;
+  engineerSeconds: number;
+  filesChanged: number;
+}
+
+export interface BenchRunDto {
+  id: string;
+  strategyVersion: number;
+  split: BenchSplit;
+  benchBase: string;
+  state: BenchRunState;
+  purpose: BenchPurpose;
+  solved: number;
+  total: number;
+  engineerSeconds: number;
+  startedAt: string;
+  endedAt: string | null;
+  /** per task, for train runs only; null for a holdout run (one aggregate number, §6.5) */
+  results: BenchResultDto[] | null;
+}
+
+/** POST /evolve/strategies/:version/activate (the rollback) */
+export interface StrategyActivateDto { strategy: StrategyDto }

@@ -26,7 +26,8 @@ import {
   type ReleaseDto, type ReleaseMarkDto, type LastGoodDto, type ReleasesDto, RELEASE_MARK_KINDS,
   type ArtifactDto, type ArtifactVersionDto, type ArtifactsDto, type ArtifactDetailDto, ARTIFACT_PRODUCER_KINDS,
   type CloudModelCheck, type CloudUsageWindow, type CloudModelStatusDto, type CloudModelsDto, type CloudCompletionDto, ChatRouteEntryDto, ChatModelRouteDto, ChatUsageDto,
-  EVOLVE_LIMITS, EVOLVE_ORIGINS, EVOLVE_OUTCOMES, type EvolveSettings, type EvolveRunnerStatus, type EvolveSettingsDto, type EvolveChangeDto, type EvolveScorecardDto } from '../../../shared/contracts/src/index.ts';
+  EVOLVE_LIMITS, EVOLVE_ORIGINS, EVOLVE_OUTCOMES, type EvolveSettings, type EvolveRunnerStatus, type EvolveSettingsDto, type EvolveChangeDto, type EvolveScorecardDto,
+  STRATEGY_STATES, BENCH_SPLITS, BENCH_RUN_STATES, BENCH_PURPOSES, type StrategyBench, type StrategyDto, type StrategyActivateDto, type BenchResultDto, type BenchRunDto } from '../../../shared/contracts/src/index.ts';
 
 export const errorEnvelope: V<ErrorEnvelope> = obj<ErrorEnvelope>({ code: oneOf(ERROR_CODES), message: str, correlationId: str, retryable: bool, fieldErrors: opt(dict(str)) });
 export const okBody: V<{ ok: boolean }> = obj({ ok: lit(true) });
@@ -573,7 +574,7 @@ export const trajectoryDetail: V<TrajectoryDetailDto> = obj<TrajectoryDetailDto>
 
 // ---- evolution step 3: the admin API /evolve/* (Settings › Evolution, the scorecard, thumbs)
 const evolveSettings: V<EvolveSettings> = obj<EvolveSettings>({ changesPerDay: int, wallMinutes: int, engineerMinutes: int, rollbacksToPause: int, ideasEnabled: bool, paused: bool,
-  pauseReason: nullable(str), updatedAt: nullable(iso), updatedBy: nullable(str) });
+  pauseReason: nullable(str), updatedAt: nullable(iso), updatedBy: nullable(str), selfImproveEnabled: bool, benchCyclesPerDay: int, lastRollbackAt: nullable(iso) });
 const limitV = (l: { min: number; max: number; default: number }) => obj({ min: lit(l.min), max: lit(l.max), default: lit(l.default) });
 const evolveLimits = obj({ changesPerDay: limitV(EVOLVE_LIMITS.changesPerDay), wallMinutes: limitV(EVOLVE_LIMITS.wallMinutes), engineerMinutes: limitV(EVOLVE_LIMITS.engineerMinutes),
   rollbacksToPause: limitV(EVOLVE_LIMITS.rollbacksToPause) }) as unknown as V<typeof EVOLVE_LIMITS>;
@@ -588,3 +589,13 @@ export const evolveScorecard: V<EvolveScorecardDto> = obj<EvolveScorecardDto>({ 
   perDay: arr(obj<EvolveScorecardDto['perDay'][number]>({ day: str, live: int, rolledBack: int, rejected: int, needsOwner: int })),
   rollback: obj<EvolveScorecardDto['rollback']>({ count: int, medianS: nullable(num), maxS: nullable(int) }), tests: arr(obj<EvolveScorecardDto['tests'][number]>({ at: iso, passed: int })),
   liveRate7d: nullable(num), thumbs: obj<EvolveScorecardDto['thumbs']>({ up: int, down: int }), changes: arr(evolveChange), runner: nullable(evolveRunner) });
+// ---- evolution step 4: the strategy and the replay benchmark
+const strategyBench: V<StrategyBench> = obj<StrategyBench>({ benchBase: str, trainSolved: int, trainTotal: int, holdoutSolved: nullable(int), holdoutTotal: nullable(int),
+  engineerSeconds: int, runIds: arr(str) });
+const strategy: V<StrategyDto> = obj<StrategyDto>({ version: int, parentVersion: nullable(int), engineerGuidance: str, ideaGuidance: str, rationale: str, proposedBy: str,
+  state: oneOf(STRATEGY_STATES), createdAt: iso, decidedAt: nullable(iso), decisionReason: nullable(str), bench: nullable(strategyBench), canActivate: bool });
+export const strategiesBody: V<StrategyDto[]> = arr(strategy);
+export const strategyActivateBody: V<StrategyActivateDto> = obj<StrategyActivateDto>({ strategy });
+const benchResult: V<BenchResultDto> = obj<BenchResultDto>({ taskId: str, solved: bool, failedStep: nullable(str), engineerSeconds: int, filesChanged: int });
+export const benchRunsBody: V<BenchRunDto[]> = arr(obj<BenchRunDto>({ id: str, strategyVersion: int, split: oneOf(BENCH_SPLITS), benchBase: str, state: oneOf(BENCH_RUN_STATES),
+  purpose: oneOf(BENCH_PURPOSES), solved: int, total: int, engineerSeconds: int, startedAt: iso, endedAt: nullable(iso), results: nullable(arr(benchResult)) }));

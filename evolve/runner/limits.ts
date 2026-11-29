@@ -15,7 +15,19 @@ export type DbSettings = {
   pauseReason: string | null;
   updatedAt: string | null;
   updatedBy: string | null;
+  /** step 4: the self-improvement switch (S4-R9). Absent when an older live image answers `config`: read it as off */
+  selfImproveEnabled: boolean;
+  /** step 4: self-improvement cycles per UTC day, min()'d with BENCH_CYCLES_CEILING (absent from an older image: 0) */
+  benchCyclesPerDay: number;
+  /** step 4: the last strategy rollback; no promotion within 24 h of it (S4-R7) */
+  lastRollbackAt: string | null;
 };
+
+/**
+ * Step 4 (S4-R11): the host ceiling of self-improvement cycles per UTC day. Its own constant, not in CEILINGS (whose keys and defaults are
+ * pinned to EVOLVE_LIMITS): EVOLVE_BENCH_CYCLES.max in shared/contracts/src/evolve-loop.ts equals it (server/test/evolve4-strategy-store.test.ts).
+ */
+export const BENCH_CYCLES_CEILING = 2;
 
 export type Limits = { changesPerDay: number; wallMs: number; engineerMs: number; rollbacksToPause: number; ideasEnabled: boolean };
 
