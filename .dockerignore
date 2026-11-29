@@ -16,3 +16,6 @@ web/dist
 web/docs/screenshots
 web/docs/**/*.png
 web/docs/**/*.jpg
+# evolution step 4 (m2): the bench task set (requests, revert patches, judge files, the holdout) never reaches an app or
+# checks image; the runner reads its own installed copy
+**/evolve/bench

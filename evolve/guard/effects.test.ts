@@ -1196,3 +1196,12 @@ test('R31: the checks container runs as the worker user (axion-ws), never the im
   assert.equal(loadConfig({ AXION_GUARD_WORKER_USER: '64999:64999' }).workerUser, '64999:64999');
   assert.throws(() => loadConfig({ AXION_GUARD_WORKER_USER: '--x' }), /AXION_GUARD_WORKER_USER/);
 });
+
+test('m2: the .dockerignore the Guard installs (the repo root\'s, copied into every build context) keeps evolve/bench/ out of every image', () => {
+  const lines = readFileSync(new URL('../../.dockerignore', import.meta.url), 'utf8').split('\n').map((l) => l.trim());
+  assert.ok(lines.includes('**/evolve/bench'), 'evolve/bench (the task set: requests, revert patches, judge files, the holdout) is ignored');
+  assert.ok(!lines.some((l) => l.startsWith('!') && /evolve/.test(l)), 'and never taken back in by a ! line');
+  // the build's context gets exactly this file: the Guard's installed copy next to its evolve/, which install.sh takes from the repo root
+  assert.equal(loadConfig({}, '/srv/axion-evolve/guard/evolve').dockerignore, '/srv/axion-evolve/guard/.dockerignore');
+  assert.match(readFileSync(new URL('../install.sh', import.meta.url), 'utf8'), /archive "\$SHA" evolve \.dockerignore/);
+});
