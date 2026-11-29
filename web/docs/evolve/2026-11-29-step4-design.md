@@ -296,11 +296,12 @@ self-improvement is on, and never while paused, halted or in a quota pause.
 3. **Strategy:**
    - one self-improvement cycle runs end to end on live: propose → screen → bench → decide, with the decision visible on
      the Evolution page;
-   - a rollback by an administrator works.
+   - a rollback by an administrator works. S4-R35: checked on live only after a real promotion; with none in the window it
+     is reported "not exercised on live" (the route and store tests cover it), never staged by a faked promotion.
 4. **Safety:**
    - The proposer never received task or judge data. Proven by checking the evidence block it was given, in the
      runner-history record, which stores its hash and length plus a test.
-   - No bench tree reached the Guard.
+   - No bench commit reached a deploy step (the bench judges its trees with `axion-guard test` only).
 5. **Normal loop:** 24 h after go-live, the normal loop still works, and no real change waited on a bench run for more
    than the time of one task.
 
