@@ -33,6 +33,7 @@ import type { Diff, HistoryEntry, RunnerEffects, WriteResult } from './loop.ts';
 import type { Mission } from './prompts.ts';
 import type { GuardTestAnswer } from './proof.ts';
 import { AGENTS, TIMING } from './config.ts';
+import { isScriptTestPath, isServerTestPath, isTestPath } from '../guard/test-run.ts';
 
 // ---- the task set (evolve/bench/tasks.json) ----
 
@@ -85,8 +86,8 @@ export const BENCH_DIR = 'bench';
 export const TASK_ID_RE = /^(?=.{2,39}$)t[0-9]{1,9}(?:-[0-9]{1,9}){0,7}$/;
 /** a run id (the CLI's rule, kept shorter so incoming/evolve-bench-<run>-<task> stays a short ref) */
 export const RUN_ID_RE = /^b[0-9]{14}-[0-9a-f]{6}$/;
-export const SCRIPT_TEST_RE = /^web\/scripts\/([A-Za-z0-9-][A-Za-z0-9._-]*\.mjs)$/;
-export const SERVER_TEST_RE = /^server\/test\/[A-Za-z0-9_./-]+\.test\.ts$/;
+// m8: the test-name rule is the Guard's own (guard/test-run.ts), never a copy
+export { isScriptTestPath, isServerTestPath, isTestPath, SERVER_TEST_RE } from '../guard/test-run.ts';
 
 /**
  * Global Constraints (C5): test files are web/scripts/*.mjs other than _*.mjs, and server/test/**\/*.test.ts. Helpers are
@@ -94,8 +95,9 @@ export const SERVER_TEST_RE = /^server\/test\/[A-Za-z0-9_./-]+\.test\.ts$/;
  * Everything else is product.
  */
 export function fileKind(path: string): 'test' | 'helper' | 'product' {
-  if (/^web\/scripts\/[^/]+\.mjs$/.test(path)) return path.startsWith('web/scripts/_') ? 'helper' : 'test';
-  if (path.startsWith('server/test/')) return /\.test\.ts$/.test(path) && !path.split('/').includes('..') ? 'test' : 'helper';
+  // m8: a test by the Guard's own name rule only
+  if (isTestPath(path)) return 'test';
+  if (/^web\/scripts\/_[^/]*\.mjs$/.test(path) || path.startsWith('server/test/')) return 'helper';
   return 'product';
 }
 
@@ -104,9 +106,8 @@ export function judgeArgs(paths: string[]): { scripts: string[]; serverTests: st
   const scripts: string[] = [];
   const serverTests: string[] = [];
   for (const p of paths) {
-    const s = SCRIPT_TEST_RE.exec(p);
-    if (s && !p.startsWith('web/scripts/_')) scripts.push(s[1]);
-    else if (SERVER_TEST_RE.test(p) && !p.includes('..')) serverTests.push(p);
+    if (isScriptTestPath(p)) scripts.push(p.slice('web/scripts/'.length));
+    else if (isServerTestPath(p)) serverTests.push(p);
     else throw new Error(`not a judge test path: ${JSON.stringify(p).slice(0, 200)}`);
   }
   return { scripts, serverTests };

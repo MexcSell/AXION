@@ -6,6 +6,8 @@ import { classifyChange, isTestFile, parseTestEnd, proofRef, proofVerdict, runPr
 import type { GuardTestAnswer, ProofFx } from './proof.ts';
 import type { HistoryEntry } from './loop.ts';
 import { TIMING } from './config.ts';
+import { fileKind, judgeArgs } from './bench.ts';
+import { testFilesProblems } from '../guard/test-run.ts';
 
 const BASE = 'b'.repeat(40);
 const CAND = 'c'.repeat(40);
@@ -173,6 +175,44 @@ test('runProof: a vacuous new test is refused with its file named; no test file 
   assert.deepEqual(await s.run([{ status: 'M', path: 'web/src/x.tsx' }, { status: 'A', path: 'web/scripts/_h.mjs' }]), { kind: 'skipped' });
   assert.deepEqual(s.calls, []);
   assert.deepEqual(s.history, []);
+});
+
+/** m8: one name table through every acceptor of the runner and the Guard's own refusal rule */
+const NAMES: [string, boolean][] = [
+  ['web/scripts/api-a.mjs', true], ['web/scripts/a.b.mjs', true], ['web/scripts/-x.mjs', true], ['web/scripts/A_9-z.mjs', true],
+  ['web/scripts/a b.mjs', false], ['web/scripts/.x.mjs', false], ['web/scripts/..mjs', false], ['web/scripts/é.mjs', false], ['web/scripts/a$b.mjs', false],
+  ['server/test/a.test.ts', true], ['server/test/sub/deep.test.ts', true], ['server/test/a b.test.ts', false], ['server/test/sub/./x.test.ts', false],
+  ['server/test/sub//x.test.ts', false], ['server/test/../x.test.ts', false], ['server/test/ä.test.ts', false],
+];
+
+test('m8: a test name the runner takes (proof check, bench) is one the Guard takes, and the other way round', () => {
+  for (const [p, ok] of NAMES) {
+    const guard = p.startsWith('web/scripts/') ? testFilesProblems({ scripts: [p.slice('web/scripts/'.length)], serverTests: [] }) : testFilesProblems({ scripts: [], serverTests: [p] });
+    assert.equal(guard.length === 0, ok, `the Guard on ${p}`);
+    assert.equal(isTestFile(p), ok, `isTestFile ${p}`);
+    assert.equal(fileKind(p) === 'test', ok, `fileKind ${p}`);
+    if (ok) assert.doesNotThrow(() => judgeArgs([p]), p);
+    else assert.throws(() => judgeArgs([p]), p);
+    // a refused name in a test location is never a helper or a product file: the proof check sends it back
+    const c = classifyChange([{ status: 'A', path: p }]);
+    assert.equal(c.misnamed.length === 1, !ok, p);
+    assert.ok(ok ? c.tests.length === 1 : c.tests.length === 0 && c.product.length === 0, p);
+  }
+});
+
+test('runProof (m8): a test file whose name the Guard refuses is sent back to be renamed: refused at once, no Guard run, never skipped or an error', async () => {
+  for (const files of [[{ status: 'M', path: 'web/src/x.tsx' }, { status: 'A', path: 'web/scripts/x check.mjs' }],
+    [{ status: 'A', path: 'server/test/a b.test.ts' }], [...FILES, { status: 'A', path: 'web/scripts/.hidden.mjs' }]]) {
+    const f = proofFx([]);
+    const r = await f.run(files);
+    assert.equal(r.kind, 'refused', JSON.stringify(files));
+    assert.match(r.kind === 'refused' ? r.feedback : '', /has a name the Guard cannot run: rename it/);
+    assert.deepEqual(f.calls, [], 'no Guard run');
+    assert.deepEqual(f.history.map((e) => e.outcome), ['refused']);
+  }
+  // a deleted misnamed file is nothing
+  const g = proofFx([]);
+  assert.deepEqual(await g.run([{ status: 'D', path: 'web/scripts/x check.mjs' }]), { kind: 'skipped' });
 });
 
 test('runProof (S4-R27): a `build` answer (the image did not build) is an error at once: never busy, never "fails on the base"', async () => {

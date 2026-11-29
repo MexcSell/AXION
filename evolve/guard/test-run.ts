@@ -46,6 +46,29 @@ export const MAX_TEST_FILES = 100;
 
 export const isServerTestPath = (p: string): boolean => SERVER_TEST_RE.test(p) && !p.includes('..') && !p.includes('//') && !p.includes('/./');
 
+// m8: the one test-name rule. The Guard refuses any other name; the runner's proof check and bench take these functions (never
+// a rule of their own), so a file the runner treats as a test is never refused here.
+const SCRIPTS_DIR = 'web/scripts/';
+/** a browser test script's plain name (E2E_SCRIPT_NAME_RE; a _*.mjs helper is never a test, S4-R14) */
+export const isScriptTestName = (name: string): boolean => E2E_SCRIPT_NAME_RE.test(name) && !name.startsWith('_');
+/** a browser test script as a repo path: web/scripts/<a plain test name> */
+export const isScriptTestPath = (p: string): boolean => p.startsWith(SCRIPTS_DIR) && isScriptTestName(p.slice(SCRIPTS_DIR.length));
+/** a test file as a repo path: a browser test script or a server test file */
+export const isTestPath = (p: string): boolean => isScriptTestPath(p) || isServerTestPath(p);
+/**
+ * m8: a path in a test location that the rule refuses (a direct *.mjs child of web/scripts/ that is not a _helper, or a
+ * server/test/**\/*.test.ts file, whose name has a character the Guard does not take): it is no helper and no product file;
+ * the proof check sends it back to be renamed
+ */
+export function isMisnamedTestPath(p: string): boolean {
+  if (isTestPath(p)) return false;
+  if (p.startsWith(SCRIPTS_DIR)) {
+    const name = p.slice(SCRIPTS_DIR.length);
+    return !name.includes('/') && name.endsWith('.mjs') && !name.startsWith('_');
+  }
+  return p.startsWith('server/test/') && p.endsWith('.test.ts');
+}
+
 export type TestKind = 'script' | 'server';
 export type TestFileResult = { file: string; kind: TestKind; pass: boolean; seconds: number };
 /** `scripts`: plain names (web/scripts/<name>); `serverTests`: repo paths */
@@ -54,7 +77,7 @@ export type TestFiles = { scripts: string[]; serverTests: string[] };
 /** Problems with a file list (empty when it may reach a command line). */
 export function testFilesProblems(t: TestFiles): string[] {
   const p: string[] = [];
-  const badS = t.scripts.filter((s) => !E2E_SCRIPT_NAME_RE.test(s) || s.startsWith('_'));
+  const badS = t.scripts.filter((s) => !isScriptTestName(s));
   if (badS.length) p.push(`browser script name refused: ${badS.map((s) => JSON.stringify(s)).join(', ')} (a plain name in web/scripts/ matching ${E2E_SCRIPT_NAME_RE.source}; a _*.mjs helper is never a test, S4-R14)`);
   const badT = t.serverTests.filter((s) => !isServerTestPath(s));
   if (badT.length) p.push(`server test path refused: ${badT.map((s) => JSON.stringify(s)).join(', ')} (must match ${SERVER_TEST_RE.source}, no .. // /./)`);

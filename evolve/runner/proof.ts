@@ -16,6 +16,7 @@
 // re-claim, never an attempt); an error is never read as "fails on the base".
 
 import type { ClassifyInput } from '../guard/classify.ts';
+import { isMisnamedTestPath, isTestPath } from '../guard/test-run.ts';
 import type { HistoryEntry, RunnerEffects } from './loop.ts';
 import { REF_PREFIX, TIMING } from './config.ts';
 
@@ -27,20 +28,20 @@ import { REF_PREFIX, TIMING } from './config.ts';
 export type GuardTestAnswer = { kind: 'ok'; results: Map<string, boolean> } | { kind: 'busy' } | { kind: 'error'; text: string; needsOwner?: true }
   | { kind: 'build'; text: string };
 export type ProofTest = { path: string; isNew: boolean };
-export type Classified = { product: string[]; tests: ProofTest[]; helpers: string[] };
+/** `misnamed` (m8): files in a test location whose name the Guard's rule refuses (sent back to be renamed, never run) */
+export type Classified = { product: string[]; tests: ProofTest[]; helpers: string[]; misnamed: string[] };
 /** one test file's results on the runner-history `proof` line (base absent for a test-only change or a run that did not happen) */
 export type ProofFileResult = { file: string; isNew: boolean; base?: boolean; cand?: boolean };
 
 const SCRIPTS = 'web/scripts/';
 const SERVER_TEST = 'server/test/';
 
-/** a browser script (a direct child of web/scripts/, not a _helper) or a server test file */
+/**
+ * a browser script (a direct child of web/scripts/, not a _helper) or a server test file, by the Guard's own name rule (m8:
+ * guard/test-run.ts isTestPath, so a file taken as a test here is never refused by `axion-guard test`)
+ */
 export function isTestFile(p: string): boolean {
-  if (p.startsWith(SCRIPTS)) {
-    const name = p.slice(SCRIPTS.length);
-    return !name.includes('/') && name.endsWith('.mjs') && !name.startsWith('_');
-  }
-  return p.startsWith(SERVER_TEST) && p.endsWith('.test.ts');
+  return isTestPath(p);
 }
 
 /** C5: web/scripts/_*.mjs and every non-test file under server/test/ */
@@ -53,10 +54,11 @@ export function isHelper(p: string): boolean {
 }
 
 export function classifyChange(files: { status: string; path: string }[]): Classified {
-  const out: Classified = { product: [], tests: [], helpers: [] };
+  const out: Classified = { product: [], tests: [], helpers: [], misnamed: [] };
   for (const f of files) {
     const deleted = f.status.startsWith('D');
     if (isTestFile(f.path)) { if (!deleted) out.tests.push({ path: f.path, isNew: f.status.startsWith('A') }); }
+    else if (isMisnamedTestPath(f.path)) { if (!deleted) out.misnamed.push(f.path); }
     else if (isHelper(f.path)) { if (!deleted) out.helpers.push(f.path); }
     else out.product.push(f.path);
   }
@@ -157,6 +159,14 @@ export async function runProof(fx: ProofFx, o: { mission: string; attempt: numbe
    */
   approveBase?: string }): Promise<ProofRun> {
   const c = classifyChange(o.files);
+  // m8: a test file the Guard would refuse by its name is sent back to be renamed (a refusal, never an error, never skipped)
+  if (c.misnamed.length > 0) {
+    const feedback = c.misnamed.map((p) => `- the test file ${JSON.stringify(p).slice(0, 200)} has a name the Guard cannot run: rename it`
+      + ` (${p.startsWith(SCRIPTS) ? 'web/scripts/<name>.mjs, the name made of letters, digits, ".", "_" and "-", not starting with "." or "_"' : 'server/test/<path>.test.ts, made of letters, digits, ".", "_", "-" and "/"'})`).join('\n');
+    const results = c.tests.map((t) => ({ file: t.path, isNew: t.isNew }));
+    await o.hist({ event: 'proof', attempt: o.attempt, commit: o.sha, base: o.base, outcome: 'refused', results, reason: `misnamed test files: ${c.misnamed.join(' ')}`.slice(0, 300) });
+    return { kind: 'refused', feedback, results };
+  }
   if (c.tests.length === 0) return { kind: 'skipped' };
   const scripts = c.tests.filter((t) => t.path.startsWith(SCRIPTS)).map((t) => t.path.slice(SCRIPTS.length));
   const serverTests = c.tests.filter((t) => !t.path.startsWith(SCRIPTS)).map((t) => t.path);

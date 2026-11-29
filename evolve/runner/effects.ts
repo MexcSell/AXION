@@ -35,11 +35,11 @@ import { CAPS, CLI_ENV_DIR, CONTAINER_PREFIXES, DB_USER, WORKER_USER, GUARD_BIN,
 import type { RunnerPaths } from './config.ts';
 import { parseTestEnd, PROOF_REF_PREFIX, VACUOUS_SCRIPT, vacuousPath } from './proof.ts';
 import type { GuardTestAnswer } from './proof.ts';
-import { BENCH_DIR, BENCH_DROP_PATHS, RUN_ID_RE, SCRIPT_TEST_RE, SERVER_TEST_RE, TASK_ID_RE } from './bench.ts';
+import { BENCH_DIR, BENCH_DROP_PATHS, RUN_ID_RE, TASK_ID_RE } from './bench.ts';
+import { isScriptTestName, isServerTestPath, isTestPath } from '../guard/test-run.ts';
 import type { BenchCli, BenchRunRow, CliStrategyRow } from './bench.ts';
 import { proposerDrops, scrubber } from './selfimprove.ts';
 import type { EvidenceMission, SelfImproveCli } from './selfimprove.ts';
-import { E2E_SCRIPT_NAME_RE } from '../guard/e2e-scripts.ts';
 
 export type ProcResult = { code: number; stdout: string; stderr: string; truncated: boolean };
 export type ProcOpts = {
@@ -852,9 +852,9 @@ export function makeEffects(o: EffectsOptions): RunnerEffects {
    */
   async function guardTest(ref: string, scripts: string[], serverTests: string[], approve?: { sha: string; base: string }, base?: string): Promise<GuardTestAnswer> {
     const names = scripts.map((x) => (x.startsWith('web/scripts/') ? x.slice('web/scripts/'.length) : x));
-    const bad = names.filter((x) => !E2E_SCRIPT_NAME_RE.test(x) || x.startsWith('_')); // a _helper is never a test
+    const bad = names.filter((x) => !isScriptTestName(x)); // m8: the Guard's own rule (a _helper is never a test)
     if (bad.length) return { kind: 'error', text: `not a browser test script name: ${bad.slice(0, 5).map((x) => JSON.stringify(x.slice(0, 80))).join(', ')}` };
-    const badTests = serverTests.filter((x) => !SERVER_TEST_RE.test(x) || x.includes('..'));
+    const badTests = serverTests.filter((x) => !isServerTestPath(x));
     if (badTests.length) return { kind: 'error', text: `not a server test path: ${badTests.slice(0, 5).map((x) => JSON.stringify(x.slice(0, 120))).join(', ')}` };
     if (!isPlainRef(ref)) return { kind: 'error', text: `not a plain ref or sha: ${JSON.stringify(ref.slice(0, 120))}` };
     if (names.length + serverTests.length === 0) return { kind: 'error', text: 'no test file to run' };
@@ -1468,7 +1468,7 @@ export function makeEffects(o: EffectsOptions): RunnerEffects {
     async benchPrepare({ run, task, base, revertPatch, drop }) {
       if (!RUN_ID_RE.test(run) || !TASK_ID_RE.test(task)) throw new Error(`invalid bench run or task id ${JSON.stringify(`${run}/${task}`).slice(0, 120)}`);
       assertSha(base, 'bench base');
-      for (const p of drop) if (!SCRIPT_TEST_RE.test(p) && !SERVER_TEST_RE.test(p)) throw new Error(`not a judge test path: ${JSON.stringify(p).slice(0, 200)}`);
+      for (const p of drop) if (!isTestPath(p)) throw new Error(`not a judge test path: ${JSON.stringify(p).slice(0, 200)}`);
       await mkdir(benchRoot, { recursive: true, mode: 0o700 });
       await chmod(benchRoot, 0o700);
       const dir = join(benchRoot, run, task);
@@ -1499,7 +1499,7 @@ export function makeEffects(o: EffectsOptions): RunnerEffects {
     async benchJudgeCommit({ changeDir, parent, files, remove, message }) {
       assertSha(parent, 'judge parent');
       for (const p of remove) {
-        if (!SCRIPT_TEST_RE.test(p) && !SERVER_TEST_RE.test(p) && !BENCH_DROP_PATHS.includes(p)) throw new Error(`not a path a bench tree removes: ${JSON.stringify(p).slice(0, 200)}`);
+        if (!isTestPath(p) && !BENCH_DROP_PATHS.includes(p)) throw new Error(`not a path a bench tree removes: ${JSON.stringify(p).slice(0, 200)}`);
       }
       // directly in repo.git (after importObjects): a fresh index of its own, the judge files' blobs written there
       const env = { GIT_INDEX_FILE: join(changeDir, 'judge-index'), GIT_LITERAL_PATHSPECS: '1' };
@@ -1514,7 +1514,7 @@ export function makeEffects(o: EffectsOptions): RunnerEffects {
         if (gone.length > 0) await gitMust(['update-index', '-z', '--index-info'], { env, input: gone.map((x) => `0 ${'0'.repeat(40)}\t${x}\0`).join('') });
       }
       for (const [path, content] of Object.entries(files)) {
-        if (!SCRIPT_TEST_RE.test(path) && !SERVER_TEST_RE.test(path)) throw new Error(`not a judge test path: ${JSON.stringify(path).slice(0, 200)}`);
+        if (!isTestPath(path)) throw new Error(`not a judge test path: ${JSON.stringify(path).slice(0, 200)}`);
         const blob = await gitMust(['hash-object', '-w', '--stdin'], { env, input: content });
         assertSha(blob, 'hash-object');
         // --replace: a file, symlink or directory the engineer left at that path (or a file at one of its parents) gives way
