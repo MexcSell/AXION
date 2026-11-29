@@ -1,6 +1,6 @@
 import { useMemo, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { Sparkles, CircleCheck, Undo2, CircleX, Timer, Activity, ListChecks } from 'lucide-react';
+import { Sparkles, CircleCheck, Undo2, CircleX, Timer, Activity, ListChecks, RefreshCw } from 'lucide-react';
 import { TopBoard, FrameBody, type KpiItem } from '@/components/layout/PageFrame';
 import { Panel } from '@/components/ui/Panel';
 import { EmptyState } from '@/components/ui/EmptyState';
@@ -11,13 +11,14 @@ import { isAdmin, useMe } from '@/store/auth';
 import { useUI } from '@/store/ui';
 import { plainError } from '@/lib/plainError';
 import type { EvolveChangeDto, EvolveVote } from '@contracts';
-import { useEvolveScorecard, vote } from './api';
+import { useEvolveScorecard, useEvolveStrategy, vote } from './api';
 import { ScorecardView, ChangesList, fmtDuration } from './Scorecard';
+import { StrategyPanel } from './StrategyPanel';
 import '@/theme/pages/evolve.css';
 
 const DAYS = 14;
 
-/** The Evolution page (/evolve): what AXION changed in itself, the scorecard and the thumbs. Administrators only. Protected (evolve/protected.txt). */
+/** The Evolution page (/evolve): what AXION changed in itself, the scorecard and the thumbs; step 4 adds the Strategy section to the Scorecard tab. Administrators only. Protected (evolve/protected.txt). */
 export default function EvolvePage() {
   const admin = isAdmin(useMe());
   return admin ? <EvolveBody /> : <Denied />;
@@ -36,7 +37,8 @@ function Denied() {
 
 function EvolveBody() {
   const [tab, setTab, tabs] = useTab('evolve');
-  const { data, error, patchChange } = useEvolveScorecard(DAYS);
+  const { data, error, patchChange, refresh } = useEvolveScorecard(DAYS);
+  const strategy = useEvolveStrategy();
   const toast = useUI((s) => s.toast);
   const navigate = useNavigate();
   const [busyId, setBusyId] = useState<string | null>(null);
@@ -60,17 +62,31 @@ function EvolveBody() {
     finally { setBusyId(null); }
   };
 
+  const scoreError = (
+    <LiveStatus kind="error" data-scorecard-error="">
+      <EmptyState icon={Sparkles} title="Could not load the scorecard" body={error ?? ''} action={<button type="button" className="btn sm" onClick={refresh} data-scorecard-retry=""><RefreshCw size={13} aria-hidden />Retry</button>} />
+    </LiveStatus>
+  );
+
   return (
     <div className="page">
       <TopBoard icon={Sparkles} title="Evolution" help="evolve.page" sub="What AXION changed in itself: the last 14 days, the runner and every change with its thumbs." kpis={kpis}
         tabs={{ tabs, value: tab, onChange: setTab, icons: [Activity, ListChecks], ariaLabel: 'Evolution sections' }}
         toolbar={<span className="evo-help-tab">{tab === 'Changes' ? <HelpTrigger k="evolve.changes" /> : <HelpTrigger k="evolve.scorecard" />}{tab === 'Changes' && <HelpTrigger k="evolve.thumbs" />}</span>} />
       <FrameBody tab={tab} panel={false}>
-        {!data
-          ? (error ? <EmptyState icon={Sparkles} title="Could not load the scorecard" body={error} /> : <LiveStatus className="dim">Loading…</LiveStatus>)
-          : tab === 'Changes'
-            ? <ChangesList changes={data.changes} onVote={(c, v) => { void onVote(c, v); }} onOpen={(m) => navigate(`/missions/${m}`)} busyId={busyId} />
-            : <ScorecardView data={data} />}
+        {tab === 'Changes'
+          ? (!data
+            ? (error ? scoreError : <LiveStatus className="dim">Loading…</LiveStatus>)
+            : <ChangesList changes={data.changes} onVote={(c, v) => { void onVote(c, v); }} onOpen={(m) => navigate(`/missions/${m}`)} busyId={busyId} />)
+          : (
+            <div className="evo-stack">
+              {!data
+                ? (error ? scoreError : <LiveStatus className="dim">Loading…</LiveStatus>)
+                : <ScorecardView data={data} />}
+              {/* step 4: the strategy in use, its history and the last bench runs; loads (and fails) on its own, under the scorecard */}
+              <StrategyPanel data={strategy.data} error={strategy.error} loading={strategy.loading} onRetry={strategy.refresh} />
+            </div>
+          )}
       </FrameBody>
     </div>
   );
