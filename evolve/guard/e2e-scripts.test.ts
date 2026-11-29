@@ -1,9 +1,11 @@
 // G1: which browser scripts the checks of one candidate run (e2e-scripts.ts), and where the regression list comes from.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { ALWAYS_E2E, E2E_SCRIPT_NAME_RE, changedE2eScripts, parseE2eList, selectE2eScripts } from './e2e-scripts.ts';
+import { spawnSync } from 'node:child_process';
+import { ALWAYS_E2E, E2E_SCRIPT_NAME_RE, changedE2eScripts, parseE2eList, removedE2eScripts, selectE2eScripts } from './e2e-scripts.ts';
 import type { Change } from './deploy.ts';
 import { loadConfig } from './config.ts';
 import { classify, parseRules } from './classify.ts';
@@ -12,7 +14,10 @@ const RULES = parseRules(readFileSync(new URL('../protected.txt', import.meta.ur
 const REPO_LIST = readFileSync(new URL('../e2e-scripts.txt', import.meta.url), 'utf8');
 
 test('the name rule is exactly the agreed one', () => {
-  assert.equal(E2E_SCRIPT_NAME_RE.source, '^[A-Za-z0-9._-]+\\.mjs$');
+  assert.equal(E2E_SCRIPT_NAME_RE.source, '^[A-Za-z0-9_-][A-Za-z0-9._-]*\\.mjs$');
+  // m2: no leading `.` (`..mjs`, `...mjs`, `.x.mjs`); helpers (`_session.mjs`) and plain names still pass
+  for (const bad of ['..mjs', '...mjs', '.x.mjs', '.mjs']) assert.ok(!E2E_SCRIPT_NAME_RE.test(bad), bad);
+  for (const ok of ['_session.mjs', 'api-c05.mjs', 'h6-live-loading.mjs', 'a.b.mjs']) assert.ok(E2E_SCRIPT_NAME_RE.test(ok), ok);
   assert.equal(ALWAYS_E2E, 'api-auth-flow.mjs');
 });
 
@@ -66,14 +71,15 @@ test('selectE2eScripts: api-auth-flow.mjs, the regression list in its order, the
     { path: 'web/scripts/api-b.mjs', status: 'A' },
     { path: 'web/scripts/api-b.mjs', status: 'A' },
   ];
-  assert.deepEqual(selectE2eScripts(['api-listed.mjs', 'api-first.mjs', 'api-auth-flow.mjs'], changes),
+  assert.deepEqual(selectE2eScripts(['api-listed.mjs', 'api-first.mjs', 'api-auth-flow.mjs'], changes).scripts,
     ['api-auth-flow.mjs', 'api-listed.mjs', 'api-first.mjs', 'api-b.mjs', 'api-z.mjs']);
   // no list, no change: the pre-G1 default
-  assert.deepEqual(selectE2eScripts([], [{ path: 'web/src/x.ts', status: 'M' }]), ['api-auth-flow.mjs']);
-  // a deleted listed script stays in the set (run-checks.sh then fails it as missing from the candidate)
-  assert.deepEqual(selectE2eScripts(['api-listed.mjs'], [{ path: 'web/scripts/api-listed.mjs', status: 'D' }]), ['api-auth-flow.mjs', 'api-listed.mjs']);
+  assert.deepEqual(selectE2eScripts([], [{ path: 'web/src/x.ts', status: 'M' }]), { scripts: ['api-auth-flow.mjs'], dropped: [] });
+  // without the owner's approval a deleted listed script stays in the set (run-checks.sh then fails it as missing)
+  assert.deepEqual(selectE2eScripts(['api-listed.mjs'], [{ path: 'web/scripts/api-listed.mjs', status: 'D' }]), { scripts: ['api-auth-flow.mjs', 'api-listed.mjs'], dropped: [] });
+  assert.deepEqual(selectE2eScripts(['api-listed.mjs'], [{ path: 'web/scripts/api-listed.mjs', status: 'D' }], { approved: false }).dropped, []);
   // renaming a listed script away: the old name stays (missing → fails), the new name is run too
-  assert.deepEqual(selectE2eScripts(['api-listed.mjs'], [{ path: 'web/scripts/api-other.mjs', status: 'R', oldPath: 'web/scripts/api-listed.mjs' }]),
+  assert.deepEqual(selectE2eScripts(['api-listed.mjs'], [{ path: 'web/scripts/api-other.mjs', status: 'R', oldPath: 'web/scripts/api-listed.mjs' }]).scripts,
     ['api-auth-flow.mjs', 'api-listed.mjs', 'api-other.mjs']);
 });
 
@@ -110,4 +116,64 @@ test('deleting or renaming an existing browser script is a protected change (mod
   assert.deepEqual(classify([{ path: 'web/scripts/api-new.mjs', status: 'A' }], RULES).hits, []);
   // the list itself is the Guard's (evolve/**)
   assert.deepEqual(classify([{ path: 'evolve/e2e-scripts.txt', status: 'M' }], RULES).hits, ['evolve/e2e-scripts.txt']);
+});
+
+test('I1: with the owner\'s approval, listed scripts the diff deletes or renames away are dropped and named; others stay', () => {
+  const list = ['api-a.mjs', 'api-b.mjs', 'api-c.mjs', 'api-d.mjs'];
+  const changes: Change[] = [
+    { path: 'web/scripts/api-a.mjs', status: 'D' },
+    { path: 'web/scripts/api-b2.mjs', status: 'R', oldPath: 'web/scripts/api-b.mjs' },
+    { path: 'web/docs/c.mjs', status: 'R', oldPath: 'web/scripts/api-c.mjs' },
+    { path: 'web/scripts/api-new.mjs', status: 'A' },
+    { path: 'web/scripts/api-unlisted.mjs', status: 'D' },
+  ];
+  assert.deepEqual(selectE2eScripts(list, changes, { approved: true }), {
+    scripts: ['api-auth-flow.mjs', 'api-d.mjs', 'api-b2.mjs', 'api-new.mjs'], dropped: ['api-a.mjs', 'api-b.mjs', 'api-c.mjs'],
+  });
+  // not approved: nothing is dropped, the removed names stay (and fail as missing in run-checks.sh)
+  assert.deepEqual(selectE2eScripts(list, changes), {
+    scripts: ['api-auth-flow.mjs', 'api-a.mjs', 'api-b.mjs', 'api-c.mjs', 'api-d.mjs', 'api-b2.mjs', 'api-new.mjs'], dropped: [],
+  });
+  // a modification or a rename onto itself drops nothing; api-auth-flow.mjs is never dropped (it is not from the list)
+  assert.deepEqual(selectE2eScripts(['api-a.mjs'], [{ path: 'web/scripts/api-a.mjs', status: 'M' }, { path: 'web/scripts/api-auth-flow.mjs', status: 'D' }], { approved: true }),
+    { scripts: ['api-auth-flow.mjs', 'api-a.mjs'], dropped: [] });
+  assert.deepEqual(removedE2eScripts(['api-a.mjs'], [{ path: 'web/scripts/api-a.mjs', status: 'R', oldPath: 'web/scripts/api-a.mjs' }]), []);
+});
+
+// run-checks.sh's selection block on its own (between its G1-SELECT markers), against a fake /app with two scripts
+const RUN_CHECKS = readFileSync(new URL('../slot/run-checks.sh', import.meta.url), 'utf8');
+function selectInBash(env: string | undefined) {
+  const block = RUN_CHECKS.slice(RUN_CHECKS.indexOf('# G1-SELECT-BEGIN'), RUN_CHECKS.indexOf('# G1-SELECT-END'));
+  const app = mkdtempSync(join(tmpdir(), 'g1-select-'));
+  mkdirSync(join(app, 'web', 'scripts'), { recursive: true });
+  for (const f of ['api-auth-flow.mjs', 'api-a.mjs', '_helper.mjs']) writeFileSync(join(app, 'web', 'scripts', f), '');
+  const script = `set -uo pipefail\nAPP=${JSON.stringify(app)}\n${block}\nprintf 'run=%s\\n' "\${E2E_RUN[*]}"; printf 'missing=%s\\n' "\${E2E_MISSING[*]}"; printf 'bad=%s\\n' "\${E2E_BAD[*]}"\nbrowser_scripts; echo "rc=$?"\n`;
+  const r = spawnSync('bash', ['-c', script], { encoding: 'utf8', env: { PATH: process.env.PATH ?? '/usr/bin:/bin', ...(env === undefined ? {} : { AXION_E2E_SCRIPTS: env }) } });
+  rmSync(app, { recursive: true, force: true });
+  const get = (k: string) => (r.stdout.match(new RegExp(`^${k}=(.*)$`, 'm'))?.[1] ?? '');
+  return { run: get('run'), missing: get('missing'), bad: get('bad'), rc: get('rc'), out: r.stdout };
+}
+
+test('run-checks.sh: the same name rule as e2e-scripts.ts', () => {
+  const m = RUN_CHECKS.match(/=~ (\^\S+\$) \]\]/);
+  assert.ok(m, 'the =~ test is in run-checks.sh');
+  assert.equal(m![1], E2E_SCRIPT_NAME_RE.source);
+  assert.ok(RUN_CHECKS.includes(`(must match ${E2E_SCRIPT_NAME_RE.source.replace(/\$$/, '\\$')})`), 'the refusal message names the same rule');
+});
+
+test('run-checks.sh selection: default, dedupe, missing and refused names; m1: set but empty, blank or multi-line fails', () => {
+  assert.deepEqual(selectInBash(undefined), { run: 'api-auth-flow.mjs', missing: '', bad: '', rc: '0', out: selectInBash(undefined).out });
+  const mixed = selectInBash('api-auth-flow.mjs api-a.mjs api-a.mjs _helper.mjs gone.mjs ..mjs .x.mjs a;b.mjs');
+  assert.equal(mixed.run, 'api-auth-flow.mjs api-a.mjs _helper.mjs');
+  assert.equal(mixed.missing, 'gone.mjs');
+  assert.equal(mixed.bad, '..mjs .x.mjs a;b.mjs');
+  assert.equal(mixed.rc, '1');
+  assert.match(mixed.out, /web\/scripts\/gone\.mjs is missing from the candidate/);
+  for (const [env, why] of [['', 'names no script'], ['   ', 'names no script'], ['api-auth-flow.mjs\napi-a.mjs', 'contains a line break']] as const) {
+    const r = selectInBash(env);
+    assert.equal(r.rc, '1', JSON.stringify(env));
+    assert.match(r.out, new RegExp(`AXION_E2E_SCRIPTS is set but ${why}`), JSON.stringify(env));
+  }
+  // the multi-line value still runs its first line's scripts (every step runs), but the step has failed
+  assert.equal(selectInBash('api-auth-flow.mjs\napi-a.mjs').run, 'api-auth-flow.mjs');
 });

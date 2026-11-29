@@ -19,11 +19,11 @@
 #                      web/scripts/api-e2e.sh (a fresh e2e stack per script) with DATA_MODE=api. G1: the Guard always sets
 #                      it (evolve/guard/e2e-scripts.ts): api-auth-flow.mjs, then its installed regression list
 #                      evolve/e2e-scripts.txt, then every web/scripts/*.mjs the candidate adds or modifies against the live
-#                      commit. Unset or empty: the default
-#                      api-auth-flow.mjs (ruling R6: api-flows.mjs still asserts the DEMO missions retired in d637bc6c, so it
-#                      is in neither the default nor the list). Step browser-scripts fails when a name is not a plain script
-#                      name (^[A-Za-z0-9._-]+\.mjs$) or the candidate has no such file: a change cannot drop a regression script
-#                      by deleting or renaming it. The other scripts still run.
+#                      commit. Unset: the default api-auth-flow.mjs (ruling R6: api-flows.mjs still asserts the DEMO missions
+#                      retired in d637bc6c, so it is in neither the default nor the list). Step browser-scripts fails when a
+#                      name is not a plain script name (^[A-Za-z0-9_-][A-Za-z0-9._-]*\.mjs$), when the value is set but names no
+#                      script or has a line break, or when the candidate has no such file: a change cannot drop a regression
+#                      script by deleting or renaming it. The other scripts still run.
 #   CHECKS_OUT (default /out), VITEST_MAX_WORKERS (default 8)
 # Out: $CHECKS_OUT/vitest.json, $CHECKS_OUT/summary.json { passed, failed, skipped, seconds, ok, steps, e2e }, where e2e is
 #      { scripts: { <name>: { exit, seconds } }, missing: [...], badNames: [...] }; $CHECKS_OUT/e2e/<name>/{api,vite}.log
@@ -88,20 +88,31 @@ rm -f "$OUT/vitest.json"
 step server-typecheck server node node_modules/typescript/bin/tsc --noEmit -p .
 step server-tests server node node_modules/vitest/vitest.mjs run --reporter=json --outputFile="$OUT/vitest.json" --maxWorkers="${VITEST_MAX_WORKERS:-8}"
 step web-typecheck web node node_modules/typescript/bin/tsc --noEmit -p .
-read -r -a E2E_SCRIPTS <<< "${AXION_E2E_SCRIPTS:-api-auth-flow.mjs}"
-# G1: only plain script names that exist in the candidate reach api-e2e.sh (it runs an argument with a space as a command)
-E2E_RUN=(); E2E_MISSING=(); E2E_BAD=()
+# G1-SELECT-BEGIN (the selection; e2e-scripts.test.ts runs this block on its own)
+# only plain script names that exist in the candidate reach api-e2e.sh (it runs an argument with a space as a command).
+# Unset: the default. Set, it must name at least one script on one line (m1: a value of only spaces, or one with a newline,
+# which `read` would cut at the first line, fails the step instead of silently running fewer scripts).
+E2E_RUN=(); E2E_MISSING=(); E2E_BAD=(); E2E_ENV_ERR=""
+if [ -z "${AXION_E2E_SCRIPTS+set}" ]; then E2E_SCRIPTS=(api-auth-flow.mjs)
+else
+  case "$AXION_E2E_SCRIPTS" in *$'\n'*|*$'\r'*) E2E_ENV_ERR="contains a line break" ;; esac
+  read -r -a E2E_SCRIPTS <<< "$AXION_E2E_SCRIPTS"
+  [ -z "$E2E_ENV_ERR" ] && [ ${#E2E_SCRIPTS[@]} -eq 0 ] && E2E_ENV_ERR="names no script"
+fi
 for s in "${E2E_SCRIPTS[@]}"; do
-  if ! [[ "$s" =~ ^[A-Za-z0-9._-]+\.mjs$ ]]; then E2E_BAD+=("$s")
+  if ! [[ "$s" =~ ^[A-Za-z0-9_-][A-Za-z0-9._-]*\.mjs$ ]]; then E2E_BAD+=("$s")
   elif [ ! -f "$APP/web/scripts/$s" ]; then E2E_MISSING+=("$s")
   elif [[ " ${E2E_RUN[*]} " != *" $s "* ]]; then E2E_RUN+=("$s"); fi
 done
+[ -n "$E2E_ENV_ERR" ] && E2E_BAD+=("(AXION_E2E_SCRIPTS $E2E_ENV_ERR)")
 browser_scripts() { # the names in AXION_E2E_SCRIPTS that cannot run fail this step, with one clear line each
   local s
-  for s in "${E2E_BAD[@]}"; do echo "run-checks: browser script name refused: '$s' (must match ^[A-Za-z0-9._-]+\.mjs\$)"; done
+  [ -n "$E2E_ENV_ERR" ] && echo "run-checks: AXION_E2E_SCRIPTS is set but $E2E_ENV_ERR"
+  for s in "${E2E_BAD[@]}"; do [[ "$s" == "(AXION_E2E_SCRIPTS "* ]] || echo "run-checks: browser script name refused: '$s' (must match ^[A-Za-z0-9_-][A-Za-z0-9._-]*\.mjs\$)"; done
   for s in "${E2E_MISSING[@]}"; do echo "run-checks: browser script web/scripts/$s is missing from the candidate; it is in the Guard's set (AXION_E2E_SCRIPTS), so deleting or renaming it fails the checks"; done
   [ ${#E2E_BAD[@]} -eq 0 ] && [ ${#E2E_MISSING[@]} -eq 0 ]
 }
+# G1-SELECT-END
 # each script on a fresh stack of its own (api-e2e.sh), in api mode (DATA_MODE=api: _session.mjs signs in on the e2e server,
 # as the scripts' own "Run:" lines do; api-auth-flow.mjs ignores it), one result line per script in e2e/results.tsv
 browser_checks() {
