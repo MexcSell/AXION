@@ -68,7 +68,8 @@ export type HistoryEntry = {
   detail?: string;
   /** 'reverted': `axion-guard revert` went back to the previous commit */
   outcome?: Outcome | 'reverted';
-  failedStep?: Step;
+  /** 'prepare': only on a `test` end line (S4-R27: the Guard's own preparation of a build failed, not the commit's image) */
+  failedStep?: Step | 'prepare';
   reason?: string;
   image?: string;
   hits?: string[];

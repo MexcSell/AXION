@@ -13,8 +13,13 @@
 // approval): end event {ok:false, outcome:'needs_owner', hits, base: <live sha>, detail}, exit 3. The exception is an
 // approval bound to exactly this commit on exactly this live commit (`--approve <sha> --approve-base <live sha>`, the
 // deploy's rule; both flags are required together here, so the base is never filled in silently).
-// S4-R27: when fx.build() throws (the app or the checks image of the commit did not build), the end event carries
-// {ok:false, failedStep:'build', reason, detail}; other errors carry their own failedStep (classify, checks) or none.
+// S4-R32 (amends S4-R25(a)): only a protected path that is added, modified, copied or renamed TO (status A, M, C, the new side
+// of R; any other letter fails closed) is refused; a deletion of a protected path, the old side of a rename included, is
+// allowed in `test` (it cannot make a build stage run agent-chosen code, and `test` never deploys).
+// S4-R27: when the docker build of the commit's app or checks image fails (build() throws an ImageBuildError), the end
+// event carries {ok:false, failedStep:'build', reason, detail}. Any other build() failure is the Guard's own preparation
+// (.dockerignore, info/attributes, git ls-tree/archive, tar, the lockfile stages, the worker user): failedStep 'prepare'.
+// Other errors carry their own failedStep (classify, checks) or none.
 //
 // It never writes an `event:'outcome'` line (the `outcome` field appears only on the needs_owner refusal's end event; every
 // history reader that counts outcomes filters on event 'outcome'), never writes state.json, never touches the slots, the
@@ -106,10 +111,29 @@ export type TestOutput = { sha: string; results: TestFileResult[]; ok: boolean }
 /** S4-R25: refused before any build; the CLI exits 3 */
 export type TestRefusal = { sha: string; needsOwner: true; hits: string[]; base: string; reason: string };
 
-/** an error after the start event: `failedStep` is the phase that threw (S4-R27: 'build' only when build() threw) */
+export type TestFailedStep = 'classify' | 'prepare' | 'build' | 'checks';
+
+/** an error after the start event: `failedStep` is the phase that threw (S4-R27: 'build' only for an ImageBuildError) */
 export class TestFailed extends Error {
-  readonly failedStep: 'classify' | 'build' | 'checks';
-  constructor(failedStep: 'classify' | 'build' | 'checks', message: string) { super(message); this.failedStep = failedStep; }
+  readonly failedStep: TestFailedStep;
+  constructor(failedStep: TestFailedStep, message: string) { super(message); this.failedStep = failedStep; }
+}
+
+/**
+ * S4-R27: build() throws this (and only this) when the docker build of the commit's app image or checks image failed: the
+ * commit's own fault. Every other build() failure is the Guard's preparation (failedStep 'prepare').
+ */
+export class ImageBuildError extends Error {
+  readonly image: 'app' | 'checks';
+  constructor(image: 'app' | 'checks', message: string) { super(message); this.image = image; }
+}
+
+/**
+ * S4-R32: the changes `test` classifies: deletions are dropped, a rename keeps only its new side (status R, so a `modify:`
+ * rule still matches it: fail closed); A, M, C and any other letter are kept as they are.
+ */
+export function testChanges(changes: Change[]): Change[] {
+  return changes.filter((c) => c.status !== 'D').map((c) => (c.status === 'R' ? { path: c.path, status: 'R' as const } : c));
 }
 
 const msg = (e: unknown) => (e instanceof Error ? e.message : String(e));
@@ -130,13 +154,13 @@ export async function runTest(fx: TestEffects, ref: string, t: TestFiles, o: Tes
   const files = [...t.scripts.map(scriptPath), ...t.serverTests];
   const at = () => new Date().toISOString();
   await fx.record({ at: at(), sha, step: 'test', event: 'start', detail: `${ref}: ${files.join(' ')}` });
-  let phase: TestFailed['failedStep'] = 'classify';
+  let phase: TestFailedStep = 'classify';
   let results: TestFileResult[];
   try {
     // S4-R25: the same rule as the deploy's classify step: the live commit to this one, against the installed rules
     const live = await fx.liveSha();
     if (!SHA_RE.test(live)) throw new Error(`liveSha() returned ${JSON.stringify(live)}, not a full commit sha`);
-    const { hits } = classify(await fx.diff(live, sha), o.rules);
+    const { hits } = classify(testChanges(await fx.diff(live, sha)), o.rules);
     const approved = o.approve !== undefined && o.approve.sha === sha && o.approve.base === live;
     if (hits.length > 0 && !approved) {
       const reason = `protected: ${hits.join(', ')}; axion-guard test runs a commit with protected changes only with the owner's approval of commit ${sha} on base ${live}`
@@ -150,6 +174,7 @@ export async function runTest(fx: TestEffects, ref: string, t: TestFiles, o: Tes
     phase = 'checks';
     ({ results } = await fx.testChecks(image, t));
   } catch (e) {
+    if (phase === 'build' && !(e instanceof ImageBuildError)) phase = 'prepare';
     const reason = tail(msg(e));
     try {
       await fx.record({ at: at(), sha, step: 'test', event: 'end', ok: false, failedStep: phase, reason, detail: reason });

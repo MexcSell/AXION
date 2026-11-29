@@ -7,7 +7,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { main, parseArgs, UsageError } from './cli.ts';
-import { isServerTestPath, resultsFromSummary, runTest, SERVER_TEST_RE, TestFailed } from './test-run.ts';
+import { ImageBuildError, isServerTestPath, resultsFromSummary, runTest, SERVER_TEST_RE, TestFailed, testChanges } from './test-run.ts';
 import type { TestEffects } from './test-run.ts';
 import type { HistoryEntry } from './deploy.ts';
 import { fakeHost } from './testing.ts';
@@ -39,7 +39,7 @@ function run(dir: string, f: ReturnType<typeof fakeHost>, argv: string[]) {
  * LIVE → SHA is `diff`, build succeeds unless `failBuild` names the nth docker build (1 = the first) to fail, and the checks
  * container writes `summary`
  */
-function testHost(summary: unknown | null, code = 1, o: { diff?: string; failBuild?: number } = {}) {
+function testHost(summary: unknown | null, code = 1, o: { diff?: string; failBuild?: number; lsTree?: string } = {}) {
   let builds = 0;
   return fakeHost((c) => {
     const a = c.args;
@@ -51,7 +51,7 @@ function testHost(summary: unknown | null, code = 1, o: { diff?: string; failBui
       if (g === 'rev-parse --verify evolve/main^{commit}' || g === `rev-parse --verify ${SHA}^{commit}`) return { stdout: `${SHA}\n` };
       if (g === 'rev-parse --verify refs/heads/evolve/main^{commit}') return { stdout: `${LIVE}\n` };
       if (g === `diff --name-status -z -M ${LIVE} ${SHA}`) return { stdout: o.diff ?? DIFF_OK };
-      if (g === `ls-tree -r -z --name-only ${SHA}`) return { stdout: `${SRV}\0` };
+      if (g === `ls-tree -r -z --name-only ${SHA}`) return { stdout: o.lsTree ?? `${SRV}\0` };
       if (g.startsWith('archive ')) return {};
       return { code: 128, stderr: `fatal: unexpected git ${g}` };
     }
@@ -201,11 +201,16 @@ test('runTest: an unresolvable ref throws before any history line; a failed buil
   const opts = { rules: ['server/migrations/**'] };
   await assert.rejects(runTest(fx({ resolve: async () => { throw new Error('git rev-parse: unknown revision'); } }), 'nope', one, opts), /unknown revision/);
   assert.equal(hist.length, 0);
-  await assert.rejects(runTest(fx({ build: async () => { throw new Error('docker build: no space'); } }), 'evolve/main', one, opts),
+  await assert.rejects(runTest(fx({ build: async () => { throw new ImageBuildError('app', 'docker build: no space'); } }), 'evolve/main', one, opts),
     (e: unknown) => e instanceof TestFailed && e.failedStep === 'build' && /no space/.test(e.message));
   assert.deepEqual(hist.map((e) => [e.step, e.event, e.ok, e.failedStep]), [['test', 'start', undefined, undefined], ['test', 'end', false, 'build']]);
   assert.match(hist[1].detail ?? '', /no space/);
   assert.match(hist[1].reason ?? '', /^docker build: no space/);
+  hist.length = 0;
+  // any other build() failure is the Guard's preparation, never the commit's build (S4-R27 ruling)
+  await assert.rejects(runTest(fx({ build: async () => { throw new Error('the Guard\'s installed .dockerignore is missing'); } }), 'evolve/main', one, opts),
+    (e: unknown) => e instanceof TestFailed && e.failedStep === 'prepare');
+  assert.deepEqual([hist[1].ok, hist[1].failedStep], [false, 'prepare']);
   hist.length = 0;
   await assert.rejects(runTest(fx({ testChecks: async () => { throw new Error('no summary.json'); } }), 'evolve/main', one, opts),
     (e: unknown) => e instanceof TestFailed && e.failedStep === 'checks');
@@ -297,21 +302,68 @@ test('parseArgs test: --approve and --approve-base are full shas and go together
   }
 });
 
-test('main test (S4-R27): the image or the checks image does not build → exit 1, the end event {ok:false, failedStep:build, reason}', async () => {
-  // docker builds in order: deps, app, browsers, checks (effects-docker build())
-  for (const n of [2, 4]) {
+test('main test (S4-R27): the app or the checks image does not build → failedStep build; the lockfile stages or the Guard\'s preparation → prepare; exit 1', async () => {
+  // docker builds in order: deps (lockfile stage), app, browsers (lockfile stage), checks (effects-docker build())
+  for (const [n, step] of [[1, 'prepare'], [2, 'build'], [3, 'prepare'], [4, 'build']] as const) {
     const dir = root();
     const f = testHost(SUMMARY, 1, { failBuild: n });
     const r = await run(dir, f, ['test', 'evolve/main', '--server-tests', SRV]);
     assert.equal(r.code, 1, `build ${n}`);
     assert.deepEqual(r.out, []);
     const h = history(dir);
-    assert.deepEqual(h.map((e) => [e.step, e.event, e.ok, e.failedStep]), [['test', 'start', undefined, undefined], ['test', 'end', false, 'build']]);
+    assert.deepEqual(h.map((e) => [e.step, e.event, e.ok, e.failedStep]), [['test', 'start', undefined, undefined], ['test', 'end', false, step]], `build ${n}`);
     assert.match(h[1].reason ?? '', /vite: cannot resolve \.\/x\.css/);
     assert.match(h[1].detail ?? '', /vite: cannot resolve/);
     assert.equal(h[1].results, undefined);
     assert.ok(!h.some((e) => e.event === 'outcome' || 'outcome' in e));
     assert.ok(!f.lines().some((l) => l.startsWith('docker run ')), 'no checks container');
+    // concern 4: an app image whose checks image did not build is removed right away (never when it was not built)
+    const app = f.lines().find((l) => l.startsWith('docker build ') && / -t axion-app:/.test(l));
+    const tag = app ? app.split(' -t axion-app:')[1].split(' ')[0] : '';
+    assert.equal(f.lines().includes(`docker image rm axion-app:${tag}`), n > 2, `build ${n}: ${f.lines().join('\n')}`);
+  }
+  // the Guard's preparation: a candidate .gitattributes is refused before any docker build → prepare, never build
+  const dir = root();
+  const f = testHost(SUMMARY, 1, { lsTree: `${SRV}\0web/.gitattributes\0` });
+  assert.equal((await run(dir, f, ['test', 'evolve/main', '--server-tests', SRV])).code, 1);
+  assert.equal(history(dir)[1].failedStep, 'prepare');
+  assert.ok(!f.lines().some((l) => l.startsWith('docker build ')));
+});
+
+test('testChanges (S4-R32): deletions dropped, a rename keeps only its new side; A, M, C and other letters kept', () => {
+  assert.deepEqual(testChanges([
+    { path: 'a', status: 'A' }, { path: 'b', status: 'M' }, { path: 'c', status: 'D' },
+    { path: 'new', status: 'R', oldPath: 'old' }, { path: 'cp', status: 'C' as never, oldPath: 'src' }, { path: 't', status: 'T' as never },
+  ]), [{ path: 'a', status: 'A' }, { path: 'b', status: 'M' }, { path: 'new', status: 'R' }, { path: 'cp', status: 'C', oldPath: 'src' }, { path: 't', status: 'T' }]);
+});
+
+test('main test (S4-R32): deleting protected files (or renaming away from one) runs; modifying, adding, copying or renaming into one → exit 3', async () => {
+  const argv = ['test', 'evolve/main', '--server-tests', SRV];
+  const runs = [
+    `D\0server/package.json\0D\0evolve/bench/tasks.json\0D\0web/docs/evolve/plan.md\0D\0server/test/old.test.ts\0`,
+    `R100\0server/migrations/0001_x.sql\0web/src/x.sql\0`,
+  ];
+  for (const diff of runs) {
+    const dir = root();
+    const r = await run(dir, testHost(SUMMARY, 1, { diff }), argv);
+    assert.equal(r.code, 0, `${JSON.stringify(diff)}: ${r.err.join('\n')}`);
+    assert.deepEqual(history(dir).map((e) => [e.event, e.ok]), [['start', undefined], ['end', true]]);
+  }
+  const refused: [string, string][] = [
+    [`M\0server/package.json\0`, 'server/package.json'],
+    [`A\0server/migrations/0099_x.sql\0`, 'server/migrations/0099_x.sql'],
+    [`R100\0web/src/a.sql\0server/migrations/0099_x.sql\0`, 'server/migrations/0099_x.sql'],
+    [`C90\0web/src/a.ts\0server/src/auth/a.ts\0`, 'server/src/auth/a.ts'],
+    [`R100\0server/test/a.test.ts\0server/test/b.test.ts\0`, 'server/test/b.test.ts'],
+  ];
+  for (const [diff, hit] of refused) {
+    const dir = root();
+    const f = testHost(SUMMARY, 1, { diff });
+    const r = await run(dir, f, argv);
+    assert.equal(r.code, 3, JSON.stringify(diff));
+    const h = history(dir);
+    assert.deepEqual([h[1].outcome, h[1].hits], ['needs_owner', [hit]], JSON.stringify(diff));
+    assert.ok(!f.lines().some((l) => l.startsWith('docker build ')));
   }
 });
 

@@ -10,8 +10,9 @@
 // classifies the commit against the live one (S4-R25, the installed protected.txt, as deploy), builds it and runs only those
 // files (AXION_CHECKS_MODE=scripts), writes history `test` start/end lines (the end line carries `results: [{file, kind,
 // pass, seconds}]` keyed by repo path) and prints {sha, results, ok}. Exit 0 when it ran (whatever passed), 1 on an error
-// (the end line's failedStep says where; 'build' = the commit's images did not build, S4-R27), 3 when a protected path
-// changed and no approval of exactly this commit on exactly the live commit was given (nothing built; the end line has
+// (the end line's failedStep says where; 'build' = the docker build of the commit's app or checks image failed, 'prepare' =
+// the Guard's own preparation failed, S4-R27), 3 when a protected path was added, modified, copied or renamed to (S4-R32: a
+// deletion is allowed in test) and no approval of exactly this commit on exactly the live commit was given (nothing built; the end line has
 // outcome needs_owner, hits, base), 4 busy. --approve and --approve-base go together here (no default base). It never
 // writes an outcome line or touches state.json, slots, front, evolve/main.
 //

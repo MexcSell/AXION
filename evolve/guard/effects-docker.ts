@@ -16,7 +16,7 @@ import type { GuardConfig } from './config.ts';
 import type { Host, RunOpts, RunResult } from './host.ts';
 import { assertSha } from './effects-git.ts';
 import { E2E_SCRIPT_NAME_RE } from './e2e-scripts.ts';
-import { resultsFromSummary, testFilesProblems } from './test-run.ts';
+import { ImageBuildError, resultsFromSummary, testFilesProblems } from './test-run.ts';
 import type { TestFileResult, TestFiles } from './test-run.ts';
 import { envFileValue, errTail, imageTag, parseHealth, readSummary, renderFrontConf, resolveRunAs, writeAtomic } from './effects-util.ts';
 
@@ -344,18 +344,27 @@ export function dockerOps(cfg: GuardConfig, host: Host, ctx: DeployContext) {
         const deps = n.build(`${tag}-deps`);
         const browsers = n.build(`${tag}-browsers`);
         const b = (args: string[]) => must(['build', '--force-rm', ...args, base], { timeoutMs: cfg.buildTimeoutMs, env: BUILD_ENV });
+        /** S4-R27: the candidate's own image builds; their failure is an ImageBuildError (the lockfile stages are not) */
+        const own = async (image: 'app' | 'checks', args: string[]) => {
+          try { await b(args); } catch (e) { throw new ImageBuildError(image, msg(e)); }
+        };
         // R31: the candidate's web build (its vite.config.ts) runs as the worker user, never as the image's node (uid 1000)
         const [buildUid, buildGid] = (await worker()).split(':');
+        let appBuilt = false;
+        let done = false;
         try {
           await b(['-f', appFile, '--target', 'deps', '-t', deps]);
-          await b(['--network', 'none', '-f', appFile, '--build-arg', `AXION_COMMIT=${sha}`, '--build-arg', `AXION_BUILD_UID=${buildUid}`,
+          await own('app', ['--network', 'none', '-f', appFile, '--build-arg', `AXION_COMMIT=${sha}`, '--build-arg', `AXION_BUILD_UID=${buildUid}`,
             '--build-arg', `AXION_BUILD_GID=${buildGid}`, '-t', n.app(tag)]);
+          appBuilt = true;
           await b(['-f', checksFile, '--target', 'browsers', '--build-arg', `DEPS_IMAGE=${deps}`, '-t', browsers]);
-          await b(['--network', 'none', '-f', checksFile, '--build-arg', `DEPS_IMAGE=${deps}`, '--build-arg', `APP_IMAGE=${n.app(tag)}`,
+          await own('checks', ['--network', 'none', '-f', checksFile, '--build-arg', `DEPS_IMAGE=${deps}`, '--build-arg', `APP_IMAGE=${n.app(tag)}`,
             '--build-arg', `AXION_COMMIT=${sha}`, '--build-arg', `AXION_BUILD_UID=${buildUid}`, '--build-arg', `AXION_BUILD_GID=${buildGid}`, '-t', n.checks(tag)]);
+          done = true;
         } finally {
-          // the stage tags only: their layers stay as long as the app/checks images built on them
-          await cleanup([['image', 'rm', deps, browsers]]);
+          // the stage tags only: their layers stay as long as the app/checks images built on them. An app image whose
+          // checks image did not build is never returned, so nothing would remove it: it goes now
+          await cleanup([['image', 'rm', deps, browsers], ...(appBuilt && !done ? [['image', 'rm', n.app(tag)]] : [])]);
         }
         return tag;
       } finally {
