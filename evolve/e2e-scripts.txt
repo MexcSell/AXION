@@ -24,3 +24,15 @@ api-dimensions-retry.mjs
 
 # Evolution step 4: the Strategy section of Settings › Evolution (the versions, the bench runs, the rollback select)
 api-evolve-strategy.mjs
+
+# Agent missions M-161…M-170 (live 2026-11-29, their own tests; added when merged into step 4)
+api-attachment-preview-retry.mjs
+api-coverage-retry.mjs
+api-failure-tags-counts-retry.mjs
+api-job-records-retry.mjs
+api-org-history-diff-retry.mjs
+api-playbook-diff-retry.mjs
+api-process-retry.mjs
+api-scorecard-retry.mjs
+api-server-health-retry.mjs
+api-task-review-retry.mjs
