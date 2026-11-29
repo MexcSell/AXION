@@ -1,25 +1,30 @@
 // The replay benchmark's task builder (evolution step 4, Task 5, spec §6.3 and §11 S4-R13/S4-R16). Run by Claude Code, once,
 // on the bench base B (never by the runner, never by an agent):
 //
-//   AXION_GUARD_ROOT=<trial root> node evolve/bench/build-tasks.ts --repo <trial root>/repo.git --base <B> \
+//   AXION_GUARD_ROOT=<trial root> AXION_GUARD_PREFIX=<trial prefix> node evolve/bench/build-tasks.ts --repo <trial root>/repo.git --base <B> \
 //     --requests evolve/bench/requests.json --out evolve/bench/tasks.json [--missions M-138,M-139,…] [--guard-cli <path>]
 //
 // P9: only with a trial Guard (`node <worktree>/evolve/guard/cli.ts test`, AXION_GUARD_ROOT = the trial root, whose repo.git
-// is --repo); the live root /srv/axion-evolve is refused. P8: the request texts come from --requests ({"M-n": text}), which
+// is --repo); a root under /srv/axion-evolve and the live docker prefix `axion` are refused (S4-R29). P8: the request texts come from --requests ({"M-n": text}), which
 // the controller reads from the live DB read-only (runner commits carry only a cut title).
 //
 // For each candidate mission (its commit is the one whose subject starts `evolve(M-n):` in B's history):
 //   - its files are split by fileKind (C5): tests (web/scripts/*.mjs other than _*.mjs, server/test/**/*.test.ts), helpers
 //     (web/scripts/_*.mjs, other server/test/** files: never reverted, never judged) and product files (everything else);
 //   - the judge = its added or changed test files that exist at B, with their content at B (G1 fixed them, S4-R13);
-//   - the revert = its product diff reversed and applied 3-way to B in a temporary index. When that conflicts, the mission and
-//     every later candidate that shares a product file with it are reverted as one stack (newest first) and become one task
-//     with the requests joined in order and the union of their tests as the judge (S4-R13).
-// Then the Guard decides (`axion-guard test`, the results from its history `test` end event, P3): one run of B with every
-// judge test (a judge test that fails on B is dropped, S4-R13), and one run per task of the reverted tree (pushed as
-// incoming/bench-build-<task>). A task is kept only if its revert applies, at least one judge test fails on the reverted tree,
-// and every kept judge test passes on B. Every skipped mission is written with why. The split: 70% train, 30% holdout, by a
-// seeded shuffle (seed 0x5eed4) of the task ids in sorted order. The refs are deleted afterwards.
+//   - the revert = its product diff reversed and applied 3-way to B in a temporary index. Every mission is tried alone first;
+//     one that reverts cleanly is its own task (S4-R28). Only a conflicting one is stacked: with the later candidates (history
+//     order) that touch the conflicting files, added one at a time, stopping as soon as the revert applies (the conflicting
+//     missions newest first, so each takes only the few later ones it needs). The stack is one
+//     task with the requests joined in history order and the union of their tests as the judge (S4-R13). A mission is in at
+//     most one task.
+// Then the Guard decides (`axion-guard test`, the results from its history `test` end event, P3), on trees shaped like the
+// engineer's (S4-R26: no web/docs/, no evolve/bench/, no candidate's test files, the task's judge files laid back on): one
+// run of B with every judge test (a judge test that fails on B becomes the task's `hiddenTests`, S4-R13), and one run per task
+// of the reverted tree (pushed as incoming/bench-build-<task>). A task is kept only if its revert applies, at least one judge
+// test fails on the reverted tree, and every kept judge test passes on B. Every skipped mission is written with why.
+// `dropTests` (every candidate's tests) is written too: the bench drops it from every tree. The split: 70% train, 30% holdout,
+// by a seeded shuffle (seed 0x5eed4) of the task ids in sorted order. The refs are deleted afterwards.
 
 import { spawn, spawnSync } from 'node:child_process';
 import { mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
@@ -51,16 +56,20 @@ const GIT_ENV = {
   GIT_AUTHOR_NAME: 'axion bench builder', GIT_AUTHOR_EMAIL: 'evolve@axion.invalid', GIT_COMMITTER_NAME: 'axion bench builder', GIT_COMMITTER_EMAIL: 'evolve@axion.invalid',
 };
 
-function gitOf(repo: string) {
-  const run = (args: string[], o: { input?: string; index?: string } = {}): GitResult => {
-    const r = spawnSync('git', ['-c', 'core.hooksPath=/dev/null', '-c', 'core.autocrlf=false', '-c', 'core.quotePath=false', '-c', 'gc.auto=0', '--git-dir', repo, ...args], {
+function gitOf(repoArg: string) {
+  const repo = resolve(repoArg);
+  /** `wt`: an (empty) work tree for the index-only commands that insist on one (git rm --cached) */
+  const run = (args: string[], o: { input?: string; index?: string; wt?: string } = {}): GitResult => {
+    const r = spawnSync('git', ['-c', 'core.hooksPath=/dev/null', '-c', 'core.autocrlf=false', '-c', 'core.quotePath=false', '-c', 'gc.auto=0', '--git-dir', repo,
+      ...(o.wt ? ['--work-tree', o.wt] : []), ...args], {
+      ...(o.wt ? { cwd: o.wt } : {}),
       input: o.input ?? '', encoding: 'utf8', maxBuffer: 256 * 1024 * 1024,
       env: { ...GIT_ENV, ...(o.index ? { GIT_INDEX_FILE: o.index } : {}) },
     });
     if (r.error) throw r.error;
     return { code: r.status ?? 1, stdout: r.stdout, stderr: r.stderr };
   };
-  const must = (args: string[], o: { input?: string; index?: string } = {}): string => {
+  const must = (args: string[], o: { input?: string; index?: string; wt?: string } = {}): string => {
     const r = run(args, o);
     if (r.code !== 0) throw new Error(`git ${args[0]}: ${(r.stderr || r.stdout).trim().split('\n')[0] ?? `exit ${r.code}`}`);
     return r.stdout;
@@ -73,14 +82,16 @@ const firstLine = (s: string) => s.trim().split('\n').find((l) => l.trim() !== '
 const missionNo = (m: string) => Number(m.slice(2));
 
 /** mission id → its commits on `base` (subject `evolve(M-n): …`, anchored: a `Revert "evolve(M-n) …"` is not one), oldest first */
-export function missionCommits(git: Git, base: string): Map<string, { sha: string; parents: string[] }[]> {
-  const out = new Map<string, { sha: string; parents: string[] }[]>();
-  for (const l of git.must(['log', '--reverse', '--format=%H%x1f%P%x1f%s', base, '--']).split('\n')) {
+export function missionCommits(git: Git, base: string): Map<string, { sha: string; parents: string[]; pos: number }[]> {
+  const out = new Map<string, { sha: string; parents: string[]; pos: number }[]>();
+  let pos = 0;
+  for (const l of git.must(['log', '--reverse', '--topo-order', '--format=%H%x1f%P%x1f%s', base, '--']).split('\n')) {
+    pos++;
     const [sha, parents, subject] = l.split('\x1f');
     if (!sha || subject === undefined) continue;
     const m = /^evolve\((M-\d+)\):/.exec(subject);
     if (!m) continue;
-    out.set(m[1], [...(out.get(m[1]) ?? []), { sha, parents: parents.split(' ').filter(Boolean) }]);
+    out.set(m[1], [...(out.get(m[1]) ?? []), { sha, parents: parents.split(' ').filter(Boolean), pos }]);
   }
   return out;
 }
@@ -119,11 +130,15 @@ export function splitOf(ids: string[], seed = SPLIT_SEED): Map<string, 'train' |
   return new Map(order.map((id, i) => [id, i < train ? 'train' : 'holdout']));
 }
 
-type Prepared = { mission: string; commits: { sha: string; parent: string; product: string[] }[]; product: string[]; tests: string[]; request: string };
+type Prepared = { mission: string; pos: number; commits: { sha: string; parent: string; product: string[] }[]; product: string[]; tests: string[]; request: string };
 type Pending = { id: string; missions: string[]; request: string; tree: string; revertPatch: string; judge: string[] };
+type Revert = { ok: true; tree: string; patch: string } | { ok: false; why: string; conflicts: string[] };
 
-/** the product revert of `commits` (applied newest first) on `base`, in a temporary index: the reverted tree and its patch */
-function revertOn(git: Git, base: string, commits: Prepared['commits']): { ok: true; tree: string; patch: string } | { ok: false; why: string } {
+/** S4-R26: what every bench tree lacks besides the test files (the docs describe the past missions' fixes; the task set) */
+export const TREE_DROP_DIRS = ['web/docs', 'evolve/bench'];
+
+/** the product revert of `commits` (in history order; applied newest first) on `base`, in a temporary index: the reverted tree and its patch */
+function revertOn(git: Git, base: string, commits: Prepared['commits']): Revert {
   const dir = mkdtempSync(join(tmpdir(), 'axion-bench-build-'));
   try {
     const index = join(dir, 'index');
@@ -133,19 +148,40 @@ function revertOn(git: Git, base: string, commits: Prepared['commits']): { ok: t
       if (patch.trim() === '') continue;
       const r = git.run(['apply', '--cached', '--3way', '--binary', '-'], { index, input: patch });
       if (r.code !== 0) {
-        const conflicts = [...`${r.stderr}\n${r.stdout}`.matchAll(/^U (.+)$/gm)].map((m) => m[1]);
-        return { ok: false, why: conflicts.length ? `conflicts in ${conflicts.join(', ')}` : firstLine(r.stderr || r.stdout) || `git apply exit ${r.code}` };
+        const conflicts = [...new Set([...`${r.stderr}\n${r.stdout}`.matchAll(/^U (.+)$/gm)].map((m) => m[1]))];
+        return { ok: false, conflicts, why: conflicts.length ? `conflicts in ${conflicts.join(', ')}` : firstLine(r.stderr || r.stdout) || `git apply exit ${r.code}` };
       }
     }
     const tree = git.must(['write-tree'], { index }).trim();
     const patch = git.must(['diff', '--binary', '--no-renames', base, tree, '--']);
-    if (patch.trim() === '') return { ok: false, why: 'the revert changes nothing on the bench base (the change is gone already)' };
+    if (patch.trim() === '') return { ok: false, conflicts: [], why: 'the revert changes nothing on the bench base (the change is gone already)' };
     // the stored patch must re-apply to the base exactly (the bench applies it without --3way)
     const check = join(dir, 'check');
     git.must(['read-tree', base], { index: check });
     const a = git.run(['apply', '--cached', '--binary', '-'], { index: check, input: patch });
-    if (a.code !== 0 || git.must(['write-tree'], { index: check }).trim() !== tree) return { ok: false, why: 'the revert patch does not re-apply to the bench base' };
+    if (a.code !== 0 || git.must(['write-tree'], { index: check }).trim() !== tree) return { ok: false, conflicts: [], why: 'the revert patch does not re-apply to the bench base' };
     return { ok: true, tree, patch };
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+/**
+ * S4-R26: a commit on `parent` of `tree` shaped like a bench tree: `drop` (test paths) and TREE_DROP_DIRS removed, then
+ * `lay` (the judge files) written back. The Guard judges the same shape the engineer's work is judged in.
+ */
+function shapedCommit(git: Git, tree: string, parent: string, drop: string[], lay: Record<string, string>, message: string): string {
+  const dir = mkdtempSync(join(tmpdir(), 'axion-bench-shape-'));
+  try {
+    const index = join(dir, 'index');
+    git.must(['read-tree', tree], { index });
+    git.must(['rm', '-r', '-q', '--cached', '--ignore-unmatch', '--', ...drop, ...TREE_DROP_DIRS], { index, wt: dir });
+    for (const [path, content] of Object.entries(lay)) {
+      const blob = git.must(['hash-object', '-w', '--stdin'], { input: content }).trim();
+      git.must(['update-index', '--add', '--replace', '--cacheinfo', `100644,${blob},${path}`], { index });
+    }
+    const t = git.must(['write-tree'], { index }).trim();
+    return git.must(['commit-tree', t, '-p', parent, '-F', '-'], { input: message }).trim();
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
@@ -169,7 +205,7 @@ export async function buildTasks(o: BuildOptions): Promise<BenchTaskSet> {
   const skipped: { mission: string; why: string }[] = [];
   const skip = (missions: string[], why: string) => { for (const m of missions) { skipped.push({ mission: m, why }); log(`${m}: skipped: ${why}`); } };
   const byMission = missionCommits(git, base);
-  const candidates = [...new Set(o.missions ?? CANDIDATES)].sort((a, b) => missionNo(a) - missionNo(b));
+  const candidates = [...new Set(o.missions ?? CANDIDATES)];
 
   // ---- each mission on its own: commits, request, files (git only) ----
   const prepared: Prepared[] = [];
@@ -190,60 +226,88 @@ export async function buildTasks(o: BuildOptions): Promise<BenchTaskSet> {
     if (product.length === 0) { skip([m], 'no product files (a test-only change)'); continue; }
     if (tests.length === 0) { skip([m], 'no test file of its own exists at the bench base'); continue; }
     try { judgeArgs(tests); } catch (e) { skip([m], e instanceof Error ? e.message : String(e)); continue; }
-    prepared.push({ mission: m, commits: commits.map(({ sha, parent, product: p }) => ({ sha, parent, product: p })), product, tests, request });
+    prepared.push({ mission: m, pos: cs[0].pos, commits: commits.map(({ sha, parent, product: p }) => ({ sha, parent, product: p })), product, tests, request });
   }
+  // m1: history order (the position of each mission's first commit on base), never the mission number
+  prepared.sort((a, b) => a.pos - b.pos);
+  const inHistory = (ps: Prepared[]) => [...ps].sort((a, b) => a.pos - b.pos);
+  const stackCommits = (ps: Prepared[]) => inHistory(ps).flatMap((x) => x.commits).sort((a, b) => (byPos.get(a.sha) ?? 0) - (byPos.get(b.sha) ?? 0));
+  const byPos = new Map([...byMission.values()].flat().map((c) => [c.sha, c.pos]));
 
-  // ---- the reverts: alone first; on a conflict, as a stack with the later missions on the same files (S4-R13) ----
-  const pending: Pending[] = [];
-  const consumed = new Set<string>();
-  for (const [i, p] of prepared.entries()) {
-    if (consumed.has(p.mission)) continue;
-    const alone = revertOn(git, base, p.commits);
+  // ---- the reverts (S4-R28): every mission alone first; a clean one is its own task ----
+  const alone = new Map(prepared.map((p) => [p.mission, revertOn(git, base, p.commits)]));
+  const used = new Set<string>();
+  const groups: { stack: Prepared[]; r: Extract<Revert, { ok: true }> }[] = [];
+  // ---- only a conflicting one is stacked: with the later missions that touch the conflicting files, one at a time (history
+  // order), stopping as soon as the revert applies; a mission is in at most one task ----
+  // the conflicting missions newest first: a newer one takes the few missions that resolve it before an older one, whose
+  // conflicts reach over more later history, could gather them all into one wide stack (measured on e1bf6aa3: stacks of 2)
+  for (const p of [...prepared].reverse()) {
+    const a = alone.get(p.mission)!;
+    if (a.ok || used.has(p.mission)) continue;
     const stack = [p];
-    let r = alone;
-    if (!alone.ok) {
-      const files = new Set(p.product);
-      for (const q of prepared.slice(i + 1)) {
-        if (consumed.has(q.mission) || !q.product.some((f) => files.has(f))) continue;
-        stack.push(q);
-        for (const f of q.product) files.add(f);
+    let conflicts = a.conflicts;
+    let r: Revert = a;
+    while (!r.ok && conflicts.length > 0 && stack.length < 8) {
+      const cands = prepared.filter((x) => x.pos > p.pos && !used.has(x.mission) && !stack.includes(x) && x.product.some((f) => conflicts.includes(f)));
+      if (cands.length === 0) break;
+      // the first candidate (history order) whose addition makes the revert apply; else the first one, and go on from there
+      let picked: { q: Prepared; r: Revert } | null = null;
+      for (const q of cands) {
+        const t = revertOn(git, base, stackCommits([...stack, q]));
+        if (t.ok) { picked = { q, r: t }; break; }
+        picked ??= { q, r: t };
       }
-      if (stack.length === 1) { skip([p.mission], `the revert does not apply to the bench base (${alone.why})`); continue; }
-      const commits = stack.flatMap((s) => s.commits);
-      r = revertOn(git, base, commits);
-      if (!r.ok) {
-        skip([p.mission], `the revert does not apply to the bench base (alone: ${alone.why}; as a stack with ${stack.slice(1).map((s) => s.mission).join(', ')}: ${r.why})`);
-        continue;
-      }
+      stack.push(picked!.q);
+      r = picked!.r;
+      if (!r.ok && r.conflicts.length > 0) conflicts = r.conflicts;
     }
-    if (!r.ok) continue; // (narrowing only: a failed revert was skipped above)
-    const id = `t${stack.map((s) => missionNo(s.mission)).join('-')}`;
-    if (!TASK_ID_RE.test(id)) { skip(stack.map((s) => s.mission), `the task id ${id} is too long (a stack of ${stack.length})`); continue; }
-    const request = stack.length === 1 ? p.request : stack.map((s) => s.request.trim()).join('\n\n---\n\n');
-    const judge = [...new Set(stack.flatMap((s) => s.tests))];
-    for (const s of stack) consumed.add(s.mission);
-    pending.push({ id, missions: stack.map((s) => s.mission), request, tree: r.tree, revertPatch: r.patch, judge });
-    log(`${id}: the revert applies (${stack.length > 1 ? `a stack of ${stack.map((s) => s.mission).join(', ')}` : p.mission}); judge ${judge.join(', ')}`);
+    if (!r.ok) {
+      const tried = stack.length > 1 ? `; as a stack with ${stack.slice(1).map((x) => x.mission).join(', ')}: ${r.why}` : '; no later candidate touches the conflicting files';
+      skip([p.mission], `the revert does not apply to the bench base (alone: ${a.why}${tried})`);
+      continue;
+    }
+    for (const x of stack) used.add(x.mission);
+    groups.push({ stack: inHistory(stack), r });
+  }
+  for (const p of prepared) {
+    const a = alone.get(p.mission)!;
+    if (a.ok && !used.has(p.mission)) groups.push({ stack: [p], r: a });
+  }
+  const pending: Pending[] = [];
+  for (const { stack, r } of groups.sort((x, y) => x.stack[0].pos - y.stack[0].pos)) {
+    const id = `t${stack.map((x) => missionNo(x.mission)).join('-')}`;
+    if (!TASK_ID_RE.test(id)) { skip(stack.map((x) => x.mission), `the task id ${id} is too long (a stack of ${stack.length})`); continue; }
+    const request = stack.length === 1 ? stack[0].request : stack.map((x) => x.request.trim()).join('\n\n---\n\n');
+    const judge = [...new Set(stack.flatMap((x) => x.tests))];
+    pending.push({ id, missions: stack.map((x) => x.mission), request, tree: r.tree, revertPatch: r.patch, judge });
+    log(`${id}: the revert applies (${stack.length > 1 ? `a stack of ${stack.map((x) => x.mission).join(', ')}` : stack[0].mission}); judge ${judge.join(', ')}`);
   }
 
-  // ---- the judge on the bench base (one Guard run for every judge test) and on each reverted tree ----
+  // ---- the judge (S4-R26: on trees shaped like the engineer's: no web/docs/, no evolve/bench/, no other task's tests) ----
   const tasks: Omit<BenchTask, 'split'>[] = [];
+  const allJudge = [...new Set(pending.flatMap((p) => p.judge))].sort();
+  /** every candidate's tests (skipped ones too): none of them is in any bench tree (the bench drops this list as dropTests) */
+  const dropAll = [...new Set(prepared.flatMap((p) => p.tests))].sort();
+  const blob = (f: string) => git.must(['cat-file', 'blob', `${base}:${f}`]);
   if (pending.length > 0) {
-    const allJudge = [...new Set(pending.flatMap((p) => p.judge))].sort();
     const baseRef = `${BUILD_REF_PREFIX}base`;
-    git.must(['update-ref', `refs/heads/${baseRef}`, base]);
+    // the base with every judge file laid back (each test runs on its own, so the other tests' presence changes no result)
+    const baseShaped = shapedCommit(git, base, base, [], {}, `bench build: the bench base, shaped like a bench tree\n`);
+    git.must(['update-ref', `refs/heads/${baseRef}`, baseShaped]);
     try {
-      log(`the Guard tests the bench base ${base.slice(0, 12)} with ${allJudge.length} judge tests`);
-      const b = await o.judge(baseRef, base, allJudge);
+      log(`the Guard tests the bench base ${base.slice(0, 12)} (shaped: ${baseShaped.slice(0, 12)}) with ${allJudge.length} judge tests`);
+      const b = await o.judge(baseRef, baseShaped, allJudge);
       if (b.kind !== 'ok') throw new Error(`the Guard test of the bench base failed: ${b.text}`);
       for (const p of pending) {
         const kept = p.judge.filter((f) => b.results.get(f) === true);
-        const dropped = p.judge.filter((f) => b.results.get(f) !== true);
-        if (dropped.length) log(`${p.id}: dropped (fails on the bench base or gave no result): ${dropped.join(', ')}`);
-        if (kept.length === 0) { skip(p.missions, `every judge test fails on the bench base or gave no result (${dropped.join(', ')})`); continue; }
-        const text = [p.request, p.revertPatch, ...kept.map((f) => git.must(['cat-file', 'blob', `${base}:${f}`]))];
+        const hidden = p.judge.filter((f) => b.results.get(f) !== true);
+        if (hidden.length) log(`${p.id}: hidden (fails on the bench base or gave no result): ${hidden.join(', ')}`);
+        if (kept.length === 0) { skip(p.missions, `every judge test fails on the bench base or gave no result (${hidden.join(', ')})`); continue; }
+        const text = [p.request, p.revertPatch, ...kept.map(blob)];
         if (text.some((x) => MARKERS.some((mk) => x.includes(mk)))) { skip(p.missions, 'a credential marker in the request, the revert or a judge file'); continue; }
-        const sha = git.must(['commit-tree', p.tree, '-p', base, '-F', '-'], { input: `bench build: ${p.id} reverted (${p.missions.join(', ')})\n` }).trim();
+        const judgeFiles = Object.fromEntries(kept.map((f) => [f, blob(f)]));
+        const sha = shapedCommit(git, p.tree, base, dropAll, judgeFiles, `bench build: ${p.id} reverted (${p.missions.join(', ')}), shaped like its bench tree\n`);
         const ref = `${BUILD_REF_PREFIX}${p.id}`;
         git.must(['update-ref', `refs/heads/${ref}`, sha]);
         let r: JudgeAnswer;
@@ -258,8 +322,7 @@ export async function buildTasks(o: BuildOptions): Promise<BenchTaskSet> {
         if (missing.length) { skip(p.missions, `the Guard gave no result on the reverted tree for ${missing.join(', ')}`); continue; }
         const failing = kept.filter((f) => r.results.get(f) === false);
         if (failing.length === 0) { skip(p.missions, `the judge tests pass on the reverted tree, so they do not measure the change (${kept.join(', ')})`); continue; }
-        const judgeFiles = Object.fromEntries(kept.map((f) => [f, git.must(['cat-file', 'blob', `${base}:${f}`])]));
-        tasks.push({ id: p.id, missions: p.missions, request: p.request, revertPatch: p.revertPatch, judgeTests: kept, judgeFiles });
+        tasks.push({ id: p.id, missions: p.missions, request: p.request, revertPatch: p.revertPatch, judgeTests: kept, judgeFiles, hiddenTests: hidden });
         log(`${p.id}: kept (fails on the reverted tree: ${failing.join(', ')})`);
       }
     } finally {
@@ -269,6 +332,7 @@ export async function buildTasks(o: BuildOptions): Promise<BenchTaskSet> {
   const split = splitOf(tasks.map((t) => t.id));
   const out: BenchTaskSet = {
     benchBase: base,
+    dropTests: dropAll,
     built: new Date(o.now?.() ?? Date.now()).toISOString(),
     tasks: tasks.sort((a, b) => a.id.localeCompare(b.id)).map((t) => ({ ...t, split: split.get(t.id)! })),
     skipped: skipped.sort((a, b) => missionNo(a.mission) - missionNo(b.mission)),
@@ -281,7 +345,7 @@ export async function buildTasks(o: BuildOptions): Promise<BenchTaskSet> {
  * is waited for (60 s, at most 30 min); the results come from <root>/history.jsonl (the `test` end event of `sha` written
  * after the call started, P3), never from its stdout.
  */
-export function guardJudge(o: { guardCli: string; root: string; sleep?: (ms: number) => Promise<void>; log?: (m: string) => void }): JudgeRun {
+export function guardJudge(o: { guardCli: string; root: string; prefix: string; sleep?: (ms: number) => Promise<void>; log?: (m: string) => void }): JudgeRun {
   const sleep = o.sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)));
   return async (ref, sha, judge) => {
     const { scripts, serverTests } = judgeArgs(judge);
@@ -290,7 +354,7 @@ export function guardJudge(o: { guardCli: string; root: string; sleep?: (ms: num
     for (;;) {
       const since = new Date().toISOString();
       const r = await new Promise<{ code: number; err: string }>((done) => {
-        const child = spawn(process.execPath, args, { env: { ...process.env, AXION_GUARD_ROOT: o.root }, stdio: ['ignore', 'ignore', 'pipe'] });
+        const child = spawn(process.execPath, args, { env: { ...process.env, AXION_GUARD_ROOT: o.root, AXION_GUARD_PREFIX: o.prefix }, stdio: ['ignore', 'ignore', 'pipe'] });
         let err = '';
         child.stderr.on('data', (b: Buffer) => { err = (err + b.toString('utf8')).slice(-8000); });
         child.on('error', (e) => done({ code: 1, err: e.message }));
@@ -333,7 +397,7 @@ export function parseArgs(argv: string[]): { repo: string; base: string; request
   return { repo: o['--repo'], base: o['--base'], requests: o['--requests'], out: o['--out'], ...(missions ? { missions } : {}), ...(o['--guard-cli'] ? { guardCli: o['--guard-cli'] } : {}) };
 }
 
-export const USAGE = 'usage: AXION_GUARD_ROOT=<trial root> node evolve/bench/build-tasks.ts --repo <trial root>/repo.git --base <40-hex> '
+export const USAGE = 'usage: AXION_GUARD_ROOT=<trial root> AXION_GUARD_PREFIX=<trial prefix> node evolve/bench/build-tasks.ts --repo <trial root>/repo.git --base <40-hex> '
   + '--requests <requests.json> --out <tasks.json> [--missions M-1,M-2,…] [--guard-cli <evolve/guard/cli.ts>]';
 
 export async function main(argv: string[], env: Record<string, string | undefined> = process.env): Promise<number> {
@@ -345,7 +409,17 @@ export async function main(argv: string[], env: Record<string, string | undefine
   const root = env.AXION_GUARD_ROOT?.trim();
   if (!root) { process.stderr.write(`build-tasks: AXION_GUARD_ROOT must name the trial Guard's root (P9)\n${USAGE}\n`); return 2; }
   const real = (p: string) => { try { return realpathSync(p); } catch { return resolve(p); } };
-  if (real(root) === real(LIVE_ROOT)) { process.stderr.write('build-tasks: refused: the live root /srv/axion-evolve; run it with a trial Guard only (P9)\n'); return 2; }
+  const live = real(LIVE_ROOT);
+  if (real(root) === live || real(root).startsWith(`${live}/`) || resolve(root).startsWith(`${LIVE_ROOT}/`) || resolve(root) === LIVE_ROOT) {
+    process.stderr.write('build-tasks: refused: AXION_GUARD_ROOT is (under) the live root /srv/axion-evolve; run it with a trial Guard only (P9, S4-R29)\n');
+    return 2;
+  }
+  // S4-R29: the trial Guard's docker names must never be the live Guard's (its sweep removes axion-checks-* and the like)
+  const prefix = env.AXION_GUARD_PREFIX?.trim() ?? '';
+  if (!/^[a-z0-9][a-z0-9-]{0,30}$/.test(prefix) || prefix === 'axion') {
+    process.stderr.write('build-tasks: refused: AXION_GUARD_PREFIX must be set to a trial prefix (a plain lower-case name, never "axion"), e.g. axion-t4 (S4-R29)\n');
+    return 2;
+  }
   if (real(a.repo) !== real(join(root, 'repo.git'))) { process.stderr.write(`build-tasks: --repo must be the trial Guard's own repository ${join(root, 'repo.git')} (it reads the refs there)\n`); return 2; }
   let requests: Record<string, string>;
   try {
@@ -358,7 +432,7 @@ export async function main(argv: string[], env: Record<string, string | undefine
   }
   const guardCli = a.guardCli ?? join(dirname(fileURLToPath(import.meta.url)), '..', 'guard', 'cli.ts');
   const log = (m: string) => { process.stderr.write(`build-tasks: ${m}\n`); };
-  const set = await buildTasks({ repo: a.repo, base: a.base, requests, judge: guardJudge({ guardCli, root, log }), log, ...(a.missions ? { missions: a.missions } : {}) });
+  const set = await buildTasks({ repo: a.repo, base: a.base, requests, judge: guardJudge({ guardCli, root, prefix, log }), log, ...(a.missions ? { missions: a.missions } : {}) });
   writeFileSync(a.out, `${JSON.stringify(set, null, 1)}\n`);
   const train = set.tasks.filter((t) => t.split === 'train').length;
   process.stdout.write(`${JSON.stringify({ out: a.out, benchBase: set.benchBase, tasks: set.tasks.length, train, holdout: set.tasks.length - train, skipped: set.skipped.length })}\n`);

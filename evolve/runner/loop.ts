@@ -218,7 +218,9 @@ export interface RunnerEffects extends BenchEffects {
   diff(changeDir: string, base: string, sha: string): Promise<Diff>;
   /** after the secret gate passed: the scratch objects into the Guard's repository */
   importObjects(changeDir: string, base: string, sha: string): Promise<void>;
-  typecheck(o: { changeDir: string; sha: string; name: string }): Promise<{ ok: boolean; log: string }>;
+  typecheck(o: { changeDir: string; sha: string; name: string }): Promise<{ ok: boolean; log: string;
+    /** step 4 (S4-R27): false = tsc never ran (docker, the copy, a timeout): not the change's fault */
+    ran?: boolean }>;
   reviewer(o: { mission: Mission; diff: string; attempt: number }): Promise<ReviewResult>;
   resolveRef(ref: string): Promise<string | null>;
   setRef(ref: string, sha: string): Promise<void>;

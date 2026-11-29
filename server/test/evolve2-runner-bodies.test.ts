@@ -256,7 +256,7 @@ function fakeRunner(plan: Plan = {}) {
     async revertCommit(o) { return plan.revertCommit?.(o) ?? { kind: 'noop', why: 'no revert in this test' }; },
     async isAncestor(a, b) { return plan.isAncestor?.(a, b) ?? true; },
     // ---- step 4 (Task 5): the bench (git, the Guard and the trees are fakes; the CLI is real) ----
-    async benchTasks() { return { benchBase: BASE, built: '2026-11-29T00:00:00Z', tasks: plan.benchTasks ?? [], skipped: [] }; },
+    async benchTasks() { return { benchBase: BASE, built: '2026-11-29T00:00:00Z', tasks: plan.benchTasks ?? [], skipped: [], dropTests: [] }; },
     async benchPrepare(o) { attemptNow = 1; return { changeDir: `/bench/${o.run}/${o.task}`, sha: shaOf(7) }; },
     async benchJudgeCommit() { return shaOf(8); },
     async guardTest(ref) {
@@ -616,7 +616,7 @@ describe('step 4 (Task 3): the strategy through the real mission CLI', () => {
 
 describe('step 4 (Task 5): the replay benchmark through the real mission CLI', () => {
   const task = (id: string): BenchTask => ({ id, missions: [`M-${id.slice(1)}`], request: `Rebuild ${id}.`, revertPatch: 'diff --git a/web/src/a.ts b/web/src/a.ts\n',
-    judgeTests: [`web/scripts/api-${id}.mjs`], judgeFiles: { [`web/scripts/api-${id}.mjs`]: '// judge\n' }, split: 'train' });
+    judgeTests: [`web/scripts/api-${id}.mjs`], judgeFiles: { [`web/scripts/api-${id}.mjs`]: '// judge\n' }, hiddenTests: [], split: 'train' });
   const seed = async () => {
     const r = await runCli(['strategy-seed'], { pool: t.pool, stdin: async () => JSON.stringify({ engineerGuidance: 'Small diffs.', ideaGuidance: 'Small ideas.' }) });
     expect(r.code, JSON.stringify(r.out)).toBe(0);
@@ -625,21 +625,22 @@ describe('step 4 (Task 5): the replay benchmark through the real mission CLI', (
 
   it('a manual train run: bench-start, bench-result per task and bench-end done are accepted; a third manual run of the day is refused (S4-R11, S4-R23)', async () => {
     await seed();
-    const f = fakeRunner({ benchTasks: [task('t1'), task('t2')], guardTest: (tk) => ({ kind: 'ok', results: new Map([[`web/scripts/api-${tk}.mjs`, tk === 't1']]) }) });
+    const f = fakeRunner({ benchTasks: [task('t1'), task('t2'), task('t3')], guardTest: (tk) => (tk === 't3' ? { kind: 'build', text: 'vite failed' }
+      : { kind: 'ok', results: new Map([[`web/scripts/api-${tk}.mjs`, tk === 't1']]) }) });
     const s = (await f.fx.missions.strategyList()).find((x) => x.version === 1)!;
     const r = await runBench(f.fx, { strategy: s, split: 'train', purpose: 'manual' });
     expect(r.kind, JSON.stringify(f.bodies.filter((b) => b.code !== 0))).toBe('done');
-    expect(r.kind === 'done' && [r.solved, r.total]).toEqual([1, 2]);
+    expect(r.kind === 'done' && [r.solved, r.total]).toEqual([1, 3]);
     expect(f.bodies.filter((b) => b.code !== 0)).toEqual([]);
-    expect(f.bodies.filter((b) => b.cmd.startsWith('bench-')).map((b) => b.cmd)).toEqual(['bench-count-today', 'bench-start', 'bench-result', 'bench-result', 'bench-end']);
+    expect(f.bodies.filter((b) => b.cmd.startsWith('bench-')).map((b) => b.cmd)).toEqual(['bench-count-today', 'bench-start', 'bench-result', 'bench-result', 'bench-result', 'bench-end']);
     const rows = await runs();
-    expect(rows).toMatchObject([{ state: 'done', purpose: 'manual', split: 'train', solved: 1, total: 2 }]);
+    expect(rows).toMatchObject([{ state: 'done', purpose: 'manual', split: 'train', solved: 1, total: 3 }]);
     const res = (await t.pool.query('select task_id, solved, failed_step from evolve_bench_results order by task_id')).rows;
-    expect(res).toEqual([{ task_id: 't1', solved: true, failed_step: null }, { task_id: 't2', solved: false, failed_step: 'judge' }]);
+    expect(res).toEqual([{ task_id: 't1', solved: true, failed_step: null }, { task_id: 't2', solved: false, failed_step: 'judge' }, { task_id: 't3', solved: false, failed_step: 'build' }]);
     // bench-cached's answer parses (a train run: with its per-task results; the store does not filter by purpose)
     const cached = await f.fx.missions.benchCached({ strategyVersion: 1, split: 'train', benchBase: BASE });
-    expect(cached).toMatchObject({ state: 'done', purpose: 'manual', solved: 1, total: 2 });
-    expect(cached?.results?.map((x) => [x.taskId, x.solved])).toEqual([['t1', true], ['t2', false]]);
+    expect(cached).toMatchObject({ state: 'done', purpose: 'manual', solved: 1, total: 3 });
+    expect(cached?.results?.map((x) => [x.taskId, x.solved])).toEqual([['t1', true], ['t2', false], ['t3', false]]);
     expect(f.bodies.filter((b) => b.code !== 0)).toEqual([]);
     // the second run of the day is fine, the third is refused before anything starts
     expect((await runBench(f.fx, { strategy: s, split: 'train', purpose: 'manual' })).kind).toBe('done');

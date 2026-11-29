@@ -75,6 +75,7 @@ function world() {
     'web/src/e.ts': lines('e0', 'x', 'y', 'z'),
     'web/scripts/_helper.mjs': lines('export const h = 1;'),
     'evolve/bench/README': lines('the task set lives here'),
+    'web/docs/evolve/review.md': lines('M-201: FEATURE_A goes into web/src/a.ts'),
   });
   f.commit('evolve(M-201): add feature A', {
     'web/src/a.ts': lines('export const a = 0;', 'export const FEATURE_A = true;'),
@@ -158,7 +159,12 @@ test('build: a clean revert → task; conflicting → skipped with why; vacuous 
 
   // the Guard ran the base once with every judge test, then each reverted tree with its own; every build ref is gone afterwards
   assert.equal(calls[0].ref, 'incoming/bench-build-base');
-  assert.equal(calls[0].sha, w.base);
+  // S4-R26: the base as a bench tree sees it (no web/docs/, no evolve/bench/; every test laid back on)
+  assert.equal(git(w.repo, ['rev-parse', `${calls[0].sha}^`]), w.base);
+  assert.equal(git(w.repo, ['ls-tree', '-r', '--name-only', calls[0].sha]).split('\n').filter((x) => /^(web\/docs|evolve\/bench)\//.test(x)).length, 0);
+  assert.ok(git(w.repo, ['ls-tree', '-r', '--name-only', calls[0].sha]).includes('web/scripts/api-e2.mjs'));
+  assert.deepEqual(set.dropTests, ['server/test/e1.test.ts', 'web/scripts/api-a.mjs', 'web/scripts/api-c.mjs', 'web/scripts/api-d.mjs', 'web/scripts/api-e2.mjs']);
+  assert.deepEqual(set.tasks.map((t) => t.hiddenTests), [[], []]);
   assert.deepEqual(calls[0].judge, ['server/test/e1.test.ts', 'web/scripts/api-a.mjs', 'web/scripts/api-d.mjs', 'web/scripts/api-e2.mjs']);
   assert.deepEqual(calls.slice(1).map((c) => c.ref).sort(), ['incoming/bench-build-t201', 'incoming/bench-build-t204', 'incoming/bench-build-t205-206']);
   assert.equal(git(w.repo, ['for-each-ref', 'refs/heads/incoming/']), '');
@@ -168,6 +174,10 @@ test('build: a clean revert → task; conflicting → skipped with why; vacuous 
   assert.equal(git(w.repo, ['rev-parse', `${reverted}^`]), w.base);
   assert.doesNotMatch(git(w.repo, ['show', `${reverted}:web/src/a.ts`]), /FEATURE_A/);
   assert.equal(git(w.repo, ['show', `${reverted}:web/scripts/_helper.mjs`]), 'export const h = 2;');
+  // S4-R26: shaped like its bench tree: no web/docs/, no evolve/bench/, no other candidate's test; its own judge laid back on
+  const files = git(w.repo, ['ls-tree', '-r', '--name-only', reverted]).split('\n');
+  assert.ok(!files.some((x) => /^(web\/docs|evolve\/bench)\//.test(x)));
+  assert.deepEqual(files.filter((x) => x.startsWith('web/scripts/api-') || x.endsWith('.test.ts')), ['web/scripts/api-a.mjs']);
 
   // the result is a valid task set for the runner
   assert.deepEqual(parseTaskSet(JSON.parse(JSON.stringify(set))).tasks.map((t) => t.id), ['t201', 't205-206']);
@@ -187,7 +197,7 @@ test('build: a judge test that fails on the base is dropped (S4-R13); when all f
   });
   const base = git(f.repo, ['rev-parse', 'HEAD']);
   const set = await buildTasks({ repo: f.repo, base, requests: { 'M-301': 'A', 'M-302': 'B' }, judge: fakeJudge(f.repo), missions: ['M-301', 'M-302'], log: () => {} });
-  assert.deepEqual(set.tasks.map((t) => [t.id, t.judgeTests]), [['t301', ['web/scripts/api-a.mjs']]]);
+  assert.deepEqual(set.tasks.map((t) => [t.id, t.judgeTests, t.hiddenTests]), [['t301', ['web/scripts/api-a.mjs'], ['web/scripts/api-a-broken.mjs']]]);
   assert.deepEqual(Object.keys(set.tasks[0].judgeFiles), ['web/scripts/api-a.mjs']);
   assert.match(set.skipped.find((s) => s.mission === 'M-302')!.why, /every judge test fails on the bench base/);
 });
@@ -207,6 +217,23 @@ test('build: a test-only change, a mission without a request, and a Guard error 
   assert.match(why['M-401'], /no product files/);
   assert.match(why['M-402'], /no request text/);
   assert.match(why['M-403'], /Guard test of the reverted tree failed: the build failed/);
+});
+
+test('S4-R28: a clean mission stays single; a conflict is stacked only with the mission that resolves it (history order, not numbers)', async () => {
+  const f = fixture();
+  f.commit('base', { 'web/src/f.ts': lines('l1', 'l2', 'l3', 'l4', 'l5', 'l6', 'l7', 'l8', 'l9', 'l10') });
+  // history order differs from the numbers: M-702 is older than M-701 (m1)
+  f.commit('evolve(M-702): A on line 2', { 'web/src/f.ts': lines('l1', 'A1', 'l3', 'l4', 'l5', 'l6', 'l7', 'l8', 'l9', 'l10'), 'web/scripts/api-a.mjs': lines('// needs web/src/f.ts A1') });
+  f.commit('evolve(M-701): B on line 9, same file', { 'web/src/f.ts': lines('l1', 'A1', 'l3', 'l4', 'l5', 'l6', 'l7', 'l8', 'B2', 'l10'), 'web/scripts/api-b.mjs': lines('// needs web/src/f.ts B2') });
+  f.commit('evolve(M-703): C on line 2, over A', { 'web/src/f.ts': lines('l1', 'A1 C3', 'l3', 'l4', 'l5', 'l6', 'l7', 'l8', 'B2', 'l10'), 'web/scripts/api-c.mjs': lines('// needs web/src/f.ts C3') });
+  f.commit('evolve(M-704): D elsewhere', { 'web/src/g.ts': lines('D4'), 'web/scripts/api-d.mjs': lines('// needs web/src/g.ts D4') });
+  const base = git(f.repo, ['rev-parse', 'HEAD']);
+  const set = await buildTasks({ repo: f.repo, base, requests: { 'M-701': 'B', 'M-702': 'A', 'M-703': 'C', 'M-704': 'D' }, judge: fakeJudge(f.repo), log: () => {},
+    missions: ['M-701', 'M-702', 'M-703', 'M-704'] });
+  // M-702 conflicts alone (M-703 rewrote its line); M-701 touches the same file but is clean alone, so it stays single
+  assert.deepEqual(set.tasks.map((t) => [t.id, t.missions]).sort(), [['t701', ['M-701']], ['t702-703', ['M-702', 'M-703']], ['t704', ['M-704']]]);
+  assert.equal(set.tasks.find((t) => t.id === 't702-703')!.request, 'A\n\n---\n\nC');
+  assert.deepEqual(set.skipped, []);
 });
 
 test('the split is stable: 70/30 by the seeded shuffle of the sorted ids, whatever their order; 6 tasks → 4 train, 2 holdout', async () => {
@@ -232,6 +259,7 @@ import { spawnSync } from 'node:child_process';
 import { appendFileSync } from 'node:fs';
 import { join } from 'node:path';
 const root = process.env.AXION_GUARD_ROOT;
+if (process.env.AXION_GUARD_PREFIX !== 'axion-t5') process.exit(9); // the prefix reaches the trial Guard
 const repo = join(root, 'repo.git');
 const [cmd, ref, ...rest] = process.argv.slice(2);
 if (cmd !== 'test') process.exit(2);
@@ -262,12 +290,18 @@ test('main: the trial Guard CLI (results from its history, never its stdout); th
   writeFileSync(req, JSON.stringify({ 'M-501': 'Add feature A.' }));
   const out = join(root, 'tasks.json');
   const args = ['--repo', f.repo, '--base', base, '--requests', req, '--out', out, '--missions', 'M-501', '--guard-cli', guardCli];
-  assert.equal(await main(args, { AXION_GUARD_ROOT: root }), 0);
+  const env = { AXION_GUARD_ROOT: root, AXION_GUARD_PREFIX: 'axion-t5' };
+  assert.equal(await main(args, env), 0);
   const set = parseTaskSet(JSON.parse(readFileSync(out, 'utf8')));
   assert.deepEqual(set.tasks.map((t) => [t.id, t.missions, t.judgeTests]), [['t501', ['M-501'], ['web/scripts/api-a.mjs']]]);
   assert.equal(set.tasks[0].split, 'train');
   // P9: only a trial Guard, and only its own repository
   assert.equal(await main(args, {}), 2);
-  assert.equal(await main(args, { AXION_GUARD_ROOT: '/srv/axion-evolve' }), 2);
-  assert.equal(await main(args.map((x) => (x === f.repo ? join(root, 'other.git') : x)), { AXION_GUARD_ROOT: root }), 2);
+  assert.equal(await main(args, { ...env, AXION_GUARD_ROOT: '/srv/axion-evolve' }), 2);
+  assert.equal(await main(args.map((x) => (x === f.repo ? join(root, 'other.git') : x)), env), 2);
+  // S4-R29: a root under the live one, or the live docker prefix (or none), is refused before anything runs
+  assert.equal(await main(args, { ...env, AXION_GUARD_ROOT: '/srv/axion-evolve/trial' }), 2);
+  assert.equal(await main(args, { AXION_GUARD_ROOT: root }), 2);
+  assert.equal(await main(args, { ...env, AXION_GUARD_PREFIX: 'axion' }), 2);
+  assert.equal(await main(args, { ...env, AXION_GUARD_PREFIX: 'Axion T' }), 2);
 });

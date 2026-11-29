@@ -3,7 +3,8 @@
 // the judge. One run gives every task of one split to the engineer with one strategy's guidance and counts the solved ones.
 //
 // One task (the runner holds runner.lock the whole run; nothing a bench makes is ever deployed):
-//   the prepared commit (C8: bench base + the revert − the judge files − evolve/bench/, its own commit: the engineer's base, so
+//   the prepared commit (C8, S4-R26: bench base + the revert − every task's judge and hidden tests − web/docs/ − evolve/bench/,
+//   its own commit: the engineer's base, so
 //   the gates see only the engineer's work) exported to <root>/bench/<run>/<task>/tree → engineer (web-dev-01, a synthetic
 //   mission B-<task> with the task's request, the strategy's guidance, the real change's caps) → the commit → the diff gates
 //   (protected paths, flags, secret scan: any hit fails the task) → importObjects → typecheck → the judge commit (the judge
@@ -13,7 +14,9 @@
 // No reviewer (S4-R5). Solved/failed, the failing step, engineer seconds and the changed-file count go to `bench-result`.
 // Before each task (and before `bench-start`) the run stops when the loop could claim now (C7: `claimable` and under the
 // day cap), on PAUSED, a quota pause, a run halt, the Settings pause or a stop signal: `bench-end stopped`, never `done`, so a partial run is never used for a decision. A busy Guard is waited for in
-// place (never a failed task); any other Guard error ends the run `error` (a run of false zeros must never be cached).
+// place (never a failed task). S4-R27: an infrastructure failure (the engineer's docker/CLI/API failing, a typecheck that
+// never ran, a commit or diff that threw, a Guard error) ends the run `error`: never cached, never a decision. A Guard build
+// failure the candidate's code caused (its history end event: failedStep 'build') is unsolved with failedStep 'build'.
 // History: only `bench` lines (never claim/deploy/end with B-* ids: the day cap, signals and the scorecard read those). At
 // runner start (and before a manual run) every run whose start line has no end line is closed `stopped` (M14).
 
@@ -22,7 +25,7 @@ import { gates } from './gates.ts';
 import { capGuidance } from './strategy.ts';
 import { effectiveLimits } from './limits.ts';
 import { claimsToday, stopReason } from './loop.ts';
-import type { HistoryEntry, RunnerEffects, WriteResult } from './loop.ts';
+import type { Diff, HistoryEntry, RunnerEffects, WriteResult } from './loop.ts';
 import type { Mission } from './prompts.ts';
 import { AGENTS, TIMING } from './config.ts';
 
@@ -42,9 +45,21 @@ export type BenchTask = {
   judgeTests: string[];
   /** each judge test's content at the bench base */
   judgeFiles: Record<string, string>;
+  /** S4-R26: the task's own tests that build-tasks dropped for failing on the bench base (never in any bench tree) */
+  hiddenTests: string[];
   split: BenchSplit;
 };
-export type BenchTaskSet = { benchBase: string; built: string; tasks: BenchTask[]; skipped: { mission: string; why: string }[] };
+export type BenchTaskSet = { benchBase: string; built: string; tasks: BenchTask[]; skipped: { mission: string; why: string }[];
+  /** S4-R26: every candidate's test files at build time (the build judged trees without them); never in any bench tree */
+  dropTests: string[] };
+
+/**
+ * S4-R26: the test files no bench tree holds: the judge and hidden tests of every task of the set (both splits) and the
+ * set's dropTests (the prepared commit also drops web/docs/ and evolve/bench/: effects.ts benchPrepare)
+ */
+export function benchDropList(set: BenchTaskSet): string[] {
+  return [...new Set([...set.dropTests, ...set.tasks.flatMap((t) => [...t.judgeTests, ...t.hiddenTests])])].sort();
+}
 
 /** S4-R11: manual bench runs per UTC day (the CLI's bench-start refuses a third as well) */
 export const MANUAL_BENCH_PER_DAY = 2;
@@ -105,6 +120,22 @@ export function testResultsOf(lines: unknown[], sha: string, since?: string): Ma
   return found;
 }
 
+/**
+ * S4-R27: the newest `test` end event of `sha` at or after `since` that failed (ok:false), or null: its failedStep (Task 2
+ * names 'build' when the commit's own image build failed) and detail. Only a structured failedStep counts, never a text.
+ */
+export function testFailureOf(lines: unknown[], sha: string, since?: string): { failedStep: string | null; detail: string } | null {
+  let found: { failedStep: string | null; detail: string } | null = null;
+  for (const l of lines) {
+    if (!l || typeof l !== 'object' || Array.isArray(l)) continue;
+    const e = l as Record<string, unknown>;
+    if (e.step !== 'test' || e.event !== 'end' || e.sha !== sha) continue;
+    if (since && (typeof e.at !== 'string' || e.at < since)) continue;
+    found = e.ok === false ? { failedStep: typeof e.failedStep === 'string' ? e.failedStep : null, detail: typeof e.detail === 'string' ? e.detail.slice(0, 600) : '' } : null;
+  }
+  return found;
+}
+
 const isRec = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v);
 const isStr = (v: unknown): v is string => typeof v === 'string';
 
@@ -129,11 +160,17 @@ export function parseTaskSet(v: unknown): BenchTaskSet {
     for (const p of t.judgeTests as string[]) if (!isStr(jf[p])) bad(`task ${t.id}: judgeFiles has no content for ${p}`);
     if (Object.keys(jf).some((p) => !(t.judgeTests as string[]).includes(p))) bad(`task ${t.id}: judgeFiles holds a file that is no judge test`);
     if (t.split !== 'train' && t.split !== 'holdout') bad(`task ${t.id}: split`);
+    const hidden = t.hiddenTests ?? [];
+    if (!Array.isArray(hidden) || !hidden.every((p) => isStr(p) && fileKind(p) === 'test')) bad(`task ${t.id}: hiddenTests`);
+    judgeArgs(hidden as string[]);
     return { id: t.id as string, missions: [...(t.missions as string[])], request: t.request as string, revertPatch: t.revertPatch as string,
-      judgeTests: [...(t.judgeTests as string[])], judgeFiles: { ...(jf as Record<string, string>) }, split: t.split as BenchSplit };
+      judgeTests: [...(t.judgeTests as string[])], judgeFiles: { ...(jf as Record<string, string>) }, hiddenTests: [...(hidden as string[])], split: t.split as BenchSplit };
   });
   const skipped = Array.isArray(v.skipped) ? (v.skipped as unknown[]).filter(isRec).map((s) => ({ mission: String(s.mission), why: String(s.why) })) : [];
-  return { benchBase: v.benchBase as string, built: isStr(v.built) ? v.built : '', tasks, skipped };
+  const drop = v.dropTests ?? [];
+  if (!Array.isArray(drop) || !drop.every((p) => isStr(p) && fileKind(p) === 'test')) bad('dropTests');
+  judgeArgs(drop as string[]);
+  return { benchBase: v.benchBase as string, built: isStr(v.built) ? v.built : '', tasks, skipped, dropTests: [...(drop as string[])] };
 }
 
 // ---- what the bench needs from the mission CLI and the host (effects.ts; MissionCli and RunnerEffects extend these) ----
@@ -161,7 +198,11 @@ export interface BenchCli {
   benchCached(q: { strategyVersion: number; split: BenchSplit; benchBase: string; maxAgeDays?: number }): Promise<BenchRunRow | null>;
 }
 
-export type GuardTestAnswer = { kind: 'ok'; results: Map<string, boolean> } | { kind: 'busy' } | { kind: 'error'; text: string };
+/**
+ * `build` (S4-R27): the Guard could not build the commit's image because of its code: its history `test` end event says
+ * ok:false with failedStep 'build'. Any other failure is `error` (infrastructure: never a score).
+ */
+export type GuardTestAnswer = { kind: 'ok'; results: Map<string, boolean> } | { kind: 'busy' } | { kind: 'error'; text: string } | { kind: 'build'; text: string };
 
 export interface BenchEffects {
   /** evolve/bench/tasks.json of the runner's own installed copy, parsed JSON (throws when missing or unreadable) */
@@ -214,7 +255,9 @@ export async function benchStopReason(fx: RunnerEffects): Promise<string | null>
   let c: { claimable: boolean; halted?: string };
   try { c = await fx.missions.claimable(); } catch (e) { return `the claimable check failed (${msg(e).slice(0, 160)})`; }
   if (c.halted !== undefined) return `a run halt is active (${c.halted.slice(0, 160)})`;
-  if (claimsToday(await fx.readHistory(), fx.now()) >= changesPerDay) return null; // the day cap: nothing could be claimed today
+  let h: HistoryEntry[];
+  try { h = await fx.readHistory(); } catch (e) { return `the runner history cannot be read (${msg(e).slice(0, 160)})`; }
+  if (claimsToday(h, fx.now()) >= changesPerDay) return null; // the day cap: nothing could be claimed today
   if (c.claimable) return 'a mission is claimable: the loop claims it in the next tick';
   return null;
 }
@@ -231,7 +274,11 @@ export async function closeLeftoverBenchRuns(fx: RunnerEffects): Promise<string[
     for (const e of await fx.readHistory()) {
       if (e.event !== 'bench' || typeof e.run !== 'string') continue;
       if (e.outcome === 'start') open.set(e.run, { solved: 0, total: 0, seconds: 0 });
-      else if (e.task !== undefined) {
+      else if (e.outcome === 'progress') {
+        // m5: a holdout run writes aggregate lines only
+        const o = open.get(e.run);
+        if (o) { o.solved = e.solved ?? o.solved; o.total = e.total ?? o.total; o.seconds = e.seconds ?? o.seconds; }
+      } else if (e.task !== undefined) {
         const o = open.get(e.run);
         if (o) { o.total++; if (e.outcome === 'solved') o.solved++; o.seconds += typeof e.seconds === 'number' ? e.seconds : 0; }
       } else open.delete(e.run);
@@ -278,6 +325,7 @@ async function benchRun(fx: RunnerEffects, o: { strategy: { version: number; eng
   let set: BenchTaskSet;
   try { set = parseTaskSet(await fx.benchTasks()); } catch (e) { return { kind: 'error', text: `no usable task set: ${red(msg(e)).slice(0, 300)}` }; }
   const tasks = set.tasks.filter((t) => t.split === o.split);
+  const drop = benchDropList(set);
   if (tasks.length === 0) return { kind: 'error', text: `the task set has no ${o.split} task` };
   if (o.purpose === 'manual') {
     let n: number;
@@ -329,7 +377,7 @@ async function benchRun(fx: RunnerEffects, o: { strategy: { version: number; eng
       if (why !== null) { await end('stopped', `stopped before ${t.id}: ${why}`); return { kind: 'stopped' }; }
       let a: TaskAnswer;
       try {
-        a = await runTask(fx, { run, task: t, base: set.benchBase, guidance, secrets, capMs: Math.max(60_000, Math.min(lim.engineerMs, lim.wallMs)) });
+        a = await runTask(fx, { run, task: t, base: set.benchBase, drop, guidance, secrets, capMs: Math.max(60_000, Math.min(lim.engineerMs, lim.wallMs)) });
       } finally {
         await fx.benchRemove({ run, task: t.id }).catch((e: unknown) => fx.log(`bench run ${run}: removing the tree of ${t.id} failed (${red(msg(e)).slice(0, 160)})`));
       }
@@ -338,10 +386,12 @@ async function benchRun(fx: RunnerEffects, o: { strategy: { version: number; eng
       const r = a.r;
       const w = await fx.missions.benchResult({ runId: run, taskId: t.id, ...r });
       if (!w.ok) { await end('error', `bench-result refused (${w.refusal.error})`); return { kind: 'error', text: `bench-result ${t.id} refused: ${w.refusal.error}` }; }
-      await hist({ task: t.id, outcome: r.solved ? 'solved' : 'unsolved', seconds: r.engineerSeconds, ...(r.failedStep ? { reason: r.failedStep } : {}) });
       totals.total++;
       totals.seconds += r.engineerSeconds;
       if (r.solved) totals.solved++;
+      // m5 (C9): holdout per-task outcomes never reach runner-history; only the running aggregate does
+      if (o.split === 'holdout') await hist({ outcome: 'progress', solved: totals.solved, total: totals.total, seconds: Math.round(totals.seconds) });
+      else await hist({ task: t.id, outcome: r.solved ? 'solved' : 'unsolved', seconds: r.engineerSeconds, ...(r.failedStep ? { reason: r.failedStep } : {}) });
       perTask.set(t.id, r.solved);
     }
     if (!(await end('done', `${totals.solved} of ${totals.total} solved`))) return { kind: 'error', text: 'bench-end done failed; the run is not used' };
@@ -358,10 +408,9 @@ async function benchRun(fx: RunnerEffects, o: { strategy: { version: number; eng
 const unsolved = (failedStep: string, engineerSeconds: number, filesChanged: number): TaskAnswer =>
   ({ kind: 'result', r: { solved: false, failedStep, engineerSeconds, filesChanged } });
 
-async function runTask(fx: RunnerEffects, c: { run: string; task: BenchTask; base: string; guidance: string; secrets: string[]; capMs: number }): Promise<TaskAnswer> {
+async function runTask(fx: RunnerEffects, c: { run: string; task: BenchTask; base: string; drop: string[]; guidance: string; secrets: string[]; capMs: number }): Promise<TaskAnswer> {
   const t = c.task;
-  const drop = [...t.judgeTests];
-  const { changeDir, sha: prepared } = await fx.benchPrepare({ run: c.run, task: t.id, base: c.base, revertPatch: t.revertPatch, drop });
+  const { changeDir, sha: prepared } = await fx.benchPrepare({ run: c.run, task: t.id, base: c.base, revertPatch: t.revertPatch, drop: c.drop });
   const title = t.request.replace(/\s+/g, ' ').trim().slice(0, 120);
   const m: Mission = { id: `B-${t.id}`, title, text: t.request, criteria: [], origin: 'owner' };
 
@@ -373,13 +422,21 @@ async function runTask(fx: RunnerEffects, c: { run: string; task: BenchTask; bas
   if (eng.containerAlive) return { kind: 'error', text: `the engineer's container could not be confirmed gone, so its tree was not used: ${eng.error ?? ''}` };
   if (eng.quota) return { kind: 'stop', why: 'Claude 1\'s usage limit was reached (the quota pause is written)' };
   if (fx.stopping()) return { kind: 'stop', why: 'the runner is stopping' };
+  // S4-R27: docker, the CLI or the API failing is no score (the run ends error); a timeout or a missing report is the engineer's
+  if (!eng.ok && eng.infra) return { kind: 'error', text: `the engineer's run did not happen properly (${eng.error ?? 'no detail'})` };
   if (!eng.ok) return unsolved('engineer', secs, 0);
 
   // ---- commit + gates (the same gates as a real change; any hit fails the task: nothing is held for the owner) ----
   const message = `evolve(${m.id}): ${title.slice(0, 60)}\n\nBench run ${c.run}, written by ${AGENTS.engineer} in the Workshop.\n`;
-  const sha = await fx.commit({ changeDir, parent: prepared, message });
-  if (sha === null) return unsolved('engineer', secs, 0);
-  const d = await fx.diff(changeDir, prepared, sha);
+  let sha: string | null;
+  let d: Diff;
+  try {
+    sha = await fx.commit({ changeDir, parent: prepared, message });
+    if (sha === null) return unsolved('engineer', secs, 0);
+    d = await fx.diff(changeDir, prepared, sha);
+  } catch (e) {
+    return { kind: 'error', text: `the commit or diff of the engineer's tree failed (${msg(e).slice(0, 300)})` };
+  }
   const g = gates({ diff: d.text, files: d.files, secrets: c.secrets, report: eng.report, message });
   if (g.secretHits.length > 0) {
     await fx.benchRemove({ run: c.run, task: t.id }); // the tree and every scratch object it made, before anything else
@@ -389,6 +446,7 @@ async function runTask(fx: RunnerEffects, c: { run: string; task: BenchTask; bas
   if (g.protectedHits.length > 0 || g.flags.length > 0) return unsolved('gates', secs, d.files.length);
   await fx.importObjects(changeDir, c.base, sha);
   const tc = await fx.typecheck({ changeDir, sha, name: m.id });
+  if (!tc.ok && tc.ran === false) return { kind: 'error', text: `the typecheck did not run (${tc.log.slice(-300)})` };
   if (!tc.ok) return unsolved('typecheck', secs, d.files.length);
 
   // ---- the judge: the judge files on top of the engineer's commit, at an incoming/evolve-bench-* ref (P1) ----
@@ -402,6 +460,8 @@ async function runTask(fx: RunnerEffects, c: { run: string; task: BenchTask; bas
     await fx.deleteRef(ref).catch((e: unknown) => fx.log(`bench ${t.id}: deleting ${ref} failed (${msg(e).slice(0, 160)})`));
   }
   if (a.kind === 'stop') return a;
+  // S4-R27: the engineer's code broke the Guard's image build: not solved (a structured failedStep, never stdout)
+  if (a.kind === 'build') return unsolved('build', secs, d.files.length);
   if (a.kind === 'error') return { kind: 'error', text: `the Guard's test run failed: ${a.text.slice(0, 300)}` };
   if (a.kind === 'busy') return { kind: 'error', text: 'the Guard stayed busy' };
   const results = a.results;

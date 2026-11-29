@@ -331,7 +331,9 @@ export async function main(argv: string[], deps: MainDeps = {}): Promise<number>
       const release = await fx.lock();
       if (!release) { err('axion-evolve bench: the runner lock is held (a change or an approve is running); try again later'); return 4; }
       try {
-        // what an earlier runner left (M14, C8): its open runs ended stopped, its trees removed
+        // what an earlier runner left (M14, C8): its open runs ended stopped, its Workshop containers, trees and refs removed (m6)
+        const k = await fx.killWorkers();
+        if (k.length) err(`axion-evolve bench: removed leftover containers ${k.join(', ')}`);
         await closeLeftoverBenchRuns(fx);
         await fx.benchRemove();
         const s = (await fx.missions.strategyList()).find((x) => x.version === c.strategy);

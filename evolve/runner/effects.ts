@@ -33,7 +33,7 @@ import { SIGNAL_BOUNDS } from './signals.ts';
 import { validRequest } from './revert.ts';
 import { CAPS, CLI_ENV_DIR, CONTAINER_PREFIXES, DB_USER, WORKER_USER, GUARD_BIN, GUARD_LOG_DIR, WORKER_PREFIXES, HISTORY_KEEP, MAX_DIFF_BYTES, REF_PREFIX, SOCKET_DIR, TIMING } from './config.ts';
 import type { RunnerPaths } from './config.ts';
-import { BENCH_DIR, RUN_ID_RE, SCRIPT_TEST_RE, SERVER_TEST_RE, TASK_ID_RE, testResultsOf } from './bench.ts';
+import { BENCH_DIR, RUN_ID_RE, SCRIPT_TEST_RE, SERVER_TEST_RE, TASK_ID_RE, testFailureOf, testResultsOf } from './bench.ts';
 import type { BenchCli, BenchRunRow, CliStrategyRow } from './bench.ts';
 import { E2E_SCRIPT_NAME_RE } from '../guard/e2e-scripts.ts';
 
@@ -405,6 +405,13 @@ export function makeEffects(o: EffectsOptions): RunnerEffects {
     const sha = await gitMust(['commit-tree', t, '-p', parent, '-F', '-'], { changeDir, env: who, input: message });
     assertSha(sha, 'commit-tree');
     return sha;
+  }
+  /** m4: every refs/heads/incoming/evolve-bench-* ref (a bench run deletes its own; these are a killed run's) */
+  async function removeBenchRefs(): Promise<string[]> {
+    if (!existsSync(P.repo)) return [];
+    const refs = (await gitMust(['for-each-ref', '--format=%(refname)', 'refs/heads/incoming/evolve-bench-*'])).split('\n').filter((x) => x.startsWith('refs/heads/incoming/evolve-bench-'));
+    for (const ref of refs) await gitMust(['update-ref', '-d', ref]);
+    return refs;
   }
   const fullRef = (ref: string) => {
     if (!ref.startsWith(REF_PREFIX) || !isPlainRef(ref)) throw new Error(`the runner writes only ${REF_PREFIX}* refs, got ${JSON.stringify(ref)}`);
@@ -835,7 +842,8 @@ export function makeEffects(o: EffectsOptions): RunnerEffects {
         await rm(join(P.changes, e), { recursive: true, force: true });
         removed.push(join(P.changes, e));
       }
-      // step 4 (Task 5, C8): the bench trees a killed runner left (<root>/bench/<run>/…)
+      // step 4 (Task 5, C8): the bench trees and refs a killed runner left (<root>/bench/<run>/…, incoming/evolve-bench-*)
+      removed.push(...await removeBenchRefs().catch((e: unknown) => { log(`sweep: the bench refs could not be removed: ${msg(e).slice(0, 200)}`); return [] as string[]; }));
       if (existsSync(benchRoot)) {
         for (const e of await readdir(benchRoot)) { await rm(join(benchRoot, e), { recursive: true, force: true }); removed.push(join(benchRoot, e)); }
       }
@@ -940,11 +948,12 @@ export function makeEffects(o: EffectsOptions): RunnerEffects {
           r = await proc('docker', argv, { timeoutMs: TIMING.typecheckMs });
         } catch (e) {
           await proc('docker', ['rm', '-f', cname], { timeoutMs: 60_000 }).catch(() => null);
-          return { ok: false, log: `the typecheck did not finish: ${msg(e)}` };
+          return { ok: false, ran: false, log: `the typecheck did not finish: ${msg(e)}` };
         }
         const out = `${r.stdout}\n${r.stderr}`.trim();
         const m = /AXION-TC server=(\d+) web=(\d+)/.exec(out);
-        return { ok: r.code === 0 && m !== null && m[1] === '0' && m[2] === '0', log: out.slice(-60_000) };
+        // step 4 (S4-R27): ran = both tsc runs finished (the marker line); a copy/link failure or a lost container did not run
+        return { ok: r.code === 0 && m !== null && m[1] === '0' && m[2] === '0', ran: m !== null, log: out.slice(-60_000) };
       } finally {
         await rm(tar, { force: true });
         await rm(check, { recursive: true, force: true });
@@ -1215,12 +1224,13 @@ export function makeEffects(o: EffectsOptions): RunnerEffects {
       await mkdir(join(dir, 'tree'), { recursive: true, mode: 0o700 });
       await chmod(join(benchRoot, run), 0o700);
       await mkdir(join(dir, 'objects'), { recursive: true, mode: 0o700 });
-      // the prepared commit (C8), in the scratch objects: base, the revert (index only), the judge files and evolve/bench/ removed
+      // the prepared commit (C8), in the scratch objects: base, the revert (index only), the test files of `drop`, web/docs/ (the
+      // past missions' fixes are described there, S4-R26) and evolve/bench/ removed
       const tree = join(dir, 'tree');
       const lit = { GIT_LITERAL_PATHSPECS: '1' };
       await gitMust(['read-tree', base], { changeDir: dir, tree });
       if (revertPatch.trim() !== '') await gitMust(['apply', '--cached', '--binary', '-'], { changeDir: dir, tree, input: revertPatch });
-      await gitMust(['rm', '-r', '-q', '--cached', '--ignore-unmatch', '--', ...drop, 'evolve/bench'], { changeDir: dir, tree, env: lit });
+      await gitMust(['rm', '-r', '-q', '--cached', '--ignore-unmatch', '--', ...drop, 'web/docs', 'evolve/bench'], { changeDir: dir, tree, env: lit });
       const t = await gitMust(['write-tree'], { changeDir: dir, tree });
       const sha = await gitMust(['commit-tree', t, '-p', base, '-F', '-'], { changeDir: dir, env: AUTHOR,
         input: `bench ${run}: ${task} prepared (the revert applied; its judge files and evolve/bench/ removed)\n` });
@@ -1272,14 +1282,22 @@ export function makeEffects(o: EffectsOptions): RunnerEffects {
       await rm(`${stem}.out`, { force: true });
       await rm(`${stem}.err`, { force: true });
       if (code === 4) return { kind: 'busy' };
-      if (code !== 0) return { kind: 'error', text: `axion-guard test exited ${code}: ${tail(`${stderr}\n${err}`.trim(), 1500)}` };
       // P3: the decision comes from the Guard's history, never from its stdout
-      const results = testResultsOf(await self.guardLines(), sha, since);
+      const lines = await self.guardLines();
+      if (code !== 0) {
+        // S4-R27: the commit's own image build failed (the end event's failedStep), else infrastructure
+        const f = code === 1 ? testFailureOf(lines, sha, since) : null;
+        if (f?.failedStep === 'build') return { kind: 'build', text: f.detail || 'the image build failed' };
+        return { kind: 'error', text: `axion-guard test exited ${code}: ${tail(`${stderr}\n${err}`.trim(), 1500)}` };
+      }
+      const results = testResultsOf(lines, sha, since);
       if (!results) return { kind: 'error', text: `axion-guard test exited 0 but its history has no test end event for ${sha.slice(0, 12)}` };
       return { kind: 'ok', results };
     },
     async benchRemove(r) {
       if (!r) {
+        // m4: and every incoming/evolve-bench-* ref a killed run left (only ever called under runner.lock: no run is going on)
+        await removeBenchRefs();
         if (!existsSync(benchRoot)) return;
         for (const e of await readdir(benchRoot)) await rm(join(benchRoot, e), { recursive: true, force: true });
         return;
