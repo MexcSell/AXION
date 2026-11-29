@@ -57,7 +57,7 @@ import type { WorkshopRun } from './workshop.ts';
 import type { RawSignals } from './signals.ts';
 import { activeStrategy, seedAtStartup, strategySupported } from './strategy.ts';
 import type { StrategyRead } from './strategy.ts';
-import { classifyChange, runProof, vacuousPath } from './proof.ts';
+import { needsProof, runProof, vacuousPath } from './proof.ts';
 import type { GuardTestAnswer, ProofFileResult, ProofRun } from './proof.ts';
 import { closeLeftoverBenchRuns } from './bench.ts';
 import type { BenchCli, BenchEffects } from './bench.ts';
@@ -812,7 +812,7 @@ export async function runChange(fx: RunnerEffects, m: Mission, opts: { inject: b
       // ---- step 4 (S4-R14, C6): the proof check, before the R34 hold and the Guard; never for a revert or --inject-failure ----
       // S4-R25: a change the gates hit (protected paths or flags) is never built before the owner's approval: it is held below
       // unproven, and `approve` proves it (with the approval flags) before its deploy
-      if (!isRevert && !opts.inject && hits.length === 0 && classifyChange(d.files).tests.length > 0) {
+      if (!isRevert && !opts.inject && hits.length === 0 && needsProof(d.files)) {
         await checkpoint('the proof check');
         const g0 = fx.now();
         let pr: ProofRun;
@@ -975,7 +975,7 @@ async function approveProof(fx: RunnerEffects, w: ReturnType<typeof writer>, o: 
   let pr: ProofRun;
   try {
     const d = await fx.diff(APPROVE_DIFF_DIR, held.base, held.commit);
-    if (classifyChange(d.files).tests.length === 0) return null;
+    if (!needsProof(d.files)) return null;
     pr = await runProof(fx, { mission: id, attempt, base: held.base, sha: held.commit, files: d.files, approveBase: o.live, stop: () => stopReason(fx),
       hist: (e) => fx.appendHistory({ mission: id, ...e, by: 'approve', ...(e.reason ? { reason: w.red(e.reason).slice(0, 300) } : {}) }),
       say: (text) => w.say(AGENTS.reviewer, text, { state: 'deploying', attempt }) });

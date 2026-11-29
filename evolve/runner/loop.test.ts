@@ -2078,6 +2078,18 @@ test('proof: three refusals end the change failed (the attempt cap); an error is
   assert.deepEqual(proofLines(none.history), []);
 });
 
+test('proof (m8): a change whose only test file has a name the Guard refuses goes back to be renamed; the Guard never runs', async () => {
+  // the gates take '@' and '+' in a file name (a space would be their flag); the Guard's script rule does not
+  const bad = 'web/scripts/x@check.mjs';
+  const files: ClassifyInput[] = [{ path: 'web/src/a.ts', status: 'M' }, { path: bad, status: 'A' }];
+  const f = fake({ diff: () => ({ text: files.map((x) => diffOf(x.path, ['export const t = 1;'])).join(''), files, stat: '' }) });
+  await once(f.fx, { inject: false });
+  assert.ok(!f.calls.some((c) => c.startsWith('guardTest') || c.startsWith('baseWithTests')), f.calls.join(' '));
+  assert.ok(!f.calls.includes('deploy'));
+  assert.match(f.engineerInputs[1]?.feedback ?? '', /The proof check did not accept attempt 1:\n- the test file "web\/scripts\/x@check\.mjs" has a name the Guard cannot run: rename it/);
+  assert.deepEqual(proofLines(f.history).map((e) => e.outcome), ['refused', 'refused', 'refused']);
+});
+
 test('proof: its time is Guard time, excluded from the 45-min wall cap', async () => {
   const f = fake({ diff: withTest(), guardTest: (ref, scripts) => { f.advance(30 * 60_000); return { kind: 'ok', results: new Map(scripts.map((x) => [`web/scripts/${x}`, !ref.endsWith('-base')])) }; } });
   const r = await once(f.fx, { inject: false });

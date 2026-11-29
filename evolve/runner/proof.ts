@@ -65,6 +65,12 @@ export function classifyChange(files: { status: string; path: string }[]): Class
   return out;
 }
 
+/** whether the proof check runs for a change: it has a test file, or (m8) a misnamed one it must send back */
+export function needsProof(files: { status: string; path: string }[]): boolean {
+  const c = classifyChange(files);
+  return c.tests.length > 0 || c.misnamed.length > 0;
+}
+
 export function proofVerdict(o: { product: string[]; tests: ProofTest[]; base: Map<string, boolean>; cand: Map<string, boolean> }):
   { ok: true } | { ok: false; feedback: string } {
   if (o.tests.length === 0) return { ok: true };

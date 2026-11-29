@@ -180,7 +180,7 @@ test('runProof: a vacuous new test is refused with its file named; no test file 
 /** m8: one name table through every acceptor of the runner and the Guard's own refusal rule */
 const NAMES: [string, boolean][] = [
   ['web/scripts/api-a.mjs', true], ['web/scripts/a.b.mjs', true], ['web/scripts/-x.mjs', true], ['web/scripts/A_9-z.mjs', true],
-  ['web/scripts/a b.mjs', false], ['web/scripts/.x.mjs', false], ['web/scripts/..mjs', false], ['web/scripts/é.mjs', false], ['web/scripts/a$b.mjs', false],
+  ['web/scripts/a b.mjs', false], ['web/scripts/.x.mjs', false], ['web/scripts/..mjs', false], ['web/scripts/é.mjs', false], ['web/scripts/a$b.mjs', false], ['web/scripts/x@check.mjs', false], ['web/scripts/a+b.mjs', false],
   ['server/test/a.test.ts', true], ['server/test/sub/deep.test.ts', true], ['server/test/a b.test.ts', false], ['server/test/sub/./x.test.ts', false],
   ['server/test/sub//x.test.ts', false], ['server/test/../x.test.ts', false], ['server/test/ä.test.ts', false],
 ];
