@@ -3,9 +3,9 @@
 // Each data request is held open (loading: role=status with the loading text) or answered with a 500 (error: role=alert).
 // Run: ./scripts/api-e2e.sh "DATA_MODE=api node scripts/api-livestatus-loading.mjs"  (the base URL comes from _base.mjs)
 import { chromium } from 'playwright';
-import { execFileSync } from 'node:child_process';
 import { signIn, settle } from './_session.mjs';
 import { resolveBase } from './_base.mjs';
+import { missionWithTask } from './_mission.mjs';
 const base = resolveBase();
 const b = await chromium.launch();
 let bad = 0;
@@ -38,19 +38,6 @@ const live = async (name, scope, role, re) => {
 const goto = async (path) => { await p.goto(base + path, { waitUntil: 'domcontentloaded' }); await settle(p); };
 const panel = (title) => p.locator('.panel', { has: p.locator('.panel-title', { hasText: title }) });
 
-// G1: a mission of this script's own with one task. A real mission gets no tasks (nothing executes yet), and the seeded DEMO
-// missions that have tasks are hidden by the web client (d637bc6c), so server/src/cli/e2e-task-fixture.ts adds one task
-// (owned by the mission's first agent instance) once the mission's staffing has started.
-const missionWithTask = async (page, label) => {
-  const me = await (await page.request.get(base + '/api/v1/me')).json();
-  const r = await page.request.post(base + '/api/v1/missions', { data: { text: `${label} check mission.`, files: [], shared: false }, headers: { 'x-csrf': me.me.csrf, 'idempotency-key': `${label}-${Date.now()}` } });
-  const mission = (await r.json().catch(() => ({}))).mission?.id;
-  if (!mission) return null;
-  const staffed = await until(async () => ((await (await page.request.get(base + `/api/v1/missions/${mission}/hierarchy`)).json()).nodes ?? []).length > 0, 30000, 300);
-  if (!staffed) return null;
-  const fx = JSON.parse(execFileSync('node', ['--env-file=.env', '--import', 'tsx', 'src/cli/e2e-task-fixture.ts', mission], { cwd: new URL('../../server/', import.meta.url).pathname, encoding: 'utf8', stdio: ['ignore', 'pipe', 'inherit'] }).trim().split('\n').pop());
-  return { mission, task: fx.taskId, owner: fx.owner };
-};
 try {
   // (a) Settings > AI Chat: the route panel while /chat-model is held
   let rel = await gate(/\/api\/v1\/chat-model(\?|$)/, 'slow');
@@ -84,7 +71,8 @@ try {
   await rel();
 
   // (d) task drawer: the delegation brief while /delegation-briefs is held; it stays inline
-  const target = await missionWithTask(p, 'livestatus-loading');
+  // G1: a mission of our own with one task (_mission.mjs; the seeded DEMO missions are hidden by the web client)
+  const target = await missionWithTask(p, base, 'livestatus-loading');
   check('a mission with a task exists', !!target);
   if (target) {
     await goto(`/missions/${target.mission}?tab=task-flow`);

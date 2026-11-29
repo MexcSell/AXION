@@ -121,3 +121,17 @@ test('m1 (S3-R12): the Guard outcomes of `once --inject-failure` commits (runner
   ];
   assert.deepEqual(scorecardRows(guard, runner, [SECRET]).map((r) => [r.commit, r.outcome, r.mission]), [[B, 'live', 'M-7']]);
 });
+
+test('G1 (m12): the checks detail with the browser scripts (and an approved drop) still gives the passed count', () => {
+  const details = [
+    'passed 4956 (baseline 4956); browser scripts: api-auth-flow.mjs api-livestatus-loading.mjs h6-live-loading.mjs',
+    'passed 4957 (baseline 4956); browser scripts: api-auth-flow.mjs; dropped (approved deletion): api-ledger-diff-retry.mjs',
+  ];
+  for (const [i, detail] of details.entries()) {
+    const rows = scorecardRows([
+      g(A, '2026-11-29T10:00:00.000Z', { step: 'checks', event: 'end', ok: true, detail }),
+      g(A, '2026-11-29T10:00:01.000Z', { step: 'record', event: 'outcome', outcome: 'live' }),
+    ], [], [SECRET]);
+    assert.equal(rows[0].testsPassed, 4956 + i, detail);
+  }
+});

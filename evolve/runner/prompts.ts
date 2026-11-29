@@ -27,6 +27,19 @@ const FLAG_LIST = 'network calls (fetch(, fetch?.(, fetch taken as a value or bo
   + 'renames or deletes (fs.write*, rm, rmSync, rename, unlink, copyFile), SQL DROP / TRUNCATE / DELETE FROM without WHERE, calling eval '
   + '(eval(, (0, eval)) or Function( (with or without new), symlinks, or new file names with characters outside A-Z a-z 0-9 _ . / @ + -';
 
+/**
+ * G1 fix round (I4): how the Guard runs a browser script, so a web/scripts/*.mjs the engineer adds can pass in the checks
+ * (evolve/slot/run-checks.sh; the Workshop cannot run Chromium). Pinned by prompts.test.ts.
+ */
+export const E2E_CONTRACT = [
+  'Browser scripts (web/scripts/*.mjs): the Guard runs every one you add or change, and the change is rejected if it fails. How it runs them:',
+  '- each script on its own, as `api-e2e.sh <name>` with DATA_MODE=api, against a fresh, empty axion_e2e database with no chat model configured;',
+  '- DEMO missions are hidden in the app: create your own mission with newMission, or a mission with one task with missionWithTask (web/scripts/_mission.mjs, which runs the e2e task harness), as api-brief-retry.mjs does;',
+  '- React StrictMode runs effects twice in dev: a mocked failure must hold until the Retry click (fail while a flag is set, clear it just before the click), never fail only once;',
+  '- sign in only the way _session.mjs does (signIn(ctx, name)), and write through that page session (page.request); never sign in again from a new request context;',
+  '- exit non-zero when any check fails (process.exit(bad ? 1 : 0)).',
+];
+
 export function engineerPrompt(o: { mission: Mission; attempt: number; feedback?: string; protectedPatterns: string[] }): string {
   const m = o.mission;
   const plain = o.protectedPatterns.filter((r) => !r.startsWith('modify:'));
@@ -57,6 +70,8 @@ export function engineerPrompt(o: { mission: Mission; attempt: number; feedback?
     '  - **/.git/**, .git*, **/.gitattributes',
     `5. Do not add ${FLAG_LIST} unless the mission asks for exactly that.`,
     '6. Never read or write outside /work. Never put secrets, tokens or environment values in files or in your report.',
+    '',
+    ...E2E_CONTRACT,
   ];
   if (o.attempt > 1 && o.feedback) {
     parts.push(

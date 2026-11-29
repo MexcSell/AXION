@@ -1,6 +1,7 @@
 /**
- * Harness only (browser scripts that open the task drawer: api-livestatus-loading.mjs, api-brief-error-alert.mjs,
- * api-brief-retry.mjs), e2e databases only (isE2eDatabaseUrl). Usage: e2e-task-fixture.ts <missionId>
+ * Harness only (browser scripts that open the task drawer, through web/scripts/_mission.mjs missionWithTask:
+ * api-livestatus-loading.mjs, api-brief-error-alert.mjs, api-brief-retry.mjs), e2e databases only (isE2eDatabaseUrl).
+ * Usage: e2e-task-fixture.ts <missionId>
  * A real mission gets no tasks (nothing executes yet), and the seeded DEMO missions that have tasks are hidden by the web
  * client since d637bc6c, so these scripts add one task to a mission they created, with a plain insert (the row the task
  * routes read), owned by the mission's first live agent instance. Prints one JSON line: { taskId, owner, instanceId }.

@@ -3,9 +3,9 @@
 // GET /missions/:id/delegation-briefs is answered with a 500.
 // Run: ./scripts/api-e2e.sh "DATA_MODE=api node scripts/api-brief-error-alert.mjs"  (the base URL comes from _base.mjs)
 import { chromium } from 'playwright';
-import { execFileSync } from 'node:child_process';
 import { signIn, settle } from './_session.mjs';
 import { resolveBase } from './_base.mjs';
+import { missionWithTask } from './_mission.mjs';
 const base = resolveBase();
 const b = await chromium.launch();
 let bad = 0;
@@ -19,21 +19,9 @@ const p = await ctx.newPage();
 p.on('pageerror', (e) => errors.push(e.message));
 const goto = async (path) => { await p.goto(base + path, { waitUntil: 'domcontentloaded' }); await settle(p); };
 
-// G1: a mission of this script's own with one task. A real mission gets no tasks (nothing executes yet), and the seeded DEMO
-// missions that have tasks are hidden by the web client (d637bc6c), so server/src/cli/e2e-task-fixture.ts adds one task
-// (owned by the mission's first agent instance) once the mission's staffing has started.
-const missionWithTask = async (page, label) => {
-  const me = await (await page.request.get(base + '/api/v1/me')).json();
-  const r = await page.request.post(base + '/api/v1/missions', { data: { text: `${label} check mission.`, files: [], shared: false }, headers: { 'x-csrf': me.me.csrf, 'idempotency-key': `${label}-${Date.now()}` } });
-  const mission = (await r.json().catch(() => ({}))).mission?.id;
-  if (!mission) return null;
-  const staffed = await until(async () => ((await (await page.request.get(base + `/api/v1/missions/${mission}/hierarchy`)).json()).nodes ?? []).length > 0, 30000, 300);
-  if (!staffed) return null;
-  const fx = JSON.parse(execFileSync('node', ['--env-file=.env', '--import', 'tsx', 'src/cli/e2e-task-fixture.ts', mission], { cwd: new URL('../../server/', import.meta.url).pathname, encoding: 'utf8', stdio: ['ignore', 'pipe', 'inherit'] }).trim().split('\n').pop());
-  return { mission, task: fx.taskId, owner: fx.owner };
-};
 try {
-  const target = await missionWithTask(p, 'brief-error-alert');
+  // G1: a mission of our own with one task (_mission.mjs; the seeded DEMO missions are hidden by the web client)
+  const target = await missionWithTask(p, base, 'brief-error-alert');
   check('a mission with a task exists', !!target);
   if (target) {
     const re = /\/api\/v1\/missions\/[^/]+\/delegation-briefs/;

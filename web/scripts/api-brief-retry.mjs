@@ -1,12 +1,12 @@
 // api mode: the task drawer (DL-13) when its delegation-brief load fails. GET /missions/:id/delegation-briefs answers 500
 // for the first load: the role=alert error offers Retry. Then the next read is held open, Retry is clicked, and the drawer
 // shows "Loading…" (role=status) with the old error gone; the read is let through and the brief card renders, no alert.
-// The script creates its own mission with one task (e2e-task-fixture.ts). The task gets a root brief first (recorded through the API) if it has none, so there is a card to show.
+// The script creates its own mission with one task (_mission.mjs). The task gets a root brief first (recorded through the API) if it has none, so there is a card to show.
 // Run: ./scripts/api-e2e.sh "DATA_MODE=api node scripts/api-brief-retry.mjs"  (the base URL comes from _base.mjs)
 import { chromium } from 'playwright';
-import { execFileSync } from 'node:child_process';
 import { signIn, settle } from './_session.mjs';
 import { resolveBase } from './_base.mjs';
+import { missionWithTask } from './_mission.mjs';
 const base = resolveBase();
 const b = await chromium.launch();
 let bad = 0;
@@ -29,15 +29,13 @@ const call = async (method, path, data) => {
 
 try {
   // a task of a mission of our own whose drawer shows a brief card (the same match as the drawer: by taskId, else by the
-  // owner's instance). G1: not the seeded M-126, which the web client hides (DEMO, d637bc6c); a real mission gets no
-  // tasks, so server/src/cli/e2e-task-fixture.ts adds one once the mission's staffing has started
-  const created = await call('POST', '/missions', { text: 'Brief retry check mission.', files: [], shared: false });
-  const mid = created.body.mission?.id;
-  const staffed = !!mid && await until(async () => ((await call('GET', `/missions/${mid}/hierarchy`)).body.nodes ?? []).length > 0, 30000, 300);
-  const fx = staffed ? JSON.parse(execFileSync('node', ['--env-file=.env', '--import', 'tsx', 'src/cli/e2e-task-fixture.ts', mid], { cwd: new URL('../../server/', import.meta.url).pathname, encoding: 'utf8', stdio: ['ignore', 'pipe', 'inherit'] }).trim().split('\n').pop()) : null;
+  // owner's instance). G1: not the seeded M-126, which the web client hides (DEMO, d637bc6c); _mission.mjs creates the
+  // mission and adds one task (a real mission gets no tasks)
+  const fx = await missionWithTask(p, base, 'brief-retry');
+  const mid = fx?.mission;
   const tasks = fx ? (await call('GET', `/missions/${mid}/tasks`)).body : null;
-  const task = Array.isArray(tasks) ? tasks.find((t) => t.id === fx.taskId) : null;
-  check('a mission of our own has a task', !!task, `mission ${mid ?? 'none'} (${created.status})`);
+  const task = Array.isArray(tasks) ? tasks.find((t) => t.id === fx.task) : null;
+  check('a mission of our own has a task', !!task, `mission ${mid ?? 'none'}`);
   if (task) {
     const hasBrief = async () => ((await call('GET', `/missions/${mid}/delegation-briefs`)).body.briefs ?? []).some((x) => x.taskId === task.id || x.toInstanceId === `${mid}:${task.owner}`);
     if (!(await hasBrief())) {
@@ -72,9 +70,11 @@ try {
     const retry = alert.getByRole('button', { name: 'Retry' });
     check('Task drawer: the alert offers Retry', (await retry.count()) === 1);
 
+    // I3: the Retry click itself must send the read: none was held before it, and one is within about 1 s
+    check('Task drawer: no read was let through before the Retry click', held === 0, String(held));
     mode = 'hold';
     await retry.click();
-    check('Task drawer: Retry re-reads the briefs', await until(async () => held > 0, 8000), String(held));
+    check('Task drawer: the Retry click re-reads the briefs within about 1 s', await until(async () => held > 0, 1000, 25), String(held));
     check('Task drawer: during the re-read "Loading…" shows (loading is true)', await until(async () => (await loading.count()) === 1, 8000));
     check('Task drawer: during the re-read the old error is gone', (await alert.count()) === 0);
 
