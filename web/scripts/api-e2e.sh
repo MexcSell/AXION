@@ -11,6 +11,7 @@ OUT="${OUT:-/tmp/axion-api-e2e-$AP}"; mkdir -p "$OUT"
 for port in "$AP" "$WP"; do
   if ss -ltn "sport = :$port" | grep -q LISTEN; then echo "port $port is busy (a stale e2e run?): stop it first" >&2; exit 2; fi
 done
+# vite gets --config vite.config.ts (the protected file): a sibling vite.config.js/.mjs would otherwise win (S4-R33 I2)
 # each in its own process group, so cleanup also stops their children (npm/npx wrappers leave orphans otherwise)
 API=""; VITE=""
 stop() { [ -n "$API$VITE" ] && kill -- ${API:+-$API} ${VITE:+-$VITE} 2>/dev/null || true; wait 2>/dev/null || true; API=""; VITE=""
@@ -18,7 +19,7 @@ stop() { [ -n "$API$VITE" ] && kill -- ${API:+-$API} ${VITE:+-$VITE} 2>/dev/null
 start() {
   setsid env E2E_PORT="$AP" bash -c 'cd ../server && exec node --env-file=.env --import tsx src/cli/e2e-serve.ts' >> "$OUT/api.log" 2>&1 &
   API=$!
-  setsid env AXION_API=http://127.0.0.1:$AP node node_modules/vite/bin/vite.js --host 127.0.0.1 --port "$WP" --strictPort >> "$OUT/vite.log" 2>&1 &
+  setsid env AXION_API=http://127.0.0.1:$AP node node_modules/vite/bin/vite.js --config vite.config.ts --host 127.0.0.1 --port "$WP" --strictPort >> "$OUT/vite.log" 2>&1 &
   VITE=$!
   for i in $(seq 1 80); do curl -sf http://127.0.0.1:$AP/api/v1/health >/dev/null && curl -sf http://127.0.0.1:$WP/ >/dev/null && break; sleep 0.5; done
 }

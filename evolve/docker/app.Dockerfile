@@ -46,7 +46,9 @@ RUN rm -rf web/dist web/node_modules/.vite-temp \
  && chown "$AXION_BUILD_UID:$AXION_BUILD_GID" web/dist && chmod 1777 web/node_modules/.vite-temp
 USER ${AXION_BUILD_UID}:${AXION_BUILD_GID}
 # HOME: the build uid has no passwd entry in the image (npm's cache and logs go to the world-writable /tmp)
-RUN cd web && HOME=/tmp npm run build
+# S4-R33 I2: web/package.json's build (tsc, then vite build), with the protected config named: vite would otherwise pick a
+# sibling vite.config.js/.mjs first (and drop the CSP of web/vite.config.ts). No npm: nothing reads a project .npmrc here
+RUN cd web && HOME=/tmp node node_modules/typescript/bin/tsc --noEmit -p . && HOME=/tmp node node_modules/vite/bin/vite.js build --config vite.config.ts
 # a neutral default user (nobody); every container of this image is started with --user (slots, boot, migrate: axion;
 # the runner's typecheck: axion-ws; the mission CLI: axion)
 USER 65534:65534
