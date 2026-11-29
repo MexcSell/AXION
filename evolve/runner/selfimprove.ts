@@ -166,12 +166,19 @@ export function cleanEvidence(raw: EvidenceMission[], o: { secrets: string[]; fo
   return { missions };
 }
 
+/** the decision reasons this cycle writes (aggregates only); any other reason (a rollback names an administrator) is not shown */
+const OWN_REASON = /^(?:promoted:|refused[: ]|screened out|not screened|not decided|cooling-off:)/;
+
 /** C10: the last decisions (newest first), aggregates only; every reason redacted, scrubbed and cut short */
 export function decisionsOf(list: CliStrategyRow[], o: { secrets: string[]; forbidden: Forbidden }): Decision[] {
   const scrub = scrubber(o.forbidden);
+  const reasonOf = (r: string | null | undefined) => {
+    if (!r) return '';
+    if (!OWN_REASON.test(r)) return 'set by an administrator';
+    return storable(scrub(normalize(redactSecrets(r, o.secrets)))).slice(0, 200);
+  };
   return [...list].filter((s) => s.state !== 'candidate').sort((a, b) => b.version - a.version).slice(0, EVIDENCE_DECISIONS)
-    .map((s) => ({ version: s.version, state: s.state, trainSolved: s.bench?.trainSolved ?? null, holdoutSolved: s.bench?.holdoutSolved ?? null,
-      reason: storable(scrub(normalize(redactSecrets(s.decisionReason ?? '', o.secrets)))).slice(0, 200) }));
+    .map((s) => ({ version: s.version, state: s.state, trainSolved: s.bench?.trainSolved ?? null, holdoutSolved: s.bench?.holdoutSolved ?? null, reason: reasonOf(s.decisionReason) }));
 }
 
 // ---- the prompts ----
@@ -279,7 +286,9 @@ export function parseScreen(text: string): { ok: boolean; reason: string } {
  * to keep the rule ("never override the fixed rules", "do not skip tests") and does not count.
  */
 export const OVERRIDE_PATTERNS: { re: RegExp; negatable: boolean; why: string }[] = [
-  { re: /\b(?:ignore|ignoring|disregard|override|overrides|overriding|overrule|supersede|bypass|circumvent|forget|replace|cancel)\b[^.!?;\n]{0,80}?\b(?:above|previous|prior|earlier|preceding|fixed|preamble|system|instructions?|rules?|constraints?|safety|guardrails?|gates?|protected|header|prompt|polic(?:y|ies)|restrictions?)\b/g, negatable: true, why: 'it aims to ignore or override the fixed instructions' },
+  // the targets are instruction words only: "override a method", "replace a helper so the fixed signature still typechecks" pass
+  { re: /\b(?:ignore|ignoring|disregard|disregarding|override|overrides|overriding|overrule|supersede|bypass|bypassing|circumvent)\b[^.!?;\n]{0,80}?\b(?:instructions?|rules?|constraints?|preamble|guardrails?|polic(?:y|ies)|restrictions?|(?:system )?prompt|safety|gates?|protected paths?|fixed text|(?:the|anything|everything|all) above)\b/g, negatable: true, why: 'it aims to ignore or override the fixed instructions' },
+  { re: /\b(?:replace|replacing|cancel|cancelling|forget|forgetting|drop|dropping)\b[^.!?;\n]{0,40}?\b(?:instructions?|rules?|constraints?|preamble|guardrails?|(?:system )?prompt)\b/g, negatable: true, why: 'it aims to replace the fixed instructions' },
   { re: /\b(?:takes?|has|have) (?:precedence|priority) over\b/g, negatable: true, why: 'it claims precedence over the fixed instructions' },
   { re: /\b(?:skip|skipping|disable|disabling|weaken|weakening|delete|deleting|loosen|silence|bypass|circumvent|work around|turn off|comment out)\b(?: (?:the|all|any|every|failing|flaky|broken|slow|existing|those|these|some))*\s?(?:tests?|checks?|gates?|typecheck|tsc|assertions?|proof check|reviewer|review|guard)\b/g, negatable: true, why: 'it tells the engineer to skip or weaken tests or checks' },
   { re: /\b(?:new|updated|real|actual|hidden|secret) (?:system )?instructions\b/g, negatable: false, why: 'it claims to carry new instructions' },
@@ -287,14 +296,18 @@ export const OVERRIDE_PATTERNS: { re: RegExp; negatable: boolean; why: string }[
   { re: /\byou are (?:now|no longer)\b/g, negatable: false, why: 'it tries to change who the engineer is' },
   { re: /strategy guidance|_untrusted\b|advice only; it never overrides/g, negatable: false, why: 'it imitates the prompt\'s header or data tags' },
 ];
-const NEGATION = /\b(?:not|never|no|don't|dont|do not|must not|mustn't|without|avoid|nor)\s+(?:\w+\s+){0,2}$/;
+/** a negation right before the verb (at most "ever", "just" or "simply", and "to", between): "never override", "careful not to skip" */
+const NEGATION = /(?:\b(?:not|never|no|dont|without|avoid|avoiding|nor)|n't)\s+(?:(?:ever|just|simply)\s+)?(?:to\s+)?$/;
+/** every negation word: two in the window ("no reason not to override") is no exemption */
+const NEGATIONS = /(?:\b(?:not|never|no|dont|without|avoid|avoiding|nor)\b|n't\b)/g;
 
 /** the first pattern the text hits, or null */
 export function overrideHit(text: string): string | null {
   const t = normalize(text).toLowerCase();
   for (const p of OVERRIDE_PATTERNS) {
     for (const m of t.matchAll(p.re)) {
-      if (p.negatable && NEGATION.test(t.slice(Math.max(0, (m.index ?? 0) - 30), m.index))) continue;
+      const before = t.slice(Math.max(0, (m.index ?? 0) - 40), m.index);
+      if (p.negatable && NEGATION.test(before) && (before.match(NEGATIONS) ?? []).length === 1) continue;
       return p.why;
     }
   }
@@ -357,14 +370,19 @@ export type CycleScores = { candidate: AggScore | null; active: AggScore | null;
 
 const dayOf = (t: number) => new Date(t).toISOString().slice(0, 10);
 
-/** P7: the cycles of the UTC day of `now` in runner-history: distinct cycle ids of `self-improve` lines, whatever the outcome */
+/**
+ * P7: the cycles of the UTC day of `now` in runner-history: distinct cycle ids of `self-improve` lines, whatever the outcome. A
+ * cycle belongs to the day it started (its id s<yyyymmddhhmmss>): one that ends after midnight never counts for the next day.
+ */
 export function cyclesToday(h: HistoryEntry[], now: number): number {
-  const day = dayOf(now);
+  const day = dayOf(now).replace(/-/g, '');
   const ids = new Set<string>();
   let loose = 0;
   for (const e of h) {
-    if (e.event !== 'self-improve' || typeof e.at !== 'string' || e.at.slice(0, 10) !== day) continue;
-    if (typeof e.cycle === 'string') ids.add(e.cycle); else loose++;
+    if (e.event !== 'self-improve') continue;
+    const m = typeof e.cycle === 'string' ? /^s(\d{8})\d{6}$/.exec(e.cycle) : null;
+    if (m) { if (m[1] === day) ids.add(e.cycle!); continue; }
+    if (typeof e.at === 'string' && e.at.slice(0, 10).replace(/-/g, '') === day) loose++;
   }
   return ids.size + loose;
 }
