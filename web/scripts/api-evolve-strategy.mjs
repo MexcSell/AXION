@@ -25,7 +25,7 @@ const p = await ctx.newPage();
 p.on('pageerror', (e) => errors.push(e.message));
 const goto = async (path) => { await p.goto(base + path, { waitUntil: 'domcontentloaded' }); await settle(p); };
 const get = async (path) => { const r = await p.request.get(base + '/api/v1' + path); return { status: r.status(), body: await r.json().catch(() => ({})) }; };
-const list = (body, key) => (Array.isArray(body) ? body : (body?.[key] ?? []));
+const list = (body) => (Array.isArray(body) ? body : []); // the server answers bare arrays (StrategyDto[])
 const fits = () => p.evaluate(() => { const m = document.querySelector('main'); return m ? m.scrollHeight - m.clientHeight : 999; });
 
 try {
@@ -39,7 +39,7 @@ try {
   } catch (e) { check('the strategy fixture ran', false, String(e.message ?? e).split('\n')[0]); }
   check('the strategy fixture seeded v1, v2 and v3', JSON.stringify(fx?.versions) === '[1,2,3]');
   const s0 = await get('/evolve/strategies');
-  const states = Object.fromEntries(list(s0.body, 'strategies').map((s) => [s.version, s.state]));
+  const states = Object.fromEntries(list(s0.body).map((s) => [s.version, s.state]));
   check('GET /evolve/strategies: v1 active, v2 refused, v3 retired', s0.status === 200 && states[1] === 'active' && states[2] === 'refused' && states[3] === 'retired', `${s0.status} ${JSON.stringify(states)}`);
 
   // 1. the Strategy section on the Evolution page. The e2e database has no runner report and no changes, which is the shortest
@@ -133,10 +133,10 @@ try {
   await p.locator('[data-activate]').click();
   const dlg = p.locator('[role="dialog"]');
   check('Rollback: Activate opens a confirm dialog', await until(async () => (await dlg.count()) === 1 && (await dlg.innerText()).includes('v3'), 5000));
-  check('Rollback: nothing changed before the confirm', states[3] === 'retired' && list((await get('/evolve/strategies')).body, 'strategies').find((s) => s.version === 3)?.state === 'retired');
+  check('Rollback: nothing changed before the confirm', states[3] === 'retired' && list((await get('/evolve/strategies')).body).find((s) => s.version === 3)?.state === 'retired');
   await dlg.locator('[data-activate-confirm]').click();
   check('Rollback: the dialog closes after the server accepted', await until(async () => (await dlg.count()) === 0, 10000), (await p.locator('[data-activate-error]').innerText({ timeout: 500 }).catch(() => '')));
-  const s1 = Object.fromEntries(list((await get('/evolve/strategies')).body, 'strategies').map((s) => [s.version, s.state]));
+  const s1 = Object.fromEntries(list((await get('/evolve/strategies')).body).map((s) => [s.version, s.state]));
   check('Rollback: v3 is active and v1 retired on the server', s1[3] === 'active' && s1[1] === 'retired' && s1[2] === 'refused', JSON.stringify(s1));
   check('Rollback: the select now starts on v3 and still never offers v2', await until(async () => (await sel.inputValue()) === '3' && JSON.stringify(await opts()) === '["1","3"]'));
   await goto('/evolve?tab=scorecard');

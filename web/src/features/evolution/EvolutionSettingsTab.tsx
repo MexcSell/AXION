@@ -7,15 +7,16 @@ import { LiveStatus } from '@/components/ui/LiveStatus';
 import { Segmented } from '@/components/ui/Form';
 import { useUI } from '@/store/ui';
 import { plainError } from '@/lib/plainError';
+import { EVOLVE_BENCH_CYCLES } from '@contracts';
 import type { EvolveSettingsDto, EvolveSettingsPatch } from '@contracts';
-import { useEvolveSettings, useEvolveStrategy, saveSettings, pause, resume, activateStrategy, selfImproveOf, benchCyclesOf, lastRollbackOf, BENCH_CYCLES } from './api';
+import { useEvolveSettings, useEvolveStrategy, saveSettings, pause, resume, activateStrategy } from './api';
 import { LimitsForm, PauseCard, IdeasSwitch } from './EvolutionSettings';
 import { StrategyRollback } from './StrategyPanel';
 import '@/theme/pages/evolve.css';
 
 /** Step 4: the self-improvement switch (off by default, S4-R9) and the benchmark cycles per UTC day (0..2, S4-R11). */
 function SelfImprove({ on, cycles, busy, onToggle, onCycles }: { on: boolean; cycles: number; busy: boolean; onToggle: (v: boolean) => void; onCycles: (n: number) => void }) {
-  const keys = Array.from({ length: BENCH_CYCLES.max - BENCH_CYCLES.min + 1 }, (_, i) => String(BENCH_CYCLES.min + i));
+  const keys = Array.from({ length: EVOLVE_BENCH_CYCLES.max - EVOLVE_BENCH_CYCLES.min + 1 }, (_, i) => String(EVOLVE_BENCH_CYCLES.min + i));
   return (
     <div className="evo-self" data-self-improve={on ? '1' : '0'}>
       <div className="row" style={{ gap: 12, justifyContent: 'space-between' }}>
@@ -30,7 +31,7 @@ function SelfImprove({ on, cycles, busy, onToggle, onCycles }: { on: boolean; cy
         <div className="row" style={{ gap: 8 }}>
           <Segmented ariaLabel="Benchmark cycles per day" size="sm" value={String(cycles)} onChange={(k) => { if (!busy && Number(k) !== cycles) onCycles(Number(k)); }}
             options={keys.map((k) => ({ key: k, label: k, title: k === '0' ? 'No cycles' : `${k} cycle${k === '1' ? '' : 's'} a day at most` }))} />
-          <span className="dim evo-limit-max">max {BENCH_CYCLES.max}</span>
+          <span className="dim evo-limit-max">max {EVOLVE_BENCH_CYCLES.max}</span>
           <span className="dim evo-limit-u">cycles (UTC day)</span>
         </div>
       </div>
@@ -66,7 +67,7 @@ export function EvolutionSettingsTab() {
             onPause={(reason) => { void run('Pausing', () => pause(reason), 'Paused'); }} onResume={() => { void run('Resuming', () => resume(), 'Resumed'); }} />
         </Panel>
         <Panel icon={Compass} title="Strategy" help="settings.evolution.strategy" sub="Roll back to an earlier version" delay={.2}>
-          <StrategyRollback data={strategy.data} error={strategy.error} loading={strategy.loading} onRetry={strategy.refresh} lastRollbackAt={lastRollbackOf(settings)}
+          <StrategyRollback data={strategy.data} error={strategy.error} loading={strategy.loading} onRetry={strategy.refresh} lastRollbackAt={settings.lastRollbackAt}
             onActivate={async (v) => {
               try { await activateStrategy(v); }
               catch (e) { const msg = plainError(e); toast({ tone: 'error', title: `Activating v${v} failed`, body: msg }); throw new Error(msg); }
@@ -81,7 +82,7 @@ export function EvolutionSettingsTab() {
           <div className="dim" style={{ fontSize: 12, marginTop: 10 }}>{settings.updatedAt ? `Last changed ${new Date(settings.updatedAt).toLocaleString()}.` : 'Nothing saved yet: the defaults apply.'}</div>
         </Panel>
         <Panel icon={FlaskConical} title="Self-improvement" help="settings.evolution.selfimprove" sub="Off by default" delay={.25}>
-          <SelfImprove on={selfImproveOf(settings)} cycles={benchCyclesOf(settings)} busy={busy}
+          <SelfImprove on={settings.selfImproveEnabled} cycles={settings.benchCyclesPerDay} busy={busy}
             onToggle={(v) => { void run('Saving', () => saveSettings({ selfImproveEnabled: v }), v ? 'Self-improvement is on' : 'Self-improvement is off'); }}
             onCycles={(n) => { void run('Saving', () => saveSettings({ benchCyclesPerDay: n }), `Benchmark cycles: ${n} a day`); }} />
         </Panel>

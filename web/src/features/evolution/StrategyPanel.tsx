@@ -5,7 +5,7 @@ import { HelpTrigger } from '@/components/ui/HelpTrigger';
 import { LiveStatus } from '@/components/ui/LiveStatus';
 import { Modal } from '@/components/ui/Modal';
 import { cx } from '@/lib/format';
-import type { BenchRunDto, BenchSplit, StrategyDto, StrategyState } from './api';
+import type { BenchRunDto, BenchSplit, StrategyDto, StrategyState } from '@contracts';
 import { fmtDuration } from './Scorecard';
 
 /**
