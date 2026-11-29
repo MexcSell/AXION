@@ -50,6 +50,8 @@ import type { WorkshopRun } from './workshop.ts';
 import type { RawSignals } from './signals.ts';
 import { activeStrategy, seedAtStartup, strategySupported } from './strategy.ts';
 import type { StrategyRead } from './strategy.ts';
+import { closeLeftoverBenchRuns } from './bench.ts';
+import type { BenchCli, BenchEffects } from './bench.ts';
 
 export type Refusal = { error: string; [k: string]: unknown };
 export type WriteResult = { ok: true } | { ok: false; refusal: Refusal };
@@ -92,8 +94,8 @@ export type EvolveRunnerStatus = {
   blockedAreas: string[]; lastIdeaAt: string | null;
 };
 
-/** server/src/cli/evolve-missions.ts through the live image (effects.ts). Exit 1 refusals come back as { ok: false }. */
-export interface MissionCli {
+/** server/src/cli/evolve-missions.ts through the live image (effects.ts). Exit 1 refusals come back as { ok: false }. Step 4 (Task 5): the bench commands (bench.ts). */
+export interface MissionCli extends BenchCli {
   /** any failure of the check itself counts as halted (fail closed); also the Settings › Evolution pause */
   halted(): Promise<{ halted: boolean; reason?: string }>;
   recover(): Promise<string[]>;
@@ -143,7 +145,9 @@ export type HistoryEntry = {
    *  the next start's reconcile (`since` = when that deploy started) */
   event: 'claim' | 'deploy' | 'retry' | 'held' | 'end' | 'unsettled' | 'pause' | 'resume' | 'note'
     /** step 3: one GM idea call (ideas.ts), its outcome (filed, none, dropped, judged_out, error, quota) and the filed mission */
-    | 'idea';
+    | 'idea'
+    /** step 4 (Task 5): a bench run's start (outcome start), each task (task, outcome solved|unsolved) and its end (done|stopped|error) */
+    | 'bench';
   mission?: string; attempt?: number; commit?: string; base?: string; ref?: string;
   /** an end's outcome (live, rolled_back, rejected, failed, needs_owner, stopped, gone, error, inject_live, requeued, settled, …) */
   outcome?: string; reason?: string; injected?: boolean; by?: string; since?: string;
@@ -159,6 +163,8 @@ export type HistoryEntry = {
    * DB, now or earlier in this process). Absent for a revert (no engineer) and when no version was ever read (the seed text).
    */
   strategyVersion?: number;
+  /** step 4 (Task 5), on bench lines: the run id, the task, the split, the purpose, the counts and engineer seconds */
+  run?: string; task?: string; split?: string; purpose?: string; solved?: number; total?: number; seconds?: number;
 };
 export type GuardStep = { step: string; event: 'start' | 'end'; ok?: boolean; detail?: string };
 export type GuardResult = { outcome: string; failedStep?: string; reason?: string; image?: string; hits?: string[]; base?: string };
@@ -178,7 +184,8 @@ export type Diff = { text: string; files: ClassifyInput[]; stat: string };
 export type RevertResult = { kind: 'ok'; sha: string; changeDir: string; parent: string } | { kind: 'noop'; why: string }
   | { kind: 'conflict'; files: string[] } | { kind: 'refused'; why: string };
 
-export interface RunnerEffects {
+/** Step 4 (Task 5): the bench's host effects are in BenchEffects (bench.ts). */
+export interface RunnerEffects extends BenchEffects {
   missions: MissionCli;
   /** the values of secrets/*.env (≥ 12 characters), read now; empty = refuse to work */
   secrets(): Promise<string[]>;
@@ -1198,6 +1205,8 @@ async function endUnreadable(fx: RunnerEffects, id: string, e: unknown, limits: 
 export async function startup(fx: RunnerEffects): Promise<void> {
   const swept = await fx.sweep();
   if (swept.length) fx.log(`removed leftovers of an earlier run: ${swept.join(', ')}`);
+  // step 4 (Task 5, M14): bench runs an earlier runner left running are ended `stopped` (never throws; their trees are swept)
+  await closeLeftoverBenchRuns(fx);
   const secrets = await fx.secrets().catch(() => [] as string[]);
   if (secrets.length === 0) throw new Error('startup: the secrets (secrets/*.env) cannot be read; the runner refuses to write anything unredacted');
   await settle(fx, { wait: true, recover: true, limit: async () => HOST_LIMITS.rollbacksToPause });

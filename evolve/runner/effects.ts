@@ -33,6 +33,9 @@ import { SIGNAL_BOUNDS } from './signals.ts';
 import { validRequest } from './revert.ts';
 import { CAPS, CLI_ENV_DIR, CONTAINER_PREFIXES, DB_USER, WORKER_USER, GUARD_BIN, GUARD_LOG_DIR, WORKER_PREFIXES, HISTORY_KEEP, MAX_DIFF_BYTES, REF_PREFIX, SOCKET_DIR, TIMING } from './config.ts';
 import type { RunnerPaths } from './config.ts';
+import { BENCH_DIR, RUN_ID_RE, SCRIPT_TEST_RE, SERVER_TEST_RE, TASK_ID_RE, testResultsOf } from './bench.ts';
+import type { BenchCli, BenchRunRow, CliStrategyRow } from './bench.ts';
+import { E2E_SCRIPT_NAME_RE } from '../guard/e2e-scripts.ts';
 
 export type ProcResult = { code: number; stdout: string; stderr: string; truncated: boolean };
 export type ProcOpts = {
@@ -146,6 +149,22 @@ export function strategyOfCli(out: Record<string, unknown>): CliStrategy | null 
     throw new Error(`evolve-missions strategy-active: unexpected answer (keys ${JSON.stringify(Object.keys(isRec(v) ? v : {})).slice(0, 160)})`);
   }
   return { version: v.version, engineerGuidance: v.engineerGuidance, ideaGuidance: v.ideaGuidance };
+}
+
+/** step 4 (Task 5): `bench-cached`'s run (BenchRunDto) or null; only well-formed result rows are kept (results null for holdout) */
+export function benchRunOf(v: unknown): BenchRunRow | null {
+  if (v === null) return null;
+  const num = (x: unknown) => typeof x === 'number' && Number.isInteger(x) && x >= 0;
+  if (!isRec(v) || !isStr(v.id) || !num(v.strategyVersion) || (v.split !== 'train' && v.split !== 'holdout') || !isStr(v.benchBase) || !isStr(v.state)
+    || (v.purpose !== 'cycle' && v.purpose !== 'manual') || !num(v.solved) || !num(v.total) || !num(v.engineerSeconds) || !isStr(v.startedAt)
+    || !(v.endedAt === null || isStr(v.endedAt)) || !(v.results === null || Array.isArray(v.results))) {
+    throw new Error(`evolve-missions bench-cached: unexpected run (keys ${JSON.stringify(Object.keys(isRec(v) ? v : {})).slice(0, 200)})`);
+  }
+  const results = v.results === null ? null : (v.results as unknown[]).filter(isRec)
+    .filter((r) => isStr(r.taskId) && typeof r.solved === 'boolean' && (r.failedStep === null || isStr(r.failedStep)) && num(r.engineerSeconds) && num(r.filesChanged))
+    .map((r) => ({ taskId: r.taskId as string, solved: r.solved as boolean, failedStep: r.failedStep as string | null, engineerSeconds: r.engineerSeconds as number, filesChanged: r.filesChanged as number }));
+  return { id: v.id, strategyVersion: v.strategyVersion as number, split: v.split, benchBase: v.benchBase, state: v.state, purpose: v.purpose,
+    solved: v.solved as number, total: v.total as number, engineerSeconds: v.engineerSeconds as number, startedAt: v.startedAt, endedAt: v.endedAt as string | null, results };
 }
 
 function signalsOf(out: Record<string, unknown>): CliSignals {
@@ -296,6 +315,8 @@ export type EffectsOptions = {
   /** R31, tests and trials: a numeric uid:gid (or another user name) instead of axion-ws; still checked against getent */
   workerIds?: string;
   maxDiffBytes?: number;
+  /** step 4 (Task 5), tests: the task set instead of the installed copy's evolve/bench/tasks.json */
+  benchTasksFile?: string | URL;
 };
 
 export function makeEffects(o: EffectsOptions): RunnerEffects {
@@ -310,6 +331,8 @@ export function makeEffects(o: EffectsOptions): RunnerEffects {
   /** M8: the mission CLI's derived env files (root-only; each removed right after its docker run, leftovers by sweep) */
   const cliEnvDir = join(P.root, CLI_ENV_DIR);
   const maxDiff = o.maxDiffBytes ?? MAX_DIFF_BYTES;
+  /** step 4 (Task 5): the bench trees (C8: under the configured root, swept at start) */
+  const benchRoot = join(P.root, BENCH_DIR);
   const host: Host = { ...realHost, log };
   let ids: string | null = o.uidGid ?? null;
   let wids: string | null = null;
@@ -464,6 +487,44 @@ export function makeEffects(o: EffectsOptions): RunnerEffects {
     if (code === 1 && typeof out.error === 'string' && out.error !== 'failed') return { ok: false, refusal: out as { error: string } };
     throw new Error(`evolve-missions ${cmd} ${id}: exit ${code} ${JSON.stringify(out).slice(0, 300)}`);
   }
+  // ---- step 4 (Task 5): the bench's mission CLI commands (every body on stdin; read commands wrap their answer) ----
+  /** a bench write: exit 0 {ok:true}; exit 1 {error} a refusal; anything else throws */
+  async function benchWrite(cmd: string, body: unknown): Promise<WriteResult> {
+    const { code, out } = await cli(cmd, [], JSON.stringify(body));
+    if (code === 0 && out.ok === true) return { ok: true };
+    if (code === 1 && typeof out.error === 'string' && out.error !== 'failed') return { ok: false, refusal: out as { error: string } };
+    throw new Error(`evolve-missions ${cmd}: exit ${code} ${JSON.stringify(out).slice(0, 300)}`);
+  }
+  const benchCli: BenchCli = {
+    async claimable() {
+      const { code, out } = await cli('claimable');
+      if (code !== 0 || typeof out.claimable !== 'boolean') throw new Error(`evolve-missions claimable: exit ${code} ${JSON.stringify(out).slice(0, 200)}`);
+      if (out.halted === true) return { claimable: false, halted: typeof out.reason === 'string' ? out.reason : 'halted' };
+      return { claimable: out.claimable };
+    },
+    async strategyList() {
+      const { code, out } = await cli('strategy-list');
+      if (code !== 0 || !Array.isArray(out.strategies)) throw new Error(`evolve-missions strategy-list: exit ${code} ${JSON.stringify(out).slice(0, 200)}`);
+      return out.strategies.filter(isRec)
+        .filter((v) => typeof v.version === 'number' && Number.isInteger(v.version) && v.version >= 1 && isStr(v.engineerGuidance) && isStr(v.ideaGuidance) && isStr(v.state))
+        .map((v): CliStrategyRow => ({ version: v.version as number, engineerGuidance: v.engineerGuidance as string, ideaGuidance: v.ideaGuidance as string, state: v.state as string }));
+    },
+    benchStart: (b) => benchWrite('bench-start', { id: b.id, strategyVersion: b.strategyVersion, split: b.split, benchBase: b.benchBase, purpose: b.purpose }),
+    benchResult: (r) => benchWrite('bench-result', { runId: r.runId, taskId: r.taskId, solved: r.solved, failedStep: r.failedStep, engineerSeconds: r.engineerSeconds, filesChanged: r.filesChanged }),
+    benchEnd: (e) => benchWrite('bench-end', { runId: e.runId, state: e.state, solved: e.solved, total: e.total, engineerSeconds: e.engineerSeconds }),
+    async benchCountToday(purpose) {
+      const { code, out } = await cli('bench-count-today', [], JSON.stringify({ purpose }));
+      if (code !== 0 || typeof out.count !== 'number' || !Number.isInteger(out.count) || out.count < 0) throw new Error(`evolve-missions bench-count-today: exit ${code} ${JSON.stringify(out).slice(0, 200)}`);
+      return out.count;
+    },
+    async benchCached(q) {
+      const body = { strategyVersion: q.strategyVersion, split: q.split, benchBase: q.benchBase, ...(q.maxAgeDays !== undefined ? { maxAgeDays: q.maxAgeDays } : {}) };
+      const { code, out } = await cli('bench-cached', [], JSON.stringify(body));
+      if (code !== 0 || !Object.hasOwn(out, 'run')) throw new Error(`evolve-missions bench-cached: exit ${code} ${JSON.stringify(out).slice(0, 200)}`);
+      return benchRunOf(out.run);
+    },
+  };
+
   const missions: MissionCli = {
     async halted() {
       try {
@@ -590,6 +651,7 @@ export function makeEffects(o: EffectsOptions): RunnerEffects {
       if (code !== 0 || out.ok !== true || typeof out.seeded !== 'boolean') throw new Error(`evolve-missions strategy-seed: exit ${code} ${JSON.stringify(out).slice(0, 200)}`);
       return out.seeded;
     },
+    ...benchCli,
   };
 
   async function readSecrets(): Promise<string[]> {
@@ -772,6 +834,10 @@ export function makeEffects(o: EffectsOptions): RunnerEffects {
       for (const e of await readdir(P.changes)) {
         await rm(join(P.changes, e), { recursive: true, force: true });
         removed.push(join(P.changes, e));
+      }
+      // step 4 (Task 5, C8): the bench trees a killed runner left (<root>/bench/<run>/…)
+      if (existsSync(benchRoot)) {
+        for (const e of await readdir(benchRoot)) { await rm(join(benchRoot, e), { recursive: true, force: true }); removed.push(join(benchRoot, e)); }
       }
       return removed;
     },
@@ -1131,6 +1197,95 @@ export function makeEffects(o: EffectsOptions): RunnerEffects {
     },
     async judge(j) {
       return runJudge(j, exec, await workshopCfg());
+    },
+
+    // ---- step 4 (Task 5): the replay benchmark (bench.ts) ----
+    async benchTasks() {
+      const file = o.benchTasksFile ?? new URL('../bench/tasks.json', import.meta.url);
+      return JSON.parse(await readFile(file, 'utf8')) as unknown;
+    },
+    async benchPrepare({ run, task, base, revertPatch, drop }) {
+      if (!RUN_ID_RE.test(run) || !TASK_ID_RE.test(task)) throw new Error(`invalid bench run or task id ${JSON.stringify(`${run}/${task}`).slice(0, 120)}`);
+      assertSha(base, 'bench base');
+      for (const p of drop) if (!SCRIPT_TEST_RE.test(p) && !SERVER_TEST_RE.test(p)) throw new Error(`not a judge test path: ${JSON.stringify(p).slice(0, 200)}`);
+      await mkdir(benchRoot, { recursive: true, mode: 0o700 });
+      await chmod(benchRoot, 0o700);
+      const dir = join(benchRoot, run, task);
+      await rm(dir, { recursive: true, force: true });
+      await mkdir(join(dir, 'tree'), { recursive: true, mode: 0o700 });
+      await chmod(join(benchRoot, run), 0o700);
+      await mkdir(join(dir, 'objects'), { recursive: true, mode: 0o700 });
+      // the prepared commit (C8), in the scratch objects: base, the revert (index only), the judge files and evolve/bench/ removed
+      const tree = join(dir, 'tree');
+      const lit = { GIT_LITERAL_PATHSPECS: '1' };
+      await gitMust(['read-tree', base], { changeDir: dir, tree });
+      if (revertPatch.trim() !== '') await gitMust(['apply', '--cached', '--binary', '-'], { changeDir: dir, tree, input: revertPatch });
+      await gitMust(['rm', '-r', '-q', '--cached', '--ignore-unmatch', '--', ...drop, 'evolve/bench'], { changeDir: dir, tree, env: lit });
+      const t = await gitMust(['write-tree'], { changeDir: dir, tree });
+      const sha = await gitMust(['commit-tree', t, '-p', base, '-F', '-'], { changeDir: dir, env: AUTHOR,
+        input: `bench ${run}: ${task} prepared (the revert applied; its judge files and evolve/bench/ removed)\n` });
+      assertSha(sha, 'commit-tree (bench prepare)');
+      const tar = join(dir, 'tree.tar');
+      try {
+        await gitMust(['archive', '--format=tar', '-o', tar, sha], { changeDir: dir });
+        await must('tar', ['-x', '--no-same-owner', '-f', tar, '-C', tree], { timeoutMs: TIMING.gitMs });
+      } finally { await rm(tar, { force: true }); }
+      await must('chown', ['-R', '-h', await workerIds(), tree], { timeoutMs: TIMING.gitMs });
+      return { changeDir: dir, sha };
+    },
+    async benchJudgeCommit({ changeDir, parent, files, message }) {
+      assertSha(parent, 'judge parent');
+      // directly in repo.git (after importObjects): a fresh index of its own, the judge files' blobs written there
+      const env = { GIT_INDEX_FILE: join(changeDir, 'judge-index'), GIT_LITERAL_PATHSPECS: '1' };
+      await rm(env.GIT_INDEX_FILE, { force: true });
+      await gitMust(['read-tree', parent], { env });
+      for (const [path, content] of Object.entries(files)) {
+        if (!SCRIPT_TEST_RE.test(path) && !SERVER_TEST_RE.test(path)) throw new Error(`not a judge test path: ${JSON.stringify(path).slice(0, 200)}`);
+        const blob = await gitMust(['hash-object', '-w', '--stdin'], { env, input: content });
+        assertSha(blob, 'hash-object');
+        // --replace: a file, symlink or directory the engineer left at that path (or a file at one of its parents) gives way
+        await gitMust(['update-index', '--add', '--replace', '--cacheinfo', `100644,${blob},${path}`], { env });
+      }
+      const t = await gitMust(['write-tree'], { env });
+      const sha = await gitMust(['commit-tree', t, '-p', parent, '-F', '-'], { env: { ...env, ...AUTHOR }, input: message });
+      assertSha(sha, 'commit-tree (bench judge)');
+      await rm(env.GIT_INDEX_FILE, { force: true });
+      return sha;
+    },
+    async guardTest(ref, scripts, serverTests) {
+      // Task 2's interface; script names (a repo path web/scripts/<name>.mjs is taken as its name), server tests by repo path
+      const names = scripts.map((s) => s.replace(/^web\/scripts\//, ''));
+      for (const n of names) if (!E2E_SCRIPT_NAME_RE.test(n) || n.startsWith('_')) throw new Error(`not a browser test script name: ${JSON.stringify(n).slice(0, 120)}`);
+      for (const p of serverTests) if (!SERVER_TEST_RE.test(p) || p.includes('..')) throw new Error(`not a server test path: ${JSON.stringify(p).slice(0, 200)}`);
+      const sha = /^[0-9a-f]{40}$/.test(ref) ? ref : await self.resolveRef(ref);
+      if (!sha) return { kind: 'error', text: `the ref ${ref} does not exist` };
+      const args = ['test', /^[0-9a-f]{40}$/.test(ref) ? ref : fullRef(ref).slice('refs/heads/'.length),
+        ...(names.length ? ['--scripts', names.join(',')] : []), ...(serverTests.length ? ['--server-tests', serverTests.join(',')] : [])];
+      await mkdir(guardLogDir, { recursive: true, mode: 0o700 });
+      await chmod(guardLogDir, 0o700);
+      const stem = join(guardLogDir, `test-${sha.slice(0, 12)}-${hex(4)}`);
+      const since = new Date().toISOString();
+      let code: number;
+      let err = '';
+      try { code = await spawnGuard(guardBin, args, `${stem}.out`, `${stem}.err`); } catch (e) { code = 1; err = `axion-guard could not be started: ${msg(e)}`; }
+      const stderr = await readPart(`${stem}.err`, 'tail', GUARD_READ_MAX);
+      await rm(`${stem}.out`, { force: true });
+      await rm(`${stem}.err`, { force: true });
+      if (code === 4) return { kind: 'busy' };
+      if (code !== 0) return { kind: 'error', text: `axion-guard test exited ${code}: ${tail(`${stderr}\n${err}`.trim(), 1500)}` };
+      // P3: the decision comes from the Guard's history, never from its stdout
+      const results = testResultsOf(await self.guardLines(), sha, since);
+      if (!results) return { kind: 'error', text: `axion-guard test exited 0 but its history has no test end event for ${sha.slice(0, 12)}` };
+      return { kind: 'ok', results };
+    },
+    async benchRemove(r) {
+      if (!r) {
+        if (!existsSync(benchRoot)) return;
+        for (const e of await readdir(benchRoot)) await rm(join(benchRoot, e), { recursive: true, force: true });
+        return;
+      }
+      if (!RUN_ID_RE.test(r.run) || (r.task !== undefined && !TASK_ID_RE.test(r.task))) throw new Error(`invalid bench run or task id ${JSON.stringify(r).slice(0, 120)}`);
+      await rm(r.task === undefined ? join(benchRoot, r.run) : join(benchRoot, r.run, r.task), { recursive: true, force: true });
     },
   };
   return self;

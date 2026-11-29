@@ -24,6 +24,10 @@
 //                                         settings-set, as the first approved administrator); prints the stored settings
 //   axion-evolve strategy status          step 4 (Task 3): the active strategy in the DB (its version and both guidance slots,
 //                                         redacted) and what the runner would use; reads only, writes nothing (no seed)
+//   axion-evolve bench --strategy <v> [--split train|holdout]   step 4 (Task 5): one manual replay-benchmark run of strategy
+//                                         version v on one split (default train) under runner.lock (at most 2 per UTC day); it
+//                                         stops between tasks when a mission is claimable or a pause is set. Prints one JSON line
+//                                         (a holdout run: aggregates only). Exit 0 done, 1 error or refused, 4 busy, 5 stopped
 // run, once and approve: the first SIGTERM/SIGINT stops after the current step and removes the Workshop and typecheck
 // containers at once (the Workshop holds TOKEN1; its 30 min wall lives in the runner); a second one exits now. A Guard
 // deploy runs detached in its own session and is never signalled.
@@ -44,6 +48,8 @@ import type { Limits } from './limits.ts';
 import { blockedAreas } from './churn.ts';
 import type { RunnerPaths } from './config.ts';
 import { capGuidance, SEED_STRATEGY } from './strategy.ts';
+import { closeLeftoverBenchRuns, runBench } from './bench.ts';
+import type { BenchOutcome, BenchSplit } from './bench.ts';
 
 export const USAGE = `usage: axion-evolve <command>
   axion-evolve run                      (the service: loop forever, poll 30 s)
@@ -59,12 +65,14 @@ export const USAGE = `usage: axion-evolve <command>
   axion-evolve ideas --dry-run          (one GM idea round, nothing filed or written; prints one JSON line)
   axion-evolve ideas --on | --off       (Settings › Evolution: the GM's ideas on or off)
   axion-evolve strategy status          (the active strategy: version and guidance; writes nothing)
-exit codes: 0 live/noop/done, 1 failed/refused/error, 2 usage, 3 needs the owner's approval, 4 busy, 5 nothing claimed`;
+  axion-evolve bench --strategy <v> [--split train|holdout]   (one manual replay-benchmark run; at most 2 per UTC day)
+exit codes: 0 live/noop/done, 1 failed/refused/error, 2 usage, 3 needs the owner's approval, 4 busy, 5 nothing claimed (bench: stopped)`;
 
 export type Command =
   | { cmd: 'help' } | { cmd: 'run' } | { cmd: 'once'; inject: boolean } | { cmd: 'approve'; mission: string }
   | { cmd: 'status' } | { cmd: 'pause'; reason: string; settings?: true } | { cmd: 'resume'; settings?: true } | { cmd: 'sweep' }
-  | { cmd: 'file'; owner: string; text: string } | { cmd: 'ideas'; mode: 'dry-run' | 'on' | 'off' } | { cmd: 'strategy'; action: 'status' };
+  | { cmd: 'file'; owner: string; text: string } | { cmd: 'ideas'; mode: 'dry-run' | 'on' | 'off' } | { cmd: 'strategy'; action: 'status' }
+  | { cmd: 'bench'; strategy: number; split: BenchSplit };
 
 /** D9: the one pause-reason cap (EVOLVE_PAUSE_REASON_MAX) */
 export const PAUSE_REASON_MAX = 200;
@@ -119,6 +127,18 @@ export function parseArgs(argv: string[]): Command {
     case 'strategy':
       if (rest.length !== 1 || rest[0] !== 'status') throw new UsageError('strategy takes status');
       return { cmd: 'strategy', action: 'status' };
+    case 'bench': {
+      const o: Record<string, string> = {};
+      for (let i = 0; i < rest.length; i += 2) {
+        const k = rest[i];
+        if ((k !== '--strategy' && k !== '--split') || rest[i + 1] === undefined || k.slice(2) in o) throw new UsageError('bench takes --strategy <version> [--split train|holdout], each once');
+        o[k.slice(2)] = rest[i + 1];
+      }
+      if (o.strategy === undefined || !/^[1-9]\d{0,8}$/.test(o.strategy)) throw new UsageError('bench: --strategy must be a version number (1, 2, …)');
+      const split = o.split ?? 'train';
+      if (split !== 'train' && split !== 'holdout') throw new UsageError('bench: --split is train or holdout');
+      return { cmd: 'bench', strategy: Number(o.strategy), split };
+    }
     default: throw new UsageError(`unknown command ${JSON.stringify(cmd)}`);
   }
 }
@@ -181,6 +201,13 @@ async function strategyStatus(fx: RunnerEffects): Promise<{ code: number; text: 
     ...slot('idea guidance', capGuidance(s.ideaGuidance, secrets))].join('\n') };
 }
 
+/** the bench command's JSON line: per-task results for a train run only (C9: holdout shows aggregates only) */
+export function benchLine(r: BenchOutcome, split: BenchSplit, version: number): Record<string, unknown> {
+  if (r.kind !== 'done') return { strategy: version, split, ...r };
+  return { kind: 'done', strategy: version, split, solved: r.solved, total: r.total, engineerSeconds: r.engineerSeconds,
+    ...(split === 'train' ? { perTask: Object.fromEntries(r.perTask) } : {}) };
+}
+
 export type MainDeps = {
   env?: Record<string, string | undefined>;
   out?: (s: string) => void;
@@ -216,7 +243,7 @@ export async function main(argv: string[], deps: MainDeps = {}): Promise<number>
     ? deps.effects({ paths, stopping: stopping_, signal: ac.signal })
     : makeEffects({ paths, stopping: stopping_, signal: ac.signal, prefix: env.AXION_GUARD_PREFIX?.trim() || 'axion' });
   // the idea dry run runs Workshop containers (TOKEN1) too: a stop signal removes them
-  if ((c.cmd === 'run' || c.cmd === 'once' || c.cmd === 'approve' || (c.cmd === 'ideas' && c.mode === 'dry-run')) && !deps.noSignals) {
+  if ((c.cmd === 'run' || c.cmd === 'once' || c.cmd === 'approve' || c.cmd === 'bench' || (c.cmd === 'ideas' && c.mode === 'dry-run')) && !deps.noSignals) {
     let seen = 0;
     const stop = (sig: string) => {
       if (++seen > 1) { err(`axion-evolve: ${sig} again: exiting now (a running Guard deploy goes on by itself)`); (deps.exit ?? process.exit)(130); return; }
@@ -297,6 +324,25 @@ export async function main(argv: string[], deps: MainDeps = {}): Promise<number>
         const s = await fx.secrets().catch(() => [] as string[]);
         const m = e instanceof Error ? e.message : String(e);
         err(`axion-evolve ideas --dry-run: ${s.length ? redactSecrets(m, s).slice(0, 500) : 'failed (details withheld: the secrets to redact them with cannot be read)'}`);
+        return 1;
+      } finally { await release(); }
+    }
+    case 'bench': {
+      const release = await fx.lock();
+      if (!release) { err('axion-evolve bench: the runner lock is held (a change or an approve is running); try again later'); return 4; }
+      try {
+        // what an earlier runner left (M14, C8): its open runs ended stopped, its trees removed
+        await closeLeftoverBenchRuns(fx);
+        await fx.benchRemove();
+        const s = (await fx.missions.strategyList()).find((x) => x.version === c.strategy);
+        if (!s) { err(`axion-evolve bench: there is no strategy v${c.strategy}`); return 1; }
+        const r = await runBench(fx, { strategy: s, split: c.split, purpose: 'manual' });
+        out(JSON.stringify(benchLine(r, c.split, c.strategy)));
+        return r.kind === 'done' ? 0 : r.kind === 'stopped' ? 5 : 1;
+      } catch (e) {
+        const sec = await fx.secrets().catch(() => [] as string[]);
+        const m = e instanceof Error ? e.message : String(e);
+        err(`axion-evolve bench: ${sec.length ? redactSecrets(m, sec).slice(0, 500) : 'failed (details withheld: the secrets to redact them with cannot be read)'}`);
         return 1;
       } finally { await release(); }
     }

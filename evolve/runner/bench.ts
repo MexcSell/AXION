@@ -1,0 +1,415 @@
+// Evolution step 4 (Task 5, spec §6.3): the replay benchmark's runs. A task (evolve/bench/tasks.json, built once by
+// evolve/bench/build-tasks.ts) is a past live mission whose product files are reverted on the bench base; its own tests are
+// the judge. One run gives every task of one split to the engineer with one strategy's guidance and counts the solved ones.
+//
+// One task (the runner holds runner.lock the whole run; nothing a bench makes is ever deployed):
+//   the prepared commit (C8: bench base + the revert − the judge files − evolve/bench/, its own commit: the engineer's base, so
+//   the gates see only the engineer's work) exported to <root>/bench/<run>/<task>/tree → engineer (web-dev-01, a synthetic
+//   mission B-<task> with the task's request, the strategy's guidance, the real change's caps) → the commit → the diff gates
+//   (protected paths, flags, secret scan: any hit fails the task) → importObjects → typecheck → the judge commit (the judge
+//   files laid on the engineer's commit, overwriting whatever it put there) at incoming/evolve-bench-<run>-<task> →
+//   `axion-guard test` with the judge tests (the results come from the Guard's history `test` end event, P3) → solved = the
+//   gates passed and every judge test passed. The ref and the tree are removed right after.
+// No reviewer (S4-R5). Solved/failed, the failing step, engineer seconds and the changed-file count go to `bench-result`.
+// Before each task (and before `bench-start`) the run stops when the loop could claim now (C7: `claimable` and under the
+// day cap, or a thumbs-down revert request waiting), on PAUSED, a quota pause, a run halt, the Settings pause or a stop
+// signal: `bench-end stopped`, never `done`, so a partial run is never used for a decision. A busy Guard is waited for in
+// place (never a failed task); any other Guard error ends the run `error` (a run of false zeros must never be cached).
+// History: only `bench` lines (never claim/deploy/end with B-* ids: the day cap, signals and the scorecard read those). At
+// runner start (and before a manual run) every run whose start line has no end line is closed `stopped` (M14).
+
+import { randomBytes } from 'node:crypto';
+import { gates } from './gates.ts';
+import { capGuidance } from './strategy.ts';
+import { effectiveLimits } from './limits.ts';
+import { claimsToday, stopReason } from './loop.ts';
+import type { HistoryEntry, RunnerEffects, WriteResult } from './loop.ts';
+import type { Mission } from './prompts.ts';
+import { AGENTS, TIMING } from './config.ts';
+
+// ---- the task set (evolve/bench/tasks.json) ----
+
+export type BenchSplit = 'train' | 'holdout';
+export type BenchPurpose = 'cycle' | 'manual';
+export type BenchTask = {
+  /** t<mission number>[-<mission number>…] (a same-file stack is one task, S4-R13) */
+  id: string;
+  missions: string[];
+  /** the mission's request text (a stack: the requests joined in order) */
+  request: string;
+  /** `git diff --binary` from the bench base to the reverted tree (product files only) */
+  revertPatch: string;
+  /** repo paths: web/scripts/<name>.mjs and server/test/**\/*.test.ts */
+  judgeTests: string[];
+  /** each judge test's content at the bench base */
+  judgeFiles: Record<string, string>;
+  split: BenchSplit;
+};
+export type BenchTaskSet = { benchBase: string; built: string; tasks: BenchTask[]; skipped: { mission: string; why: string }[] };
+
+/** S4-R11: manual bench runs per UTC day (the CLI's bench-start refuses a third as well) */
+export const MANUAL_BENCH_PER_DAY = 2;
+/** the bench trees: <root>/bench/<run>/<task>/{tree,objects,index} (C8; removed after each task, swept at runner start) */
+export const BENCH_DIR = 'bench';
+/** a task id: it becomes the mission id B-<task> (≤ 41 characters, [A-Za-z0-9-]), a ref segment and a directory name */
+export const TASK_ID_RE = /^(?=.{2,39}$)t[0-9]{1,9}(?:-[0-9]{1,9}){0,7}$/;
+/** a run id (the CLI's rule, kept shorter so incoming/evolve-bench-<run>-<task> stays a short ref) */
+export const RUN_ID_RE = /^b[0-9]{14}-[0-9a-f]{6}$/;
+export const SCRIPT_TEST_RE = /^web\/scripts\/([A-Za-z0-9-][A-Za-z0-9._-]*\.mjs)$/;
+export const SERVER_TEST_RE = /^server\/test\/[A-Za-z0-9_./-]+\.test\.ts$/;
+
+/**
+ * Global Constraints (C5): test files are web/scripts/*.mjs other than _*.mjs, and server/test/**\/*.test.ts. Helpers are
+ * web/scripts/_*.mjs and every other file under server/test/ (fixtures, fakes): laid on the base, never judged, never reverted.
+ * Everything else is product.
+ */
+export function fileKind(path: string): 'test' | 'helper' | 'product' {
+  if (/^web\/scripts\/[^/]+\.mjs$/.test(path)) return path.startsWith('web/scripts/_') ? 'helper' : 'test';
+  if (path.startsWith('server/test/')) return /\.test\.ts$/.test(path) && !path.split('/').includes('..') ? 'test' : 'helper';
+  return 'product';
+}
+
+/** the judge's arguments for `axion-guard test`: browser scripts by name, server tests by repo path (results come back by repo path) */
+export function judgeArgs(paths: string[]): { scripts: string[]; serverTests: string[] } {
+  const scripts: string[] = [];
+  const serverTests: string[] = [];
+  for (const p of paths) {
+    const s = SCRIPT_TEST_RE.exec(p);
+    if (s && !p.startsWith('web/scripts/_')) scripts.push(s[1]);
+    else if (SERVER_TEST_RE.test(p) && !p.includes('..')) serverTests.push(p);
+    else throw new Error(`not a judge test path: ${JSON.stringify(p).slice(0, 200)}`);
+  }
+  return { scripts, serverTests };
+}
+
+/**
+ * P3: the per-file results of `axion-guard test` for `sha`: the newest history.jsonl line {step:'test', event:'end', sha,
+ * results:[{file, kind, pass, seconds}]} written at or after `since` (ISO). Keyed by repo path; only `pass: true` is a pass.
+ * null when there is no such line.
+ */
+export function testResultsOf(lines: unknown[], sha: string, since?: string): Map<string, boolean> | null {
+  let found: Map<string, boolean> | null = null;
+  for (const l of lines) {
+    if (!l || typeof l !== 'object' || Array.isArray(l)) continue;
+    const e = l as Record<string, unknown>;
+    if (e.step !== 'test' || e.event !== 'end' || e.sha !== sha || !Array.isArray(e.results)) continue;
+    if (since && (typeof e.at !== 'string' || e.at < since)) continue;
+    const m = new Map<string, boolean>();
+    for (const r of e.results) {
+      if (!r || typeof r !== 'object' || typeof (r as { file?: unknown }).file !== 'string') continue;
+      const { file, pass } = r as { file: string; pass?: unknown };
+      // a file listed twice passes only if every entry passed
+      m.set(file, pass === true && m.get(file) !== false);
+    }
+    found = m;
+  }
+  return found;
+}
+
+const isRec = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v);
+const isStr = (v: unknown): v is string => typeof v === 'string';
+
+/** tasks.json, checked field by field (anything off throws: the run ends `error`) */
+export function parseTaskSet(v: unknown): BenchTaskSet {
+  const bad = (why: string): never => { throw new Error(`evolve/bench/tasks.json: ${why}`); };
+  if (!isRec(v)) return bad('not an object');
+  if (!isStr(v.benchBase) || !/^[0-9a-f]{40}$/.test(v.benchBase)) bad('benchBase is not a 40-hex commit');
+  if (!Array.isArray(v.tasks)) bad('tasks is not a list');
+  const ids = new Set<string>();
+  const tasks = (v.tasks as unknown[]).map((t, i): BenchTask => {
+    if (!isRec(t)) return bad(`task ${i} is not an object`);
+    if (!isStr(t.id) || !TASK_ID_RE.test(t.id) || ids.has(t.id)) bad(`task ${i}: bad or repeated id`);
+    ids.add(t.id as string);
+    if (!Array.isArray(t.missions) || !t.missions.every((m) => isStr(m) && /^M-\d{1,9}$/.test(m))) bad(`task ${t.id}: missions`);
+    if (!isStr(t.request) || t.request.trim() === '') bad(`task ${t.id}: request`);
+    if (!isStr(t.revertPatch) || t.revertPatch.trim() === '') bad(`task ${t.id}: revertPatch`);
+    if (!Array.isArray(t.judgeTests) || t.judgeTests.length === 0 || !t.judgeTests.every((p) => isStr(p) && fileKind(p) === 'test')) bad(`task ${t.id}: judgeTests`);
+    judgeArgs(t.judgeTests as string[]);
+    if (!isRec(t.judgeFiles)) bad(`task ${t.id}: judgeFiles`);
+    const jf = t.judgeFiles as Record<string, unknown>;
+    for (const p of t.judgeTests as string[]) if (!isStr(jf[p])) bad(`task ${t.id}: judgeFiles has no content for ${p}`);
+    if (Object.keys(jf).some((p) => !(t.judgeTests as string[]).includes(p))) bad(`task ${t.id}: judgeFiles holds a file that is no judge test`);
+    if (t.split !== 'train' && t.split !== 'holdout') bad(`task ${t.id}: split`);
+    return { id: t.id as string, missions: [...(t.missions as string[])], request: t.request as string, revertPatch: t.revertPatch as string,
+      judgeTests: [...(t.judgeTests as string[])], judgeFiles: { ...(jf as Record<string, string>) }, split: t.split as BenchSplit };
+  });
+  const skipped = Array.isArray(v.skipped) ? (v.skipped as unknown[]).filter(isRec).map((s) => ({ mission: String(s.mission), why: String(s.why) })) : [];
+  return { benchBase: v.benchBase as string, built: isStr(v.built) ? v.built : '', tasks, skipped };
+}
+
+// ---- what the bench needs from the mission CLI and the host (effects.ts; MissionCli and RunnerEffects extend these) ----
+
+export type BenchRunRow = {
+  id: string; strategyVersion: number; split: BenchSplit; benchBase: string; state: string; purpose: BenchPurpose;
+  solved: number; total: number; engineerSeconds: number; startedAt: string; endedAt: string | null;
+  /** per-task results; null for a holdout run (by design: holdout shows aggregates only) */
+  results: { taskId: string; solved: boolean; failedStep: string | null; engineerSeconds: number; filesChanged: number }[] | null;
+};
+export type CliStrategyRow = { version: number; engineerGuidance: string; ideaGuidance: string; state: string };
+
+export interface BenchCli {
+  /** `claimable`: whether `next` would claim now (reads only); `halted`: the run halt or the Settings pause (the reason) */
+  claimable(): Promise<{ claimable: boolean; halted?: string }>;
+  /** `strategy-list`: every version (newest first) */
+  strategyList(): Promise<CliStrategyRow[]>;
+  /** `bench-start`: exit 1 refusals (cap with its count, run_exists, no_such_strategy) come back as { ok: false } */
+  benchStart(b: { id: string; strategyVersion: number; split: BenchSplit; benchBase: string; purpose: BenchPurpose }): Promise<WriteResult>;
+  benchResult(r: { runId: string; taskId: string; solved: boolean; failedStep: string | null; engineerSeconds: number; filesChanged: number }): Promise<WriteResult>;
+  benchEnd(e: { runId: string; state: 'done' | 'stopped' | 'error'; solved: number; total: number; engineerSeconds: number }): Promise<WriteResult>;
+  /** `bench-count-today`: runs of that purpose started since UTC midnight, whatever their state */
+  benchCountToday(purpose: BenchPurpose): Promise<number>;
+  /** `bench-cached` (Task 6): the newest `done` run of that strategy, split and base within maxAgeDays (≤ 7), or null */
+  benchCached(q: { strategyVersion: number; split: BenchSplit; benchBase: string; maxAgeDays?: number }): Promise<BenchRunRow | null>;
+}
+
+export type GuardTestAnswer = { kind: 'ok'; results: Map<string, boolean> } | { kind: 'busy' } | { kind: 'error'; text: string };
+
+export interface BenchEffects {
+  /** evolve/bench/tasks.json of the runner's own installed copy, parsed JSON (throws when missing or unreadable) */
+  benchTasks(): Promise<unknown>;
+  /**
+   * C8: the prepared commit on `base` (the revert applied, `drop` and evolve/bench/ removed) built with a temporary index in
+   * <root>/bench/<run>/<task> (scratch objects), and its tree exported to <that dir>/tree for the Workshop user
+   */
+  benchPrepare(o: { run: string; task: string; base: string; revertPatch: string; drop: string[] }): Promise<{ changeDir: string; sha: string }>;
+  /** the judge commit: `parent`'s tree with `files` laid on top (overwriting), in repo.git (after importObjects) */
+  benchJudgeCommit(o: { changeDir: string; parent: string; files: Record<string, string>; message: string }): Promise<string>;
+  /**
+   * `axion-guard test <ref> --scripts … --server-tests …` (Task 2; the same effect as Task 4's proof check): exit 4 busy, any
+   * other non-zero an error; the results (by repo path) from the Guard's history `test` end event for the ref's sha (P3)
+   */
+  guardTest(ref: string, scripts: string[], serverTests: string[]): Promise<GuardTestAnswer>;
+  /** removes <root>/bench/<run>/<task>, <root>/bench/<run>, or (no run) everything under <root>/bench */
+  benchRemove(o?: { run: string; task?: string }): Promise<void>;
+}
+
+// ---- one run ----
+
+export type BenchOutcome =
+  | { kind: 'done'; solved: number; total: number; engineerSeconds: number; perTask: Map<string, boolean> }
+  | { kind: 'stopped' } | { kind: 'error'; text: string };
+
+const msg = (e: unknown) => (e instanceof Error ? e.message : String(e));
+const benchRef = (run: string, task: string) => `incoming/evolve-bench-${run}-${task}`;
+const hex6 = () => randomBytes(3).toString('hex');
+export const runIdAt = (now: number) => `b${new Date(now).toISOString().replace(/\D/g, '').slice(0, 14)}-${hex6()}`;
+
+/**
+ * C7: why a bench must stop now, or null. A stop signal, PAUSED, the quota pause or a run halt (stopReason), the Settings ›
+ * Evolution pause, or the loop could claim now: `claimable` (or a thumbs-down revert request waiting to be filed) while the
+ * day's claims are under the cap in force. Anything that cannot be read is a stop (fail closed: a real change may wait).
+ */
+export async function benchStopReason(fx: RunnerEffects): Promise<string | null> {
+  const why = await stopReason(fx);
+  if (why !== null) return why;
+  let cfg;
+  let changesPerDay: number;
+  try {
+    cfg = await fx.missions.config();
+    changesPerDay = effectiveLimits(cfg.settings).changesPerDay;
+  } catch (e) {
+    return `the Evolution settings cannot be read (${msg(e).slice(0, 160)})`;
+  }
+  if (cfg.settings?.paused) return `paused in Settings › Evolution: ${String(cfg.settings.pauseReason ?? 'no reason given').slice(0, 160)}`;
+  let c: { claimable: boolean; halted?: string };
+  try { c = await fx.missions.claimable(); } catch (e) { return `the claimable check failed (${msg(e).slice(0, 160)})`; }
+  if (c.halted !== undefined) return `a run halt is active (${c.halted.slice(0, 160)})`;
+  if (claimsToday(await fx.readHistory(), fx.now()) >= changesPerDay) return null; // the day cap: nothing could be claimed today
+  if (c.claimable) return 'a mission is claimable: the loop claims it in the next tick';
+  if (cfg.revertRequests.length > 0) return 'a thumbs-down revert request waits: the loop files and claims it in the next tick';
+  return null;
+}
+
+/**
+ * M14: every bench run of runner-history whose start line has no end line (the runner died during it, its tree may be gone)
+ * is ended `stopped` with what its task lines recorded, and an end line closes it. Never throws (an older live image's CLI
+ * has no bench commands): a bench-end that fails is logged and tried again at the next start.
+ */
+export async function closeLeftoverBenchRuns(fx: RunnerEffects): Promise<string[]> {
+  const closed: string[] = [];
+  try {
+    const open = new Map<string, { solved: number; total: number; seconds: number }>();
+    for (const e of await fx.readHistory()) {
+      if (e.event !== 'bench' || typeof e.run !== 'string') continue;
+      if (e.outcome === 'start') open.set(e.run, { solved: 0, total: 0, seconds: 0 });
+      else if (e.task !== undefined) {
+        const o = open.get(e.run);
+        if (o) { o.total++; if (e.outcome === 'solved') o.solved++; o.seconds += typeof e.seconds === 'number' ? e.seconds : 0; }
+      } else open.delete(e.run);
+    }
+    for (const [run, o] of open) {
+      try {
+        const r = await fx.missions.benchEnd({ runId: run, state: 'stopped', solved: o.solved, total: o.total, engineerSeconds: Math.round(o.seconds) });
+        const how = r.ok ? 'ended stopped' : `bench-end refused (${r.refusal.error}): nothing left to end`;
+        await fx.appendHistory({ event: 'bench', run, outcome: 'stopped', solved: o.solved, total: o.total, seconds: Math.round(o.seconds), reason: `left running by an earlier runner; ${how}` });
+        fx.log(`bench run ${run}: left running by an earlier runner; ${how}`);
+        closed.push(run);
+      } catch (e) {
+        fx.log(`bench run ${run}: left running, but bench-end failed (${msg(e).slice(0, 200)}); tried again at the next start`);
+      }
+    }
+  } catch (e) {
+    fx.log(`bench: the leftover runs could not be checked (${msg(e).slice(0, 200)})`);
+  }
+  return closed;
+}
+
+type TaskResult = { solved: boolean; failedStep: string | null; engineerSeconds: number; filesChanged: number };
+type TaskAnswer = { kind: 'result'; r: TaskResult } | { kind: 'stop'; why: string } | { kind: 'error'; text: string };
+
+/**
+ * One bench run of `o.split` with `o.strategy`'s engineer guidance. Never throws. `done` only when every task of the split
+ * was judged; `stopped` when it stopped before or between tasks (C7) or on Claude 1's usage limit; `error` for anything that
+ * makes the score unusable (no task set, a refused bench-start, a Guard error, a runner error).
+ */
+export async function runBench(fx: RunnerEffects, o: { strategy: { version: number; engineerGuidance: string }; split: BenchSplit; purpose: BenchPurpose }): Promise<BenchOutcome> {
+  const secrets = await fx.secrets().catch(() => [] as string[]);
+  if (secrets.length === 0) return { kind: 'error', text: 'the runner could not read its secrets (secrets/*.env); no bench without redaction' };
+  const red = (s: string) => capGuidance(s, secrets);
+  let set: BenchTaskSet;
+  try { set = parseTaskSet(await fx.benchTasks()); } catch (e) { return { kind: 'error', text: `no usable task set: ${red(msg(e)).slice(0, 300)}` }; }
+  const tasks = set.tasks.filter((t) => t.split === o.split);
+  if (tasks.length === 0) return { kind: 'error', text: `the task set has no ${o.split} task` };
+  if (o.purpose === 'manual') {
+    let n: number;
+    try { n = await fx.missions.benchCountToday('manual'); } catch (e) { return { kind: 'error', text: `the manual bench runs of today cannot be counted (${red(msg(e)).slice(0, 200)})` }; }
+    if (n >= MANUAL_BENCH_PER_DAY) return { kind: 'error', text: `cap: ${n} manual bench runs today already (at most ${MANUAL_BENCH_PER_DAY} per UTC day, S4-R11)` };
+  }
+  let lim;
+  try { lim = effectiveLimits((await fx.missions.config()).settings); } catch (e) { return { kind: 'error', text: `the Evolution settings cannot be read (${red(msg(e)).slice(0, 200)})` }; }
+  // a stopped bench never takes a manual slot or a run row
+  const why0 = await benchStopReason(fx);
+  if (why0 !== null) { fx.log(`bench: not started: ${why0}`); return { kind: 'stopped' }; }
+  const guidance = capGuidance(o.strategy.engineerGuidance, secrets);
+  const run = runIdAt(fx.now());
+  const totals = { solved: 0, total: 0, seconds: 0 };
+  const perTask = new Map<string, boolean>();
+  const hist = (e: Omit<HistoryEntry, 'at' | 'event' | 'run'>) => fx.appendHistory({ event: 'bench', run, ...e });
+  /** the end: bench-end first, then the end line (a bench-end that throws leaves the run open for the next start's sweep) */
+  const end = async (state: 'done' | 'stopped' | 'error', reason: string): Promise<boolean> => {
+    try {
+      const r = await fx.missions.benchEnd({ runId: run, state, solved: totals.solved, total: totals.total, engineerSeconds: Math.round(totals.seconds) });
+      if (!r.ok) fx.log(`bench run ${run}: bench-end refused (${r.refusal.error})`);
+      await hist({ outcome: state, solved: totals.solved, total: totals.total, seconds: Math.round(totals.seconds), reason: red(reason).slice(0, 300) });
+      fx.log(`bench run ${run} (${o.split}, v${o.strategy.version}, ${o.purpose}): ${state}, ${totals.solved}/${totals.total}: ${red(reason).slice(0, 200)}`);
+      return r.ok;
+    } catch (e) {
+      fx.log(`bench run ${run}: bench-end ${state} failed (${red(msg(e)).slice(0, 200)}); the next runner start ends it stopped`);
+      return false;
+    }
+  };
+
+  await hist({ outcome: 'start', split: o.split, purpose: o.purpose, strategyVersion: o.strategy.version, reason: `${tasks.length} tasks on ${set.benchBase.slice(0, 12)}` });
+  try {
+    const s = await fx.missions.benchStart({ id: run, strategyVersion: o.strategy.version, split: o.split, benchBase: set.benchBase, purpose: o.purpose });
+    if (!s.ok) {
+      const r = s.refusal;
+      const text = r.error === 'cap' ? `cap: ${String(r.count ?? MANUAL_BENCH_PER_DAY)} manual bench runs today already (S4-R11)` : `bench-start refused: ${r.error}`;
+      await hist({ outcome: 'error', reason: text });
+      return { kind: 'error', text };
+    }
+  } catch (e) {
+    const text = `bench-start failed: ${red(msg(e)).slice(0, 300)}`;
+    await hist({ outcome: 'error', reason: text.slice(0, 300) });
+    return { kind: 'error', text };
+  }
+
+  try {
+    for (const t of tasks) {
+      const why = await benchStopReason(fx);
+      if (why !== null) { await end('stopped', `stopped before ${t.id}: ${why}`); return { kind: 'stopped' }; }
+      let a: TaskAnswer;
+      try {
+        a = await runTask(fx, { run, task: t, base: set.benchBase, guidance, secrets, capMs: Math.max(60_000, Math.min(lim.engineerMs, lim.wallMs)) });
+      } finally {
+        await fx.benchRemove({ run, task: t.id }).catch((e: unknown) => fx.log(`bench run ${run}: removing the tree of ${t.id} failed (${red(msg(e)).slice(0, 160)})`));
+      }
+      if (a.kind === 'stop') { await end('stopped', `stopped in ${t.id}: ${a.why}`); return { kind: 'stopped' }; }
+      if (a.kind === 'error') { await end('error', `${t.id}: ${a.text}`); return { kind: 'error', text: red(`${t.id}: ${a.text}`).slice(0, 600) }; }
+      const r = a.r;
+      const w = await fx.missions.benchResult({ runId: run, taskId: t.id, ...r });
+      if (!w.ok) { await end('error', `bench-result refused (${w.refusal.error})`); return { kind: 'error', text: `bench-result ${t.id} refused: ${w.refusal.error}` }; }
+      await hist({ task: t.id, outcome: r.solved ? 'solved' : 'unsolved', seconds: r.engineerSeconds, ...(r.failedStep ? { reason: r.failedStep } : {}) });
+      totals.total++;
+      totals.seconds += r.engineerSeconds;
+      if (r.solved) totals.solved++;
+      perTask.set(t.id, r.solved);
+    }
+    if (!(await end('done', `${totals.solved} of ${totals.total} solved`))) return { kind: 'error', text: 'bench-end done failed; the run is not used' };
+    return { kind: 'done', solved: totals.solved, total: totals.total, engineerSeconds: Math.round(totals.seconds), perTask };
+  } catch (e) {
+    const text = `the runner failed during the bench: ${red(msg(e)).slice(0, 300)}`;
+    await end('error', text);
+    return { kind: 'error', text };
+  } finally {
+    await fx.benchRemove({ run }).catch((e: unknown) => fx.log(`bench run ${run}: removing its trees failed (${red(msg(e)).slice(0, 160)})`));
+  }
+}
+
+const unsolved = (failedStep: string, engineerSeconds: number, filesChanged: number): TaskAnswer =>
+  ({ kind: 'result', r: { solved: false, failedStep, engineerSeconds, filesChanged } });
+
+async function runTask(fx: RunnerEffects, c: { run: string; task: BenchTask; base: string; guidance: string; secrets: string[]; capMs: number }): Promise<TaskAnswer> {
+  const t = c.task;
+  const drop = [...t.judgeTests];
+  const { changeDir, sha: prepared } = await fx.benchPrepare({ run: c.run, task: t.id, base: c.base, revertPatch: t.revertPatch, drop });
+  const title = t.request.replace(/\s+/g, ' ').trim().slice(0, 120);
+  const m: Mission = { id: `B-${t.id}`, title, text: t.request, criteria: [], origin: 'owner' };
+
+  // ---- engineer (one attempt, the real change's caps; nothing it produced is shown anywhere) ----
+  const t0 = fx.now();
+  const eng = await fx.engineer({ changeDir, mission: m, attempt: 1, capMs: c.capMs, ...(c.guidance ? { guidance: c.guidance } : {}) });
+  const secs = Math.max(0, Math.round((fx.now() - t0) / 1000));
+  if (eng.quota) await fx.writeQuotaPause(eng.quota.until, `Claude 1's usage limit was reached (the engineer, bench ${t.id})`);
+  if (eng.containerAlive) return { kind: 'error', text: `the engineer's container could not be confirmed gone, so its tree was not used: ${eng.error ?? ''}` };
+  if (eng.quota) return { kind: 'stop', why: 'Claude 1\'s usage limit was reached (the quota pause is written)' };
+  if (fx.stopping()) return { kind: 'stop', why: 'the runner is stopping' };
+  if (!eng.ok) return unsolved('engineer', secs, 0);
+
+  // ---- commit + gates (the same gates as a real change; any hit fails the task: nothing is held for the owner) ----
+  const message = `evolve(${m.id}): ${title.slice(0, 60)}\n\nBench run ${c.run}, written by ${AGENTS.engineer} in the Workshop.\n`;
+  const sha = await fx.commit({ changeDir, parent: prepared, message });
+  if (sha === null) return unsolved('engineer', secs, 0);
+  const d = await fx.diff(changeDir, prepared, sha);
+  const g = gates({ diff: d.text, files: d.files, secrets: c.secrets, report: eng.report, message });
+  if (g.secretHits.length > 0) {
+    await fx.benchRemove({ run: c.run, task: t.id }); // the tree and every scratch object it made, before anything else
+    fx.log(`bench ${t.id}: secret gate hit (${g.secretHits.length}); tree and scratch objects deleted`);
+    return unsolved('gates', secs, d.files.length);
+  }
+  if (g.protectedHits.length > 0 || g.flags.length > 0) return unsolved('gates', secs, d.files.length);
+  await fx.importObjects(changeDir, c.base, sha);
+  const tc = await fx.typecheck({ changeDir, sha, name: m.id });
+  if (!tc.ok) return unsolved('typecheck', secs, d.files.length);
+
+  // ---- the judge: the judge files on top of the engineer's commit, at an incoming/evolve-bench-* ref (P1) ----
+  const judged = await fx.benchJudgeCommit({ changeDir, parent: sha, files: t.judgeFiles, message: `bench ${c.run}: the judge tests of ${t.id}\n` });
+  const ref = benchRef(c.run, t.id);
+  await fx.setRef(ref, judged);
+  let a: GuardTestAnswer | { kind: 'stop'; why: string };
+  try {
+    a = await guardTestWaiting(fx, ref, t.judgeTests);
+  } finally {
+    await fx.deleteRef(ref).catch((e: unknown) => fx.log(`bench ${t.id}: deleting ${ref} failed (${msg(e).slice(0, 160)})`));
+  }
+  if (a.kind === 'stop') return a;
+  if (a.kind === 'error') return { kind: 'error', text: `the Guard's test run failed: ${a.text.slice(0, 300)}` };
+  if (a.kind === 'busy') return { kind: 'error', text: 'the Guard stayed busy' };
+  const results = a.results;
+  const solved = t.judgeTests.every((p) => results.get(p) === true);
+  return solved ? { kind: 'result', r: { solved: true, failedStep: null, engineerSeconds: secs, filesChanged: d.files.length } } : unsolved('judge', secs, d.files.length);
+}
+
+/** busy (exit 4) is waited for in place (TIMING.busyWaitMs, at most busyMaxMs), with the kill switches checked between waits */
+async function guardTestWaiting(fx: RunnerEffects, ref: string, judge: string[]): Promise<GuardTestAnswer | { kind: 'stop'; why: string }> {
+  const { scripts, serverTests } = judgeArgs(judge);
+  const t0 = fx.now();
+  for (;;) {
+    const a = await fx.guardTest(ref, scripts, serverTests);
+    if (a.kind !== 'busy') return a;
+    if (fx.now() - t0 + TIMING.busyWaitMs > TIMING.busyMaxMs) return { kind: 'error', text: `the Guard stayed busy for ${Math.round(TIMING.busyMaxMs / 60_000)} min` };
+    await fx.sleep(TIMING.busyWaitMs);
+    const why = await stopReason(fx);
+    if (why !== null) return { kind: 'stop', why: `${why} (while waiting for the busy Guard)` };
+  }
+}
