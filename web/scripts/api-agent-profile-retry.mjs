@@ -28,9 +28,10 @@ try {
     // block the catalog GET (only /agents itself, not /agents/:id/...) until the script lets it through
     const CATALOG = /\/api\/v1\/agents(\?|$)/;
     let blocked = true;
-    let served = 0;
+    let served = 0, through = 0;
     await p.route(CATALOG, (route) => {
       if (route.request().method() === 'GET' && blocked) { served++; return route.fulfill({ status: 500, contentType: 'application/json', body: JSON.stringify({ code: 'INTERNAL', message: 'mocked failure' }) }); }
+      if (route.request().method() === 'GET') through++;
       return route.continue();
     });
 
@@ -44,8 +45,11 @@ try {
     check('the shell stays closed while the catalog failed (no navigation rail)', (await p.locator('.rail-nav').count()) === 0);
     check('the profile is not shown while the catalog failed', (await p.getByRole('heading', { name: agent.name, exact: true }).count()) === 0);
 
+    // I3: the Retry click itself must send the read: nothing got through before it, and a GET goes through within about 1 s
+    check('no request got through before the Retry click', through === 0, `through ${through}`);
     blocked = false;
     await retry.click();
+    check('the Retry click sends the read within about 1 s', await until(async () => through > 0, 1000, 25), `through ${through}`);
     await settle(p);
     check('after Retry the shell opens on the profile', await until(async () => (await p.getByRole('heading', { name: agent.name, exact: true }).count()) === 1, 15000));
     check('after Retry the alert is gone', await until(async () => (await alert.count()) === 0, 5000));

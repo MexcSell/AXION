@@ -42,9 +42,10 @@ try {
 
     // from now on every latest-ledger GET (the one the dialog makes) fails, until just before the Retry click
     const LD = /\/api\/v1\/missions\/[^/]+\/ledgers(\?|$)/;
-    let failing = true, served = 0;
+    let failing = true, served = 0, through = 0;
     await p.route(LD, (route) => {
       if (route.request().method() === 'GET' && failing) { served++; return route.fulfill({ status: 500, contentType: 'application/json', body: JSON.stringify({ code: 'INTERNAL', message: 'mocked failure' }) }); }
+      if (route.request().method() === 'GET') through++;
       return route.continue();
     });
 
@@ -64,8 +65,11 @@ try {
 
     const retry = alert.getByRole('button', { name: 'Retry' });
     check('Editor: the alert offers Retry', (await retry.count()) === 1);
+    // I3: the Retry click itself must send the read: nothing got through before it, and a GET goes through within about 1 s
+    check('Editor: no request got through before the Retry click', through === 0, `through ${through}`);
     failing = false;
     await retry.click();
+    check('Editor: the Retry click sends the read within about 1 s', await until(async () => through > 0, 1000, 25), `through ${through}`);
     check('Editor: after Retry the form shows the server version', await until(async () => (await p.locator('#ld-given').inputValue()) === 'server fact 2', 10000));
     check('Editor: after Retry the inputs are enabled', !(await p.locator('#ld-given').isDisabled()));
     check('Editor: after Retry the alert is gone', await until(async () => (await alert.count()) === 0, 5000));

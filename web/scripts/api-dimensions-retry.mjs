@@ -20,9 +20,10 @@ p.on('pageerror', (e) => errors.push(e.message));
 try {
   // every GET /company/dimensions answers 500 until just before the Retry click (the panel's first load sends more than one
   // GET in the dev server: StrictMode runs its effect twice, so a fail-once mock is used up by a discarded run)
-  let failed = 0, failing = true;
+  let failed = 0, failing = true, through = 0;
   await p.route(/\/api\/v1\/company\/dimensions(\?|$)/, (route) => {
     if (route.request().method() === 'GET' && failing) { failed++; return route.fulfill({ status: 500, contentType: 'application/json', body: JSON.stringify({ code: 'INTERNAL', message: 'mocked failure' }) }); }
+    if (route.request().method() === 'GET') through++;
     return route.continue();
   });
 
@@ -35,8 +36,11 @@ try {
   const retry = alert.locator('[data-dimensions-retry]');
   check('the alert offers a Retry button [data-dimensions-retry]', (await retry.count()) === 1);
 
+  // I3: the Retry click itself must send the read: nothing got through before it, and a GET goes through within about 1 s
+  check('no request got through before the Retry click', through === 0, `through ${through}`);
   failing = false;
   await retry.click();
+  check('the Retry click sends the read within about 1 s', await until(async () => through > 0, 1000, 25), `through ${through}`);
   await settle(p);
   check('after Retry the panel is data-dimensions=ready', await until(async () => (await p.locator('[data-dimensions="ready"]').count()) === 1, 15000));
   check('after Retry the panel shows six rows', await until(async () => (await p.locator('[data-dimensions="ready"] [data-dimension]').count()) === 6, 5000));

@@ -44,10 +44,12 @@ try {
 
     // the older page (?before=) answers 500 until released
     const OLDER = /\/api\/v1\/missions\/[^/]+\/ledgers\/task\/versions\?before=/;
-    let failing = true;
-    await p.route(OLDER, (route) => (failing && route.request().method() === 'GET'
-      ? route.fulfill({ status: 500, contentType: 'application/json', body: JSON.stringify({ code: 'INTERNAL', message: 'mocked failure' }) })
-      : route.continue()));
+    let failing = true, through = 0;
+    await p.route(OLDER, (route) => {
+      if (failing && route.request().method() === 'GET') return route.fulfill({ status: 500, contentType: 'application/json', body: JSON.stringify({ code: 'INTERNAL', message: 'mocked failure' }) });
+      if (route.request().method() === 'GET') through++;
+      return route.continue();
+    });
 
     await goto(`/missions/${id}?tab=ledger`);
     check('Ledger tab: the ledgers load', await until(async () => (await p.locator('.ld-root[data-ledger-state="ready"]').count()) === 1, 15000));
@@ -63,10 +65,13 @@ try {
     check('History: the failed older page is announced in role=alert', named, named ? '' : `saw: ${seen.join(' | ').slice(0, 160)}`);
     check('History: v1 is still not listed after the failure', (await hist.locator('[data-version="1"]').count()) === 0);
 
-    failing = false;
     const retry = hist.locator('[role=alert]').getByRole('button', { name: 'Retry' });
     check('History: the alert offers a retry', (await retry.count()) === 1);
+    // I3: the Retry click itself must send the read: nothing got through before it, and a GET goes through within about 1 s
+    check('History: no request got through before the Retry click', through === 0, `through ${through}`);
+    failing = false;
     await retry.click();
+    check('History: the Retry click sends the read within about 1 s', await until(async () => through > 0, 1000, 25), `through ${through}`);
     check('History: after the retry the older versions appear', await until(async () => (await hist.locator('[data-version="1"]').count()) === 1, 10000));
     check('History: after the retry the alert is gone', await until(async () => (await texts(hist)).length === 0, 10000), (await texts(hist).catch(() => [])).join(' | ').slice(0, 160));
     check('History: all pages are loaded (no more "Load older versions")', (await older.count()) === 0);
