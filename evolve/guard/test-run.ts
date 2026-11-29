@@ -1,21 +1,33 @@
-// `axion-guard test <ref> [--scripts a.mjs,b.mjs] [--server-tests server/test/x.test.ts,...]` (step 4, Task 2): runs chosen
-// test files on one commit in the Guard's checks image, read-only. The runner uses it for the proof check (a new test must
-// fail on the base tree and pass on the candidate) and for judging benchmark tasks.
+// `axion-guard test <ref> [--scripts a.mjs,b.mjs] [--server-tests server/test/x.test.ts,...] [--approve <sha> --approve-base <sha>]`
+// (step 4, Task 2): runs chosen test files on one commit in the Guard's checks image, read-only. The runner uses it for the
+// proof check (a new test must fail on the base tree and pass on the candidate) and for judging benchmark tasks.
 //
-//   under the Guard lock (exit 4 when held): resolve <ref> → sha; history `test` start; build (the deploy's build()); the
-//   checks image runs run-checks.sh with AXION_CHECKS_MODE=scripts (only the listed files, each on its own); history `test`
-//   end with `results: [{file, kind, pass, seconds}]` keyed by repo path (web/scripts/x.mjs, server/test/y.test.ts); one
-//   JSON line on stdout {sha, results, ok} (ok = every file passed). Exit 0 when it ran (whatever passed), 1 on an error.
+//   under the Guard lock (exit 4 when held): resolve <ref> → sha; history `test` start; classify (S4-R25: the diff from the
+//   live commit, evolve/main, to sha against the Guard's installed protected.txt, as a deploy does); build (the deploy's
+//   build()); the checks image runs run-checks.sh with AXION_CHECKS_MODE=scripts (only the listed files, each on its own);
+//   history `test` end with `results: [{file, kind, pass, seconds}]` keyed by repo path (web/scripts/x.mjs,
+//   server/test/y.test.ts); one JSON line on stdout {sha, results, ok} (ok = every file passed). Exit 0 when it ran
+//   (whatever passed), 1 on an error, 3 refused (protected paths, no matching approval), 4 busy.
 //
-// It never records an `outcome`, never writes state.json, never touches the slots, the front or evolve/main. Every history
-// line it writes has step `test` (the scorecard and the runner's signals read `checks` lines: a test run is never one).
-// An error (no summary.json, a container that did not finish, a listed file missing from the tree, a file without a
-// result) is exit 1 with `ok:false` on the end event and no `results`: an infrastructure failure must never look like a
-// failing test (the proof check reads "fails on the base" as proof). A server file that does not compile (vitest cannot
-// load it) is a result: pass false.
+// S4-R25: a protected hit is refused before any build (candidate code never runs in the checks image without the owner's
+// approval): end event {ok:false, outcome:'needs_owner', hits, base: <live sha>, detail}, exit 3. The exception is an
+// approval bound to exactly this commit on exactly this live commit (`--approve <sha> --approve-base <live sha>`, the
+// deploy's rule; both flags are required together here, so the base is never filled in silently).
+// S4-R27: when fx.build() throws (the app or the checks image of the commit did not build), the end event carries
+// {ok:false, failedStep:'build', reason, detail}; other errors carry their own failedStep (classify, checks) or none.
+//
+// It never writes an `event:'outcome'` line (the `outcome` field appears only on the needs_owner refusal's end event; every
+// history reader that counts outcomes filters on event 'outcome'), never writes state.json, never touches the slots, the
+// front or evolve/main. Every history line it writes has step `test` (the scorecard and the runner's signals read `checks`
+// lines: a test run is never one). An error (no summary.json, a container that did not finish, a listed file missing from
+// the tree, a file without a result) is exit 1 with `ok:false` on the end event and no `results`: an infrastructure failure
+// must never look like a failing test (the proof check reads "fails on the base" as proof). A server file that does not
+// compile (vitest cannot load it) is a result: pass false.
 
 import type { HistoryEntry } from './deploy.ts';
 import { E2E_SCRIPT_NAME_RE } from './e2e-scripts.ts';
+import { classify } from './classify.ts';
+import type { Change } from './deploy.ts';
 
 /** a server test file, as a repo path; also no `..`, no `//`, no `/./` (pinned against run-checks.sh by test-run.test.ts) */
 export const SERVER_TEST_RE = /^server\/test\/[A-Za-z0-9_./-]+\.test\.ts$/;
@@ -73,32 +85,74 @@ export function resultsFromSummary(summary: unknown, t: TestFiles): TestFileResu
 
 export type TestEffects = {
   resolve(ref: string): Promise<string>;
+  /** the live commit (evolve/main) */
+  liveSha(): Promise<string>;
+  /** changed paths from `base` to `sha` (the deploy's diff) */
+  diff(base: string, sha: string): Promise<Change[]>;
   build(sha: string): Promise<string>;
   /** scripts-mode checks of the built image; removes the checks and the app image it ran (P2) */
   testChecks(image: string, t: TestFiles): Promise<{ results: TestFileResult[] }>;
   record(entry: HistoryEntry): Promise<void>;
 };
 
+export type TestOptions = {
+  /** protected-path rules, parsed from the Guard's own installed protected.txt (never the candidate's) */
+  rules: string[];
+  /** the owner's approval: counts only when sha === the resolved commit AND base === the live commit (S4-R25) */
+  approve?: { sha: string; base: string };
+};
+
 export type TestOutput = { sha: string; results: TestFileResult[]; ok: boolean };
+/** S4-R25: refused before any build; the CLI exits 3 */
+export type TestRefusal = { sha: string; needsOwner: true; hits: string[]; base: string; reason: string };
+
+/** an error after the start event: `failedStep` is the phase that threw (S4-R27: 'build' only when build() threw) */
+export class TestFailed extends Error {
+  readonly failedStep: 'classify' | 'build' | 'checks';
+  constructor(failedStep: 'classify' | 'build' | 'checks', message: string) { super(message); this.failedStep = failedStep; }
+}
 
 const msg = (e: unknown) => (e instanceof Error ? e.message : String(e));
 const tail = (s: string, n = 600) => (s.length > n ? `…${s.slice(-n)}` : s);
+const SHA_RE = /^[0-9a-f]{40}$/;
 
-/** Call under the Guard lock. Throws on an error, after the `test` end event (ok:false) when the run had started. */
-export async function runTest(fx: TestEffects, ref: string, t: TestFiles): Promise<TestOutput> {
+/**
+ * Call under the Guard lock. Returns the results, or a refusal (protected paths without a matching approval; nothing was
+ * built). Throws on an error: a TestFailed (with its failedStep) after the `test` end event (ok:false) when the run had started.
+ */
+export async function runTest(fx: TestEffects, ref: string, t: TestFiles, o: TestOptions): Promise<TestOutput | TestRefusal> {
   const problems = testFilesProblems(t);
   if (problems.length) throw new Error(problems.join('; '));
+  if (!Array.isArray(o.rules) || !o.rules.every((r) => typeof r === 'string')) throw new Error('rules must be a list of strings');
+  if (o.approve && (!SHA_RE.test(o.approve.sha) || !SHA_RE.test(o.approve.base))) throw new Error('the approval needs two full 40-char lowercase shas');
   const sha = await fx.resolve(ref);
   const files = [...t.scripts.map(scriptPath), ...t.serverTests];
   const at = () => new Date().toISOString();
   await fx.record({ at: at(), sha, step: 'test', event: 'start', detail: `${ref}: ${files.join(' ')}` });
+  let phase: TestFailed['failedStep'] = 'classify';
   let results: TestFileResult[];
   try {
+    // S4-R25: the same rule as the deploy's classify step: the live commit to this one, against the installed rules
+    const live = await fx.liveSha();
+    if (!SHA_RE.test(live)) throw new Error(`liveSha() returned ${JSON.stringify(live)}, not a full commit sha`);
+    const { hits } = classify(await fx.diff(live, sha), o.rules);
+    const approved = o.approve !== undefined && o.approve.sha === sha && o.approve.base === live;
+    if (hits.length > 0 && !approved) {
+      const reason = `protected: ${hits.join(', ')}; axion-guard test runs a commit with protected changes only with the owner's approval of commit ${sha} on base ${live}`
+        + (o.approve ? ` (the approval given is of ${o.approve.sha} on base ${o.approve.base})` : '');
+      await fx.record({ at: at(), sha, step: 'test', event: 'end', ok: false, outcome: 'needs_owner', hits, base: live, detail: tail(reason) });
+      return { sha, needsOwner: true, hits, base: live, reason };
+    }
+    phase = 'build';
     const image = await fx.build(sha);
+    phase = 'checks';
     ({ results } = await fx.testChecks(image, t));
   } catch (e) {
-    try { await fx.record({ at: at(), sha, step: 'test', event: 'end', ok: false, detail: tail(msg(e)) }); } catch { /* the throw carries it */ }
-    throw e;
+    const reason = tail(msg(e));
+    try {
+      await fx.record({ at: at(), sha, step: 'test', event: 'end', ok: false, failedStep: phase, reason, detail: reason });
+    } catch { /* the throw carries it */ }
+    throw new TestFailed(phase, msg(e));
   }
   const passed = results.filter((r) => r.pass).length;
   await fx.record({ at: at(), sha, step: 'test', event: 'end', ok: true, detail: `${passed} of ${results.length} files passed`, results });

@@ -4,12 +4,16 @@
 //   axion-guard deploy <ref> [--approve <sha> [--approve-base <sha>]] [--watch <s>=600] [--front-port <port>] [--database <name>]
 //                            [--no-expect-leader] [--drain <s>=5]
 //   axion-guard status | rollback | revert | history [n=20] | front-port <port>
-//   axion-guard test <ref> [--scripts a.mjs,b.mjs] [--server-tests server/test/x.test.ts,...]
+//   axion-guard test <ref> [--scripts a.mjs,b.mjs] [--server-tests server/test/x.test.ts,...] [--approve <sha> --approve-base <sha>]
 //
 // test (step 4, test-run.ts): runs the chosen test files on one commit in the checks image, read-only: under the lock it
-// builds the commit and runs only those files (AXION_CHECKS_MODE=scripts), writes history `test` start/end lines (the end
-// line carries `results: [{file, kind, pass, seconds}]` keyed by repo path) and prints {sha, results, ok}. Exit 0 when it
-// ran (whatever passed), 1 on an error, 4 busy. It never records an outcome or touches state.json, slots, front, evolve/main.
+// classifies the commit against the live one (S4-R25, the installed protected.txt, as deploy), builds it and runs only those
+// files (AXION_CHECKS_MODE=scripts), writes history `test` start/end lines (the end line carries `results: [{file, kind,
+// pass, seconds}]` keyed by repo path) and prints {sha, results, ok}. Exit 0 when it ran (whatever passed), 1 on an error
+// (the end line's failedStep says where; 'build' = the commit's images did not build, S4-R27), 3 when a protected path
+// changed and no approval of exactly this commit on exactly the live commit was given (nothing built; the end line has
+// outcome needs_owner, hits, base), 4 busy. --approve and --approve-base go together here (no default base). It never
+// writes an outcome line or touches state.json, slots, front, evolve/main.
 //
 // revert: go back to the previous commit after a deploy that passed its watch (the previous slot is started again, the
 // front switched to it, evolve/main moved back by compare-and-swap). Only when nothing is deploying and a previous
@@ -52,7 +56,7 @@ export type Command =
   | { cmd: 'revert' }
   | { cmd: 'history'; n: number }
   | { cmd: 'front-port'; port: number }
-  | { cmd: 'test'; ref: string; scripts: string[]; serverTests: string[] }
+  | { cmd: 'test'; ref: string; scripts: string[]; serverTests: string[]; approve?: string; approveBase?: string }
   | {
     cmd: 'deploy'; ref: string; approve?: string; approveBase?: string; watchS: number; frontPort?: number; database?: string;
     expectLeader: boolean; drainS: number;
@@ -66,11 +70,12 @@ export const USAGE = `usage: axion-guard <command>
   axion-guard revert             (back to the previous commit after a deploy went live)
   axion-guard history [n=20]
   axion-guard front-port <port>
-  axion-guard test <ref> [--scripts a.mjs,b.mjs] [--server-tests server/test/x.test.ts,...]
-                           (runs only these files on that commit in the checks image; prints {sha, results, ok})
+  axion-guard test <ref> [--scripts a.mjs,b.mjs] [--server-tests server/test/x.test.ts,...] [--approve <sha> --approve-base <sha>]
+                           (runs only these files on that commit in the checks image; prints {sha, results, ok};
+                           a protected change needs --approve <its sha> --approve-base <the live sha>, else exit 3)
 --front-port defaults to state.json's (first time 5290); --database defaults to axion and must be given while the live slot
 uses another database; --approve-base defaults to the live commit now.
-exit codes: 0 live/done/test ran, 1 rejected/rolled back/error, 2 usage, 3 needs the owner's approval, 4 another axion-guard holds the lock`;
+exit codes: 0 live/done/test ran, 1 rejected/rolled back/error, 2 usage, 3 needs the owner's approval (deploy and test), 4 another axion-guard holds the lock`;
 
 const SHA_RE = /^[0-9a-f]{40}$/;
 const DB_RE = /^[a-z_][a-z0-9_]{0,62}$/;
@@ -139,16 +144,26 @@ function parseDeploy(args: string[]): Command {
   };
 }
 
-/** `test <ref> [--scripts a.mjs,b.mjs] [--server-tests p,q]`: comma-separated lists; an empty value means none */
+/**
+ * `test <ref> [--scripts a.mjs,b.mjs] [--server-tests p,q] [--approve <sha> --approve-base <sha>]`: comma-separated lists; an
+ * empty value means none. The approval flags are full shas and go together (S4-R25: no default base for a test run).
+ */
 function parseTest(args: string[]): Command {
   let ref: string | undefined;
   const lists: { scripts?: string[]; serverTests?: string[] } = {};
+  const appr: { approve?: string; approveBase?: string } = {};
   for (let i = 0; i < args.length; i++) {
     const a = args[i];
     if (!a.startsWith('-')) {
       if (ref !== undefined) throw new UsageError(`test takes one ref, got ${ref} and ${a}`);
       if (!isPlainRef(a)) throw new UsageError(`not a plain ref or sha: ${JSON.stringify(a)}`);
       ref = a;
+      continue;
+    }
+    if (a === '--approve' || a === '--approve-base') {
+      const k = a === '--approve' ? 'approve' : 'approveBase';
+      if (appr[k] !== undefined) throw new UsageError(`${a} given twice`);
+      appr[k] = sha(args[++i], a);
       continue;
     }
     const key = a === '--scripts' ? 'scripts' : a === '--server-tests' ? 'serverTests' : undefined;
@@ -162,7 +177,8 @@ function parseTest(args: string[]): Command {
   const t = { scripts: lists.scripts ?? [], serverTests: lists.serverTests ?? [] };
   const p = testFilesProblems(t);
   if (p.length) throw new UsageError(`test: ${p.join('; ')}`);
-  return { cmd: 'test', ref, ...t };
+  if ((appr.approve === undefined) !== (appr.approveBase === undefined)) throw new UsageError('test: --approve and --approve-base go together');
+  return { cmd: 'test', ref, ...t, ...(appr.approve !== undefined ? { approve: appr.approve, approveBase: appr.approveBase } : {}) };
 }
 
 export function parseArgs(argv: string[]): Command {
@@ -461,6 +477,8 @@ export async function main(argv: string[], deps: MainDeps = {}): Promise<number>
       case 'test': {
         const c = cmd;
         return await locked(cfg, host, async () => {
+          // S4-R25: the Guard's own installed rules, never the candidate's (a missing file fails closed: exit 1)
+          const rules = parseRules(await readFile(join(cfg.evolveDir, 'protected.txt'), 'utf8'));
           // read-only: no state.json write; the context's port and database are never used (no slot, no front)
           const fx = makeEffects(cfg, host, ctxOf(null));
           // no other Guard runs (we hold the lock): whatever a killed run left behind goes now (as a deploy does)
@@ -470,7 +488,14 @@ export async function main(argv: string[], deps: MainDeps = {}): Promise<number>
           } catch (e) {
             err(`axion-guard: warning: sweeping leftovers failed: ${msg(e)}`);
           }
-          const r = await runTest(fx, c.ref, { scripts: c.scripts, serverTests: c.serverTests });
+          const approve = c.approve !== undefined && c.approveBase !== undefined ? { sha: c.approve, base: c.approveBase } : undefined;
+          const r = await runTest(fx, c.ref, { scripts: c.scripts, serverTests: c.serverTests }, { rules, approve });
+          if ('needsOwner' in r) {
+            out(JSON.stringify({ sha: r.sha, needsOwner: true, hits: r.hits, base: r.base }));
+            out(`needs the owner's approval: protected paths changed: ${r.hits.join(', ')}`);
+            out(`to approve: run the same axion-guard test again with --approve ${r.sha} --approve-base ${r.base}`);
+            return 3;
+          }
           out(JSON.stringify(r));
           return 0;
         });

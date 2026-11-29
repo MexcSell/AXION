@@ -7,13 +7,16 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { main, parseArgs, UsageError } from './cli.ts';
-import { isServerTestPath, resultsFromSummary, runTest, SERVER_TEST_RE } from './test-run.ts';
+import { isServerTestPath, resultsFromSummary, runTest, SERVER_TEST_RE, TestFailed } from './test-run.ts';
 import type { TestEffects } from './test-run.ts';
 import type { HistoryEntry } from './deploy.ts';
 import { fakeHost } from './testing.ts';
 
 const SHA = 'c'.repeat(40);
+const LIVE = 'b'.repeat(40);
 const SRV = 'server/test/evolve2-web-files-limit.test.ts';
+/** the diff live → SHA of the fake repo (git diff --name-status -z -M): a new test file and a product file, none protected */
+const DIFF_OK = `A\0${SRV}\0M\0web/src/app.ts\0`;
 
 function root() {
   const dir = mkdtempSync(join(tmpdir(), 'guard-test-'));
@@ -31,15 +34,23 @@ function run(dir: string, f: ReturnType<typeof fakeHost>, argv: string[]) {
     .then((code) => ({ code, out, err }));
 }
 
-/** a fake host for one whole test run: git resolves the ref, build succeeds, the checks container writes `summary` */
-function testHost(summary: unknown | null, code = 1) {
+/**
+ * a fake host for one whole test run: git resolves the ref (evolve/main or the sha itself) and the live commit LIVE, the diff
+ * LIVE → SHA is `diff`, build succeeds unless `failBuild` names the nth docker build (1 = the first) to fail, and the checks
+ * container writes `summary`
+ */
+function testHost(summary: unknown | null, code = 1, o: { diff?: string; failBuild?: number } = {}) {
+  let builds = 0;
   return fakeHost((c) => {
     const a = c.args;
     if (c.cmd === 'id') return { stdout: a[0] === '-u' ? '998\n' : '997\n' };
     if (c.cmd === 'tar') return {};
+    if (c.cmd === 'docker' && a[0] === 'build' && ++builds === o.failBuild) return { code: 1, stderr: 'vite: cannot resolve ./x.css' };
     if (c.cmd === 'git') {
       const g = a.slice(2).join(' ');
-      if (g === 'rev-parse --verify evolve/main^{commit}') return { stdout: `${SHA}\n` };
+      if (g === 'rev-parse --verify evolve/main^{commit}' || g === `rev-parse --verify ${SHA}^{commit}`) return { stdout: `${SHA}\n` };
+      if (g === 'rev-parse --verify refs/heads/evolve/main^{commit}') return { stdout: `${LIVE}\n` };
+      if (g === `diff --name-status -z -M ${LIVE} ${SHA}`) return { stdout: o.diff ?? DIFF_OK };
       if (g === `ls-tree -r -z --name-only ${SHA}`) return { stdout: `${SRV}\0` };
       if (g.startsWith('archive ')) return {};
       return { code: 128, stderr: `fatal: unexpected git ${g}` };
@@ -172,24 +183,129 @@ test('main test: no summary.json, or a file without a result → exit 1, end eve
     const h = history(dir);
     assert.deepEqual(h.map((e) => [e.step, e.event, e.ok]), [['test', 'start', undefined], ['test', 'end', false]]);
     assert.equal(h[1].results, undefined);
-    assert.ok(!h.some((e) => e.event === 'outcome'));
+    assert.equal(h[1].failedStep, 'checks', 'S4-R27: a checks error is never failedStep build');
+    assert.ok(!h.some((e) => e.event === 'outcome' || 'outcome' in e));
     const checks = f.calls.find((c) => c.args.some((x) => x.startsWith('axion-checks:')) && c.args[0] === 'run')!;
     const tag = checks.args.find((x) => x.startsWith('axion-checks:'))!.slice('axion-checks:'.length);
     assert.ok(f.lines().includes(`docker image rm axion-app:${tag}`), 'the app image goes on an error too');
   }
 });
 
-test('runTest: an unresolvable ref throws before any history line; a failed build records the end ok:false', async () => {
+test('runTest: an unresolvable ref throws before any history line; a failed build records the end ok:false with failedStep build (S4-R27); other errors their own step', async () => {
   const hist: HistoryEntry[] = [];
   const fx = (o: Partial<TestEffects>): TestEffects => ({
-    resolve: async () => SHA, build: async () => 'tag', testChecks: async () => ({ results: [] }), record: async (e) => { hist.push(e); }, ...o,
+    resolve: async () => SHA, liveSha: async () => LIVE, diff: async () => [], build: async () => 'tag', testChecks: async () => ({ results: [] }),
+    record: async (e) => { hist.push(e); }, ...o,
   });
-  await assert.rejects(runTest(fx({ resolve: async () => { throw new Error('git rev-parse: unknown revision'); } }), 'nope', { scripts: ['a.mjs'], serverTests: [] }), /unknown revision/);
+  const one = { scripts: ['a.mjs'], serverTests: [] };
+  const opts = { rules: ['server/migrations/**'] };
+  await assert.rejects(runTest(fx({ resolve: async () => { throw new Error('git rev-parse: unknown revision'); } }), 'nope', one, opts), /unknown revision/);
   assert.equal(hist.length, 0);
-  await assert.rejects(runTest(fx({ build: async () => { throw new Error('docker build: no space'); } }), 'evolve/main', { scripts: ['a.mjs'], serverTests: [] }), /no space/);
-  assert.deepEqual(hist.map((e) => [e.step, e.event, e.ok]), [['test', 'start', undefined], ['test', 'end', false]]);
+  await assert.rejects(runTest(fx({ build: async () => { throw new Error('docker build: no space'); } }), 'evolve/main', one, opts),
+    (e: unknown) => e instanceof TestFailed && e.failedStep === 'build' && /no space/.test(e.message));
+  assert.deepEqual(hist.map((e) => [e.step, e.event, e.ok, e.failedStep]), [['test', 'start', undefined, undefined], ['test', 'end', false, 'build']]);
   assert.match(hist[1].detail ?? '', /no space/);
-  await assert.rejects(runTest(fx({}), 'evolve/main', { scripts: [], serverTests: [] }), /names no test file/);
+  assert.match(hist[1].reason ?? '', /^docker build: no space/);
+  hist.length = 0;
+  await assert.rejects(runTest(fx({ testChecks: async () => { throw new Error('no summary.json'); } }), 'evolve/main', one, opts),
+    (e: unknown) => e instanceof TestFailed && e.failedStep === 'checks');
+  assert.equal(hist[1].failedStep, 'checks');
+  hist.length = 0;
+  await assert.rejects(runTest(fx({ diff: async () => { throw new Error('git diff: bad object'); } }), 'evolve/main', one, opts),
+    (e: unknown) => e instanceof TestFailed && e.failedStep === 'classify');
+  assert.deepEqual(hist.map((e) => [e.event, e.ok, e.failedStep]), [['start', undefined, undefined], ['end', false, 'classify']]);
+  hist.length = 0;
+  await assert.rejects(runTest(fx({ liveSha: async () => 'main' }), 'evolve/main', one, opts), /not a full commit sha/);
+  assert.equal(hist[1].failedStep, 'classify');
+  await assert.rejects(runTest(fx({}), 'evolve/main', { scripts: [], serverTests: [] }, opts), /names no test file/);
+  await assert.rejects(runTest(fx({}), 'evolve/main', one, { rules: opts.rules, approve: { sha: 'HEAD', base: LIVE } }), /two full 40-char/);
+});
+
+test('runTest (S4-R25): a protected hit is refused before any build unless approved for exactly this sha on exactly the live sha', async () => {
+  const calls: string[] = [];
+  const hist: HistoryEntry[] = [];
+  const fx: TestEffects = {
+    resolve: async () => SHA, liveSha: async () => LIVE,
+    diff: async (b, s) => { calls.push(`diff ${b} ${s}`); return [{ path: 'server/migrations/0099_x.sql', status: 'A' }, { path: 'web/src/a.ts', status: 'M' }]; },
+    build: async () => { calls.push('build'); return 'tag'; },
+    testChecks: async () => { calls.push('checks'); return { results: [{ file: 'web/scripts/a.mjs', kind: 'script', pass: true, seconds: 1 }] }; },
+    record: async (e) => { hist.push(e); },
+  };
+  const one = { scripts: ['a.mjs'], serverTests: [] };
+  const rules = ['server/migrations/**'];
+  for (const approve of [undefined, { sha: SHA, base: 'd'.repeat(40) }, { sha: 'e'.repeat(40), base: LIVE }]) {
+    calls.length = 0; hist.length = 0;
+    const r = await runTest(fx, 'evolve/main', one, { rules, approve });
+    assert.deepEqual(r, { sha: SHA, needsOwner: true, hits: ['server/migrations/0099_x.sql'], base: LIVE, reason: (r as { reason: string }).reason }, JSON.stringify(approve));
+    assert.deepEqual(calls, [`diff ${LIVE} ${SHA}`], 'nothing is built');
+    assert.deepEqual(hist.map((e) => [e.step, e.event, e.ok, e.outcome]), [['test', 'start', undefined, undefined], ['test', 'end', false, 'needs_owner']]);
+    assert.deepEqual([hist[1].hits, hist[1].base], [['server/migrations/0099_x.sql'], LIVE]);
+    assert.match(hist[1].detail ?? '', /^protected: server\/migrations\/0099_x\.sql/);
+    assert.ok(!hist.some((e) => e.event === 'outcome'));
+  }
+  calls.length = 0; hist.length = 0;
+  const ok = await runTest(fx, 'evolve/main', one, { rules, approve: { sha: SHA, base: LIVE } });
+  assert.deepEqual(ok, { sha: SHA, results: [{ file: 'web/scripts/a.mjs', kind: 'script', pass: true, seconds: 1 }], ok: true });
+  assert.deepEqual(calls, [`diff ${LIVE} ${SHA}`, 'build', 'checks']);
+  assert.deepEqual(hist.map((e) => [e.event, e.ok, e.outcome]), [['start', undefined, undefined], ['end', true, undefined]]);
+});
+
+test('main test (S4-R25): a protected change → exit 3, the end event {ok:false, outcome:needs_owner, hits, base}, no build; the matching approval runs; another base is refused', async () => {
+  const PROT = `A\0${SRV}\0M\0server/package.json\0`;
+  const argv = ['test', 'evolve/main', '--scripts', 'api-dimensions-retry.mjs', '--server-tests', SRV];
+  for (const extra of [[], ['--approve', SHA, '--approve-base', 'd'.repeat(40)], ['--approve', 'e'.repeat(40), '--approve-base', LIVE]]) {
+    const dir = root();
+    const f = testHost(SUMMARY, 1, { diff: PROT });
+    const r = await run(dir, f, [...argv, ...extra]);
+    assert.equal(r.code, 3, `${extra.join(' ')}: ${r.err.join('\n')}`);
+    assert.deepEqual(JSON.parse(r.out[0]), { sha: SHA, needsOwner: true, hits: ['server/package.json'], base: LIVE });
+    const h = history(dir);
+    assert.deepEqual(h.map((e) => [e.step, e.event, e.ok]), [['test', 'start', undefined], ['test', 'end', false]]);
+    assert.equal(h[1].outcome, 'needs_owner');
+    assert.deepEqual([h[1].hits, h[1].base], [['server/package.json'], LIVE]);
+    assert.match(h[1].detail ?? '', /protected: server\/package\.json/);
+    assert.equal(h[1].results, undefined);
+    assert.ok(!h.some((e) => e.event === 'outcome'), 'never an outcome line');
+    assert.ok(!f.lines().some((l) => /^docker (build|run)\b/.test(l) || / archive /.test(l)), `no build, no checks: ${f.lines().join('\n')}`);
+    assert.ok(!existsSync(join(dir, 'state.json')));
+    assert.ok(!existsSync(join(dir, 'guard.lock')), 'the lock is released');
+  }
+  const dir = root();
+  const f = testHost(SUMMARY, 1, { diff: PROT });
+  const r = await run(dir, f, [...argv, '--approve', SHA, '--approve-base', LIVE]);
+  assert.equal(r.code, 0, r.err.join('\n'));
+  assert.equal((JSON.parse(r.out[0]) as { sha: string }).sha, SHA);
+  const h = history(dir);
+  assert.deepEqual(h.map((e) => [e.event, e.ok]), [['start', undefined], ['end', true]]);
+  assert.equal(h[1].results?.length, 2);
+  assert.ok(f.lines().some((l) => l.startsWith('docker build ')), 'approved: it builds');
+});
+
+test('parseArgs test: --approve and --approve-base are full shas and go together', () => {
+  assert.deepEqual(parseArgs(['test', SHA, '--scripts', 'a.mjs', '--approve', SHA, '--approve-base', LIVE]),
+    { cmd: 'test', ref: SHA, scripts: ['a.mjs'], serverTests: [], approve: SHA, approveBase: LIVE });
+  for (const argv of [['--approve', SHA], ['--approve-base', LIVE], ['--approve', 'HEAD', '--approve-base', LIVE], ['--approve', SHA, '--approve-base', LIVE.toUpperCase()],
+    ['--approve', SHA, '--approve', SHA, '--approve-base', LIVE], ['--approve']]) {
+    assert.throws(() => parseArgs(['test', SHA, '--scripts', 'a.mjs', ...argv]), UsageError, argv.join(' '));
+  }
+});
+
+test('main test (S4-R27): the image or the checks image does not build → exit 1, the end event {ok:false, failedStep:build, reason}', async () => {
+  // docker builds in order: deps, app, browsers, checks (effects-docker build())
+  for (const n of [2, 4]) {
+    const dir = root();
+    const f = testHost(SUMMARY, 1, { failBuild: n });
+    const r = await run(dir, f, ['test', 'evolve/main', '--server-tests', SRV]);
+    assert.equal(r.code, 1, `build ${n}`);
+    assert.deepEqual(r.out, []);
+    const h = history(dir);
+    assert.deepEqual(h.map((e) => [e.step, e.event, e.ok, e.failedStep]), [['test', 'start', undefined, undefined], ['test', 'end', false, 'build']]);
+    assert.match(h[1].reason ?? '', /vite: cannot resolve \.\/x\.css/);
+    assert.match(h[1].detail ?? '', /vite: cannot resolve/);
+    assert.equal(h[1].results, undefined);
+    assert.ok(!h.some((e) => e.event === 'outcome' || 'outcome' in e));
+    assert.ok(!f.lines().some((l) => l.startsWith('docker run ')), 'no checks container');
+  }
 });
 
 // ---- run-checks.sh from its S4-RUN-BEGIN marker to the end, against a fake /app, with a fake node on PATH ----

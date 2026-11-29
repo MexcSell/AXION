@@ -55,8 +55,9 @@ export type Outcome = 'live' | 'rejected' | 'rolled_back' | 'needs_owner';
 
 /**
  * One line of evolve history: a step's start/end, or the deploy's outcome (event 'outcome'). Step 4: `axion-guard test`
- * writes only `test` start/end lines (never an outcome; `test` is not in STEPS, so it is never a deploy's step); its end
- * line carries `results` (test-run.ts).
+ * writes only `test` start/end lines (never an event 'outcome'; `test` is not in STEPS, so it is never a deploy's step); its
+ * end line carries `results` when it ran, `failedStep` (S4-R27: 'build') on an error, and `outcome: 'needs_owner'` with
+ * `hits` and `base` when it refused a protected change (S4-R25) (test-run.ts).
  */
 export type HistoryEntry = {
   at: string;
