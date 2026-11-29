@@ -142,7 +142,11 @@ export type BenchRunRow = {
   /** per-task results; null for a holdout run (by design: holdout shows aggregates only) */
   results: { taskId: string; solved: boolean; failedStep: string | null; engineerSeconds: number; filesChanged: number }[] | null;
 };
-export type CliStrategyRow = { version: number; engineerGuidance: string; ideaGuidance: string; state: string };
+export type CliStrategyRow = { version: number; engineerGuidance: string; ideaGuidance: string; state: string;
+  /** Task 6 (the proposer's decisions list): when `strategy-list` answers them; absent = unknown */
+  decidedAt?: string | null; decisionReason?: string | null;
+  /** the aggregate scores only (StrategyBench): never per-task results */
+  bench?: { trainSolved: number; trainTotal: number; holdoutSolved: number | null; holdoutTotal: number | null; engineerSeconds: number } | null };
 
 export interface BenchCli {
   /** `claimable`: whether `next` would claim now (reads only); `halted`: the run halt or the Settings pause (the reason) */
@@ -184,7 +188,9 @@ export interface BenchEffects {
 // ---- one run ----
 
 export type BenchOutcome =
-  | { kind: 'done'; solved: number; total: number; engineerSeconds: number; perTask: Map<string, boolean> }
+  | { kind: 'done'; solved: number; total: number; engineerSeconds: number; perTask: Map<string, boolean>;
+      /** the run's id (Task 6: the strategy-decide bench's runIds) */
+      run?: string }
   | { kind: 'stopped' } | { kind: 'error'; text: string };
 
 const msg = (e: unknown) => (e instanceof Error ? e.message : String(e));
@@ -353,7 +359,7 @@ async function benchRun(fx: RunnerEffects, o: { strategy: { version: number; eng
       perTask.set(t.id, r.solved);
     }
     if (!(await end('done', `${totals.solved} of ${totals.total} solved`))) return { kind: 'error', text: 'bench-end done failed; the run is not used' };
-    return { kind: 'done', solved: totals.solved, total: totals.total, engineerSeconds: Math.round(totals.seconds), perTask };
+    return { kind: 'done', solved: totals.solved, total: totals.total, engineerSeconds: Math.round(totals.seconds), perTask, run };
   } catch (e) {
     const text = `the runner failed during the bench: ${red(msg(e)).slice(0, 300)}`;
     await end('error', text);

@@ -36,6 +36,8 @@
 // or an error ⇒ the next attempt with the reason; Guard busy ⇒ wait in place (never an attempt, never a re-claim), past 30 min ⇒
 // failed. Its time is Guard time (off the wall cap). Not for a revert or --inject-failure; `once --inject-vacuous` (P11) adds a
 // vacuous test after the engineer and always ends failed at the proof check (never held, never deployed).
+// Step 4 (Task 6, S4-R15): an idle tick or the day cap may run the day's self-improvement cycle (selfimprove.ts: propose, screen,
+// bench, decide), under the same lock; its bench stops between tasks when a mission becomes claimable (C7).
 
 import { gates, loadRules, redactSecrets } from './gates.ts';
 import type { GateResult } from './gates.ts';
@@ -59,6 +61,8 @@ import { classifyChange, runProof, vacuousPath } from './proof.ts';
 import type { GuardTestAnswer, ProofFileResult, ProofRun } from './proof.ts';
 import { closeLeftoverBenchRuns } from './bench.ts';
 import type { BenchCli, BenchEffects } from './bench.ts';
+import { selfImproveTick } from './selfimprove.ts';
+import type { CycleScores, SelfImproveCli, SelfImproveEffects } from './selfimprove.ts';
 
 export type Refusal = { error: string; [k: string]: unknown };
 export type WriteResult = { ok: true } | { ok: false; refusal: Refusal };
@@ -101,8 +105,11 @@ export type EvolveRunnerStatus = {
   blockedAreas: string[]; lastIdeaAt: string | null;
 };
 
-/** server/src/cli/evolve-missions.ts through the live image (effects.ts). Exit 1 refusals come back as { ok: false }. Step 4 (Task 5): the bench commands (bench.ts). */
-export interface MissionCli extends BenchCli {
+/**
+ * server/src/cli/evolve-missions.ts through the live image (effects.ts). Exit 1 refusals come back as { ok: false }. Step 4: the
+ * bench commands (Task 5, bench.ts) and the self-improvement cycle's (Task 6, selfimprove.ts).
+ */
+export interface MissionCli extends BenchCli, SelfImproveCli {
   /** any failure of the check itself counts as halted (fail closed); also the Settings › Evolution pause */
   halted(): Promise<{ halted: boolean; reason?: string }>;
   recover(): Promise<string[]>;
@@ -124,8 +131,11 @@ export interface MissionCli extends BenchCli {
   signals(): Promise<CliSignals>;
   /** step 3: `file --origin idea`, the idea on stdin (the only way to set origin 'idea'); throws on failure */
   fileIdea(idea: IdeaInfo): Promise<{ id: string }>;
-  /** step 3 (G3): `settings-set`, the patch on stdin, no --by (the first approved administrator); throws on failure */
-  settingsSet(patch: { ideasEnabled?: boolean }): Promise<void>;
+  /**
+   * step 3 (G3): `settings-set`, the patch on stdin, no --by (the first approved administrator); throws on failure. Step 4 (Task 6):
+   * also `selfImproveEnabled` (`axion-evolve self-improve --on|--off`)
+   */
+  settingsSet(patch: { ideasEnabled?: boolean; selfImproveEnabled?: boolean }): Promise<void>;
   /**
    * step 3 (Task 7): `file --origin revert --of <mission> --commit <sha> --by <user id>` (a thumbs-down request of `config`):
    * the new revert mission, or `exists` (revert_exists: one was filed for that commit before); any other refusal (not_live,
@@ -156,7 +166,13 @@ export type HistoryEntry = {
     /** step 4 (Task 4): one proof check of an attempt (proof.ts): outcome passed, refused, error or busy, and per-file results */
     | 'proof'
     /** step 4 (Task 5): a bench run's start (outcome start), each task (task, outcome solved|unsolved) and its end (done|stopped|error) */
-    | 'bench';
+    | 'bench'
+    /**
+     * step 4 (Task 6): a self-improvement cycle (selfimprove.ts): `start` (before the GM's call: the evidence's hash and length, the
+     * removed tree paths), then one end line (promoted, refused, screened_out, stopped, skipped or error) with the version and the
+     * aggregate scores. P7: the day cap counts the distinct `cycle` ids of a UTC day.
+     */
+    | 'self-improve';
   mission?: string; attempt?: number; commit?: string; base?: string; ref?: string;
   /** an end's outcome (live, rolled_back, rejected, failed, needs_owner, stopped, gone, error, inject_live, requeued, settled, …) */
   outcome?: string; reason?: string; injected?: boolean; by?: string; since?: string;
@@ -176,6 +192,11 @@ export type HistoryEntry = {
   results?: ProofFileResult[];
   /** step 4 (Task 5), on bench lines: the run id, the task, the split, the purpose, the counts and engineer seconds */
   run?: string; task?: string; split?: string; purpose?: string; solved?: number; total?: number; seconds?: number;
+  /**
+   * step 4 (Task 6, S4-R10), on self-improve lines: the cycle id, the sha256 and byte length of the evidence block the proposer
+   * got, the paths removed from its tree, the candidate's version and the aggregate scores (never per-task results)
+   */
+  cycle?: string; evidenceSha256?: string; evidenceBytes?: number; removedPaths?: string[]; version?: number; scores?: CycleScores;
 };
 export type GuardStep = { step: string; event: 'start' | 'end'; ok?: boolean; detail?: string };
 export type GuardResult = { outcome: string; failedStep?: string; reason?: string; image?: string; hits?: string[]; base?: string };
@@ -195,8 +216,8 @@ export type Diff = { text: string; files: ClassifyInput[]; stat: string };
 export type RevertResult = { kind: 'ok'; sha: string; changeDir: string; parent: string } | { kind: 'noop'; why: string }
   | { kind: 'conflict'; files: string[] } | { kind: 'refused'; why: string };
 
-/** Step 4 (Task 5): the bench's host effects are in BenchEffects (bench.ts). */
-export interface RunnerEffects extends BenchEffects {
+/** Step 4: the bench's host effects are in BenchEffects (Task 5, bench.ts), the proposer's in SelfImproveEffects (Task 6, selfimprove.ts). */
+export interface RunnerEffects extends BenchEffects, SelfImproveEffects {
   missions: MissionCli;
   /** the values of secrets/*.env (≥ 12 characters), read now; empty = refuse to work */
   secrets(): Promise<string[]>;
@@ -1188,7 +1209,8 @@ function memo<T>(f: () => Promise<T>): () => Promise<T> {
  * deploy → `config` (unreadable → paused, C2) → effectiveLimits (and the streak) → the day cap → the Settings › Evolution pause
  * (halted, nothing filed or claimed: F17) → one revert request filed (revert.ts, Task 7) → `next` (reverts first; the run halt,
  * M7) → the change; or, when `next` is idle → one GM idea (ideas.ts, Task 6) → `next` once more → the change or idle; then I3
- * settle. Every result ends with the scorecard sync (syncIfChanged, Task 5). The caller holds the runner lock. `cadence`: the
+ * settle. Step 4 (Task 6, S4-R15): the day cap, and an idle tick (ideas off, or an idea round that filed nothing), may run the
+ * day's self-improvement cycle (selfimprove.ts) before the tick returns `cap` or `idle`. Every result ends with the scorecard sync (syncIfChanged, Task 5). The caller holds the runner lock. `cadence`: the
  * 30-min idea cadence applies (`run`; `once` ignores it, G5).
  */
 async function tickLocked(fx: RunnerEffects, inject: boolean, cadence: boolean, vacuous = false): Promise<TickResult> {
@@ -1231,7 +1253,12 @@ async function tickBody(fx: RunnerEffects, inject: boolean, cadence: boolean, t:
   const streak = await streakPause(fx, h, limits.rollbacksToPause);
   if (streak !== null) return { kind: 'paused', reason: streak };
   const count = claimsToday(h, fx.now());
-  if (count >= limits.changesPerDay) return { kind: 'cap', count };
+  if (count >= limits.changesPerDay) {
+    // step 4 (Task 6, S4-R15): the day cap is an idle tick: at most one self-improvement cycle a day (selfImproveTick checks
+    // the switch, the day count, the cooling-off and every pause, the Settings pause included; off → no call at all)
+    await selfImproveTick(fx, limits, await config(), { inject });
+    return { kind: 'cap', count };
+  }
   // step 3 (Task 7, F17): the Settings › Evolution pause stops the tick here: no revert is filed and nothing is claimed (the run
   // halt stays `next`'s check, M7)
   const cfg = await config();
@@ -1250,7 +1277,12 @@ async function tickBody(fx: RunnerEffects, inject: boolean, cadence: boolean, t:
     // step 3 (S1): nothing queued → at most one GM idea (ideas.ts); a filed idea is claimed in the same tick. An idea tick that
     // files nothing is an idle tick (F13: TickResult gains no kind; `once` exits 5)
     const idea = await ideaTick(fx, limits, await config(), { inject, cadence });
-    if (idea?.outcome !== 'filed') return { kind: 'idle' };
+    if (idea?.outcome !== 'filed') {
+      // step 4 (Task 6, S4-R15): an idle tick (ideas off, or an idea round that filed nothing) may run the day's self-improvement
+      // cycle; with ideas on and no round this tick (the cadence, a queued idea) it waits for a tick that has one
+      if (idea !== null || !limits.ideasEnabled) await selfImproveTick(fx, limits, await config(), { inject });
+      return { kind: 'idle' };
+    }
     n = await fx.missions.next();
     if (n.halted !== undefined) return { kind: 'halted', reason: n.halted };
   }

@@ -4,6 +4,8 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { main, onceCode, parseArgs, UsageError } from './cli.ts';
 import type { HistoryEntry, RunnerEffects } from './loop.ts';
+import { SEED_STRATEGY } from './strategy.ts';
+import { HOST_LIMITS } from './limits.ts';
 
 test('parseArgs: the commands; run takes nothing (never --inject-failure); once takes only --inject-failure', () => {
   assert.deepEqual(parseArgs(['run']), { cmd: 'run' });
@@ -297,4 +299,34 @@ test('step 4: strategy status prints the active version and both guidance slots 
   assert.match(out[2], /^ERR active strategy: cannot be read .*\[redacted\]/);
   assert.ok(!out.join('\n').includes(secret));
   assert.deepEqual(writes, [], 'status never seeds and writes no history');
+});
+
+test('S4-R21: ideas --dry-run never seeds: no strategy in the DB → the seed text is used, strategy-seed is never called; a real idea round seeds once', async () => {
+  const idea = { title: 'Collapse the files list after 20 files', goal: 'Long file lists push the report off the screen; collapse them.', check: 'a web test renders 25 files', area: ['web/src/features/mission'], why: 'BACKLOG.md' };
+  const seeds: string[] = [];
+  const prompts: string[] = [];
+  const f = fakeFx();
+  Object.assign(f.fx, {
+    lockFree: true,
+    async secrets() { return ['s'.repeat(20)]; },
+    async liveSha() { return 'b'.repeat(40); },
+    async exportTree(id: string, n: number) { return `/changes/${id}/a${n}`; },
+    async removeChange() {},
+    async rawSignals() { return { guard: [], runner: [], logs: '', backlog: '', cli: { halts: [], missions: [] } }; },
+    async idea(o: { prompt: string }) { prompts.push(o.prompt); return { ok: true, text: `<ideas>[${JSON.stringify(idea)}]</ideas>`, timedOut: false }; },
+    async judge() { return { ok: true, text: '{"ok": true, "concerns": []}', timedOut: false }; },
+    async readChurn() { return []; },
+  });
+  Object.assign(f.fx.missions, {
+    async strategyActive() { return null; },
+    async strategySeed(g: unknown) { seeds.push(JSON.stringify(g)); return true; },
+  });
+  const out: string[] = [];
+  assert.equal(await main(['ideas', '--dry-run'], { env: { AXION_GUARD_ROOT: '/nonexistent-root' }, out: (s) => out.push(s), err: () => {}, effects: () => f.fx, noSignals: true }), 0);
+  assert.deepEqual(seeds, [], 'a dry run writes no strategy');
+  assert.ok(prompts[0].endsWith(SEED_STRATEGY.ideaGuidance), 'the seed text is the guidance');
+  // the idea round of a tick does seed (once per runner)
+  const { ideaTick } = await import('./ideas.ts');
+  await ideaTick(f.fx, { ...HOST_LIMITS, ideasEnabled: true }, { settings: null, revertRequests: [], queuedIdeas: 0 }, { inject: false, cadence: false });
+  assert.equal(seeds.length, 1);
 });

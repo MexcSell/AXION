@@ -964,3 +964,106 @@ test('sweep (M4): removes stale incoming/evolve-proof-* refs (never another ref)
   assert.match(left, /refs\/heads\/incoming\/evolve-M-1-a2/);
   assert.match(left, /refs\/heads\/evolve\/main/);
 });
+
+test('S4-R21 mission CLI step 4: strategy-active (wrapped, unsupported → unsupported:true, a bad shape throws) and strategy-seed (stdin only, ok/seeded checked)', async () => {
+  const answers: Record<string, { code: number; stdout: string }> = {
+    'strategy-active': { code: 0, stdout: `${JSON.stringify({ strategy: { version: 3, engineerGuidance: 'e', ideaGuidance: 'i', rationale: 'x', state: 'active' } })}\n` },
+    'strategy-seed': { code: 0, stdout: '{"ok":true,"seeded":true}\n' },
+  };
+  const f = dockerFake((args) => answers[args[args.indexOf('src/cli/evolve-missions.ts') + 1]] ?? { code: 1, stdout: '' });
+  const w = world({ proc: f.proc });
+  const args = (c: { args: string[] }) => c.args.slice(c.args.indexOf('src/cli/evolve-missions.ts') + 1);
+  assert.deepEqual(await w.fx.missions.strategyActive(), { version: 3, engineerGuidance: 'e', ideaGuidance: 'i' });
+  assert.deepEqual(args(f.calls.at(-1)!), ['strategy-active']);
+  assert.equal(f.calls.at(-1)!.input, '');
+  answers['strategy-active'] = { code: 0, stdout: '{"strategy":null}\n' };
+  assert.equal(await w.fx.missions.strategyActive(), null);
+  answers['strategy-active'] = { code: 2, stdout: '{"error":"usage","message":"commands: …"}\n' };
+  const e = await w.fx.missions.strategyActive().then(() => null, (x: unknown) => x as Error & { unsupported?: boolean });
+  assert.equal(e?.unsupported, true);
+  for (const bad of [{ code: 1, stdout: '{"error":"failed"}\n' }, { code: 0, stdout: '{"strategy":{"version":"3","engineerGuidance":"e","ideaGuidance":"i"}}\n' }]) {
+    answers['strategy-active'] = bad;
+    const x = await w.fx.missions.strategyActive().then(() => null, (y: unknown) => y as Error & { unsupported?: boolean });
+    assert.ok(x && x.unsupported !== true, bad.stdout);
+  }
+  const g = { engineerGuidance: `Keep it small.`, ideaGuidance: 'One idea.' };
+  assert.equal(await w.fx.missions.strategySeed(g), true);
+  assert.deepEqual(args(f.calls.at(-1)!), ['strategy-seed'], 'the guidance never in argv');
+  assert.deepEqual(JSON.parse(f.calls.at(-1)!.input), g);
+  answers['strategy-seed'] = { code: 0, stdout: '{"ok":true,"seeded":false}\n' };
+  assert.equal(await w.fx.missions.strategySeed(g), false);
+  for (const bad of ['{"ok":true}', '{"ok":false,"seeded":true}', '{"seeded":true}']) {
+    answers['strategy-seed'] = { code: 0, stdout: `${bad}\n` };
+    await assert.rejects(w.fx.missions.strategySeed(g), /strategy-seed/, bad);
+  }
+});
+
+test('mission CLI step 4 (Task 6): strategy-evidence, -candidate, -decide, -activate and -list (stdin only, shapes checked); settings-set selfImproveEnabled', async () => {
+  const mission = { id: 'M-170', title: 't', origin: 'owner', status: 'completed', state: 'failed', attempts: 2, failedStep: 'typecheck', guardReason: null,
+    earlier: ['rejected', 3], feedback: [{ by: 'tester-01', text: 'x' }, { by: 1 }], createdAt: '2026-11-29T08:00:00.000Z', text: 'MEMBER TEXT' };
+  const answers: Record<string, { code: number; stdout: string }> = {
+    'strategy-evidence': { code: 0, stdout: `${JSON.stringify({ missions: [mission, { id: 'x' }] })}\n` },
+    'strategy-candidate': { code: 0, stdout: '{"version":4}\n' },
+    'strategy-decide': { code: 0, stdout: '{"ok":true,"version":4,"state":"refused","retired":null}\n' },
+    'strategy-activate': { code: 0, stdout: `${JSON.stringify({ ok: true, strategy: { version: 1 }, retired: 4 })}\n` },
+    'strategy-list': { code: 0, stdout: `${JSON.stringify({ strategies: [
+      { version: 2, engineerGuidance: 'e', ideaGuidance: 'i', state: 'refused', decidedAt: '2026-11-29T00:00:00.000Z', decisionReason: 'refused: train 1 vs 1',
+        bench: { benchBase: 'b'.repeat(40), trainSolved: 1, trainTotal: 7, holdoutSolved: null, holdoutTotal: null, engineerSeconds: 60, runIds: ['r'] } },
+      { version: 1, engineerGuidance: 'e', ideaGuidance: 'i', state: 'active', decidedAt: null, decisionReason: null, bench: { trainSolved: 'x' } }, { version: 0 }] })}\n` },
+    'settings-set': { code: 0, stdout: '{"ok":true,"settings":{}}\n' },
+  };
+  const f = dockerFake((args) => answers[args[args.indexOf('src/cli/evolve-missions.ts') + 1]] ?? { code: 1, stdout: '' });
+  const w = world({ proc: f.proc });
+  const last = () => { const c = f.calls.at(-1)!; return { argv: c.args.slice(c.args.indexOf('src/cli/evolve-missions.ts') + 1), body: c.input === '' ? null : JSON.parse(c.input) }; };
+  const ev = await w.fx.missions.strategyEvidence({ since: '2026-11-28T00:00:00.000Z', excludeMissions: ['M-148'], limit: 30 });
+  assert.deepEqual(last(), { argv: ['strategy-evidence'], body: { since: '2026-11-28T00:00:00.000Z', excludeMissions: ['M-148'], limit: 30 } });
+  assert.deepEqual(ev, [{ id: 'M-170', title: 't', origin: 'owner', status: 'completed', state: 'failed', attempts: 2, failedStep: 'typecheck', guardReason: null,
+    earlier: ['rejected'], feedback: [{ by: 'tester-01', text: 'x' }], createdAt: '2026-11-29T08:00:00.000Z' }]);
+  assert.ok(!JSON.stringify(ev).includes('MEMBER TEXT'));
+  const c = { parentVersion: 1, engineerGuidance: 'g', ideaGuidance: 'i', rationale: 'r' };
+  assert.deepEqual(await w.fx.missions.strategyCandidate(c), { ok: true, version: 4 });
+  assert.deepEqual(last(), { argv: ['strategy-candidate'], body: c });
+  answers['strategy-candidate'] = { code: 1, stdout: '{"error":"no_such_parent"}\n' };
+  assert.deepEqual(await w.fx.missions.strategyCandidate(c), { ok: false, refusal: { error: 'no_such_parent' } });
+  answers['strategy-candidate'] = { code: 2, stdout: '{"error":"bad_input"}\n' };
+  await assert.rejects(w.fx.missions.strategyCandidate(c), /strategy-candidate/);
+  const bench = { benchBase: 'b'.repeat(40), trainSolved: 2, trainTotal: 7, holdoutSolved: 1, holdoutTotal: 3, engineerSeconds: 600, runIds: ['b20261129100000-abcdef'] };
+  assert.deepEqual(await w.fx.missions.strategyDecide({ version: 4, state: 'refused', reason: 'refused: x', bench }), { ok: true });
+  assert.deepEqual(last(), { argv: ['strategy-decide'], body: { version: 4, state: 'refused', reason: 'refused: x', bench } });
+  answers['strategy-decide'] = { code: 1, stdout: '{"error":"cooling_off","reason":"cooling-off: …"}\n' };
+  assert.deepEqual(await w.fx.missions.strategyDecide({ version: 4, state: 'active', reason: 'promoted', bench: null }), { ok: false, refusal: { error: 'cooling_off', reason: 'cooling-off: …' } });
+  assert.equal(last().body.bench, null);
+  assert.deepEqual(await w.fx.missions.strategyActivate({ version: 1 }), { ok: true, version: 1, retired: 4 });
+  assert.deepEqual(last(), { argv: ['strategy-activate'], body: { version: 1 } });
+  answers['strategy-activate'] = { code: 1, stdout: '{"error":"never_active"}\n' };
+  assert.deepEqual(await w.fx.missions.strategyActivate({ version: 9 }), { ok: false, refusal: { error: 'never_active' } });
+  const rows = await w.fx.missions.strategyList();
+  assert.deepEqual(rows, [
+    { version: 2, engineerGuidance: 'e', ideaGuidance: 'i', state: 'refused', decidedAt: '2026-11-29T00:00:00.000Z', decisionReason: 'refused: train 1 vs 1',
+      bench: { trainSolved: 1, trainTotal: 7, holdoutSolved: null, holdoutTotal: null, engineerSeconds: 60 } },
+    { version: 1, engineerGuidance: 'e', ideaGuidance: 'i', state: 'active', decidedAt: null, decisionReason: null, bench: null }]);
+  await w.fx.missions.settingsSet({ selfImproveEnabled: true });
+  assert.deepEqual(last(), { argv: ['settings-set'], body: { selfImproveEnabled: true } });
+  await w.fx.missions.settingsSet({ ideasEnabled: false, selfImproveEnabled: false });
+  assert.deepEqual(last().body, { ideasEnabled: false, selfImproveEnabled: false });
+  await assert.rejects(w.fx.missions.settingsSet({}), /empty patch/);
+  for (const [cmd, bad] of [['strategy-evidence', '{"missions":{}}'], ['strategy-list', '{"strategies":null}']] as const) {
+    answers[cmd] = { code: 0, stdout: `${bad}\n` };
+    await assert.rejects(cmd === 'strategy-list' ? w.fx.missions.strategyList() : w.fx.missions.strategyEvidence({ since: 'x', excludeMissions: [], limit: 1 }), new RegExp(cmd));
+  }
+});
+
+test('proposerTree (S4-R10, C11): the live tree exported without evolve/, server/test/, web/docs/, web/scripts/ and *.test.*; the removed paths returned', { skip: !isRoot && 'needs root (chown)' }, async () => {
+  const f = dockerFake(() => ({ code: 1, stdout: '' }));
+  const w = world({ proc: f.proc });
+  const c = commitOn(w, w.base, { 'evolve/bench/tasks.json': '{"tasks":[]}', 'server/test/a.test.ts': 'x', 'server/test/fixtures/f.json': '{}', 'server/src/b.ts': 'x',
+    'web/docs/evolve/review.md': 'M-151', 'web/scripts/api-x.mjs': 'x', 'web/src/c.test.tsx': 'x' });
+  const t = await w.fx.proposerTree({ id: 'propose-20261129100000', base: c });
+  assert.equal(t.changeDir, join(w.paths.changes, 'propose-20261129100000', 'a1'));
+  assert.deepEqual(t.removed, ['evolve/', 'server/test/', 'web/docs/', 'web/scripts/', 'web/src/c.test.tsx']);
+  const tree = join(t.changeDir, 'tree');
+  assert.ok(existsSync(join(tree, 'web/src/a.ts')) && existsSync(join(tree, 'server/src/b.ts')));
+  for (const p of ['evolve', 'server/test', 'web/docs', 'web/scripts', 'web/src/c.test.tsx']) assert.ok(!existsSync(join(tree, p)), p);
+  await assert.rejects(w.fx.proposerTree({ id: 'idea-20261129100000', base: c }), /invalid proposer tree id/);
+  // (the proposer's Workshop run itself is tested in workshop.test.ts with a fake Exec: never the real docker here)
+});

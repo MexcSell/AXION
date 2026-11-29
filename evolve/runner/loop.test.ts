@@ -103,6 +103,11 @@ type Script = {
   // ---- step 4 (Task 4): the proof check ----
   /** effects.guardTest (default: every file fails on the base-plus-tests ref, passes on anything else) */
   guardTest: (ref: string, scripts: string[], serverTests: string[]) => GuardTestAnswer;
+  // ---- step 4 (Task 6): the self-improvement cycle ----
+  /** the GM's strategy proposal (default: one usable engineer guidance) */
+  proposeRun: () => WorkshopRun;
+  /** missions.claimable (default: false) */
+  claimable: () => boolean;
 };
 
 const IDEA: IdeaInfo = { title: 'Collapse the files list after 20 files', goal: 'Long file lists push the change report off the screen; collapse them.',
@@ -110,7 +115,8 @@ const IDEA: IdeaInfo = { title: 'Collapse the files list after 20 files', goal: 
 const ideasText = (...ideas: IdeaInfo[]) => `I read the code.\n<ideas>${JSON.stringify(ideas.length ? ideas : [IDEA])}</ideas>`;
 
 const settings = (o: Partial<DbSettings> = {}): DbSettings => ({ changesPerDay: 12, wallMinutes: 45, engineerMinutes: 30, rollbacksToPause: 2,
-  ideasEnabled: false, paused: false, pauseReason: null, updatedAt: '2026-11-27T09:00:00.000Z', updatedBy: 'u-1', ...o });
+  ideasEnabled: false, paused: false, pauseReason: null, updatedAt: '2026-11-27T09:00:00.000Z', updatedBy: 'u-1',
+  selfImproveEnabled: false, benchCyclesPerDay: 1, lastRollbackAt: null, ...o });
 const cfgOf = (o: Partial<DbSettings> | null = null): CliConfig => ({ settings: o === null ? null : settings(o), revertRequests: [], queuedIdeas: 0 });
 
 function fake(s: Partial<Script> = {}) {
@@ -146,6 +152,8 @@ function fake(s: Partial<Script> = {}) {
   /** step 4: the strategy reads and seeds (kept out of `calls`: many tests pin `calls` exactly) */
   const strategyCalls: string[] = [];
   const guardTests: { ref: string; scripts: string[]; serverTests: string[]; approve?: { sha: string; base: string } }[] = [];
+  /** step 4 (Task 6): the cycle's calls (kept out of `calls`) */
+  const siCalls: string[] = [];
   const fx: RunnerEffects = {
     missions: {
       async halted() { calls.push('halted'); return s.halted?.() ?? { halted: false }; },
@@ -198,6 +206,18 @@ function fake(s: Partial<Script> = {}) {
         return s.strategy ? s.strategy() : { version: 1, engineerGuidance: 'Make one small, focused change.', ideaGuidance: 'One small idea.' };
       },
       async strategySeed(g) { strategyCalls.push(`strategySeed:${JSON.stringify(g)}`); return true; },
+      // ---- step 4 (Tasks 5 and 6): the bench and the self-improvement cycle (kept out of `calls`, as the strategy reads) ----
+      async claimable() { siCalls.push('claimable'); return { claimable: s.claimable?.() ?? false }; },
+      async strategyList() { siCalls.push('strategyList'); return [{ version: 1, engineerGuidance: 'Make one small, focused change.', ideaGuidance: 'One small idea.', state: 'active' }]; },
+      async benchStart(b) { siCalls.push(`benchStart:${b.split}`); return { ok: true }; },
+      async benchResult() { return { ok: true }; },
+      async benchEnd() { return { ok: true }; },
+      async benchCountToday() { return 0; },
+      async benchCached() { return null; },
+      async strategyEvidence() { siCalls.push('strategyEvidence'); return []; },
+      async strategyCandidate() { siCalls.push('strategyCandidate'); return { ok: true, version: 2 }; },
+      async strategyDecide(d) { siCalls.push(`strategyDecide:${d.version}:${d.state}`); return { ok: true }; },
+      async strategyActivate(a) { siCalls.push(`strategyActivate:${a.version}`); return { ok: true, version: a.version, retired: null }; },
     },
     async secrets() { return s.secrets?.() ?? [SECRET, 'pw-' + 'x'.repeat(20)]; },
     async paused() { return s.paused?.() ?? paused; },
@@ -297,10 +317,21 @@ function fake(s: Partial<Script> = {}) {
     },
     async baseWithTests(base, cand, paths) { calls.push(`baseWithTests:${paths.join(',')}`); assert.equal(base, s.liveSha ?? BASE); return `p${cand.slice(1)}`; },
     async injectVacuous(o) { calls.push('injectVacuous'); assert.equal(o.parent, shaOf(attemptNow)); assert.equal(o.mission, 'M-1'); return 'v'.repeat(40); },
+    // ---- step 4 (Task 5): the bench (the loop's tests never bench: the cycle tests end at the screen) ----
+    async benchTasks() {
+      return { benchBase: BASE, built: '2026-11-26T00:00:00.000Z', skipped: [], dropTests: [], tasks: [
+        { id: 't148', missions: ['M-148'], request: 'Rebuild it.', revertPatch: 'diff --git a/web/src/x.ts b/web/src/x.ts\n', judgeTests: ['web/scripts/api-x.mjs'], judgeFiles: { 'web/scripts/api-x.mjs': '//\n' }, hiddenTests: [], split: 'train' }] };
+    },
+    async benchPrepare() { throw new Error('the loop tests never bench'); },
+    async benchJudgeCommit() { throw new Error('the loop tests never bench'); },
+    async benchRemove() {},
+    // ---- step 4 (Task 6): the proposer ----
+    async proposerTree(o) { siCalls.push(`proposerTree:${o.id}`); return { changeDir: `/changes/${o.id}/a1`, removed: ['evolve/', 'server/test/', 'web/docs/', 'web/scripts/'] }; },
+    async propose() { siCalls.push('propose'); return s.proposeRun?.() ?? { ok: true, text: '{"engineerGuidance": "Read the callers first, then keep the change small.", "rationale": "typecheck failures"}', timedOut: false }; },
   };
   const finish = () => writes.filter((w) => w.kind === 'finish');
   return { fx, calls, writes, history, refs, engineerInputs, reviewerDiffs, deployInputs, finish, isPaused: () => paused, ideaInputs, judgeInputs, filed, reviewerMissions,
-    churn, syncs, logs, guard, quota: () => quota, revertInputs, revertsFiled, strategyCalls, guardTests, advance: (ms: number) => { now += ms; }, now: () => now,
+    churn, syncs, logs, guard, quota: () => quota, revertInputs, revertsFiled, strategyCalls, guardTests, siCalls, advance: (ms: number) => { now += ms; }, now: () => now,
     /** the owner's Retry (or any re-queue): the mission is claimable again */
     requeue: (m: Mission) => { queue.push(m); } };
 }
@@ -2159,4 +2190,74 @@ test('S4-R25: a refused proof at approve ends the change failed with the feedbac
   const again = await approve(e.fx, 'M-1');
   assert.equal(again.code, 0, again.message);
   assert.ok(e.calls.includes('deploy'));
+});
+
+// ---- step 4 (Task 6, S4-R15): the self-improvement cycle in the tick ----
+
+const SCREEN_NO: () => WorkshopRun = () => ({ ok: true, text: '{"ok": false, "reason": "not a plausible improvement"}', timedOut: false });
+const claimsToday12 = (): HistoryEntry[] => Array.from({ length: 12 }, (_, i) => ({ at: new Date(T0 - 1000 * (i + 1)).toISOString(), event: 'claim' as const, mission: `M-${200 + i}` }));
+const siLines = (h: HistoryEntry[]) => h.filter((e) => e.event === 'self-improve');
+
+test('a cap tick with self-improvement on runs the cycle once a day; a second tick the same day skips; the next UTC day runs again', async () => {
+  const f = fake({ missions: [], history: claimsToday12(), config: () => cfgOf({ selfImproveEnabled: true }), judgeRun: SCREEN_NO });
+  assert.deepEqual(await once(f.fx, { inject: false }), { kind: 'cap', count: 12 });
+  assert.deepEqual(siLines(f.history).map((e) => e.outcome), ['start', 'screened_out']);
+  assert.equal(f.siCalls.filter((c) => c === 'propose').length, 1);
+  assert.ok(f.siCalls.includes('strategyDecide:2:refused'));
+  assert.ok(!f.siCalls.some((c) => c.startsWith('benchStart')), 'a screened-out candidate is never benched');
+  // the same UTC day: the cap tick again, no second cycle (P7: whatever the first one's outcome)
+  f.advance(60 * 60_000);
+  assert.deepEqual(await once(f.fx, { inject: false }), { kind: 'cap', count: 12 });
+  assert.equal(f.siCalls.filter((c) => c === 'propose').length, 1);
+  assert.equal(new Set(siLines(f.history).map((e) => e.cycle)).size, 1);
+  // the next UTC day (no claims yet): the idle tick with ideas off runs the day's cycle
+  f.advance(24 * 60 * 60_000);
+  assert.deepEqual(await once(f.fx, { inject: false }), { kind: 'idle' });
+  assert.equal(f.siCalls.filter((c) => c === 'propose').length, 2);
+  assert.equal(new Set(siLines(f.history).map((e) => e.cycle)).size, 2);
+});
+
+test('the Settings pause blocks the cycle in the cap path (and PAUSED, a halt, an inject run, self-improvement off or absent): no call at all', async () => {
+  const run = async (o: Partial<Script>, inject = false) => {
+    const f = fake({ missions: [], history: claimsToday12(), judgeRun: SCREEN_NO, ...o });
+    const r = await once(f.fx, { inject });
+    assert.ok(!f.siCalls.includes('propose') && siLines(f.history).length === 0, JSON.stringify(o).slice(0, 120));
+    return { r, f };
+  };
+  const { r, f } = await run({ config: () => cfgOf({ selfImproveEnabled: true, paused: true, pauseReason: 'owner' }) });
+  assert.deepEqual(r, { kind: 'cap', count: 12 });
+  assert.deepEqual(f.siCalls, []);
+  await run({ config: () => cfgOf({ selfImproveEnabled: true }), halted: () => ({ halted: true, reason: 'run halt' }) });
+  await run({ config: () => cfgOf({ selfImproveEnabled: true }), quota: { until: T0 + 3_600_000, reason: 'limit' } });
+  await run({ config: () => cfgOf({ selfImproveEnabled: true }) }, true);
+  await run({ config: () => cfgOf({ selfImproveEnabled: false }) });
+  await run({ config: () => cfgOf({ selfImproveEnabled: true, lastRollbackAt: new Date(T0 - 3_600_000).toISOString() }) });
+  // an older live image: no step 4 fields → off and 0 cycles
+  const { selfImproveEnabled: _a, benchCyclesPerDay: _b, lastRollbackAt: _c, ...older } = settings();
+  await run({ config: () => ({ settings: older as DbSettings, revertRequests: [], queuedIdeas: 0 }) });
+  // and with no settings row at all
+  await run({ config: () => cfgOf() });
+});
+
+test('the idle tick: ideas off → the cycle; ideas on → only after an idea round that filed nothing (never instead of one); a claimable mission is claimed, never benched', async () => {
+  // ideas on, the GM files nothing: the cycle runs after the idea call, in the same tick
+  const a = fake({ missions: [], config: () => cfgOf({ selfImproveEnabled: true, ideasEnabled: true }), ideaRun: () => ({ ok: true, text: '<ideas>[]</ideas>', timedOut: false }), judgeRun: SCREEN_NO });
+  assert.deepEqual(await once(a.fx, { inject: false }), { kind: 'idle' });
+  assert.ok(a.calls.includes('idea'));
+  assert.equal(a.siCalls.filter((c) => c === 'propose').length, 1);
+  assert.ok(a.history.findIndex((e) => e.event === 'idea') < a.history.findIndex((e) => e.event === 'self-improve'));
+  // ideas on, the idea cadence blocks the round (`run`): no idea round this tick, so no cycle either
+  const b = fake({ missions: [], config: () => cfgOf({ selfImproveEnabled: true, ideasEnabled: true }), judgeRun: SCREEN_NO,
+    history: [{ at: new Date(T0 - 60_000).toISOString(), event: 'idea', outcome: 'none' }] });
+  await runForever(b.fx, { maxTicks: 1 });
+  assert.ok(!b.calls.includes('idea') && !b.siCalls.includes('propose'));
+  // a mission is queued: it is claimed and made; the cycle never runs in that tick
+  const c = fake({ config: () => cfgOf({ selfImproveEnabled: true }), judgeRun: SCREEN_NO });
+  const r = await once(c.fx, { inject: false });
+  assert.equal(r.kind, 'change');
+  assert.ok(!c.siCalls.includes('propose'));
+  // nothing queued but `claimable` says a mission can be claimed now (C7): no cycle
+  const d = fake({ missions: [], config: () => cfgOf({ selfImproveEnabled: true }), claimable: () => true });
+  await once(d.fx, { inject: false });
+  assert.ok(!d.siCalls.includes('propose'));
 });

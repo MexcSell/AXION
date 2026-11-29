@@ -20,7 +20,7 @@ import type { Signals } from './signals.ts';
 import type { Limits } from './limits.ts';
 import { claimsToday, stopReason, storable } from './loop.ts';
 import type { CliConfig, CliSignals, RunnerEffects } from './loop.ts';
-import { activeStrategy } from './strategy.ts';
+import { activeStrategy, capGuidance } from './strategy.ts';
 
 /**
  * The GM's idea: a host copy of IDEA_LIMITS in server/src/cli/evolve-missions.ts (Task 2); host code imports no server code.
@@ -263,7 +263,8 @@ async function ideaRound(fx: RunnerEffects, secrets: string[], checkpoint?: () =
     // S3-R9: a pause, halt or stop set while the tree was exported and the signals gathered: no idea container is started
     const before = checkpoint ? await checkpoint() : null;
     if (before) return { ...r, end: { outcome: 'error', reason: `stopped before the idea call: ${before}` } };
-    const run = await fx.idea({ changeDir, prompt: ideaPrompt({ signals, protectedPatterns: rules, recent: avoid, guidance: strategy.ideaGuidance }) });
+    // S4-R21: redacted and capped again at the point of use (fail closed: the round never runs without secrets)
+    const run = await fx.idea({ changeDir, prompt: ideaPrompt({ signals, protectedPatterns: rules, recent: avoid, guidance: capGuidance(strategy.ideaGuidance, secrets) }) });
     if (run.quota) return { ...r, end: { outcome: 'quota', reason: `Claude 1's usage limit was reached (the GM's idea call)`, quota: run.quota } };
     if (!run.ok) return { ...r, end: { outcome: 'error', reason: `the GM's idea call did not complete: ${run.error ?? (run.timedOut ? 'timed out' : 'no answer')}` } };
     r.ideas = parseIdeas(redactSecrets(run.text, secrets), secrets);

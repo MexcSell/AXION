@@ -22,6 +22,7 @@ import type { Mission } from './prompts.ts';
 import { loadRules, redactSecrets, SAFE_PATH } from './gates.ts';
 import { isQuotaError, quotaUntil } from './limits.ts';
 import { IDEAS } from './config.ts';
+import { capGuidance } from './strategy.ts';
 
 export type RunResult = { code: number; stdout: string; stderr: string };
 export type ExecOpts = { input?: string; timeoutMs?: number };
@@ -331,8 +332,11 @@ export async function runEngineer(
   const size = JSON.stringify(settings).length;
   if (size > MAX_SETTINGS) return { ok: false, report: '', timedOut: false, infra: true, error: `refused before the run: the settings are too large (${size} bytes, ${MAX_SETTINGS} allowed)` };
   const name = `${cfg.namePrefix}-${o.mission.id}-a${o.attempt}`;
-  // step 4 (Task 3): the active strategy's engineer guidance, appended after the fixed text (C4: the prompt is built here)
-  const prompt = engineerPrompt({ mission: o.mission, attempt: o.attempt, feedback: o.feedback, protectedPatterns: rules, guidance: o.guidance });
+  // step 4 (Task 3): the active strategy's engineer guidance, appended after the fixed text (C4: the prompt is built here).
+  // S4-R21: redacted and capped again here, with the Workshop's own secrets (checkSecrets above: never without them), whatever
+  // the caller did
+  const guidance = o.guidance === undefined ? undefined : capGuidance(o.guidance, cfg.secrets);
+  const prompt = engineerPrompt({ mission: o.mission, attempt: o.attempt, feedback: o.feedback, protectedPatterns: rules, guidance });
   const args = dockerRun(cfg, name, tree, engineerArgs({ model: cfg.model, settings }));
   const capMs = typeof o.capMs === 'number' && Number.isFinite(o.capMs) && o.capMs > 0 ? Math.min(o.capMs, cfg.engineerCapMs) : cfg.engineerCapMs;
   const r = await cliRun(x, name, args, prompt, capMs, cfg.secrets);
@@ -380,8 +384,21 @@ async function plainRun(x: Exec, cfg: WorkshopConfig, name: string, args: string
   return { ok: true, text: redactSecrets(r.result, cfg.secrets), timedOut: false };
 }
 
-/** the idea call's tree: exportTree's <changes>/idea-<yyyymmddhhmmss>/a1 (F12) */
-const IDEA_DIR_RE = /\/(idea-\d{14})\/a1\/?$/;
+/** the idea call's tree: exportTree's <changes>/idea-<yyyymmddhhmmss>/a1 (F12); step 4: the proposer's is propose-<…> */
+const READ_ONLY_DIR_RE = { idea: /\/(idea-\d{14})\/a1\/?$/, propose: /\/(propose-\d{14})\/a1\/?$/ } as const;
+
+/** a read-only GM run on <changeDir>/tree (the idea call, the strategy proposer): the same mount, tools and wall */
+function readOnlyRun(kind: keyof typeof READ_ONLY_DIR_RE, o: { changeDir: string; prompt: string }, x: Exec, cfg: WorkshopConfig): Promise<WorkshopRun> {
+  checkSecrets(cfg);
+  const m = READ_ONLY_DIR_RE[kind].exec(o.changeDir);
+  if (!isAbsolute(o.changeDir) || /[:,\0\n]/.test(o.changeDir) || o.changeDir.split('/').includes('..') || !m) {
+    throw new Error(`invalid changeDir for the ${kind} call (want <changes>/${kind}-<yyyymmddhhmmss>/a1): ${JSON.stringify(o.changeDir)}`);
+  }
+  const name = `${cfg.namePrefix}-${m[1]}`;
+  const tree = `${o.changeDir.replace(/\/+$/, '')}/tree`;
+  const args = dockerRun(cfg, name, tree, ideaArgs({ model: cfg.model, settings: ideaSettings() }), true);
+  return plainRun(x, cfg, name, args, o.prompt, cfg.ideaCapMs);
+}
 
 /**
  * Step 3 (S1): the GM's idea call. The exported live tree <changeDir>/tree is mounted read-only at /work; tools Read, Glob,
@@ -389,15 +406,16 @@ const IDEA_DIR_RE = /\/(idea-\d{14})\/a1\/?$/;
  * The container is <namePrefix>-idea-<yyyymmddhhmmss>, named after the tree. Throws on a changeDir of another shape.
  */
 export async function runIdea(o: { changeDir: string; prompt: string }, x: Exec, cfg: WorkshopConfig): Promise<WorkshopRun> {
-  checkSecrets(cfg);
-  const m = IDEA_DIR_RE.exec(o.changeDir);
-  if (!isAbsolute(o.changeDir) || /[:,\0\n]/.test(o.changeDir) || o.changeDir.split('/').includes('..') || !m) {
-    throw new Error(`invalid changeDir for the idea call (want <changes>/idea-<yyyymmddhhmmss>/a1): ${JSON.stringify(o.changeDir)}`);
-  }
-  const name = `${cfg.namePrefix}-${m[1]}`;
-  const tree = `${o.changeDir.replace(/\/+$/, '')}/tree`;
-  const args = dockerRun(cfg, name, tree, ideaArgs({ model: cfg.model, settings: ideaSettings() }), true);
-  return plainRun(x, cfg, name, args, o.prompt, cfg.ideaCapMs);
+  return readOnlyRun('idea', o, x, cfg);
+}
+
+/**
+ * Step 4 (Task 6): the GM's strategy proposal, exactly like the idea call (read-only /work, Read/Glob/Grep, cfg.ideaCapMs) on the
+ * proposer's tree <changes>/propose-<yyyymmddhhmmss>/a1/tree (no tests, evolve/ or web/docs/: S4-R10, C11); the container is
+ * <namePrefix>-propose-<yyyymmddhhmmss>. Throws on a changeDir of another shape.
+ */
+export async function runProposer(o: { changeDir: string; prompt: string }, x: Exec, cfg: WorkshopConfig): Promise<WorkshopRun> {
+  return readOnlyRun('propose', o, x, cfg);
 }
 
 /** Step 3 (C1): the idea judge (tester-01): no tools, no mount; the container <namePrefix>-<name>; cfg.judgeCapMs wall. */

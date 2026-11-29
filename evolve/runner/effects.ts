@@ -23,7 +23,7 @@ import { LOG_OPTS } from '../guard/effects-docker.ts';
 import { resolveRunAs } from '../guard/effects-util.ts';
 import { realHost } from '../guard/host.ts';
 import type { Host } from '../guard/host.ts';
-import { realExec, runEngineer, runIdea, runJudge, runReviewer, WORKSHOP_DEFAULTS } from './workshop.ts';
+import { realExec, runEngineer, runIdea, runJudge, runProposer, runReviewer, WORKSHOP_DEFAULTS } from './workshop.ts';
 import type { Exec, WorkshopConfig } from './workshop.ts';
 import type { IdeaInfo, Mission } from './prompts.ts';
 import type { CliConfig, CliSignals, CliStrategy, DeployAnswer, GuardResult, GuardStep, HistoryEntry, MissionCli, RunnerEffects, WriteResult } from './loop.ts';
@@ -37,6 +37,8 @@ import { parseTestEnd, PROOF_REF_PREFIX, VACUOUS_SCRIPT, vacuousPath } from './p
 import type { GuardTestAnswer } from './proof.ts';
 import { BENCH_DIR, RUN_ID_RE, SCRIPT_TEST_RE, SERVER_TEST_RE, TASK_ID_RE } from './bench.ts';
 import type { BenchCli, BenchRunRow, CliStrategyRow } from './bench.ts';
+import { proposerDrops } from './selfimprove.ts';
+import type { EvidenceMission, SelfImproveCli } from './selfimprove.ts';
 import { E2E_SCRIPT_NAME_RE } from '../guard/e2e-scripts.ts';
 
 export type ProcResult = { code: number; stdout: string; stderr: string; truncated: boolean };
@@ -167,6 +169,65 @@ export function benchRunOf(v: unknown): BenchRunRow | null {
     .map((r) => ({ taskId: r.taskId as string, solved: r.solved as boolean, failedStep: r.failedStep as string | null, engineerSeconds: r.engineerSeconds as number, filesChanged: r.filesChanged as number }));
   return { id: v.id, strategyVersion: v.strategyVersion as number, split: v.split, benchBase: v.benchBase, state: v.state, purpose: v.purpose,
     solved: v.solved as number, total: v.total as number, engineerSeconds: v.engineerSeconds as number, startedAt: v.startedAt, endedAt: v.endedAt as string | null, results };
+}
+
+/** step 4 (Task 6): `strategy-list`'s rows, field by field; a bad row is dropped, a bad bench or reason is left out (aggregates only) */
+export function strategyRowsOf(out: Record<string, unknown>): CliStrategyRow[] {
+  if (!Array.isArray(out.strategies)) throw new Error(`evolve-missions strategy-list: unexpected answer (keys ${JSON.stringify(Object.keys(out)).slice(0, 160)})`);
+  const n = (x: unknown) => typeof x === 'number' && Number.isInteger(x) && x >= 0;
+  const nn = (x: unknown) => x === null || n(x);
+  return out.strategies.filter(isRec)
+    .filter((v) => typeof v.version === 'number' && Number.isInteger(v.version) && v.version >= 1 && isStr(v.engineerGuidance) && isStr(v.ideaGuidance) && isStr(v.state))
+    .map((v): CliStrategyRow => {
+      const b = v.bench;
+      const bench = isRec(b) && n(b.trainSolved) && n(b.trainTotal) && nn(b.holdoutSolved) && nn(b.holdoutTotal) && n(b.engineerSeconds)
+        ? { trainSolved: b.trainSolved as number, trainTotal: b.trainTotal as number, holdoutSolved: b.holdoutSolved as number | null, holdoutTotal: b.holdoutTotal as number | null, engineerSeconds: b.engineerSeconds as number }
+        : null;
+      return { version: v.version as number, engineerGuidance: v.engineerGuidance as string, ideaGuidance: v.ideaGuidance as string, state: v.state as string,
+        decidedAt: isStr(v.decidedAt) ? v.decidedAt : null, decisionReason: isStr(v.decisionReason) ? v.decisionReason : null, bench };
+    });
+}
+
+/** step 4 (Task 6): `strategy-evidence`'s missions, field by field (unknown keys never pass); a bad row is dropped */
+export function evidenceOf(out: Record<string, unknown>): EvidenceMission[] {
+  if (!Array.isArray(out.missions)) throw new Error(`evolve-missions strategy-evidence: unexpected answer (keys ${JSON.stringify(Object.keys(out)).slice(0, 160)})`);
+  const sn = (x: unknown): x is string | null => x === null || isStr(x);
+  return out.missions.filter(isRec)
+    .filter((m) => isStr(m.id) && /^M-\d{1,9}$/.test(m.id) && isStr(m.title) && isStr(m.origin) && isStr(m.status) && sn(m.state)
+      && typeof m.attempts === 'number' && Number.isInteger(m.attempts) && sn(m.failedStep) && sn(m.guardReason) && isStr(m.createdAt)
+      && Array.isArray(m.earlier) && Array.isArray(m.feedback))
+    .map((m) => ({
+      id: m.id as string, title: m.title as string, origin: m.origin as string, status: m.status as string, state: m.state as string | null,
+      attempts: m.attempts as number, failedStep: m.failedStep as string | null, guardReason: m.guardReason as string | null,
+      earlier: (m.earlier as unknown[]).filter(isStr), createdAt: m.createdAt as string,
+      feedback: (m.feedback as unknown[]).filter(isRec).filter((f) => isStr(f.by) && isStr(f.text)).map((f) => ({ by: f.by as string, text: f.text as string })),
+    }));
+}
+
+/**
+ * step 4 (Task 6): the proposer's tree (S4-R10, C11): every PROPOSER_DROP_DIRS directory and every *.test.* file under `tree`
+ * removed (never following a symlink: a link is removed itself), then walked again: anything left that proposerDrops is an error
+ * (fail closed). Returns the removed paths (directories with a trailing /), sorted.
+ */
+export async function pruneProposerTree(tree: string): Promise<string[]> {
+  const removed: string[] = [];
+  const walk = async (rel: string, prune: boolean): Promise<string[]> => {
+    const left: string[] = [];
+    for (const e of await readdir(rel === '' ? tree : join(tree, rel), { withFileTypes: true })) {
+      const p = rel === '' ? e.name : `${rel}/${e.name}`;
+      const dir = e.isDirectory();
+      if (proposerDrops(p)) {
+        if (!prune) { left.push(p); continue; }
+        await rm(join(tree, p), { recursive: true, force: true });
+        removed.push(dir ? `${p}/` : p);
+      } else if (dir) left.push(...await walk(p, prune));
+    }
+    return left;
+  };
+  await walk('', true);
+  const left = await walk('', false);
+  if (left.length) throw new Error(`the proposer's tree still holds ${left.length} removed path(s) (${left.slice(0, 3).map((x) => JSON.stringify(x.slice(0, 120))).join(', ')})`);
+  return removed.sort();
 }
 
 function signalsOf(out: Record<string, unknown>): CliSignals {
@@ -516,9 +577,7 @@ export function makeEffects(o: EffectsOptions): RunnerEffects {
     async strategyList() {
       const { code, out } = await cli('strategy-list');
       if (code !== 0 || !Array.isArray(out.strategies)) throw new Error(`evolve-missions strategy-list: exit ${code} ${JSON.stringify(out).slice(0, 200)}`);
-      return out.strategies.filter(isRec)
-        .filter((v) => typeof v.version === 'number' && Number.isInteger(v.version) && v.version >= 1 && isStr(v.engineerGuidance) && isStr(v.ideaGuidance) && isStr(v.state))
-        .map((v): CliStrategyRow => ({ version: v.version as number, engineerGuidance: v.engineerGuidance as string, ideaGuidance: v.ideaGuidance as string, state: v.state as string }));
+      return strategyRowsOf(out);
     },
     benchStart: (b) => benchWrite('bench-start', { id: b.id, strategyVersion: b.strategyVersion, split: b.split, benchBase: b.benchBase, purpose: b.purpose }),
     benchResult: (r) => benchWrite('bench-result', { runId: r.runId, taskId: r.taskId, solved: r.solved, failedStep: r.failedStep, engineerSeconds: r.engineerSeconds, filesChanged: r.filesChanged }),
@@ -533,6 +592,33 @@ export function makeEffects(o: EffectsOptions): RunnerEffects {
       const { code, out } = await cli('bench-cached', [], JSON.stringify(body));
       if (code !== 0 || !Object.hasOwn(out, 'run')) throw new Error(`evolve-missions bench-cached: exit ${code} ${JSON.stringify(out).slice(0, 200)}`);
       return benchRunOf(out.run);
+    },
+  };
+
+  // ---- step 4 (Task 6): the self-improvement cycle's commands (every body on stdin; read commands wrap their answer) ----
+  const selfImproveCli: SelfImproveCli = {
+    async strategyEvidence(q) {
+      const { code, out } = await cli('strategy-evidence', [], JSON.stringify({ since: q.since, excludeMissions: [...q.excludeMissions], limit: q.limit }));
+      if (code !== 0) throw new Error(`evolve-missions strategy-evidence: exit ${code} ${JSON.stringify(out).slice(0, 200)}`);
+      return evidenceOf(out);
+    },
+    async strategyCandidate(c) {
+      const body = { parentVersion: c.parentVersion, engineerGuidance: c.engineerGuidance, ideaGuidance: c.ideaGuidance, rationale: c.rationale };
+      const { code, out } = await cli('strategy-candidate', [], JSON.stringify(body));
+      if (code === 0 && typeof out.version === 'number' && Number.isInteger(out.version) && out.version >= 1) return { ok: true, version: out.version };
+      if (code === 1 && typeof out.error === 'string' && out.error !== 'failed') return { ok: false, refusal: out as { error: string } };
+      throw new Error(`evolve-missions strategy-candidate: exit ${code} ${JSON.stringify(out).slice(0, 300)}`);
+    },
+    strategyDecide: (d) => benchWrite('strategy-decide', { version: d.version, state: d.state, reason: d.reason, bench: d.bench === null ? null : {
+      benchBase: d.bench.benchBase, trainSolved: d.bench.trainSolved, trainTotal: d.bench.trainTotal, holdoutSolved: d.bench.holdoutSolved,
+      holdoutTotal: d.bench.holdoutTotal, engineerSeconds: d.bench.engineerSeconds, runIds: [...d.bench.runIds] } }),
+    async strategyActivate(a) {
+      // no `by`: the CLI acts as the first approved administrator (audited "set from the host by Claude Code")
+      const { code, out } = await cli('strategy-activate', [], JSON.stringify({ version: a.version }));
+      const v = isRec(out.strategy) ? out.strategy.version : undefined;
+      if (code === 0 && out.ok === true && typeof v === 'number') return { ok: true, version: v, retired: typeof out.retired === 'number' ? out.retired : null };
+      if (code === 1 && typeof out.error === 'string' && out.error !== 'failed') return { ok: false, refusal: out as { error: string } };
+      throw new Error(`evolve-missions strategy-activate: exit ${code} ${JSON.stringify(out).slice(0, 300)}`);
     },
   };
 
@@ -645,7 +731,10 @@ export function makeEffects(o: EffectsOptions): RunnerEffects {
     },
     async settingsSet(patch) {
       // the patch on stdin; no --by: the CLI acts as the first approved administrator (audited "set from the host by Claude Code")
-      const body = typeof patch.ideasEnabled === 'boolean' ? { ideasEnabled: patch.ideasEnabled } : {};
+      // step 4 (Task 6): selfImproveEnabled too (`axion-evolve self-improve --on|--off`); nothing else ever reaches the patch
+      const body = { ...(typeof patch.ideasEnabled === 'boolean' ? { ideasEnabled: patch.ideasEnabled } : {}),
+        ...(typeof patch.selfImproveEnabled === 'boolean' ? { selfImproveEnabled: patch.selfImproveEnabled } : {}) };
+      if (Object.keys(body).length === 0) throw new Error('evolve-missions settings-set: an empty patch (nothing to set)');
       const { code, out } = await cli('settings-set', [], JSON.stringify(body));
       if (code !== 0 || out.ok !== true) throw new Error(`evolve-missions settings-set: exit ${code} ${JSON.stringify(out).slice(0, 300)}`);
     },    async strategyActive() {
@@ -663,6 +752,7 @@ export function makeEffects(o: EffectsOptions): RunnerEffects {
       return out.seeded;
     },
     ...benchCli,
+    ...selfImproveCli,
   };
 
   async function readSecrets(): Promise<string[]> {
@@ -1223,6 +1313,20 @@ export function makeEffects(o: EffectsOptions): RunnerEffects {
     },
     async idea(i) {
       return runIdea(i, exec, await workshopCfg());
+    },
+    // ---- step 4 (Task 6): the strategy proposer (selfimprove.ts) ----
+    async proposerTree({ id, base }) {
+      if (!/^propose-\d{14}$/.test(id)) throw new Error(`invalid proposer tree id ${JSON.stringify(id).slice(0, 80)}`);
+      const changeDir = await self.exportTree(id, 1, base);
+      try {
+        return { changeDir, removed: await pruneProposerTree(join(changeDir, 'tree')) };
+      } catch (e) {
+        await rm(changeDir, { recursive: true, force: true }).catch(() => undefined);
+        throw e;
+      }
+    },
+    async propose(p) {
+      return runProposer(p, exec, await workshopCfg());
     },
 
     // ---- step 3 (Task 7): the thumbs-down revert, in the bare repo.git (no worktree, never `git revert`) ----

@@ -10,7 +10,9 @@ import type { IdeaInfo } from '../../web/src/data/types.ts';
 import type { DbSettings } from '../../evolve/runner/limits.ts';
 import type { ChurnEntry } from '../../evolve/runner/churn.ts';
 import type { EngineerResult } from '../../evolve/runner/workshop.ts';
-import { benchRunOf, strategyOfCli } from '../../evolve/runner/effects.ts';
+import { benchRunOf, evidenceOf, strategyOfCli, strategyRowsOf } from '../../evolve/runner/effects.ts';
+import { selfImproveTick } from '../../evolve/runner/selfimprove.ts';
+import { HOST_LIMITS } from '../../evolve/runner/limits.ts';
 import { closeLeftoverBenchRuns, runBench } from '../../evolve/runner/bench.ts';
 import type { BenchTask, GuardTestAnswer } from '../../evolve/runner/bench.ts';
 import type { ChangeRow } from '../src/evolve-loop/store.ts';
@@ -130,8 +132,7 @@ function realMissions(bodies: { cmd: string; body: unknown; code: number; out: u
     async strategyList() {
       const r = await call(['strategy-list']);
       if (r.code !== 0 || !Array.isArray(r.out.strategies)) throw new Error(`evolve-missions strategy-list: exit ${r.code} ${JSON.stringify(r.out)}`);
-      return (r.out.strategies as { version: number; engineerGuidance: string; ideaGuidance: string; state: string }[])
-        .map((v) => ({ version: v.version, engineerGuidance: v.engineerGuidance, ideaGuidance: v.ideaGuidance, state: v.state }));
+      return strategyRowsOf(r.out);
     },
     benchStart: (b) => write(['bench-start'], { id: b.id, strategyVersion: b.strategyVersion, split: b.split, benchBase: b.benchBase, purpose: b.purpose }),
     benchResult: (b) => write(['bench-result'], { runId: b.runId, taskId: b.taskId, solved: b.solved, failedStep: b.failedStep, engineerSeconds: b.engineerSeconds, filesChanged: b.filesChanged }),
@@ -145,6 +146,26 @@ function realMissions(bodies: { cmd: string; body: unknown; code: number; out: u
       const r = await call(['bench-cached'], q);
       if (r.code !== 0) throw new Error(`evolve-missions bench-cached: exit ${r.code} ${JSON.stringify(r.out)}`);
       return benchRunOf(r.out.run);
+    },
+    // step 4 (Task 6): the self-improvement cycle's commands, with the bodies effects.ts sends
+    async strategyEvidence(q) {
+      const r = await call(['strategy-evidence'], { since: q.since, excludeMissions: q.excludeMissions, limit: q.limit });
+      if (r.code !== 0) throw new Error(`evolve-missions strategy-evidence: exit ${r.code} ${JSON.stringify(r.out)}`);
+      return evidenceOf(r.out);
+    },
+    async strategyCandidate(c) {
+      const r = await call(['strategy-candidate'], { parentVersion: c.parentVersion, engineerGuidance: c.engineerGuidance, ideaGuidance: c.ideaGuidance, rationale: c.rationale });
+      if (r.code === 0 && typeof r.out.version === 'number') return { ok: true, version: r.out.version };
+      if (r.code === 1 && typeof r.out.error === 'string' && r.out.error !== 'failed') return { ok: false, refusal: r.out as { error: string } };
+      throw new Error(`evolve-missions strategy-candidate: exit ${r.code} ${JSON.stringify(r.out)}`);
+    },
+    strategyDecide: (d) => write(['strategy-decide'], { version: d.version, state: d.state, reason: d.reason, bench: d.bench }),
+    async strategyActivate(a) {
+      const r = await call(['strategy-activate'], { version: a.version });
+      const v = (r.out.strategy as { version?: unknown } | undefined)?.version;
+      if (r.code === 0 && typeof v === 'number') return { ok: true, version: v, retired: typeof r.out.retired === 'number' ? r.out.retired : null };
+      if (r.code === 1 && typeof r.out.error === 'string' && r.out.error !== 'failed') return { ok: false, refusal: r.out as { error: string } };
+      throw new Error(`evolve-missions strategy-activate: exit ${r.code} ${JSON.stringify(r.out)}`);
     },
   };
 }
@@ -171,6 +192,11 @@ type Plan = {
   benchTasks?: BenchTask[];
   /** the judge's answer for a task (default: every judge test passes) */
   guardTest?: (task: string) => GuardTestAnswer | Promise<GuardTestAnswer>;
+  // ---- step 4 (Task 6) ----
+  /** the GM's strategy proposal (default: one usable engineer guidance) */
+  propose?: () => WorkshopRun;
+  /** the judge's answer (the idea judge and the strategy screen; default: ok) */
+  judge?: () => WorkshopRun;
 };
 
 function fakeRunner(plan: Plan = {}) {
@@ -252,7 +278,7 @@ function fakeRunner(plan: Plan = {}) {
     async writeScorecard() {},
     async rawSignals() { return { guard: guard.map((l) => ({ ...(l as object) })), runner: history.map((e) => ({ ...e })), logs: '', backlog: '', cli: await wrapped.signals() }; },
     async idea() { return plan.idea?.() ?? { ok: true, text: '<ideas>[]</ideas>', timedOut: false }; },
-    async judge() { return { ok: true, text: '{"ok": true, "concerns": []}', timedOut: false }; },
+    async judge() { return plan.judge?.() ?? { ok: true, text: '{"ok": true, "concerns": []}', timedOut: false }; },
     async revertCommit(o) { return plan.revertCommit?.(o) ?? { kind: 'noop', why: 'no revert in this test' }; },
     async isAncestor(a, b) { return plan.isAncestor?.(a, b) ?? true; },
     // step 4 (Task 4): the proof check; these diffs hold no test file, so it never runs here (guardTest below is the bench's)
@@ -267,6 +293,9 @@ function fakeRunner(plan: Plan = {}) {
       return (await plan.guardTest?.(task)) ?? { kind: 'ok', results: new Map((plan.benchTasks ?? []).find((x) => x.id === task)?.judgeTests.map((p) => [p, true]) ?? []) };
     },
     async benchRemove() {},
+    // ---- step 4 (Task 6): the proposer (its tree and its Workshop run are fakes) ----
+    async proposerTree(o) { return { changeDir: `/changes/${o.id}/a1`, removed: ['evolve/', 'server/test/', 'web/docs/', 'web/scripts/'] }; },
+    async propose() { return plan.propose?.() ?? { ok: true, text: '{"engineerGuidance": "Read the callers of what you change first; keep the diff to the fewest files.", "rationale": "typecheck failures"}', timedOut: false }; },
   };
   return { fx, bodies, history, refs, churn, wentLive, advance: (ms: number) => { now += ms; }, quota: () => quota };
 }
@@ -679,5 +708,79 @@ describe('step 4 (Task 5): the replay benchmark through the real mission CLI', (
     expect(await closeLeftoverBenchRuns(g.fx)).toEqual([id]);
     expect(g.bodies.filter((b) => b.code !== 0)).toEqual([]);
     expect((await t.pool.query('select state from evolve_bench_runs where id = $1', [id])).rows).toEqual([{ state: 'stopped' }]);
+  });
+});
+
+describe('step 4 (Task 6): the self-improvement cycle through the real mission CLI', () => {
+  const task = (id: string, split: 'train' | 'holdout'): BenchTask => ({ id, missions: [`M-${id.slice(1)}`], request: `Rebuild ${id}.`, revertPatch: 'diff --git a/web/src/a.ts b/web/src/a.ts\n',
+    judgeTests: [`web/scripts/api-${id}.mjs`], judgeFiles: { [`web/scripts/api-${id}.mjs`]: '// judge\n' }, hiddenTests: [], split });
+  const cli = async (argv: string[], body?: unknown) => {
+    const r = await runCli(argv, { pool: t.pool, stdin: async () => (body === undefined ? '' : JSON.stringify(body)) });
+    expect(r.code, JSON.stringify(r.out)).toBe(0);
+    return r.out;
+  };
+  const strategies = async () => (await t.pool.query('select version, state, parent_version, proposed_by from evolve_strategies order by version')).rows;
+  /** v1 solves t1 only; every other version solves every task (the version of the run going on: the last bench-start body) */
+  const byVersion = (f: { bodies: { cmd: string; body: unknown }[] }) => async (tk: string): Promise<GuardTestAnswer> => {
+    const v = (f.bodies.filter((b) => b.cmd === 'bench-start').at(-1)!.body as { strategyVersion: number }).strategyVersion;
+    return { kind: 'ok', results: new Map([[`web/scripts/api-${tk}.mjs`, v !== 1 || tk === 't1']]) };
+  };
+
+  it('promote, rollback, and a cooling-off at the decision: every body (evidence, candidate, bench, decide with its bench, activate) is accepted', async () => {
+    await cli(['strategy-seed'], { engineerGuidance: 'Small diffs.', ideaGuidance: 'Small ideas.' });
+    await cli(['settings-set'], { selfImproveEnabled: true, benchCyclesPerDay: 2 });
+    const plan: Parameters<typeof fakeRunner>[0] = { benchTasks: [task('t1', 'train'), task('t2', 'train'), task('t3', 'holdout')] };
+    const f = fakeRunner(plan);
+    plan.guardTest = byVersion(f);
+    const cfg = await f.fx.missions.config();
+    expect(cfg.settings?.selfImproveEnabled).toBe(true);
+    const r = await selfImproveTick(f.fx, HOST_LIMITS, cfg);
+    expect(r, JSON.stringify(f.bodies.filter((b) => b.code !== 0))).toEqual({ kind: 'self-improve', outcome: 'promoted', version: 2 });
+    expect(f.bodies.filter((b) => b.code !== 0)).toEqual([]);
+    expect(f.bodies.find((b) => b.cmd === 'strategy-evidence')?.body).toEqual({ since: '2026-11-29T00:00:00.000Z', excludeMissions: ['M-1', 'M-2', 'M-3'], limit: 30 });
+    expect(await strategies()).toEqual([{ version: 1, state: 'retired', parent_version: null, proposed_by: 'seed' }, { version: 2, state: 'active', parent_version: 1, proposed_by: 'gm' }]);
+    const runs = (await t.pool.query('select strategy_version, split, state, purpose, solved, total from evolve_bench_runs order by started_at, id')).rows;
+    expect(runs).toEqual([
+      { strategy_version: 2, split: 'train', state: 'done', purpose: 'cycle', solved: 2, total: 2 }, { strategy_version: 1, split: 'train', state: 'done', purpose: 'cycle', solved: 1, total: 2 },
+      { strategy_version: 2, split: 'holdout', state: 'done', purpose: 'cycle', solved: 1, total: 1 }, { strategy_version: 1, split: 'holdout', state: 'done', purpose: 'cycle', solved: 0, total: 1 }]);
+    const v2 = (await f.fx.missions.strategyList()).find((s) => s.version === 2)!;
+    expect(v2.bench).toEqual({ trainSolved: 2, trainTotal: 2, holdoutSolved: 1, holdoutTotal: 1, engineerSeconds: 0 });
+    expect(v2.decisionReason).toMatch(/^promoted: train 2 vs 1/);
+    // the rollback (strategy rollback 1): v1 active again; the next tick's trigger sees the cooling-off and does nothing
+    expect(await f.fx.missions.strategyActivate({ version: 1 })).toEqual({ ok: true, version: 1, retired: 2 });
+    const cooled = await f.fx.missions.config();
+    expect(typeof cooled.settings?.lastRollbackAt).toBe('string');
+    const before = f.bodies.length;
+    expect(await selfImproveTick(f.fx, HOST_LIMITS, cooled)).toBeNull();
+    expect(f.bodies.slice(before).filter((b) => b.cmd.startsWith('strategy-') || b.cmd.startsWith('bench-'))).toEqual([]);
+    // a rollback the cycle did not see (its config read before it): the CLI refuses the promotion (cooling_off) → skipped, the
+    // candidate refused; v1's scores are the cached ones (bench-cached, the same base, within 7 days)
+    f.advance(60_000);
+    const raced = await selfImproveTick(f.fx, HOST_LIMITS, cfg);
+    expect(raced, JSON.stringify(f.bodies.filter((b) => b.code !== 0 && b.cmd !== 'strategy-decide'))).toEqual({ kind: 'self-improve', outcome: 'skipped', version: 3 });
+    expect(f.bodies.filter((b) => b.code !== 0).map((b) => [b.cmd, (b.out as { error?: string }).error])).toEqual([['strategy-decide', 'cooling_off']]);
+    expect(await strategies()).toMatchObject([{ version: 1, state: 'active' }, { version: 2, state: 'retired' }, { version: 3, state: 'refused', parent_version: 1 }]);
+    expect((await t.pool.query('select count(*)::int as n from evolve_bench_runs where strategy_version = 1')).rows[0].n).toBe(2);
+    const lines = f.history.filter((h) => h.event === 'self-improve');
+    expect(lines.map((h) => h.outcome)).toEqual(['start', 'promoted', 'start', 'skipped']);
+    expect(lines.every((h) => /^[0-9a-f]{64}$/.test(String(h.evidenceSha256)) && typeof h.evidenceBytes === 'number')).toBe(true);
+  });
+
+  it('a screened-out candidate is refused with no bench run; the leftover candidate of a stopped cycle is refused by the next', async () => {
+    await cli(['strategy-seed'], { engineerGuidance: 'Small diffs.', ideaGuidance: 'Small ideas.' });
+    await cli(['settings-set'], { selfImproveEnabled: true, benchCyclesPerDay: 2 });
+    const f = fakeRunner({ benchTasks: [task('t1', 'train'), task('t3', 'holdout')], propose: () => ({ ok: true, text: '{"engineerGuidance": "When the task is M-1, start from the ledger.", "rationale": "r"}', timedOut: false }) });
+    const r = await selfImproveTick(f.fx, HOST_LIMITS, await f.fx.missions.config());
+    expect(r).toEqual({ kind: 'self-improve', outcome: 'screened_out', version: 2 });
+    expect(f.bodies.filter((b) => b.code !== 0)).toEqual([]);
+    expect(f.bodies.some((b) => b.cmd === 'bench-start')).toBe(false);
+    expect(await strategies()).toMatchObject([{ version: 1, state: 'active' }, { version: 2, state: 'refused' }]);
+    // a candidate left by an earlier cycle (written here directly): refused at the next cycle's start
+    await cli(['strategy-candidate'], { parentVersion: 1, engineerGuidance: 'Left over.', ideaGuidance: 'Small ideas.', rationale: 'r' });
+    f.advance(60_000);
+    const g = fakeRunner({ benchTasks: [task('t1', 'train'), task('t3', 'holdout')], judge: () => ({ ok: true, text: '{"ok": false, "reason": "not plausible"}', timedOut: false }) });
+    expect((await selfImproveTick(g.fx, HOST_LIMITS, await g.fx.missions.config()))?.outcome).toBe('screened_out');
+    expect(g.bodies.filter((b) => b.code !== 0)).toEqual([]);
+    expect(await strategies()).toMatchObject([{ version: 1, state: 'active' }, { version: 2, state: 'refused' }, { version: 3, state: 'refused' }, { version: 4, state: 'refused' }]);
   });
 });

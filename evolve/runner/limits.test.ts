@@ -7,7 +7,7 @@ import { CAPS, CEILINGS, QUOTA } from './config.ts';
 
 const db = (o: Partial<DbSettings> = {}): DbSettings => ({
   changesPerDay: 12, wallMinutes: 45, engineerMinutes: 30, rollbacksToPause: 2, ideasEnabled: true, paused: false,
-  pauseReason: null, updatedAt: '2026-11-27T10:00:00.000Z', updatedBy: 'u-1', ...o,
+  pauseReason: null, updatedAt: '2026-11-27T10:00:00.000Z', updatedBy: 'u-1', selfImproveEnabled: false, benchCyclesPerDay: 1, lastRollbackAt: null, ...o,
 });
 
 test('CAPS derive from CEILINGS (single source); QUOTA values', () => {

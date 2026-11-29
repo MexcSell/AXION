@@ -157,8 +157,8 @@ function asReview(v: unknown): Review | null {
   return { ok: o.ok, concerns: (o.concerns as string[] | undefined) ?? [] };
 }
 
-/** every balanced {…} substring (string-aware), outermost first */
-function objects(text: string): string[] {
+/** every balanced {…} substring (string-aware), outermost first (step 4: also the strategy proposal and screen answers) */
+export function jsonObjects(text: string): string[] {
   const out: string[] = [];
   for (let i = 0; i < text.length; i++) {
     if (text[i] !== '{') continue;
@@ -185,7 +185,7 @@ function objects(text: string): string[] {
  */
 export function parseReview(text: string): Review {
   const found: Review[] = [];
-  for (const s of objects(text)) {
+  for (const s of jsonObjects(text)) {
     try {
       const r = asReview(JSON.parse(s));
       if (r) found.push(r);

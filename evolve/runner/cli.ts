@@ -26,6 +26,15 @@
 //                                         settings-set, as the first approved administrator); prints the stored settings
 //   axion-evolve strategy status          step 4 (Task 3): the active strategy in the DB (its version and both guidance slots,
 //                                         redacted) and what the runner would use; reads only, writes nothing (no seed)
+//   axion-evolve strategy propose --dry-run   step 4 (Task 6): one GM strategy proposal and its screen under runner.lock,
+//                                         ignoring the switch, the day cap and the cooling-off; prints one JSON line {evidenceSha256,
+//                                         evidenceBytes, removedPaths, missions, decisions, candidate, screen, outcome}; writes
+//                                         nothing (no candidate, history line, bench run or quota pause)
+//   axion-evolve strategy rollback <v>    step 4 (Task 6, S4-R17): make version v active again (only one that was active before:
+//                                         the seed or a retired one), as the first approved administrator; starts the 24 h
+//                                         cooling-off (no promotion). Exit 0 done, 1 refused
+//   axion-evolve self-improve --on | --off   step 4 (Task 6): Settings › Evolution self-improvement on/off from the host (the
+//                                         mission CLI's settings-set, as the first approved administrator); prints the stored settings
 //   axion-evolve bench --strategy <v> [--split train|holdout]   step 4 (Task 5): one manual replay-benchmark run of strategy
 //                                         version v on one split (default train) under runner.lock (at most 2 per UTC day); it
 //                                         stops between tasks when a mission is claimable or a pause is set. Prints one JSON line
@@ -51,6 +60,7 @@ import { blockedAreas } from './churn.ts';
 import type { RunnerPaths } from './config.ts';
 import { capGuidance, SEED_STRATEGY } from './strategy.ts';
 import { closeLeftoverBenchRuns, runBench } from './bench.ts';
+import { proposeDryRun } from './selfimprove.ts';
 import type { BenchOutcome, BenchSplit } from './bench.ts';
 
 export const USAGE = `usage: axion-evolve <command>
@@ -68,13 +78,18 @@ export const USAGE = `usage: axion-evolve <command>
   axion-evolve ideas --dry-run          (one GM idea round, nothing filed or written; prints one JSON line)
   axion-evolve ideas --on | --off       (Settings › Evolution: the GM's ideas on or off)
   axion-evolve strategy status          (the active strategy: version and guidance; writes nothing)
+  axion-evolve strategy propose --dry-run   (one GM strategy proposal and screen; nothing written; prints one JSON line)
+  axion-evolve strategy rollback <v>    (make an earlier active version active again; 24 h without promotion)
+  axion-evolve self-improve --on | --off   (Settings › Evolution: the self-improvement cycle on or off)
   axion-evolve bench --strategy <v> [--split train|holdout]   (one manual replay-benchmark run; at most 2 per UTC day)
 exit codes: 0 live/noop/done, 1 failed/refused/error, 2 usage, 3 needs the owner's approval, 4 busy, 5 nothing claimed (bench: stopped)`;
 
 export type Command =
   | { cmd: 'help' } | { cmd: 'run' } | { cmd: 'once'; inject: boolean; vacuous?: true } | { cmd: 'approve'; mission: string }
   | { cmd: 'status' } | { cmd: 'pause'; reason: string; settings?: true } | { cmd: 'resume'; settings?: true } | { cmd: 'sweep' }
-  | { cmd: 'file'; owner: string; text: string } | { cmd: 'ideas'; mode: 'dry-run' | 'on' | 'off' } | { cmd: 'strategy'; action: 'status' }
+  | { cmd: 'file'; owner: string; text: string } | { cmd: 'ideas'; mode: 'dry-run' | 'on' | 'off' }
+  | { cmd: 'strategy'; action: 'status' } | { cmd: 'strategy'; action: 'propose' } | { cmd: 'strategy'; action: 'rollback'; version: number }
+  | { cmd: 'self-improve'; on: boolean }
   | { cmd: 'bench'; strategy: number; split: BenchSplit };
 
 /** D9: the one pause-reason cap (EVOLVE_PAUSE_REASON_MAX) */
@@ -128,8 +143,16 @@ export function parseArgs(argv: string[]): Command {
       return { cmd: 'ideas', mode: modes[rest[0] as keyof typeof modes] };
     }
     case 'strategy':
-      if (rest.length !== 1 || rest[0] !== 'status') throw new UsageError('strategy takes status');
-      return { cmd: 'strategy', action: 'status' };
+      if (rest.length === 1 && rest[0] === 'status') return { cmd: 'strategy', action: 'status' };
+      if (rest.length === 2 && rest[0] === 'propose' && rest[1] === '--dry-run') return { cmd: 'strategy', action: 'propose' };
+      if (rest.length === 2 && rest[0] === 'rollback') {
+        if (!/^[1-9]\d{0,8}$/.test(rest[1])) throw new UsageError('strategy rollback: the version is a number (1, 2, …)');
+        return { cmd: 'strategy', action: 'rollback', version: Number(rest[1]) };
+      }
+      throw new UsageError('strategy takes status, propose --dry-run or rollback <version>');
+    case 'self-improve':
+      if (rest.length !== 1 || (rest[0] !== '--on' && rest[0] !== '--off')) throw new UsageError('self-improve takes exactly one of --on, --off');
+      return { cmd: 'self-improve', on: rest[0] === '--on' };
     case 'bench': {
       const o: Record<string, string> = {};
       for (let i = 0; i < rest.length; i += 2) {
@@ -246,7 +269,8 @@ export async function main(argv: string[], deps: MainDeps = {}): Promise<number>
     ? deps.effects({ paths, stopping: stopping_, signal: ac.signal })
     : makeEffects({ paths, stopping: stopping_, signal: ac.signal, prefix: env.AXION_GUARD_PREFIX?.trim() || 'axion' });
   // the idea dry run runs Workshop containers (TOKEN1) too: a stop signal removes them
-  if ((c.cmd === 'run' || c.cmd === 'once' || c.cmd === 'approve' || c.cmd === 'bench' || (c.cmd === 'ideas' && c.mode === 'dry-run')) && !deps.noSignals) {
+  if ((c.cmd === 'run' || c.cmd === 'once' || c.cmd === 'approve' || c.cmd === 'bench' || (c.cmd === 'ideas' && c.mode === 'dry-run')
+    || (c.cmd === 'strategy' && c.action === 'propose')) && !deps.noSignals) {
     let seen = 0;
     const stop = (sig: string) => {
       if (++seen > 1) { err(`axion-evolve: ${sig} again: exiting now (a running Guard deploy goes on by itself)`); (deps.exit ?? process.exit)(130); return; }
@@ -352,9 +376,40 @@ export async function main(argv: string[], deps: MainDeps = {}): Promise<number>
       } finally { await release(); }
     }
     case 'strategy': {
+      if (c.action === 'propose') {
+        const release = await fx.lock();
+        if (!release) { err('axion-evolve strategy propose --dry-run: the runner lock is held (a change or an approve is running); try again later'); return 4; }
+        try {
+          const r = await proposeDryRun(fx);
+          out(JSON.stringify(r));
+          return r.error ? 1 : 0;
+        } catch (e) {
+          const s = await fx.secrets().catch(() => [] as string[]);
+          const m = e instanceof Error ? e.message : String(e);
+          err(`axion-evolve strategy propose --dry-run: ${s.length ? redactSecrets(m, s).slice(0, 500) : 'failed (details withheld: the secrets to redact them with cannot be read)'}`);
+          return 1;
+        } finally { await release(); }
+      }
+      if (c.action === 'rollback') {
+        const r = await fx.missions.strategyActivate({ version: c.version });
+        if (!r.ok) {
+          const why: Record<string, string> = { no_such_strategy: 'there is no such version', already_active: 'it is the active version already',
+            never_active: 'it was never active (only the seed or a retired version can be made active again)', bench_running: 'a self-improvement bench run is going on; try again when it ends' };
+          err(`axion-evolve strategy rollback ${c.version}: refused (${r.refusal.error}): ${why[r.refusal.error] ?? 'see the error'}`);
+          return 1;
+        }
+        out(`axion-evolve: strategy v${r.version} is active${r.retired !== null ? ` (v${r.retired} retired)` : ''}; no promotion for 24 h (cooling-off)`);
+        return 0;
+      }
       const r = await strategyStatus(fx);
       (r.code === 0 ? out : err)(r.text);
       return r.code;
+    }
+    case 'self-improve': {
+      await fx.missions.settingsSet({ selfImproveEnabled: c.on });
+      const st = (await fx.missions.config()).settings;
+      out(`axion-evolve: self-improvement ${c.on ? 'on' : 'off'} in Settings › Evolution; stored settings: ${JSON.stringify(st)}`);
+      return 0;
     }
     case 'resume': {
       if (c.settings) {
