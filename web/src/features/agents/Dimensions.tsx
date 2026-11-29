@@ -91,7 +91,7 @@ export function Dimensions() {
           </span>
           {view === 'outcomes' && <span className="dim-ctl dim" style={{ fontSize: 12 }} title="Reading a cell"><HelpTrigger k="dimensions.cell" /></span>}
       </div>}>
-      {view === 'process' ? <ProcessView data={procShown} error={procLive.error} w={w} byId={mg.byId} /> : (
+      {view === 'process' ? <ProcessView data={procShown} error={procLive.error} w={w} byId={mg.byId} onRetry={procLive.retry} /> : (
       <div className="dim-wrap" data-dimensions={shown ? 'ready' : live.error ? 'error' : 'loading'} data-window={w} data-department={dept ?? ''}>
         {!shown ? (live.error ? <LiveStatus kind="error" className="dim">{live.error} <button type="button" className="btn sm ghost" data-dimensions-retry onClick={live.retry}>Retry</button></LiveStatus> : <LiveStatus className="dim">Reading the six dimensions…</LiveStatus>) : (
           <div className="dim-rows" role="list" aria-label="Six dimensions">

@@ -67,7 +67,7 @@ function TaskReview({ close, props }: DialogComponentProps<{ missionId?: string;
       footer={<><button className="btn" onClick={close}>Cancel</button><button className="btn primary" disabled={!!err || busy} title={err || undefined} onClick={submit}>{busy ? <Loader2 size={14} className="spin" /> : <ClipboardCheck size={14} />}Record review</button></>}>
       <div className="col rv-dialog" style={{ gap: 10 }} data-review-dialog={d ? (allowed ? 'ready' : 'refused') : 'loading'}>
         {!api_ && <div className="oa-banner"><Info size={15} /><span>Reviews are stored on the server. In demo mode this dialog only shows the form.</span></div>}
-        {api_ && rv.error && !d && <div className="oa-banner" role="alert"><ShieldAlert size={15} /><span>{rv.error}</span></div>}
+        {api_ && rv.error && !d && <div className="oa-banner" role="alert" data-review-load-error><ShieldAlert size={15} /><span>{rv.error}</span><button type="button" className="btn sm" onClick={rv.retry}>Retry</button></div>}
         {d && !allowed && <div className="oa-banner" role="alert" data-dialog-error><ShieldAlert size={15} /><span>{d.canReview.reason}</span></div>}
         <div className="row" style={{ gap: 6 }}>
           <div className="section-label" style={{ margin: 0 }}>Verdict</div><HelpTrigger k="review.verdict" />

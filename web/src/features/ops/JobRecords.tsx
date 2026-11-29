@@ -32,7 +32,7 @@ export function JobRecords() {
     <Panel icon={Database} titleSize="lg" title="Job records" help="ops.jobRecords" delay={.02} className="ops-job-records"
       sub="Records only: no workers run in this build"
       actions={<><Chip hue={err ? 0 : 205} size="sm"><Lock size={11} />read-only</Chip><IconButton size="xs" icon={RefreshCw} label="Refresh now" onClick={() => void load()} className={busy ? 'spin' : undefined} /></>}>
-      {err ? <LiveStatus kind="error" className="dim" style={{ fontSize: 13 }}>{err}</LiveStatus> : !q ? <LiveStatus className="dim" style={{ fontSize: 13 }}>Loading…</LiveStatus> : q.total === 0 ? (
+      {err ? <LiveStatus kind="error" className="dim" style={{ fontSize: 13 }}>{err} <button type="button" className="btn sm ghost" data-job-records-retry disabled={busy} onClick={() => void load()}>Retry</button></LiveStatus> : !q ? <LiveStatus className="dim" style={{ fontSize: 13 }}>Loading…</LiveStatus> : q.total === 0 ? (
         <div data-testid="job-records-empty"><EmptyState icon={Database} title="No job records yet" body="Records only: no workers run in this build, so nothing creates or claims a job." /></div>
       ) : (
         <div data-testid="job-records">

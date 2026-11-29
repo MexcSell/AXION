@@ -5,7 +5,7 @@ import { useMemo, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import {
   Pencil, Trash2, Play, Pause, Square, RotateCcw, LayoutTemplate, Paperclip, Bot, GitBranch, ListChecks, Info,
-  Image as ImageIcon, FileText, X, Check, ChevronRight, ShieldCheck, Users, AlertTriangle, Archive, Upload, MessageSquare, Send, Copy, Tags, Layers } from 'lucide-react';
+  Image as ImageIcon, FileText, X, Check, ChevronRight, ShieldCheck, Users, AlertTriangle, Archive, Upload, MessageSquare, Send, Copy, Tags, Layers, RefreshCw } from 'lucide-react';
 import type { DialogComponentProps } from '@/dialogs/DialogHost';
 import { Modal } from '@/components/ui/Modal';
 import { Field, Segmented } from '@/components/ui/Form';
@@ -513,16 +513,18 @@ function SendCommand({ close, props }: DialogComponentProps<{ missionId: string;
 function AttachmentPreview({ close, props }: DialogComponentProps<{ attachment: Attachment }>) {
   const at = props.attachment;
   const [failed, setFailed] = useState(false);
+  const [attempt, setAttempt] = useState(0); // bumped by Retry so the media element remounts and fetches the URL again
   const url = at.url;
   const media = { src: url, onError: () => setFailed(true), style: { maxWidth: '100%', maxHeight: 460 } };
+  const retry = () => { setFailed(false); setAttempt((n) => n + 1); };
   return (
     <Modal title={at.name} icon={ImageIcon} dialogId="DL-26b" size="lg" onClose={close} sub={[at.kind, at.size].filter(Boolean).join(' · ')}
       footer={<><button className="btn" onClick={close}>Close</button>{url && <a className="btn primary" href={url} download={at.name}>Download</a>}</>}>
       <div className="center" style={{ minHeight: 160, overflow: 'hidden' }}>
-        {!failed && url && at.kind === 'image' ? <img {...media} alt={at.name} /> :
-          !failed && url && at.kind === 'video' ? <video {...media} controls aria-label={at.name} /> :
-          !failed && url && at.kind === 'audio' ? <audio {...media} controls aria-label={at.name} /> :
-          failed ? <LiveStatus kind="error" className="dim" data-preview-error="">The preview could not be loaded.</LiveStatus> :
+        {!failed && url && at.kind === 'image' ? <img key={attempt} {...media} alt={at.name} /> :
+          !failed && url && at.kind === 'video' ? <video key={attempt} {...media} controls aria-label={at.name} /> :
+          !failed && url && at.kind === 'audio' ? <audio key={attempt} {...media} controls aria-label={at.name} /> :
+          failed ? <LiveStatus kind="error" className="dim" data-preview-error="">The preview could not be loaded. <button type="button" className="btn sm ghost" data-preview-retry="" aria-label="Retry" title="Retry" onClick={retry}><RefreshCw size={12} aria-hidden /></button></LiveStatus> :
           <p className="dim">{url ? 'Download this file to open it.' : 'File contents are unavailable.'}</p>}
       </div>
     </Modal>

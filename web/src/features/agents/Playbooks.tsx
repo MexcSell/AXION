@@ -104,9 +104,9 @@ function CandidateCard({ l, admin, index, baseVersion, atCap }: { l: LessonCandi
 }
 
 function DiffInline({ agentId, from, to }: { agentId: string; from: number; to: number }) {
-  const { data, error } = usePlaybookDiff(agentId, from, to);
+  const { data, error, retry } = usePlaybookDiff(agentId, from, to);
   const d = data;
-  if (error) return <div className="oa-banner" role="alert"><AlertOctagon size={15} /><span>Diff not loaded: {error}</span></div>;
+  if (error) return <LiveStatus kind="error" className="oa-banner"><AlertOctagon size={15} /><span>Diff not loaded: {error}</span><button type="button" className="btn sm" data-playbook-diff-retry="" onClick={retry}>Retry</button></LiveStatus>;
   if (!d) return <LiveStatus className="dim" style={{ fontSize: 12 }}>Loading the diff…</LiveStatus>;
   return (
     <div className="oa-lines" data-playbook-diff={`${d.from}-${d.to}`} style={{ marginTop: 6 }}>
