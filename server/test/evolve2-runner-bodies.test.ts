@@ -10,7 +10,9 @@ import type { IdeaInfo } from '../../web/src/data/types.ts';
 import type { DbSettings } from '../../evolve/runner/limits.ts';
 import type { ChurnEntry } from '../../evolve/runner/churn.ts';
 import type { EngineerResult } from '../../evolve/runner/workshop.ts';
-import { strategyOfCli } from '../../evolve/runner/effects.ts';
+import { benchRunOf, strategyOfCli } from '../../evolve/runner/effects.ts';
+import { closeLeftoverBenchRuns, runBench } from '../../evolve/runner/bench.ts';
+import type { BenchTask, GuardTestAnswer } from '../../evolve/runner/bench.ts';
 import type { ChangeRow } from '../src/evolve-loop/store.ts';
 import type { EvolveRunnerStatus, EvolveSettings } from '../../shared/contracts/src/evolve-loop.ts';
 
@@ -119,6 +121,31 @@ function realMissions(bodies: { cmd: string; body: unknown; code: number; out: u
       if (r.code !== 0 || typeof r.out.seeded !== 'boolean') throw new Error(`evolve-missions strategy-seed: exit ${r.code} ${JSON.stringify(r.out)}`);
       return r.out.seeded;
     },
+    // step 4 (Task 5): the bench commands, with the bodies effects.ts sends
+    async claimable() {
+      const r = await call(['claimable']);
+      if (r.code !== 0 || typeof r.out.claimable !== 'boolean') throw new Error(`evolve-missions claimable: exit ${r.code} ${JSON.stringify(r.out)}`);
+      return r.out.halted === true ? { claimable: false, halted: String(r.out.reason) } : { claimable: r.out.claimable };
+    },
+    async strategyList() {
+      const r = await call(['strategy-list']);
+      if (r.code !== 0 || !Array.isArray(r.out.strategies)) throw new Error(`evolve-missions strategy-list: exit ${r.code} ${JSON.stringify(r.out)}`);
+      return (r.out.strategies as { version: number; engineerGuidance: string; ideaGuidance: string; state: string }[])
+        .map((v) => ({ version: v.version, engineerGuidance: v.engineerGuidance, ideaGuidance: v.ideaGuidance, state: v.state }));
+    },
+    benchStart: (b) => write(['bench-start'], { id: b.id, strategyVersion: b.strategyVersion, split: b.split, benchBase: b.benchBase, purpose: b.purpose }),
+    benchResult: (b) => write(['bench-result'], { runId: b.runId, taskId: b.taskId, solved: b.solved, failedStep: b.failedStep, engineerSeconds: b.engineerSeconds, filesChanged: b.filesChanged }),
+    benchEnd: (b) => write(['bench-end'], { runId: b.runId, state: b.state, solved: b.solved, total: b.total, engineerSeconds: b.engineerSeconds }),
+    async benchCountToday(purpose) {
+      const r = await call(['bench-count-today'], { purpose });
+      if (r.code !== 0 || typeof r.out.count !== 'number') throw new Error(`evolve-missions bench-count-today: exit ${r.code} ${JSON.stringify(r.out)}`);
+      return r.out.count;
+    },
+    async benchCached(q) {
+      const r = await call(['bench-cached'], q);
+      if (r.code !== 0) throw new Error(`evolve-missions bench-cached: exit ${r.code} ${JSON.stringify(r.out)}`);
+      return benchRunOf(r.out.run);
+    },
   };
 }
 
@@ -140,6 +167,10 @@ type Plan = {
   isAncestor?: (a: string, b: string) => boolean;
   /** evolve/main (default BASE) */
   liveSha?: () => string;
+  // ---- step 4 (Task 5) ----
+  benchTasks?: BenchTask[];
+  /** the judge's answer for a task (default: every judge test passes) */
+  guardTest?: (task: string) => GuardTestAnswer | Promise<GuardTestAnswer>;
 };
 
 function fakeRunner(plan: Plan = {}) {
@@ -224,10 +255,18 @@ function fakeRunner(plan: Plan = {}) {
     async judge() { return { ok: true, text: '{"ok": true, "concerns": []}', timedOut: false }; },
     async revertCommit(o) { return plan.revertCommit?.(o) ?? { kind: 'noop', why: 'no revert in this test' }; },
     async isAncestor(a, b) { return plan.isAncestor?.(a, b) ?? true; },
-    // step 4 (Task 4): the proof check; these diffs hold no test file, so it never runs here
-    async guardTest() { throw new Error('not in this test'); },
+    // step 4 (Task 4): the proof check; these diffs hold no test file, so it never runs here (guardTest below is the bench's)
     async baseWithTests() { throw new Error('not in this test'); },
     async injectVacuous() { throw new Error('not in this test'); },
+    // ---- step 4 (Task 5): the bench (git, the Guard and the trees are fakes; the CLI is real) ----
+    async benchTasks() { return { benchBase: BASE, built: '2026-11-29T00:00:00Z', tasks: plan.benchTasks ?? [], skipped: [], dropTests: [] }; },
+    async benchPrepare(o) { attemptNow = 1; return { changeDir: `/bench/${o.run}/${o.task}`, sha: shaOf(7) }; },
+    async benchJudgeCommit() { return shaOf(8); },
+    async guardTest(ref) {
+      const task = /-(t[0-9-]+)$/.exec(ref)?.[1] ?? '';
+      return (await plan.guardTest?.(task)) ?? { kind: 'ok', results: new Map((plan.benchTasks ?? []).find((x) => x.id === task)?.judgeTests.map((p) => [p, true]) ?? []) };
+    },
+    async benchRemove() {},
   };
   return { fx, bodies, history, refs, churn, wentLive, advance: (ms: number) => { now += ms; }, quota: () => quota };
 }
@@ -575,5 +614,70 @@ describe('step 4 (Task 3): the strategy through the real mission CLI', () => {
     const sync = f.bodies.filter((b) => b.cmd === 'sync').at(-1)!;
     expect((sync.body as { changes: { mission?: string; strategyVersion?: number }[] }).changes.find((c) => c.mission === id)?.strategyVersion).toBe(1);
     expect((sync.out as { skipped?: number }).skipped ?? 0).toBe(0);
+  });
+});
+
+describe('step 4 (Task 5): the replay benchmark through the real mission CLI', () => {
+  const task = (id: string): BenchTask => ({ id, missions: [`M-${id.slice(1)}`], request: `Rebuild ${id}.`, revertPatch: 'diff --git a/web/src/a.ts b/web/src/a.ts\n',
+    judgeTests: [`web/scripts/api-${id}.mjs`], judgeFiles: { [`web/scripts/api-${id}.mjs`]: '// judge\n' }, hiddenTests: [], split: 'train' });
+  const seed = async () => {
+    const r = await runCli(['strategy-seed'], { pool: t.pool, stdin: async () => JSON.stringify({ engineerGuidance: 'Small diffs.', ideaGuidance: 'Small ideas.' }) });
+    expect(r.code, JSON.stringify(r.out)).toBe(0);
+  };
+  const runs = async () => (await t.pool.query('select id, state, purpose, split, solved, total, engineer_seconds from evolve_bench_runs order by started_at, id')).rows;
+
+  it('a manual train run: bench-start, bench-result per task and bench-end done are accepted; a third manual run of the day is refused (S4-R11, S4-R23)', async () => {
+    await seed();
+    const f = fakeRunner({ benchTasks: [task('t1'), task('t2'), task('t3')], guardTest: (tk) => (tk === 't3' ? { kind: 'build', text: 'vite failed' }
+      : { kind: 'ok', results: new Map([[`web/scripts/api-${tk}.mjs`, tk === 't1']]) }) });
+    const s = (await f.fx.missions.strategyList()).find((x) => x.version === 1)!;
+    const r = await runBench(f.fx, { strategy: s, split: 'train', purpose: 'manual' });
+    expect(r.kind, JSON.stringify(f.bodies.filter((b) => b.code !== 0))).toBe('done');
+    expect(r.kind === 'done' && [r.solved, r.total]).toEqual([1, 3]);
+    expect(f.bodies.filter((b) => b.code !== 0)).toEqual([]);
+    expect(f.bodies.filter((b) => b.cmd.startsWith('bench-')).map((b) => b.cmd)).toEqual(['bench-count-today', 'bench-start', 'bench-result', 'bench-result', 'bench-result', 'bench-end']);
+    const rows = await runs();
+    expect(rows).toMatchObject([{ state: 'done', purpose: 'manual', split: 'train', solved: 1, total: 3 }]);
+    const res = (await t.pool.query('select task_id, solved, failed_step from evolve_bench_results order by task_id')).rows;
+    expect(res).toEqual([{ task_id: 't1', solved: true, failed_step: null }, { task_id: 't2', solved: false, failed_step: 'judge' }, { task_id: 't3', solved: false, failed_step: 'build' }]);
+    // bench-cached's answer parses (a train run: with its per-task results; the store does not filter by purpose)
+    const cached = await f.fx.missions.benchCached({ strategyVersion: 1, split: 'train', benchBase: BASE });
+    expect(cached).toMatchObject({ state: 'done', purpose: 'manual', solved: 1, total: 3 });
+    expect(cached?.results?.map((x) => [x.taskId, x.solved])).toEqual([['t1', true], ['t2', false], ['t3', false]]);
+    expect(f.bodies.filter((b) => b.code !== 0)).toEqual([]);
+    // the second run of the day is fine, the third is refused before anything starts
+    expect((await runBench(f.fx, { strategy: s, split: 'train', purpose: 'manual' })).kind).toBe('done');
+    const third = await runBench(f.fx, { strategy: s, split: 'train', purpose: 'manual' });
+    expect(third.kind === 'error' && third.text).toMatch(/^cap: 2 manual bench runs today/);
+    expect(await runs()).toHaveLength(2);
+  });
+
+  it('bench stops between tasks when a mission is claimable: the run row ends stopped (never done); leftovers are ended stopped at start (M14)', async () => {
+    await seed();
+    let filed = false;
+    const f = fakeRunner({ benchTasks: [task('t1'), task('t2')], guardTest: async (tk) => {
+      if (!filed) { filed = true; await fileOne('A real owner request arrives during the bench.'); }
+      return { kind: 'ok', results: new Map([[`web/scripts/api-${tk}.mjs`, true]]) };
+    } });
+    const r = await runBench(f.fx, { strategy: { version: 1, engineerGuidance: 'Small diffs.' }, split: 'train', purpose: 'cycle' });
+    expect(r).toEqual({ kind: 'stopped' });
+    expect(f.bodies.filter((b) => b.code !== 0)).toEqual([]);
+    expect(await runs()).toMatchObject([{ state: 'stopped', purpose: 'cycle', solved: 1, total: 1 }]);
+    // the real mission is claimable now, and the next tick claims it (the bench lines in history change nothing there)
+    expect((await runCli(['claimable'], { pool: t.pool })).out).toEqual({ claimable: true });
+    const next = await once(f.fx, { inject: false });
+    expect(next.kind === 'change' && next.outcome.outcome, JSON.stringify(f.bodies.filter((b) => b.code !== 0))).toBe('live');
+    expect(f.bodies.filter((b) => b.code !== 0)).toEqual([]);
+    expect(f.history.filter((h) => h.event === 'claim')).toHaveLength(1);
+
+    // a run an earlier runner left running (its start line, no end line): ended stopped at the next start
+    const g = fakeRunner();
+    const id = 'b20261127100000-abcdef';
+    const st = await runCli(['bench-start'], { pool: t.pool, stdin: async () => JSON.stringify({ id, strategyVersion: 1, split: 'holdout', benchBase: BASE, purpose: 'cycle' }) });
+    expect(st.code, JSON.stringify(st.out)).toBe(0);
+    await g.fx.appendHistory({ event: 'bench', run: id, outcome: 'start' });
+    expect(await closeLeftoverBenchRuns(g.fx)).toEqual([id]);
+    expect(g.bodies.filter((b) => b.code !== 0)).toEqual([]);
+    expect((await t.pool.query('select state from evolve_bench_runs where id = $1', [id])).rows).toEqual([{ state: 'stopped' }]);
   });
 });

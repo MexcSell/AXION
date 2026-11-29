@@ -19,8 +19,13 @@ import type { ClassifyInput } from '../guard/classify.ts';
 import type { HistoryEntry, RunnerEffects } from './loop.ts';
 import { REF_PREFIX, TIMING } from './config.ts';
 
-/** error with needsOwner (S4-R25): exit 3, the Guard refused a ref with protected changes run without the owner's approval */
-export type GuardTestAnswer = { kind: 'ok'; results: Map<string, boolean> } | { kind: 'busy' } | { kind: 'error'; text: string; needsOwner?: true };
+/**
+ * `fx.guardTest` (the proof check and the bench, bench.ts). error with needsOwner (S4-R25): exit 3, the Guard refused a ref with
+ * protected changes run without the owner's approval. build (S4-R27): exit 1 and the end event's structured failedStep 'build'
+ * (the commit's own image build failed): the bench scores it unsolved('build'); the proof check takes it as an error.
+ */
+export type GuardTestAnswer = { kind: 'ok'; results: Map<string, boolean> } | { kind: 'busy' } | { kind: 'error'; text: string; needsOwner?: true }
+  | { kind: 'build'; text: string };
 export type ProofTest = { path: string; isNew: boolean };
 export type Classified = { product: string[]; tests: ProofTest[]; helpers: string[] };
 /** one test file's results on the runner-history `proof` line (base absent for a test-only change or a run that did not happen) */
@@ -82,12 +87,17 @@ export function proofVerdict(o: { product: string[]; tests: ProofTest[]; base: M
   return { ok: false, feedback: [...new Set(why)].map((x) => `- ${x}`).join('\n') };
 }
 
+/** the Guard's history `test` end event of one sha, as parseTestEnd reads it */
+export type TestEnd = { ok: boolean; detail?: string; failedStep?: string; results: Map<string, boolean> | null };
+
 /**
- * The newest `test` end event of `sha` in the Guard's history.jsonl text (P3): `ok`, its detail, and its per-file results keyed by
- * repo path (null when absent or malformed: fail closed); null when there is none.
+ * The newest `test` end event of `sha` in the Guard's history.jsonl text (P3; the one parser for the proof check, the bench and
+ * build-tasks): `ok`, its detail, its structured failedStep (S4-R27; only a string field, never a text), and its per-file results
+ * keyed by repo path (null when absent or malformed: fail closed; a file listed twice passes only if every entry passed); null
+ * when there is none. The caller passes only the lines written since its run started (an offset), never older ones.
  */
-export function parseTestEnd(text: string, sha: string): { ok: boolean; detail?: string; results: Map<string, boolean> | null } | null {
-  let found: { ok: boolean; detail?: string; results: Map<string, boolean> | null } | null = null;
+export function parseTestEnd(text: string, sha: string): TestEnd | null {
+  let found: TestEnd | null = null;
   for (const l of text.split('\n')) {
     if (!l.includes(sha)) continue;
     let e: Record<string, unknown>;
@@ -99,10 +109,11 @@ export function parseTestEnd(text: string, sha: string): { ok: boolean; detail?:
       for (const r of e.results as unknown[]) {
         const x = r as Record<string, unknown> | null;
         if (!x || typeof x.file !== 'string' || typeof x.pass !== 'boolean') { results = null; break; }
-        results.set(x.file, x.pass);
+        results.set(x.file, x.pass && results.get(x.file) !== false);
       }
     }
-    found = { ok: e.ok === true, ...(typeof e.detail === 'string' ? { detail: e.detail.slice(0, 600) } : {}), results };
+    found = { ok: e.ok === true, ...(typeof e.detail === 'string' ? { detail: e.detail.slice(0, 600) } : {}),
+      ...(typeof e.failedStep === 'string' ? { failedStep: e.failedStep.slice(0, 40) } : {}), results };
   }
   return found;
 }
@@ -163,6 +174,8 @@ export async function runProof(fx: ProofFx, o: { mission: string; attempt: numbe
       const a = o.approveBase !== undefined ? await fx.guardTest(ref, scripts, serverTests, { sha, base: o.approveBase })
         : await fx.guardTest(ref, scripts, serverTests);
       if (a.kind === 'error') return a;
+      // S4-R27: the image of this commit did not build; never busy, never "fails on the base"
+      if (a.kind === 'build') return { kind: 'error', text: `the Guard could not build the image of ${ref}: ${a.text}` };
       if (a.kind === 'ok') {
         const missing = c.tests.find((t) => !a.results.has(t.path));
         return missing ? { kind: 'error', text: `the Guard's test run gave no result for ${missing.path}` } : a;

@@ -57,6 +57,8 @@ import { activeStrategy, seedAtStartup, strategySupported } from './strategy.ts'
 import type { StrategyRead } from './strategy.ts';
 import { classifyChange, runProof, vacuousPath } from './proof.ts';
 import type { GuardTestAnswer, ProofFileResult, ProofRun } from './proof.ts';
+import { closeLeftoverBenchRuns } from './bench.ts';
+import type { BenchCli, BenchEffects } from './bench.ts';
 
 export type Refusal = { error: string; [k: string]: unknown };
 export type WriteResult = { ok: true } | { ok: false; refusal: Refusal };
@@ -99,8 +101,8 @@ export type EvolveRunnerStatus = {
   blockedAreas: string[]; lastIdeaAt: string | null;
 };
 
-/** server/src/cli/evolve-missions.ts through the live image (effects.ts). Exit 1 refusals come back as { ok: false }. */
-export interface MissionCli {
+/** server/src/cli/evolve-missions.ts through the live image (effects.ts). Exit 1 refusals come back as { ok: false }. Step 4 (Task 5): the bench commands (bench.ts). */
+export interface MissionCli extends BenchCli {
   /** any failure of the check itself counts as halted (fail closed); also the Settings › Evolution pause */
   halted(): Promise<{ halted: boolean; reason?: string }>;
   recover(): Promise<string[]>;
@@ -152,7 +154,9 @@ export type HistoryEntry = {
     /** step 3: one GM idea call (ideas.ts), its outcome (filed, none, dropped, judged_out, error, quota) and the filed mission */
     | 'idea'
     /** step 4 (Task 4): one proof check of an attempt (proof.ts): outcome passed, refused, error or busy, and per-file results */
-    | 'proof';
+    | 'proof'
+    /** step 4 (Task 5): a bench run's start (outcome start), each task (task, outcome solved|unsolved) and its end (done|stopped|error) */
+    | 'bench';
   mission?: string; attempt?: number; commit?: string; base?: string; ref?: string;
   /** an end's outcome (live, rolled_back, rejected, failed, needs_owner, stopped, gone, error, inject_live, requeued, settled, …) */
   outcome?: string; reason?: string; injected?: boolean; by?: string; since?: string;
@@ -170,6 +174,8 @@ export type HistoryEntry = {
   strategyVersion?: number;
   /** step 4 (Task 4), on a proof line: each test file's result without the change's product files (base) and with it (cand) */
   results?: ProofFileResult[];
+  /** step 4 (Task 5), on bench lines: the run id, the task, the split, the purpose, the counts and engineer seconds */
+  run?: string; task?: string; split?: string; purpose?: string; solved?: number; total?: number; seconds?: number;
 };
 export type GuardStep = { step: string; event: 'start' | 'end'; ok?: boolean; detail?: string };
 export type GuardResult = { outcome: string; failedStep?: string; reason?: string; image?: string; hits?: string[]; base?: string };
@@ -189,7 +195,8 @@ export type Diff = { text: string; files: ClassifyInput[]; stat: string };
 export type RevertResult = { kind: 'ok'; sha: string; changeDir: string; parent: string } | { kind: 'noop'; why: string }
   | { kind: 'conflict'; files: string[] } | { kind: 'refused'; why: string };
 
-export interface RunnerEffects {
+/** Step 4 (Task 5): the bench's host effects are in BenchEffects (bench.ts). */
+export interface RunnerEffects extends BenchEffects {
   missions: MissionCli;
   /** the values of secrets/*.env (≥ 12 characters), read now; empty = refuse to work */
   secrets(): Promise<string[]>;
@@ -222,7 +229,9 @@ export interface RunnerEffects {
   diff(changeDir: string, base: string, sha: string): Promise<Diff>;
   /** after the secret gate passed: the scratch objects into the Guard's repository */
   importObjects(changeDir: string, base: string, sha: string): Promise<void>;
-  typecheck(o: { changeDir: string; sha: string; name: string }): Promise<{ ok: boolean; log: string }>;
+  typecheck(o: { changeDir: string; sha: string; name: string }): Promise<{ ok: boolean; log: string;
+    /** step 4 (S4-R27): false = tsc never ran (docker, the copy, a timeout): not the change's fault */
+    ran?: boolean }>;
   reviewer(o: { mission: Mission; diff: string; attempt: number }): Promise<ReviewResult>;
   resolveRef(ref: string): Promise<string | null>;
   setRef(ref: string, sha: string): Promise<void>;
@@ -276,12 +285,14 @@ export interface RunnerEffects {
   revertCommit(o: { id: string; target: string; live: string; message: string }): Promise<RevertResult>;
   /** `git merge-base --is-ancestor a b` */
   isAncestor(a: string, b: string): Promise<boolean>;
-  // ---- step 4 (Task 4): the proof check (proof.ts) ----
+  // ---- step 4 (Task 4): the proof check (proof.ts); guardTest is the bench's too (Task 5, bench.ts) ----
   /**
    * `axion-guard test <ref> [--scripts a.mjs,…] [--server-tests server/test/x.test.ts,…]` (Task 2); `scripts` are plain names in
-   * web/scripts/ (a web/scripts/ prefix is dropped). ok: exit 0 and the Guard's history `test` end event for the ref's commit,
-   * results keyed by repo path (P3: never stdout); busy: exit 4; error: anything else (exit 3: needsOwner, S4-R25). `approve`
-   * (S4-R25, only after the owner's approval): `--approve <sha> --approve-base <base>`.
+   * web/scripts/ (a web/scripts/ prefix is dropped; a _helper is refused). ok: exit 0 and the Guard's history `test` end event
+   * (ok:true) for the ref's commit, read from the offset taken before the start, results keyed by repo path (P3: never stdout);
+   * busy: exit 4; build: exit 1 with failedStep 'build' on that end event (S4-R27: the bench's unsolved('build')); error:
+   * anything else (exit 3: needsOwner, S4-R25; a shrunk history or another sha fails closed). `approve` (S4-R25, only after the
+   * owner's approval): `--approve <sha> --approve-base <base>`.
    */
   guardTest(ref: string, scripts: string[], serverTests: string[], approve?: { sha: string; base: string }): Promise<GuardTestAnswer>;
   /** a commit in repo.git on `base`: the base tree with `paths` as in `cand` (a path absent in `cand` is left out) */
@@ -1319,6 +1330,8 @@ async function endUnreadable(fx: RunnerEffects, id: string, e: unknown, limits: 
 export async function startup(fx: RunnerEffects): Promise<void> {
   const swept = await fx.sweep();
   if (swept.length) fx.log(`removed leftovers of an earlier run: ${swept.join(', ')}`);
+  // step 4 (Task 5, M14): bench runs an earlier runner left running are ended `stopped` (never throws; their trees are swept)
+  await closeLeftoverBenchRuns(fx);
   const secrets = await fx.secrets().catch(() => [] as string[]);
   if (secrets.length === 0) throw new Error('startup: the secrets (secrets/*.env) cannot be read; the runner refuses to write anything unredacted');
   await settle(fx, { wait: true, recover: true, limit: async () => HOST_LIMITS.rollbacksToPause });

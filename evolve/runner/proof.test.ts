@@ -102,6 +102,11 @@ test('parseTestEnd: the newest `test` end line of that sha (torn lines and other
   assert.equal(bad?.results, null, 'a malformed result list is no result list');
   const failed = parseTestEnd(JSON.stringify({ sha: CAND, step: 'test', event: 'end', ok: false, detail: 'no summary.json' }), CAND);
   assert.deepEqual(failed, { ok: false, detail: 'no summary.json', results: null });
+  // S4-R27: the structured failedStep (the bench's unsolved('build')); a file listed twice passes only if every entry passed
+  const build = parseTestEnd(JSON.stringify({ sha: CAND, step: 'test', event: 'end', ok: false, failedStep: 'build', detail: 'vite failed' }), CAND);
+  assert.deepEqual(build, { ok: false, detail: 'vite failed', failedStep: 'build', results: null });
+  const twice = parseTestEnd(JSON.stringify({ sha: CAND, step: 'test', event: 'end', ok: true, results: [{ file: 'a', pass: false }, { file: 'a', pass: true }] }), CAND);
+  assert.deepEqual([...(twice?.results ?? new Map())], [['a', false]]);
 });
 
 test('proofRef and the vacuous script', () => {
@@ -168,6 +173,18 @@ test('runProof: a vacuous new test is refused with its file named; no test file 
   assert.deepEqual(await s.run([{ status: 'M', path: 'web/src/x.tsx' }, { status: 'A', path: 'web/scripts/_h.mjs' }]), { kind: 'skipped' });
   assert.deepEqual(s.calls, []);
   assert.deepEqual(s.history, []);
+});
+
+test('runProof (S4-R27): a `build` answer (the image did not build) is an error at once: never busy, never "fails on the base"', async () => {
+  const build = (): GuardTestAnswer => ({ kind: 'build', text: 'vite: cannot resolve ./x.css' });
+  const f = proofFx([build]);
+  const r = await f.run(FILES);
+  assert.equal(r.kind, 'error');
+  assert.match(r.kind === 'error' ? r.text : '', /could not build the image of incoming\/evolve-proof-M-1-a1-base: vite: cannot resolve/);
+  assert.ok(!f.calls.some((c) => c.startsWith('sleep')), 'no busy wait');
+  assert.ok(f.calls.includes('deleteRef:incoming/evolve-proof-M-1-a1-base'));
+  const c = proofFx([all(false), build]);
+  assert.equal((await c.run(FILES)).kind, 'error', 'on the candidate too');
 });
 
 test('runProof: a test-only change runs only on the candidate', async () => {

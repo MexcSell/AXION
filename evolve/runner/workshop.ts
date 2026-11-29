@@ -198,7 +198,10 @@ function dockerRun(cfg: WorkshopConfig, name: string, mount: string | null, clau
 
 type Envelope = { is_error?: unknown; subtype?: unknown; result?: unknown; permission_denials?: unknown };
 /** quota (step 3, B8): Claude 1's usage limit, seen in the raw stderr or in the `result` of an error envelope (never in an answer) */
-type CliOutcome = { ok: true; result: string; denials: number } | { ok: false; timedOut: boolean; error: string; containerAlive?: true; quota?: { until: number } };
+type CliOutcome = { ok: true; result: string; denials: number }
+  | { ok: false; timedOut: boolean; error: string; containerAlive?: true; quota?: { until: number };
+    /** step 4 (S4-R27): the run failed for a reason outside the agent's work (docker, the CLI, the API), not a timeout or max turns */
+    infra?: true };
 
 const tail = (s: string, n = 400) => (s.length > n ? `…${s.slice(-n)}` : s).trim();
 const NO_SUCH = /no such (container|object)/i;
@@ -250,22 +253,24 @@ async function cliRun(x: Exec, name: string, args: string[], input: string, capM
     if (timedOut) return { ok: false, timedOut: true, error: `killed at the wall cap (${Math.round(capMs / 1000)} s)` };
     if (done === null || 'e' in done) {
       const e = done === null ? 'no result' : done.e;
-      return { ok: false, timedOut: false, error: `docker client failed: ${tail(red(e instanceof Error ? e.message : String(e)))}` };
+      return { ok: false, timedOut: false, infra: true, error: `docker client failed: ${tail(red(e instanceof Error ? e.message : String(e)))}` };
     }
     const r = done.r;
     // B8: the raw texts, before any cut or redaction (only stderr and an error envelope's result)
     const quota = (raw: string): { quota?: { until: number } } => (isQuotaError(raw) ? { quota: { until: quotaUntil(raw, Date.now()) } } : {});
-    if (r.code !== 0 && r.stdout.trim() === '') return { ok: false, timedOut: false, error: `exit ${r.code}: ${tail(red(r.stderr))}`, ...quota(r.stderr) };
+    if (r.code !== 0 && r.stdout.trim() === '') return { ok: false, timedOut: false, infra: true, error: `exit ${r.code}: ${tail(red(r.stderr))}`, ...quota(r.stderr) };
     let env: Envelope;
     try {
       env = JSON.parse(r.stdout.trim()) as Envelope;
     } catch {
-      return { ok: false, timedOut: false, error: `unparsable CLI output (exit ${r.code})`, ...quota(r.stderr) };
+      return { ok: false, timedOut: false, infra: true, error: `unparsable CLI output (exit ${r.code})`, ...quota(r.stderr) };
     }
     if (env.is_error !== false || env.subtype !== 'success' || typeof env.result !== 'string') {
       const q = env.is_error === true && typeof env.result === 'string' && isQuotaError(env.result) ? quota(env.result) : quota(r.stderr);
       const limit = q.quota ? '; Claude 1\'s usage limit was reached' : '';
-      return { ok: false, timedOut: false, error: `CLI error: ${tail(red(String(env.subtype)), 80)} (exit ${r.code})${limit}`, ...q };
+      // error_max_turns is the agent's own run running out; any other error subtype is the CLI or the API failing
+      return { ok: false, timedOut: false, error: `CLI error: ${tail(red(String(env.subtype)), 80)} (exit ${r.code})${limit}`, ...q,
+        ...(env.subtype === 'error_max_turns' ? {} : { infra: true as const }) };
     }
     return { ok: true, result: env.result, denials: Array.isArray(env.permission_denials) ? env.permission_denials.length : 0 };
   })();
@@ -291,6 +296,8 @@ export type EngineerResult = {
   containerAlive?: true;
   /** step 3 (B8): Claude 1's usage limit was reached; the runner pauses until then and requeues the mission */
   quota?: { until: number };
+  /** step 4 (S4-R27): the run failed outside the agent's work (docker, the CLI, the API, a refusal before the run) */
+  infra?: true;
 };
 /** the reviewer's verdict; `quota` as in EngineerResult */
 export type ReviewResult = { ok: boolean; concerns: string[]; quota?: { until: number } };
@@ -318,11 +325,11 @@ export async function runEngineer(
   try {
     settings = cliSettings(rules, existingModifyFiles(tree, rules), cfg.secrets);
   } catch (e) {
-    return { ok: false, report: '', timedOut: false, error: redactSecrets(`refused before the run (exported tree): ${e instanceof Error ? e.message : String(e)}`, cfg.secrets) };
+    return { ok: false, report: '', timedOut: false, infra: true, error: redactSecrets(`refused before the run (exported tree): ${e instanceof Error ? e.message : String(e)}`, cfg.secrets) };
   }
   // the settings travel as one argv string (Linux MAX_ARG_STRLEN 128 KiB; 852 rules ≈ 39 KB in Task 3): refuse well before it
   const size = JSON.stringify(settings).length;
-  if (size > MAX_SETTINGS) return { ok: false, report: '', timedOut: false, error: `refused before the run: the settings are too large (${size} bytes, ${MAX_SETTINGS} allowed)` };
+  if (size > MAX_SETTINGS) return { ok: false, report: '', timedOut: false, infra: true, error: `refused before the run: the settings are too large (${size} bytes, ${MAX_SETTINGS} allowed)` };
   const name = `${cfg.namePrefix}-${o.mission.id}-a${o.attempt}`;
   // step 4 (Task 3): the active strategy's engineer guidance, appended after the fixed text (C4: the prompt is built here)
   const prompt = engineerPrompt({ mission: o.mission, attempt: o.attempt, feedback: o.feedback, protectedPatterns: rules, guidance: o.guidance });
@@ -331,7 +338,7 @@ export async function runEngineer(
   const r = await cliRun(x, name, args, prompt, capMs, cfg.secrets);
   if (!r.ok) {
     return { ok: false, report: '', timedOut: r.timedOut, error: redactSecrets(r.error, cfg.secrets), ...(r.containerAlive ? { containerAlive: true as const } : {}),
-      ...(r.quota ? { quota: r.quota } : {}) };
+      ...(r.quota ? { quota: r.quota } : {}), ...(r.infra ? { infra: true as const } : {}) };
   }
   const report = parseReport(r.result);
   if (report === null) return { ok: false, report: '', timedOut: false, error: 'no report block in the answer', denials: r.denials };
