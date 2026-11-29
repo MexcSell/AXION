@@ -303,14 +303,16 @@ async function run(fx: Effects, req: DeployRequest): Promise<DeployResult> {
       image = img;
       const checked = await step('checks', async () => {
         // G1: api-auth-flow.mjs, the installed regression list, and every browser script this diff adds or modifies
-        let scripts: string[] = [];
-        try { scripts = selectE2eScripts(req.e2eScripts, changes); } catch (e) { fail(msg(e)); }
+        // (I1) with the owner's approval of this commit on this base, a listed script the diff deletes is dropped and named
+        let scripts: string[] = [], dropped: string[] = [];
+        try { ({ scripts, dropped } = selectE2eScripts(req.e2eScripts, changes, { approved })); } catch (e) { fail(msg(e)); }
         const r = await fx.checks(img, scripts);
         if (r?.ok !== true) fail(`checks failed: ${tail(r?.log)}`);
         if (!Number.isInteger(r.passed)) fail(`checks reported no valid passed-test count (${String(r.passed)})`);
         if (r.passed < req.baselinePassed) fail(`passed tests ${r.passed} below the baseline ${req.baselinePassed}`);
-        return { passed: r.passed, scripts };
-      }, (r) => `passed ${r.passed} (baseline ${req.baselinePassed}); browser scripts: ${r.scripts.join(' ')}`);
+        return { passed: r.passed, scripts, dropped };
+      }, (r) => `passed ${r.passed} (baseline ${req.baselinePassed}); browser scripts: ${r.scripts.join(' ')}`
+        + (r.dropped.length ? `; dropped (approved deletion): ${r.dropped.join(' ')}` : ''));
       await step('boot', async () => {
         if ((await fx.bootOffline(img)) !== true) fail('offline boot failed (no healthy /api/v1/health without network)');
       });

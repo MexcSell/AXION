@@ -569,3 +569,21 @@ test('G1: a changed browser script whose name cannot reach a command line reject
   assert.ok(!s.names().includes('checks'), 'the checks container never started');
   assertLiveUntouched(s.calls);
 });
+
+test('I1: an approved deploy that deletes a listed browser script drops it from the checks and names it in the detail', async () => {
+  const s = setup({ diff: [{ path: 'web/scripts/api-c05.mjs', status: 'D' }, { path: 'web/src/pages/Home.tsx', status: 'M' }] }, INITIAL);
+  // unapproved: a protected hit (modify:web/scripts/**), so the checks never run
+  const held = await deploy(s.fx, s.req);
+  assert.equal(held.outcome, 'needs_owner');
+  assert.ok(!s.names().includes('checks'));
+  const a = setup({ diff: [{ path: 'web/scripts/api-c05.mjs', status: 'D' }, { path: 'web/src/pages/Home.tsx', status: 'M' }] }, INITIAL);
+  const r = await deploy(a.fx, { ...a.req, approvedSha: SHA, approvedBase: LIVE });
+  assert.equal(r.outcome, 'live');
+  assert.deepEqual(a.calls.find((c) => c[0] === 'checks'), ['checks', IMAGE, ['api-auth-flow.mjs', 'api-livestatus-loading.mjs']]);
+  const end = a.history.find((h) => h.step === 'checks' && h.event === 'end')!;
+  assert.equal(end.detail, 'passed 100 (baseline 100); browser scripts: api-auth-flow.mjs api-livestatus-loading.mjs; dropped (approved deletion): api-c05.mjs');
+  // an approval bound to another base is void: needs_owner again, nothing dropped, no checks
+  const v = setup({ diff: [{ path: 'web/scripts/api-c05.mjs', status: 'D' }] }, INITIAL);
+  assert.equal((await deploy(v.fx, { ...v.req, approvedSha: SHA, approvedBase: OTHER })).outcome, 'needs_owner');
+  assert.ok(!v.names().includes('checks'));
+});
