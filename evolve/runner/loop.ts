@@ -779,7 +779,9 @@ export async function runChange(fx: RunnerEffects, m: Mission, opts: { inject: b
         const g0 = fx.now();
         let pr: ProofRun;
         try {
-          pr = await runProof(fx, { mission: m.id, attempt, base, sha, files: d.files, hist, stop: () => stopReason(fx),
+          // the Guard's error text can carry candidate output: its `reason` is redacted like every other history reason
+          pr = await runProof(fx, { mission: m.id, attempt, base, sha, files: d.files, stop: () => stopReason(fx),
+            hist: (e) => hist({ ...e, ...(e.reason ? { reason: red(e.reason).slice(0, 300) } : {}) }),
             say: (text) => w.say(AGENTS.reviewer, text, { state: 'checking', attempt }) });
         } finally { guardMs += fx.now() - g0; } // Guard time: excluded from the wall cap (S3-R5)
         if (pr.kind === 'stopped') throw new Stop(`Stopped during the proof check: ${pr.why} (while waiting for the busy Guard).`);

@@ -2030,12 +2030,16 @@ test('proof: three refusals end the change failed (the attempt cap); an error is
   assert.ok(!f.calls.includes('deploy'));
 
   let n = 0;
-  const e = fake({ diff: withTest(), guardTest: (ref, scripts) => (n++ === 0 ? { kind: 'error', text: 'axion-guard test exited 1: no summary.json' }
+  const e = fake({ diff: withTest(), guardTest: (ref, scripts) => (n++ === 0 ? { kind: 'error', text: `axion-guard test exited 1: no summary.json (${SECRET})` }
     : { kind: 'ok', results: new Map(scripts.map((x) => [`web/scripts/${x}`, !ref.endsWith('-base')])) }) });
   await once(e.fx, { inject: false });
   assert.equal(e.engineerInputs.length, 2);
   assert.match(e.engineerInputs[1].feedback!, /The proof check could not run on attempt 1: axion-guard test exited 1: no summary\.json/);
   assert.equal(e.finish()[0].body.outcome, 'completed');
+  const errLine = proofLines(e.history).find((x) => x.outcome === 'error');
+  assert.ok(errLine?.reason?.includes('no summary.json'), JSON.stringify(errLine));
+  noSecret(e.history);
+  noSecret(e.engineerInputs);
 
   const none = fake();
   await once(none.fx, { inject: false });
