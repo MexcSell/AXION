@@ -683,6 +683,9 @@ describe('step 4 (Task 5): the replay benchmark through the real mission CLI', (
 
   it('bench stops between tasks when a mission is claimable: the run row ends stopped (never done); leftovers are ended stopped at start (M14)', async () => {
     await seed();
+    // m1: a cycle's run goes on only while self-improvement is on
+    const on = await runCli(['settings-set'], { pool: t.pool, stdin: async () => JSON.stringify({ selfImproveEnabled: true }) });
+    expect(on.code, JSON.stringify(on.out)).toBe(0);
     let filed = false;
     const f = fakeRunner({ benchTasks: [task('t1'), task('t2')], guardTest: async (tk) => {
       if (!filed) { filed = true; await fileOne('A real owner request arrives during the bench.'); }
