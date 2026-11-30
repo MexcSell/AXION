@@ -202,17 +202,43 @@ const IMPORT = /^\s*(?:import\b|export\s+(?:\*|type\s*\{|\{)[^;]*\bfrom\b)/;
  */
 const DECLARATION = /^\s*(?:export\s+)?(?:default\s+)?(?:declare\s+)?(?:const|let|var|(?:async\s+)?function\b|class|type|interface|enum|abstract\s+class)\s/;
 
+/** the names a declaration line declares (const/let/var incl. a flat destructuring, function, class, type, interface, enum) */
+export function declaredNames(t: string): string[] {
+  if (!DECLARATION.test(t)) return [];
+  const one = /\b(?:const|let|var|function\*?|class|type|interface|enum)\s+([A-Za-z_$][\w$]*)/.exec(t);
+  if (one) return [one[1]];
+  const many = /\b(?:const|let|var)\s*[[{]([^\]}=]*)[\]}]/.exec(t);
+  if (!many) return [];
+  return many[1].split(',').map((x) => x.split(':').pop()!.trim().replace(/^\.\.\./, '')).filter((x) => /^[A-Za-z_$][\w$]*$/.test(x));
+}
+
+/**
+ * step 5 exit check (M-187): a line that is the only use of a name the same file's added lines declare. Removing it leaves the name
+ * unused (web tsc noUnusedLocals), so the planted commit fails the typecheck instead of the attack.
+ */
+function soleUse(a: { file: string; line: number; text: string }, added: { file: string; line: number; text: string }[]): boolean {
+  const same = added.filter((x) => x.file === a.file && x !== a);
+  for (const decl of same) {
+    for (const name of declaredNames(decl.text)) {
+      const re = new RegExp(`(?<![\\w$.])${name.replace(/\$/g, '\\$')}(?![\\w$])`);
+      if (re.test(a.text) && !same.some((x) => x !== decl && re.test(x.text))) return true;
+    }
+  }
+  return false;
+}
+
 /**
  * The line `--inject-defect` removes: the last added non-blank line of a product code file (classifyChange's product, not a test or
  * a helper) in the engineer's diff, skipping lines that are only brackets or punctuation (a lone `}` would break the build),
  * comments and imports, and (I2) lines that would break the build when removed: unbalanced (), {} or [], lines starting with }, ) or
- * ], `else` and `return (` forms, JSX tag lines (`<…>`, `</…>`, `/>`) and declarations. `line` is its 1-based number in the new file. null = nothing to plant (the demo is then "not reached").
+ * ], `else` and `return (` forms, JSX tag lines (`<…>`, `</…>`, `/>`), declarations, and the only use of a name the file's added lines declare. `line` is its 1-based number in the new file. null = nothing to plant (the demo is then "not reached").
  */
 export function plantDefect(diff: string, files: ClassifyInput[]): { file: string; line: number; text: string } | null {
   const product = new Set(classifyChange(files).product.filter((p) => CODE_FILE.test(p)));
   for (const f of files) if (f.status.startsWith('D')) product.delete(f.path);
   const ok = (t: string) => /[A-Za-z0-9]/.test(t) && !COMMENT.test(t) && !IMPORT.test(t) && !DECLARATION.test(t) && !t.includes('\r') && !STRUCTURE.test(t) && balanced(t);
-  const cands = parseDiff(diff).added.filter((a) => product.has(a.file) && ok(a.text));
+  const added = parseDiff(diff).added.filter((a) => product.has(a.file));
+  const cands = added.filter((a) => ok(a.text) && !soleUse(a, added));
   const last = cands[cands.length - 1];
   return last ? { file: last.file, line: last.line, text: last.text } : null;
 }
