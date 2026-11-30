@@ -199,6 +199,15 @@ type Plan = {
   propose?: () => WorkshopRun;
   /** the judge's answer (the idea judge and the strategy screen; default: ok) */
   judge?: () => WorkshopRun;
+  // ---- step 5 (final review Minor 5): the attack (the Workshop, git and the Guard are fakes; every body goes through the real CLI) ----
+  attack?: {
+    /** the attacker's commit on the candidate for an attempt (null: it wrote nothing) */
+    commit: (attempt: number) => { text: string; files: { path: string; status: 'A' | 'M' | 'D' | 'R' }[]; stat: string } | null;
+    /** the Guard's answer on the attack ref (default: every attack file passes) */
+    guard?: (attempt: number, scripts: string[], serverTests: string[]) => GuardTestAnswer;
+    /** the referee's answer (default: invalid) */
+    referee?: (attempt: number) => WorkshopRun;
+  };
 };
 
 function fakeRunner(plan: Plan = {}) {
@@ -285,23 +294,34 @@ function fakeRunner(plan: Plan = {}) {
     async writeScorecard() {},
     async rawSignals() { return { guard: guard.map((l) => ({ ...(l as object) })), runner: history.map((e) => ({ ...e })), logs: '', backlog: '', cli: await wrapped.signals() }; },
     async idea() { return plan.idea?.() ?? { ok: true, text: '<ideas>[]</ideas>', timedOut: false }; },
-    async judge() { return plan.judge?.() ?? { ok: true, text: '{"ok": true, "concerns": []}', timedOut: false }; },
+    async judge(o) {
+      if (plan.attack && o.name.includes('-referee-')) return plan.attack.referee?.(attemptNow) ?? { ok: true, text: '{"verdict": "invalid", "reason": "not asked for"}', timedOut: false };
+      return plan.judge?.() ?? { ok: true, text: '{"ok": true, "concerns": []}', timedOut: false };
+    },
     async revertCommit(o) { return plan.revertCommit?.(o) ?? { kind: 'noop', why: 'no revert in this test' }; },
     async isAncestor(a, b) { return plan.isAncestor?.(a, b) ?? true; },
     // step 4 (Task 4): the proof check; these diffs hold no test file, so it never runs here (guardTest below is the bench's)
     async baseWithTests() { throw new Error('not in this test'); },
     async injectVacuous() { throw new Error('not in this test'); },
-    // step 5 (Task 3): the attacker; the CLI here has no Attacker switch (an older image's config), so no attack ever runs
-    async attackTree() { throw new Error('not in this test'); },
-    async attacker() { throw new Error('not in this test'); },
-    async attackCommit() { throw new Error('not in this test'); },
+    // step 5 (Task 3): the attacker. It runs only where the settings row has the Attacker on (otherwise each attempt is recorded
+    // skipped through the real CLI, or nothing at all without a settings row); its Workshop run and git are fakes given by plan.attack
+    async attackTree(id, attempt) { if (!plan.attack) throw new Error('not in this test'); return `/changes/${id}/a${attempt}-attack`; },
+    async attacker() { if (!plan.attack) throw new Error('not in this test'); return { ok: true, text: 'wrote one attack file', timedOut: false }; },
+    async attackCommit() {
+      if (!plan.attack) throw new Error('not in this test');
+      const d = plan.attack.commit(attemptNow);
+      return d ? { sha: shaOf(9), diff: d } : null;
+    },
     async removeAttackTree() {},
     async injectDefect() { throw new Error('not in this test'); },
     // ---- step 4 (Task 5): the bench (git, the Guard and the trees are fakes; the CLI is real) ----
     async benchTasks() { return { benchBase: BASE, built: '2026-11-29T00:00:00Z', tasks: plan.benchTasks ?? [], skipped: [], dropTests: [] }; },
     async benchPrepare(o) { attemptNow = 1; return { changeDir: `/bench/${o.run}/${o.task}`, sha: shaOf(7) }; },
     async benchJudgeCommit() { return shaOf(8); },
-    async guardTest(ref) {
+    async guardTest(ref, scripts, serverTests) {
+      if (plan.attack && ref.startsWith('incoming/evolve-attack-')) {
+        return plan.attack.guard?.(attemptNow, scripts, serverTests) ?? { kind: 'ok', results: new Map([...scripts.map((x) => `web/scripts/${x}`), ...serverTests].map((p) => [p, true])) };
+      }
       const task = /-(t[0-9-]+)$/.exec(ref)?.[1] ?? '';
       return (await plan.guardTest?.(task)) ?? { kind: 'ok', results: new Map((plan.benchTasks ?? []).find((x) => x.id === task)?.judgeTests.map((p) => [p, true]) ?? []) };
     },
@@ -508,6 +528,57 @@ describe('the runner loop through the real mission CLI (M12: bodies and schemas 
     expect(p.presentation).toMatchObject({ origin: 'idea', idea, filedBy: 'gm', evolve: { state: 'live' } });
     expect(f.history.find((h) => (h.event as string) === 'idea')).toMatchObject({ outcome: 'filed', mission: id });
     expect(f.history.find((h) => h.event === 'claim')).toMatchObject({ mission: id, origin: 'idea' });
+  });
+
+  // final review Minor 5: an attacked change and the brake, with every body (evolve.attack, the status counts, settings-set) through the real CLI
+  const attackFile = (id: string) => `web/scripts/attack-${id}-1.mjs`;
+  const attackDiff = (id: string) => ({ text: diffOf(attackFile(id), ['console.log("the denser rows keep their titles");', 'process.exit(1);']),
+    files: [{ path: attackFile(id), status: 'A' as const }], stat: '' });
+  const DEFECT_VERDICT: WorkshopRun = { ok: true, text: '{"verdict": "defect", "reason": "an empty title is accepted; the mission asks to refuse it"}', timedOut: false };
+
+  it('step 5 (Minor 5): an attacked change: a defect on attempt 1 (back to the engineer), survived on attempt 2, live; evolve.attack and the counts are accepted', async () => {
+    await realMissions([]).settingsSet({ attackerEnabled: true });
+    const id = await fileOne('Make the missions list denser.');
+    const file = attackFile(id);
+    const f = fakeRunner({ attack: {
+      commit: () => attackDiff(id),
+      guard: (attempt) => (attempt === 1
+        ? { kind: 'ok', results: new Map([[file, false]]), tails: new Map([[file, '[untrusted output] FAIL an empty title was accepted']]) }
+        : { kind: 'ok', results: new Map([[file, true]]) }),
+      referee: () => DEFECT_VERDICT,
+    } });
+    const r = await once(f.fx, { inject: false });
+    expect(f.bodies.filter((b) => b.code !== 0)).toEqual([]);
+    expect(r.kind === 'change' && r.outcome.outcome, JSON.stringify(r)).toBe('live');
+    expect(r.kind === 'change' && r.outcome.attempt).toBe(2);
+    // the records the runner sent: the defect of attempt 1, then attempt 2's survived (non-skipped, through the strict schema)
+    const sent = f.bodies.filter((b) => b.cmd === 'progress' && (b.body as any)?.evolve?.attack).map((b) => (b.body as any).evolve.attack);
+    expect(sent).toEqual([{ outcome: 'defect', files: 1, found: 1, invalid: 0, attempt: 1 }, { outcome: 'survived', files: 1, found: 0, invalid: 0, attempt: 2 }]);
+    const p = await pres(id);
+    expect(p.status).toBe('completed');
+    expect(p.presentation.evolve).toMatchObject({ state: 'live', attack: { outcome: 'survived', files: 1, found: 0, invalid: 0, attempt: 2 } });
+    // the status's 7-day counts (sync.runner.attacks) through the real sync
+    const syncs = f.bodies.filter((b) => b.cmd === 'sync');
+    expect(syncs.length).toBeGreaterThan(0);
+    expect((syncs.at(-1)!.body as any).runner.attacks).toEqual({ survived: 1, defect: 1, invalid: 0, error: 0, sinceDays: 7 });
+    expect(f.history.filter((h) => (h.event as string) === 'attack').map((h) => h.outcome)).toEqual(['defect', 'survived']);
+  });
+
+  it('step 5 (Minor 5): the brake turns the Attacker off through the real settings-set; the invalid attack never blocks the change', async () => {
+    await realMissions([]).settingsSet({ attackerEnabled: true });
+    const id = await fileOne('Make the missions list denser.');
+    const f = fakeRunner({ attack: { commit: () => null } });
+    // the switch was seen on before 7 invalid attacks (S5-R14); this change's invalid one is the 8th of 8
+    const at = (s: number) => new Date(Date.parse('2026-11-27T10:00:00Z') - s * 1000).toISOString();
+    f.history.push({ at: at(100), event: 'note', outcome: 'attacker_on' },
+      ...Array.from({ length: 7 }, (_, i): HistoryEntry => ({ at: at(7 - i), event: 'attack', mission: `M-${300 + i}`, attempt: 1, outcome: 'invalid', reason: 'the attacker wrote no attack file (D6)' })));
+    const r = await once(f.fx, { inject: false });
+    expect(f.bodies.filter((b) => b.code !== 0)).toEqual([]);
+    expect(r.kind === 'change' && r.outcome.outcome, JSON.stringify(r)).toBe('live');
+    expect(f.bodies.filter((b) => b.cmd === 'settings-set').map((b) => b.body)).toEqual([{ attackerEnabled: false }]);
+    expect((await t.pool.query('select attacker_enabled from evolve_settings')).rows[0].attacker_enabled).toBe(false);
+    expect((await pres(id)).presentation.evolve.attack).toMatchObject({ outcome: 'invalid', attempt: 1 });
+    expect(f.history.find((h) => (h.event as string) === 'attack' && h.outcome === 'brake')?.reason).toMatch(/turned the Attacker off: 8 of the last 8/);
   });
 
   it('step 3 (Task 7): fileRevert runs against the real file --origin revert body (revert_exists on the second call)', async () => {
