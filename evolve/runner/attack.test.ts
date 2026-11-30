@@ -377,6 +377,16 @@ test('I2: the picker skips lines whose removal breaks the build: unbalanced brac
   ] as [string[], string | null][]) {
     assert.equal(pick('server/src/x.ts', lines), want, JSON.stringify(lines));
   }
+  // step 5 exit check (M-186): a JSX element opened mid-line (after a ternary ? or :, &&, ||, =, ( or a JSX {) is structure too;
+  // TS generics and comparisons are not
+  const m186 = ['  const onRetry = () => { setRetry((s) => ({ ...s, pending: true })); rv.retry(); };',
+    '        ? <div data-review-list-error="" data-failed-retries={retry.failed}>', '          : <span className="dim">',
+    '      {ok && <Badge tone={t}>{x}', '  const el = (<section>'];
+  assert.equal(pick('web/src/features/review/TaskReviews.tsx', m186), m186[0]);
+  for (const line of ['  const [retry, setRetry] = useState<RetryState>({ pending: false, failed: 0 });', '  const ok = a<b && c < d;',
+    '  return n<10 ? 1 : 2;']) {
+    assert.equal(pick('web/src/x.tsx', [line]), line, line);
+  }
 });
 
 test('M2: a stop or a pause that killed the attacker\'s run is recorded stopped, never a counted error', async () => {

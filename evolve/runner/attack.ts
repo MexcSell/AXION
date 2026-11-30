@@ -175,8 +175,12 @@ export function attackCounts(h: HistoryEntry[], now: number): { survived: number
 
 const CODE_FILE = /\.(?:ts|tsx|mts|cts|js|jsx|mjs|cjs)$/;
 const COMMENT = /^\s*(?:\/\/|\/\*|\*|#|<!--)/;
-/** a line that opens or closes a block or a JSX element: removing it breaks the build (spec §7, I2) */
-const STRUCTURE = /^\s*[}\])]|\belse\b|\breturn\s*\(\s*$|^\s*<\/?[A-Za-z>]|\/>|<\/[A-Za-z]/;
+/**
+ * a line that opens or closes a block or a JSX element: removing it breaks the build (spec §7, I2). A JSX tag counts at the line
+ * start and also mid-line after an operator or opener (`? <div>`, `: <span>`, `&& <B>`, `= (<s>`, `{<x>`, `return <p>`; step 5 exit
+ * check M-186); a `<` right after a name or a number (`useState<T>`, `a<b`, `n<10`) or before a space (`c < d`) does not.
+ */
+const STRUCTURE = /^\s*[}\])]|\belse\b|\breturn\s*\(\s*$|(?:^|[?:&|=({,]|\breturn)\s*<\/?[A-Za-z>]|\/>|<\/[A-Za-z]/;
 /** every (), {} and [] pair of the line closes on the line (counted on the text without string literals) */
 function balanced(t: string): boolean {
   const code = t.replace(/(["'`])(?:\\.|(?!\1).)*\1/g, '""');
