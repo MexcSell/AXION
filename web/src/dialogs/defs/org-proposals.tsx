@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { motion } from 'motion/react';
-import { GitPullRequest, ArrowRight, Plus, Minus, ShieldAlert, Loader2, Info, Target } from 'lucide-react';
+import { GitPullRequest, ArrowRight, Plus, Minus, ShieldAlert, Loader2, Info, Target, AlertOctagon } from 'lucide-react';
 import type { OrgDryRun, OrgEdgeDto, RestructureTrigger } from '@contracts';
 import { Modal } from '@/components/ui/Modal';
 import { Field } from '@/components/ui/Form';
@@ -92,9 +92,10 @@ function OrgProposalNew({ close }: DialogComponentProps) {
         <div className="col" style={{ gap: 10 }}>
           <div className="row" style={{ gap: 8 }}>
             <div className="section-label" style={{ margin: 0 }}>Changes</div>
-            {base?.revision ? <Chip hue={225} size="sm">from org revision {base.revision.seq}</Chip> : api_ ? <span role="status"><Chip hue={38} size="sm">loading chart…</Chip></span> : null}
+            {base?.revision ? <Chip hue={225} size="sm">from org revision {base.revision.seq}</Chip> : api_ && org.error ? <span data-org-chart-error-chip><Chip hue={0} size="sm">chart not loaded</Chip></span> : api_ ? <span role="status"><Chip hue={38} size="sm">loading chart…</Chip></span> : null}
             <HelpTrigger k="org.proposal.changes" />
           </div>
+          {api_ && !base?.revision && org.error && <div className="oa-banner" role="alert" data-org-chart-error><AlertOctagon size={15} /><span>Organisation chart not loaded: {org.error}</span><button type="button" className="btn sm" data-org-chart-retry aria-label="Retry loading the organisation chart" onClick={org.retry}>Retry</button></div>}
           {!api_ && <div className="oa-banner"><Info size={15} /><span>Proposals are stored on the server. In demo mode this dialog only shows the pickers.</span></div>}
           {changes.map((c, i) => {
             const cur = c.agentId ? managerOf(c.agentId) : undefined;
