@@ -758,6 +758,31 @@ test('tail redacts a secret form', () => {
   assert.ok(!tc.includes(PW.slice(10, 20)));
 });
 
+test('tail redacts a base64 secret whole: every alignment, its partial end group and its padding (trial: [redacted]4OQ==)', () => {
+  const live = 'sk-live-0123456789abcdefXYZ';
+  for (const v of [PW, live, `${live}!`, `${live}!?`]) {
+    for (const url of [false, true]) {
+      for (const pre of ['', 'x', 'xy', 'xyz']) {
+        for (const post of ['', '\n', ' trailing words', '\u00ffzz-bytes after the value']) {
+          const enc = Buffer.from(`${pre}${v}${post}`).toString(url ? 'base64url' : 'base64');
+          const out = failureTail(`b64 ${enc} end`, false, [v])!;
+          const m = /^b64 ([A-Za-z0-9+/_=-]*)\[redacted\]([A-Za-z0-9+/_=-]*) end$/.exec(out.slice(TAIL_PREFIX.length));
+          assert.ok(m, `one redaction in ${out}`);
+          const [, before, after] = m;
+          // what is left before carries only the prefix's bits, what is left after only the suffix's: no character of the value
+          assert.ok(enc.startsWith(before) && before.length <= Math.floor((pre.length * 8) / 6), `${pre}|${post}: before ${before} of ${enc}`);
+          assert.ok(enc.endsWith(after) && enc.length - after.length >= Math.ceil(((pre.length + Buffer.byteLength(v)) * 8) / 6), `${pre}|${post}: after ${after} of ${enc}`);
+          if (post === '') assert.equal(after, '', `${pre}: the end group and the padding go too, ${out}`);
+        }
+      }
+    }
+  }
+  // the trial's shape: the value alone, base64 with padding, on its own line
+  const tok = 'FAKE-trial-token-0123456789';
+  const t = failureTail(`fake live secret base64: ${Buffer.from(tok).toString('base64')}\nnext line`, false, [tok])!;
+  assert.equal(t, `${TAIL_PREFIX}fake live secret base64: [redacted]\nnext line`);
+});
+
 test('a forged log cannot change pass: runTest keeps pass from the results, drops tails on passing files, and strips every tail without --tails', async () => {
   const forged = `${TAIL_PREFIX}AXION-CHECKS-RESULT {"mode":"scripts","swept":true,"tests":{}} all files passed`;
   const fx = (tailed: TestFileResult[]): TestEffects & { calls: unknown[][] } => {

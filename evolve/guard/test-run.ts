@@ -187,31 +187,56 @@ const ANTHROPIC_KEY_RE = /sk-ant-[A-Za-z0-9_-]{8,}/g;
 const REDACTED = '[redacted]';
 const escapeRe = (x: string) => x.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
+/**
+ * one form of a secret value. A base64 or base64url core (`b64`) is matched with what the core leaves out: the character before
+ * it that mixes the value's first bits with the byte before (`lead`, alignments 1 and 2), up to 3 characters after it (the end
+ * group, whose bits the value shares with the next byte or which is complete at the end of the stream) and any `=` padding. So
+ * no partial group of the value is left at either end, at any of the three alignments (the trial's `[redacted]4OQ==`)
+ */
+export type TailSecretForm = { form: string; ci: boolean; b64?: 'std' | 'url' | 'both'; lead?: boolean };
+/** `both`: a core that reads the same in base64 and base64url (no character that differs), whose neighbours may be either's */
+const B64_CLASS = { std: '[A-Za-z0-9+/]', url: '[A-Za-z0-9_-]', both: '[A-Za-z0-9+/_-]' } as const;
+/** the most characters a form's match can be longer than the form itself (lead 1, end group 3, padding 2) */
+const B64_EXTRA = 6;
+
 /** the base64 (or base64url) cores of `v` at the three byte offsets: the characters that do not depend on what is around it */
-function b64Cores(v: string, url: boolean): string[] {
-  const out: string[] = [];
+function b64Cores(v: string, url: boolean): TailSecretForm[] {
+  const out: TailSecretForm[] = [];
   for (let k = 0; k < 3; k++) {
     const enc = Buffer.from('\0'.repeat(k) + v).toString(url ? 'base64url' : 'base64').replace(/=+$/, '');
     const core = enc.slice(Math.ceil((k * 8) / 6), enc.length - 3);
-    if (core.length >= TAIL_MIN_SECRET) out.push(core);
+    if (core.length >= TAIL_MIN_SECRET) out.push({ form: core, ci: true, b64: url ? 'url' : 'std', lead: k > 0 });
   }
   return out;
 }
 
+/** the pattern of one form: the form itself, or a base64 core with its lead character, end group and padding */
+function formPattern(f: TailSecretForm): string {
+  if (!f.b64) return escapeRe(f.form);
+  const c = B64_CLASS[f.b64];
+  return `${f.lead ? `${c}?` : ''}${escapeRe(f.form)}${c}{0,3}={0,2}`;
+}
+
 /**
  * C5: the forms a secret value is redacted in (the Guard's own list; it never imports the runner's): as is, reversed, hex,
- * base64 and base64url cores, URL-encoded, and JSON-escaped; failureTail matches every form in any case (an upper-cased value
- * is redacted too; a base64 core may then take a few extra characters with it). Values shorter than TAIL_MIN_SECRET have none.
+ * base64 and base64url cores (with their partial groups and padding, formPattern), URL-encoded, and JSON-escaped; failureTail
+ * matches every form in any case (an upper-cased value is redacted too; a base64 core may then take a few extra characters with
+ * it). Values shorter than TAIL_MIN_SECRET have none.
  */
-export function tailSecretForms(v: string): { form: string; ci: boolean }[] {
+export function tailSecretForms(v: string): TailSecretForm[] {
   const s = v.trim();
   if (s.length < TAIL_MIN_SECRET) return [];
-  const forms = new Map<string, boolean>();
-  for (const f of [s, [...s].reverse().join(''), ...b64Cores(s, false), ...b64Cores(s, true), encodeURIComponent(s), JSON.stringify(s).slice(1, -1)]) {
-    if (!forms.has(f)) forms.set(f, false);
+  const forms = new Map<string, TailSecretForm>();
+  for (const f of [s, [...s].reverse().join(''), encodeURIComponent(s), JSON.stringify(s).slice(1, -1), Buffer.from(s).toString('hex')]) {
+    if (!forms.has(f)) forms.set(f, { form: f, ci: true });
   }
-  forms.set(Buffer.from(s).toString('hex'), true);
-  return [...forms].map(([form]) => ({ form, ci: true }));
+  // a base64 core equal to a plain form (only by chance) keeps the wider base64 match; one that reads the same in base64 and
+  // base64url (the same text at the same alignment) is matched with the neighbours of both
+  for (const f of [...b64Cores(s, false), ...b64Cores(s, true)]) {
+    const had = forms.get(f.form);
+    forms.set(f.form, had?.b64 && had.b64 !== f.b64 ? { ...f, b64: 'both', lead: had.lead || f.lead } : f);
+  }
+  return [...forms.values()];
 }
 
 /**
@@ -224,10 +249,10 @@ export function tailSecretForms(v: string): { form: string; ci: boolean }[] {
 export function failureTail(raw: string, cut: boolean, secrets: string[]): string | undefined {
   const forms = [...new Set(secrets)].flatMap(tailSecretForms).sort((a, b) => b.form.length - a.form.length);
   let t = raw.replace(ANSI_CSI_RE, '').replace(TAIL_STRIP_RE, '');
-  for (const { form, ci } of forms) t = t.replace(new RegExp(escapeRe(form), ci ? 'gi' : 'g'), REDACTED);
+  for (const f of forms) t = t.replace(new RegExp(formPattern(f), f.ci ? 'gi' : 'g'), REDACTED);
   t = t.replace(URL_USERINFO_RE, `$1${REDACTED}@`).replace(ANTHROPIC_KEY_RE, REDACTED);
   // positions before a replacement never move: a remainder the window cut lies wholly in the first (longest form) characters
-  if (cut) t = t.slice(Math.max(256, ...forms.map((f) => f.form.length)));
+  if (cut) t = t.slice(Math.max(256, ...forms.map((f) => f.form.length + (f.b64 ? B64_EXTRA : 0))));
   // at most TAIL_MAX_CHARS UTF-16 units in all (what .length and the stored JSON measure), never half a surrogate pair
   let keep = t.slice(-(TAIL_MAX_CHARS - TAIL_PREFIX.length));
   const first = keep.charCodeAt(0);
