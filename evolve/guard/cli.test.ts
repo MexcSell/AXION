@@ -18,8 +18,11 @@ const PREV_IMG = 'dddddddddddd-20261124T000000Z';
 
 test('parseArgs: deploy with defaults and with every flag', () => {
   assert.deepEqual(parseArgs(['deploy', 'evolve/main']), {
-    cmd: 'deploy', ref: 'evolve/main', watchS: 600, expectLeader: true, drainS: 5,
+    cmd: 'deploy', ref: 'evolve/main', watchS: 180, expectLeader: true, drainS: 5,
   });
+  // fast deploy (2026-11-30): every watch failure on record (the injected 503s) came 80 s after the switch; 180 s by default,
+  // --watch 600 still gives the old window
+  assert.equal((parseArgs(['deploy', 'evolve/main', '--watch', '600']) as { watchS: number }).watchS, 600);
   assert.deepEqual(parseArgs(['deploy', SHA, '--approve', SHA, '--approve-base', LIVE, '--watch', '120', '--front-port', '5290',
     '--database', 'axion_restore_check', '--no-expect-leader', '--drain', '0']), {
     cmd: 'deploy', ref: SHA, approve: SHA, approveBase: LIVE, watchS: 120, frontPort: 5290, database: 'axion_restore_check',
