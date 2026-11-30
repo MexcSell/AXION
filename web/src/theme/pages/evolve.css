@@ -42,7 +42,9 @@
 .evo-runner dt { color: var(--text-muted); display: inline-flex; align-items: center; gap: 5px; }
 .evo-runner dd { margin: 0; min-width: 0; overflow-wrap: anywhere; }
 
-/* the changes list */
+/* the changes list; step 5 final: in its own focusable scroll region on the Changes tab (the page never scrolls) */
+.evo-changes-scroll { position: relative; } /* absolute descendants (screen-reader text) stay inside the scroller */
+.evo-changes-scroll:focus-visible { outline: 2px solid var(--accent-2); outline-offset: 1px; }
 .evo-changes { list-style: none; margin: 0; padding: 0; display: grid; gap: 8px; }
 .evo-change { display: flex; align-items: center; gap: 12px; padding: 10px 12px; border-radius: 12px; border: 1px solid var(--border-soft); background: var(--panel-2); }
 .evo-change-main { flex: 1; min-width: 0; display: grid; gap: 6px; }

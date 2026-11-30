@@ -13,8 +13,8 @@
 //    Attacker off the counts get an "Attacker off" tag, and with nothing counted the line says only "Attacker off" (no zeros);
 //  - Evolution › Changes and the missions: each seeded chip (no Changes row for the defect); "Defect found in attempt 3" on its mission;
 //  - every chip look from a mocked scorecard (survived green, defect amber, invalid / error / missed grey, no chip for skipped or before
-//    step 5), and both tabs fit 1440×900: the page never scrolls; the long Changes list (20 rows) scrolls inside its own labelled
-//    region (the tab panel), with every chip's screen-reader text kept inside it; an older runner (no counts) gets no line;
+//    step 5), and both tabs fit 1440×900: the page never scrolls; the long Changes list (20 rows) scrolls inside its own region
+//    (focusable, labelled), with every chip's screen-reader text kept inside it; an older runner (no counts) gets no line;
 //  - a failed scorecard load shows a role=alert with Retry, and the Retry click itself re-reads (the mocked failure holds until then).
 // Run: ./scripts/api-e2e.sh api-evolve-attacker.mjs  (the base URL comes from _base.mjs)
 import { chromium } from 'playwright';
@@ -267,18 +267,19 @@ try {
   check('Chip: each chip explains itself on hover', /found no defect/.test((await rowOf('M-91').locator('[data-attack]').getAttribute('title')) ?? ''));
   check('Chip: a change from before step 5 (attack null or absent) has no chip', (await rowOf('M-98').locator('[data-attack]').count()) === 0 && (await rowOf('M-99').locator('[data-attack]').count()) === 0);
   check('Changes: the page fits one screen at 1440×900 (main does not scroll)', (await fits()) <= 2, String(await fits()));
-  // the project's rule: the page never scrolls, a long list may scroll inside its own bounded region. Here that region is the tab panel
-  // (role=tabpanel, labelled "Changes"); scrolled to its end, the last row is inside it and the page still does not scroll
+  // the project's rule: the page never scrolls, a long list may scroll inside its own bounded region (focusable, labelled); scrolled
+  // to its end, the last row is inside it and the page still does not scroll
   const listRegion = await p.evaluate(() => {
-    const r = [...document.querySelectorAll('main .fit-scroll')].find((e) => e.offsetParent && e.querySelector('.evo-changes'));
-    if (!r) return null;
+    const r = document.querySelector('main [data-changes-region]');
+    if (!r || !r.querySelector('.evo-changes')) return null;
     r.scrollTop = r.scrollHeight;
     const last = [...r.querySelectorAll('.evo-change')].pop();
     const rb = r.getBoundingClientRect(), lb = last ? last.getBoundingClientRect() : null;
-    return { role: r.getAttribute('role'), label: r.getAttribute('aria-label'), height: r.clientHeight, over: r.scrollHeight - r.clientHeight, lastInside: !!lb && lb.top >= rb.top - 1 && lb.bottom <= rb.bottom + 1 };
+    return { role: r.getAttribute('role'), label: r.getAttribute('aria-label'), tabIndex: r.tabIndex, height: r.clientHeight, over: r.scrollHeight - r.clientHeight,
+      lastInside: !!lb && lb.top >= rb.top - 1 && lb.bottom <= rb.bottom + 1 };
   });
-  check('Changes: the long list scrolls inside its own labelled region (the tab panel), not the page', !!listRegion && listRegion.role === 'tabpanel' && listRegion.label === 'Changes'
-    && listRegion.height >= 200 && listRegion.over > 0 && listRegion.lastInside, JSON.stringify(listRegion));
+  check('Changes: the long list scrolls inside its own region (focusable, labelled), not the page', !!listRegion && listRegion.role === 'region' && listRegion.label === 'Changes, newest first'
+    && listRegion.tabIndex === 0 && listRegion.height >= 200 && listRegion.over > 0 && listRegion.lastInside, JSON.stringify(listRegion));
   check('Changes: scrolled to the end, the page still does not scroll', (await fits()) <= 2, String(await fits()));
 
   // 5. an older runner reports no counts: no line (never "0 survived" for a runner that does not count)

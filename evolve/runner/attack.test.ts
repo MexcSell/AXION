@@ -414,6 +414,13 @@ test('final review Minor 2: a stop between the attacker\'s run and the Guard tes
     assert.ok(f.calls.includes('deleteRef:incoming/evolve-attack-M-7-a1'), 'the attack ref is deleted');
     assert.equal(f.lines[0].outcome, 'stopped');
   }
+  // a stop while waiting for the busy Guard (the pre-Guard check passed): stopped after one Guard try and one wait, the ref deleted
+  let k = 0;
+  const busy = fake({ guard: () => ({ kind: 'busy' }), stop: () => (++k >= 2 ? 'the runner is paused' : null) });
+  const rb = await busy.run();
+  assert.equal(rb.stopped, 'the runner is paused');
+  assert.deepEqual(busy.calls.filter((c) => c === 'guardTest' || c.startsWith('sleep:')).length, 2, busy.calls.join(' '));
+  assert.ok(busy.calls.includes('deleteRef:incoming/evolve-attack-M-7-a1'));
   // a stop check that cannot be read is no stop: the attack goes on
   const e = fake({ stop: () => { throw new Error('evolve-missions halted: exit 1'); } });
   const re = await e.run();

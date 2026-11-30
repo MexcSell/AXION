@@ -76,11 +76,17 @@ function EvolveBody() {
       <TopBoard icon={Sparkles} title="Evolution" help="evolve.page" sub="What AXION changed in itself: the last 14 days, the runner and every change with its thumbs." kpis={kpis}
         tabs={{ tabs, value: tab, onChange: setTab, icons: [Activity, ListChecks], ariaLabel: 'Evolution sections' }}
         toolbar={<span className="evo-help-tab">{tab === 'Changes' ? <HelpTrigger k="evolve.changes" /> : <HelpTrigger k="evolve.scorecard" />}{tab === 'Changes' && <HelpTrigger k="evolve.thumbs" />}</span>} />
-      <FrameBody tab={tab} panel={false}>
+      {/* step 5 final: the Changes tab is no scroller itself; the list scrolls in its own bounded region (focusable, labelled), so a
+          long list never makes the page scroll */}
+      <FrameBody tab={tab} panel={false} scroll={tab !== 'Changes'}>
         {tab === 'Changes'
           ? (!data
             ? (error ? scoreError : <LiveStatus className="dim">Loading…</LiveStatus>)
-            : <ChangesList changes={data.changes} onVote={(c, v) => { void onVote(c, v); }} onOpen={(m) => navigate(`/missions/${m}`)} busyId={busyId} />)
+            : (
+              <div className="fit-scroll evo-changes-scroll" role="region" aria-label="Changes, newest first" tabIndex={0} data-changes-region="">
+                <ChangesList changes={data.changes} onVote={(c, v) => { void onVote(c, v); }} onOpen={(m) => navigate(`/missions/${m}`)} busyId={busyId} />
+              </div>
+            ))
           : (
             <div className="evo-stack">
               {!data
