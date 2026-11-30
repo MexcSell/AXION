@@ -74,7 +74,10 @@ export type HistoryEntry = {
   image?: string;
   hits?: string[];
   base?: string;
-  /** `test` end (ok:true): one result per file, keyed by repo path */
+  /**
+   * `test` end (ok:true): one result per file, keyed by repo path. Step 5 (`--tails` only): a failing file may carry `tail`,
+   * untrusted text (redacted, at most 2,000 characters, prefixed `[untrusted output] `); pass/fail never comes from it (S4-R33)
+   */
   results?: TestFileResult[];
   /** `test` end (m4): the owner's approval this run used ({sha, base}) and the protected hits it covered */
   approved?: { sha: string; base: string };

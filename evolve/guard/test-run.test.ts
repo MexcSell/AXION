@@ -2,12 +2,14 @@
 // run-checks.sh's scripts mode on its own (a fake /app and a fake node).
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { main, parseArgs, UsageError } from './cli.ts';
-import { candidateBuildFailed, ImageBuildError, isServerTestPath, resultsFromSummary, runTest, SERVER_TEST_RE, summaryFromStdout, TestFailed, testChanges } from './test-run.ts';
+import { candidateBuildFailed, failureTail, ImageBuildError, isServerTestPath, resultsFromSummary, runTest, SERVER_TEST_RE, summaryFromStdout, TAIL_MAX_CHARS,
+  TAIL_MAX_FILES, TAIL_PREFIX, tailLogParts, tailSecretForms, TestFailed, testChanges, withTails } from './test-run.ts';
+import type { TestFileResult } from './test-run.ts';
 import type { TestEffects } from './test-run.ts';
 import type { HistoryEntry } from './deploy.ts';
 import { fakeHost } from './testing.ts';
@@ -43,7 +45,7 @@ function run(dir: string, f: ReturnType<typeof fakeHost>, argv: string[]) {
 const STEP_FAIL = 'Step 9/12 : RUN cd web && vite build\n ---> Running in 0123456789ab\nvite: cannot resolve ./x.css\nThe command \'/bin/sh -c cd web && vite build\' returned a non-zero code: 1';
 
 function testHost(summary: unknown | null, code = 1, o: { diff?: string; failBuild?: number; lsTree?: string; diffs?: Record<string, string>; ancestors?: string[];
-  buildFail?: { code: number; stderr: string } | 'timeout' } = {}) {
+  buildFail?: { code: number; stderr: string } | 'timeout'; plant?: (out: string) => void } = {}) {
   let builds = 0;
   return fakeHost((c) => {
     const a = c.args;
@@ -68,6 +70,8 @@ function testHost(summary: unknown | null, code = 1, o: { diff?: string; failBui
       return { code: 128, stderr: `fatal: unexpected git ${g}` };
     }
     if (a[0] === 'run' && a.some((x) => x.startsWith('axion-checks:'))) {
+      // step 5: what the checks container leaves in /out (the per-file logs)
+      o.plant?.(a.find((x) => x.endsWith(':/out'))!.slice(0, -':/out'.length));
       // I1: the result is the last stdout line (a summary.json in /out is never read)
       return { code, stdout: summary === null ? '== summary\n' : `== summary\nAXION-CHECKS-RESULT ${JSON.stringify(summary)}\n` };
     }
@@ -500,17 +504,23 @@ test('run-checks.sh: the server test rule is test-run.ts\'s', () => {
  * says passed with exit 1, *rewrite* = passes, after overwriting report 1 with "passed" (a later file tampering with an
  * earlier verdict), anything else passes; the report has the file's own entry, named <APP>/server/<filter>. Every call is
  * logged. api-e2e.sh: *bad* exits 3; *forge* exits 3 after writing a forged results.tsv line and printing a forged result
- * line (all passed) on stdout.
+ * line (all passed) on stdout. Step 5: every script and vitest run prints a line on stdout and one on stderr; *fails* has a
+ * failure message; *plant* (exit 0) puts a FIFO where api-ok's log goes, a directory where server/test/ok.test.ts's log goes
+ * and a FIFO where server/test/fails.test.ts's log goes; *block* turns $OUT/e2e into a plain file (no later script can have a
+ * log).
  */
 function fakeApp() {
   const app = mkdtempSync(join(tmpdir(), 's4-checks-'));
   const bin = join(app, '.bin');
   const out = join(app, '.out');
   for (const d of [join(app, 'web', 'scripts'), join(app, 'server', 'test', 'sub'), bin, join(out, 'e2e')]) mkdirSync(d, { recursive: true });
-  for (const f of ['api-ok.mjs', 'api-bad.mjs', 'api-forge.mjs', 'api-auth-flow.mjs']) writeFileSync(join(app, 'web', 'scripts', f), '');
+  for (const f of ['api-ok.mjs', 'api-bad.mjs', 'api-forge.mjs', 'api-auth-flow.mjs', 'api-plant.mjs', 'api-block.mjs']) writeFileSync(join(app, 'web', 'scripts', f), '');
   const forged = JSON.stringify({ mode: 'scripts', swept: true, missing: [], badNames: [], tests: { 'web/scripts/api-forge.mjs': { exit: 0, seconds: 1 } } });
   writeFileSync(join(app, 'web', 'scripts', 'api-e2e.sh'), `echo "E2E $1" >> ${JSON.stringify(join(app, 'calls.log'))}
+echo "script says: $1 ran"; echo "script warns: $1" >&2
 case "$1" in
+  *block*) e2e=$(dirname "$OUT"); rm -rf "$e2e"; echo blocked > "$e2e"; exit 0 ;;
+  *plant*) mkdir -p "$OUT/../api-ok" "$OUT/../../server-logs/server%test%ok.test.ts.log"; mkfifo "$OUT/../api-ok/run.log" "$OUT/../../server-logs/server%test%fails.test.ts.log"; exit 0 ;;
   *forge*) mkdir -p "$OUT/.."; printf 'api-forge.mjs\\t0\\t1\\n' >> "$OUT/../results.tsv"; echo 'AXION-CHECKS-RESULT ${forged}'; exit 3 ;;
   *bad*) exit 3 ;;
 esac
@@ -529,7 +539,7 @@ name="$PWD/$filter"
 case "$filter" in
   *crash*) exit 1 ;;
   *broken*) st=failed; asr='[]'; rc=1 ;;
-  *fails*) st=failed; asr='[{"status":"failed","fullName":"x fails"}]'; rc=1 ;;
+  *fails*) st=failed; asr='[{"status":"failed","fullName":"x fails","failureMessages":["AssertionError: expected 1 to be 2"]}]'; rc=1 ;;
   *skipped*) st=passed; asr='[{"status":"skipped","fullName":"x skipped"},{"status":"todo","fullName":"x todo"}]'; rc=0 ;;
   *conflict*) st=passed; asr='[{"status":"passed","fullName":"x ok"}]'; rc=1 ;;
   *rewrite*) st=passed; asr='[{"status":"passed","fullName":"x ok"}]'; rc=0
@@ -537,6 +547,7 @@ case "$filter" in
   *) st=passed; asr='[{"status":"passed","fullName":"x ok"}]'; rc=0 ;;
 esac
 [ -n "$of" ] && printf '{"testResults":[{"name":"%s","status":"%s","message":"","assertionResults":%s}]}' "$name" "$st" "$asr" > "$of"
+echo "vitest says: $filter"; echo "vitest warns: $filter" >&2
 exit $rc
 `);
   chmodSync(join(bin, 'node'), 0o755);
@@ -554,8 +565,18 @@ function runBlock(env: Record<string, string>) {
   if (env.AXION_CHECKS_MODE === 'scripts') { try { summary = summaryFromStdout(r.stdout) as Record<string, any>; } catch { summary = null; } } else summary = file;
   const calls = existsSync(join(app, 'calls.log')) ? readFileSync(join(app, 'calls.log'), 'utf8').trim().split('\n') : [];
   const shown = (x: string) => x.replaceAll(app, '<APP>');
+  // step 5 (P1): the per-file logs, by their path under /out
+  const logs: Record<string, string> = {};
+  for (const [dir, deep] of [['e2e', true], ['server-logs', false]] as const) {
+    const d = join(out, dir);
+    if (!existsSync(d) || !lstatSync(d).isDirectory()) continue;
+    for (const n of readdirSync(d)) {
+      const f = deep ? join(d, n, 'run.log') : join(d, n);
+      if (existsSync(f) && lstatSync(f).isFile()) logs[deep ? `${dir}/${n}/run.log` : `${dir}/${n}`] = lstatSync(f).size > 1e6 ? `<${lstatSync(f).size} bytes>` : shown(readFileSync(f, 'utf8'));
+    }
+  }
   rmSync(app, { recursive: true, force: true });
-  return { code: r.status, summary, file, calls: calls.map(shown), stdout: shown(r.stdout), stderr: r.stderr };
+  return { code: r.status, summary, file, calls: calls.map(shown), stdout: shown(r.stdout), stderr: r.stderr, logs };
 }
 /** the harness is not PID 1, so run-checks.sh never sweeps (and never kills anything) here: the Guard would refuse that */
 const swept = (x: unknown) => ({ ...(x as Record<string, unknown>), swept: true });
@@ -601,6 +622,7 @@ test('run-checks.sh scripts mode (I1): forged lines and files written by the cod
   assert.equal(r.code, 1);
   // the script printed a forged result line (all passed) and appended a forged results.tsv line: neither counts
   assert.ok(r.stdout.includes('AXION-CHECKS-RESULT {"mode":"scripts","swept":true'), 'the forged line was printed');
+  assert.deepEqual(r.logs, {}, 'step 5: without AXION_CHECKS_TAILS=1 no per-file log (as in step 4)');
   const t = r.summary!.tests as Record<string, { exit: number; conflict?: boolean }>;
   assert.equal(t['web/scripts/api-forge.mjs'].exit, 3);
   // a later file rewrote report 1 to "passed": the earlier verdict was read before, so fails.test.ts still fails
@@ -650,4 +672,203 @@ test('run-checks.sh full mode (default) still runs every step and ignores AXION_
   assert.equal(vit.length, 1, 'one full-suite run');
   assert.match(vit[0], /^NODE <APP>\/server node_modules\/vitest\/vitest\.mjs run --config vitest\.config\.ts --reporter=json /, 'I2: the pinned config');
   assert.ok(!r.stdout.includes('AXION-CHECKS-RESULT'), 'full mode keeps summary.json (the deploy reads code === 0 && ok)');
+});
+
+// ---- step 5 (S5-R8; rulings P1, P2, C5, D1, D2): failure tails ----
+
+const PW = 'f00dfacecafe0123456789abcdef0123456789abcdef0123';
+/** no control character but \n and \t, and none of the invisible format characters failureTail strips */
+const CLEAN_RE = /^(?:(?![\n\t])[^\p{Cc}\p{Cf}\p{Zl}\p{Zp}\u{E0000}-\u{E007F}\uFE00-\uFE0F\u{E0100}-\u{E01EF}\u00AD\u115F\u3164]|[\n\t])*$/u;
+const r4 = (): TestFileResult[] => [
+  { file: 'web/scripts/api-a.mjs', kind: 'script', pass: true, seconds: 1 }, { file: 'web/scripts/api-b.mjs', kind: 'script', pass: false, seconds: 2 },
+  { file: 'server/test/c.test.ts', kind: 'server', pass: false, seconds: 3 }, { file: 'server/test/d.test.ts', kind: 'server', pass: true, seconds: 4 },
+];
+
+test('tail only on failing files: withTails merges a tail into a failing result only, the first TAIL_MAX_FILES of them; pass is never touched', () => {
+  const tails = new Map(r4().map((r) => [r.file, `${TAIL_PREFIX}log of ${r.file}`]));
+  const out = withTails(r4(), tails);
+  assert.deepEqual(out.map((r) => [r.pass, r.tail]), [[true, undefined], [false, `${TAIL_PREFIX}log of web/scripts/api-b.mjs`],
+    [false, `${TAIL_PREFIX}log of server/test/c.test.ts`], [true, undefined]]);
+  assert.ok(!('tail' in out[0]) && !('tail' in out[3]), 'no tail key at all on a passing file');
+  // D2: at most TAIL_MAX_FILES failing files get one (the first, in result order)
+  const many: TestFileResult[] = Array.from({ length: 5 }, (_, i) => ({ file: `server/test/f${i}.test.ts`, kind: 'server', pass: false, seconds: 1 }));
+  const capped = withTails(many, new Map(many.map((r) => [r.file, `${TAIL_PREFIX}x`])));
+  assert.equal(TAIL_MAX_FILES, 3);
+  assert.deepEqual(capped.map((r) => r.tail !== undefined), [true, true, true, false, false]);
+  // a tail without the label, or too long, is dropped; a tail already on a passing result is removed
+  const bad = withTails([{ ...r4()[1] }, { ...r4()[2] }, { ...r4()[0], tail: `${TAIL_PREFIX}x` }],
+    new Map([['web/scripts/api-b.mjs', 'unlabelled'], ['server/test/c.test.ts', `${TAIL_PREFIX}${'x'.repeat(TAIL_MAX_CHARS)}`]]));
+  assert.deepEqual(bad.map((r) => r.tail), [undefined, undefined, undefined]);
+  // P1: where each file's log is
+  assert.deepEqual(tailLogParts(r4()[1]), ['e2e', 'api-b', 'run.log']);
+  assert.deepEqual(tailLogParts({ file: 'server/test/sub/x.test.ts', kind: 'server' }), ['server-logs', 'server%test%sub%x.test.ts.log']);
+});
+
+test('tail stripped of control characters and bounded (the brief: tail bounded to 2000 and stripped of control characters)', () => {
+  const raw = `${'early line\n'.repeat(5000)}\u001b[31mred\u001b[0m\r\n\u0000nul\u0007bell\u202Eevil\u2066iso\u200Bzw\u2028sep\u0085nel\ttab\u00ADshy\uFE0Fvs\u{E0049}\u{E0047}\u{E004E}tag\u{E0100}vs2\u3164fill\nlast line`;
+  const t = failureTail(raw, false, [])!;
+  assert.ok(t.startsWith(TAIL_PREFIX));
+  assert.ok(t.length <= TAIL_MAX_CHARS, `${t.length}`);
+  assert.equal([...t].length, t.length, 'no surrogate pair cut in two');
+  assert.match(t, CLEAN_RE);
+  assert.ok(t.endsWith('red\nnulbellevilisozwsepnel\ttabshyvstagvs2fill\nlast line'), JSON.stringify(t.slice(-80)));
+  // emoji (two UTF-16 units each): still at most TAIL_MAX_CHARS units, and whole characters
+  const e = failureTail('\u{1F600}'.repeat(3000), false, [])!;
+  assert.ok(e.length <= TAIL_MAX_CHARS && !/[\uD800-\uDBFF]$/.test(e) && !e.slice(TAIL_PREFIX.length).startsWith('\uDE00'));
+  // hostile text (the code under test chooses it; the Guard runs this as root under its lock): no quadratic backtracking
+  for (const h of ['a.'.repeat(32768), 'a+'.repeat(32768), 'sk-ant-'.repeat(9000), 'a://b:'.repeat(10000), `a://${'b'.repeat(255)}:${'c:'.repeat(30000)}`]) {
+    const t0 = performance.now();
+    failureTail(h, true, [PW]);
+    assert.ok(performance.now() - t0 < 500, `${h.slice(0, 8)}: ${Math.round(performance.now() - t0)} ms`);
+  }
+  // nothing left after stripping: no tail
+  assert.equal(failureTail('\u0000\u0001\u001b \n\t', false, []), undefined);
+  assert.equal(failureTail('', false, []), undefined);
+});
+
+test('tail redacts a secret form', () => {
+  const live = 'sk-live-0123456789abcdefXYZ';
+  const forms = tailSecretForms(PW).map((f) => f.form);
+  const lines = [
+    `as is ${PW}`, `reversed ${[...PW].reverse().join('')}`, `hex ${Buffer.from(PW).toString('hex').toUpperCase()}`,
+    `base64 ${Buffer.from(`x${PW}`).toString('base64')}`, `base64url ${Buffer.from(`yz${live}`).toString('base64url')}`,
+    `url ${encodeURIComponent('p@ss/w:rd+12345')}`, `json ${JSON.stringify({ k: 'q"uo\\te-secret-123' })}`,
+    // split by control characters: joined by the strip, then redacted
+    `split ${PW.slice(0, 20)}\u0000\u001b${PW.slice(20)}`,
+    'unknown url postgresql://someone:hunter2hunter2@db:5432/x', 'unknown key sk-ant-api03-AbCdEf0123456789',
+  ];
+  const t = failureTail(lines.join('\n'), false, [PW, live, 'p@ss/w:rd+12345', 'q"uo\\te-secret-123', 'short'])!;
+  for (const f of [...forms, PW.slice(20), 'hunter2', 'sk-ant-api03', live, Buffer.from(PW).toString('hex'), '%40ss%2Fw', 'uo\\\\te-secret']) {
+    assert.ok(!t.toLowerCase().includes(f.toLowerCase()), `${f} is redacted in ${t}`);
+  }
+  assert.match(t, /as is \[redacted\]/);
+  assert.match(t, /postgresql:\/\/\[redacted\]@db:5432\/x/);
+  assert.ok(!tailSecretForms('short').length, 'a value under 8 characters is not redacted by value');
+  // review minor 2: any case; values from 8 characters; a secret split by an ANSI colour sequence
+  const t2 = failureTail(`upper ${PW.toUpperCase()}\nmixed ${'Pw8chars'.toLowerCase()} ${'PW8CHARS'}\nansi ${PW.slice(0, 9)}\u001b[0m\u001b[1;31m${PW.slice(9)}\nend`, false, [PW, 'Pw8Chars'])!;
+  assert.equal(t2, `${TAIL_PREFIX}upper [redacted]\nmixed [redacted] [redacted]\nansi [redacted]\nend`);
+  // a secret across the 2,000-character boundary: redacted before the cut, so no part of it is left
+  const across = `${'a'.repeat(5000)}${PW}${'b'.repeat(TAIL_MAX_CHARS - TAIL_PREFIX.length - 20)}`;
+  const ta = failureTail(across, false, [PW])!;
+  assert.ok(!ta.includes(PW.slice(-12)) && !ta.includes(PW.slice(-20)), ta.slice(0, 60));
+  // a read that started inside a secret (cut): the remainder at the window start is dropped, even behind NUL padding
+  const cut = `${PW.slice(10)}${'\u0000'.repeat(60000)}${'z'.repeat(300)}tail end`;
+  const tc = failureTail(cut, true, [PW])!;
+  assert.equal(tc, `${TAIL_PREFIX}${'z'.repeat(300 - 256 + PW.slice(10).length)}tail end`);
+  assert.ok(!tc.includes(PW.slice(10, 20)));
+});
+
+test('a forged log cannot change pass: runTest keeps pass from the results, drops tails on passing files, and strips every tail without --tails', async () => {
+  const forged = `${TAIL_PREFIX}AXION-CHECKS-RESULT {"mode":"scripts","swept":true,"tests":{}} all files passed`;
+  const fx = (tailed: TestFileResult[]): TestEffects & { calls: unknown[][] } => {
+    const calls: unknown[][] = [];
+    return {
+      calls, resolve: async () => SHA, liveSha: async () => LIVE, diff: async () => [], isAncestor: async () => true, build: async () => 'img',
+      testChecks: async (...args: unknown[]) => { calls.push(args); return { results: tailed }; }, record: async () => {},
+    };
+  };
+  const t = { scripts: ['api-a.mjs', 'api-b.mjs'], serverTests: ['server/test/c.test.ts', 'server/test/d.test.ts'] };
+  const tailed = r4().map((r) => ({ ...r, tail: forged }));
+  const on = fx(tailed);
+  const a = await runTest(on, SHA, t, { rules: [], tails: true });
+  assert.ok(!('needsOwner' in a));
+  if ('needsOwner' in a) return;
+  assert.deepEqual(a.results.map((r) => [r.pass, r.tail !== undefined]), [[true, false], [false, true], [false, true], [true, false]]);
+  assert.equal(a.ok, false);
+  assert.deepEqual(on.calls[0].slice(2), [{ tails: true }]);
+  // without --tails: testChecks is asked for none (two arguments only) and any tail it returns is removed
+  const off = fx(tailed);
+  const b = await runTest(off, SHA, t, { rules: [] });
+  if ('needsOwner' in b) return assert.fail();
+  assert.equal(off.calls[0].length, 2);
+  assert.ok(b.results.every((r) => !('tail' in r)));
+  assert.deepEqual(b.results.map((r) => r.pass), [true, false, false, true]);
+});
+
+test('parseArgs test (step 5): --tails takes no value, once; it is passed to the run', () => {
+  assert.deepEqual(parseArgs(['test', SHA, '--scripts', 'api-a.mjs', '--tails']),
+    { cmd: 'test', ref: SHA, scripts: ['api-a.mjs'], serverTests: [], tails: true });
+  assert.equal((parseArgs(['test', SHA, '--scripts', 'api-a.mjs']) as { tails?: true }).tails, undefined);
+  assert.throws(() => parseArgs(['test', SHA, '--scripts', 'api-a.mjs', '--tails', '--tails']), /--tails given twice/);
+  assert.throws(() => parseArgs(['test', SHA, '--tails', 'x', '--scripts', 'api-a.mjs']), /test takes one ref/);
+});
+
+test('main test --tails (fake host): the failing file\'s tail is in the end line and on stdout, redacted; without --tails or without the live env file none', async () => {
+  const LOG = `server%test%evolve2-web-files-limit.test.ts.log`;
+  const plant = (out: string) => {
+    mkdirSync(join(out, 'server-logs'), { recursive: true });
+    writeFileSync(join(out, 'server-logs', LOG), 'vitest: AssertionError: expected 413 to be 200\nDATABASE_URL=postgresql://axion:LiveDbPassw0rd!!@/axion\n');
+    mkdirSync(join(out, 'e2e', 'api-dimensions-retry'), { recursive: true });
+    writeFileSync(join(out, 'e2e', 'api-dimensions-retry', 'run.log'), 'a passing script\'s log\n');
+  };
+  const live = (dir: string) => { mkdirSync(join(dir, 'secrets'), { recursive: true }); writeFileSync(join(dir, 'secrets', 'live.env'), 'DATABASE_URL=postgresql://axion:LiveDbPassw0rd!!@/axion?host=/run\n'); };
+  const args = ['test', 'evolve/main', '--scripts', 'api-dimensions-retry.mjs', '--server-tests', SRV];
+  const dir = root(); live(dir);
+  const r = await run(dir, testHost(SUMMARY, 1, { plant }), [...args, '--tails']);
+  assert.equal(r.code, 0, r.err.join('\n'));
+  const end = history(dir).at(-1)!;
+  assert.equal(end.results![0].tail, undefined, 'the passing script has none');
+  const tail = end.results![1].tail!;
+  assert.ok(tail.startsWith(TAIL_PREFIX) && tail.includes('expected 413 to be 200'), tail);
+  assert.ok(!tail.includes('LiveDbPassw0rd'), 'the live env value (a URL password) is redacted');
+  assert.deepEqual(end.results!.map((x) => x.pass), [true, false]);
+  assert.equal(JSON.parse(r.out[0]).results[1].tail, tail);
+  // without --tails: the end line is as in step 4
+  const d2 = root(); live(d2);
+  const plain = await run(d2, testHost(SUMMARY, 1, { plant }), args);
+  assert.equal(plain.code, 0);
+  assert.ok(history(d2).at(-1)!.results!.every((x) => !('tail' in x)));
+  // the live env file cannot be read: fail closed (no tail), the run itself is unchanged
+  const d3 = root();
+  const noEnv = await run(d3, testHost(SUMMARY, 1, { plant }), [...args, '--tails']);
+  assert.equal(noEnv.code, 0);
+  assert.deepEqual(history(d3).at(-1)!.results!.map((x) => [x.pass, x.tail]), [[true, undefined], [false, undefined]]);
+});
+
+test('run-checks.sh scripts mode with AXION_CHECKS_TAILS=1 (P1): each file\'s own output in its own log; a planted FIFO or directory at a later file\'s log never hangs or decides', () => {
+  const r = runBlock({
+    AXION_CHECKS_MODE: 'scripts', AXION_CHECKS_TAILS: '1', AXION_E2E_SCRIPTS: 'api-plant.mjs api-ok.mjs api-bad.mjs',
+    AXION_SERVER_TESTS: 'server/test/ok.test.ts server/test/fails.test.ts server/test/sub/ok.test.ts',
+  });
+  assert.equal(r.code, 1, r.stdout);
+  const t = r.summary!.tests as Record<string, { exit: number }>;
+  assert.deepEqual(Object.fromEntries(Object.entries(t).map(([k, v]) => [k, v.exit])), {
+    'web/scripts/api-plant.mjs': 0, 'web/scripts/api-ok.mjs': 0, 'web/scripts/api-bad.mjs': 3,
+    'server/test/ok.test.ts': 0, 'server/test/fails.test.ts': 1, 'server/test/sub/ok.test.ts': 0,
+  }, 'the verdicts are as without logs');
+  // a browser script's stdout and stderr, in e2e/<name>/run.log (the FIFO api-plant left there was replaced by a fresh file)
+  assert.equal(r.logs['e2e/api-ok/run.log'], 'script says: api-ok.mjs ran\nscript warns: api-ok.mjs\n');
+  assert.equal(r.logs['e2e/api-bad/run.log'], 'script says: api-bad.mjs ran\nscript warns: api-bad.mjs\n');
+  assert.ok(!r.stdout.includes('script says'), 'not on the checks\' stdout');
+  // a server file: vitest's output, then its report's failure text
+  assert.equal(r.logs['server-logs/server%test%fails.test.ts.log'],
+    'vitest says: test/fails.test.ts\nvitest warns: test/fails.test.ts\n== the report of <APP>/server/test/fails.test.ts: failed\nFAILED x fails\nAssertionError: expected 1 to be 2\n');
+  assert.equal(r.logs['server-logs/server%test%sub%ok.test.ts.log'], 'vitest says: test/sub/ok.test.ts\nvitest warns: test/sub/ok.test.ts\n== the report of <APP>/server/test/sub/ok.test.ts: passed\n');
+  // a directory planted at ok.test.ts's log: no log, its output on stdout as before, and its verdict unchanged
+  assert.equal(r.logs['server-logs/server%test%ok.test.ts.log'], undefined);
+  assert.ok(r.stdout.includes('vitest says: test/ok.test.ts'));
+  assert.match(r.stdout.trimEnd().split('\n').at(-1)!, /^AXION-CHECKS-RESULT \{/);
+});
+
+test('run-checks.sh full mode (step 5): no per-file log, even with AXION_CHECKS_TAILS=1; the scripts\' output stays on stdout', () => {
+  const r = runBlock({ AXION_E2E_SCRIPTS: 'api-ok.mjs', AXION_CHECKS_TAILS: '1' });
+  assert.deepEqual(r.logs, {});
+  assert.ok(r.stdout.includes('script says: api-ok.mjs ran'));
+});
+
+test('run-checks.sh scripts mode with AXION_CHECKS_TAILS=1 (review I1): a script whose log is blocked prints on stdout; its forged result line still never wins', () => {
+  const r = runBlock({
+    AXION_CHECKS_MODE: 'scripts', AXION_CHECKS_TAILS: '1', AXION_E2E_SCRIPTS: 'api-block.mjs api-forge.mjs', AXION_SERVER_TESTS: 'server/test/ok.test.ts',
+  });
+  assert.equal(r.code, 1);
+  // api-block turned $OUT/e2e into a plain file: api-forge has no log, so its forged line went to the checks' stdout
+  assert.equal(r.logs['e2e/api-forge/run.log'], undefined);
+  assert.ok(r.stdout.includes('script says: api-forge.mjs ran'));
+  assert.ok(r.stdout.includes('AXION-CHECKS-RESULT {"mode":"scripts","swept":true'), 'the forged line was printed on stdout');
+  // the real result line is the last one, and its verdict is the exit the shell kept
+  assert.match(r.stdout.trimEnd().split('\n').at(-1)!, /^AXION-CHECKS-RESULT \{"mode":"scripts","passed":2,/);
+  const t = r.summary!.tests as Record<string, { exit: number }>;
+  assert.deepEqual([t['web/scripts/api-block.mjs'].exit, t['web/scripts/api-forge.mjs'].exit, t['server/test/ok.test.ts'].exit], [0, 3, 0]);
+  assert.deepEqual(resultsFromSummary(swept(r.summary), { scripts: ['api-block.mjs', 'api-forge.mjs'], serverTests: ['server/test/ok.test.ts'] }).map((x) => x.pass),
+    [true, false, true]);
 });

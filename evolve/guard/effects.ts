@@ -26,8 +26,11 @@ export type GuardEffects = Effects & {
   moveMain(sha: string, old: string): Promise<void>;
   /** the image reference a slot's container was created from; null when the container is missing */
   slotImage(slot: 'blue' | 'green'): Promise<string | null>;
-  /** `axion-guard test` (step 4): the scripts-mode checks of a built image; removes its checks and app image */
-  testChecks(image: string, t: TestFiles): Promise<{ results: TestFileResult[] }>;
+  /**
+   * `axion-guard test` (step 4): the scripts-mode checks of a built image; removes its checks and app image. `{tails: true}`
+   * (step 5, `--tails`): failing files may carry a redacted `tail` of their own log
+   */
+  testChecks(image: string, t: TestFiles, o?: { tails: true }): Promise<{ results: TestFileResult[] }>;
 };
 
 function pidAlive(pid: number): boolean {
@@ -117,8 +120,8 @@ export function makeEffects(cfg: GuardConfig, host: Host, ctx: DeployContext): G
     isAncestor: (a, b) => git.isAncestor(a, b),
     build: (sha) => d.build(sha),
     checks: (image, e2eScripts) => d.checks(image, { mode: 'full', scripts: e2eScripts }),
-    async testChecks(image, t) {
-      const r = await d.checks(image, { mode: 'scripts', scripts: t.scripts, serverTests: t.serverTests });
+    async testChecks(image, t, o) {
+      const r = await d.checks(image, { mode: 'scripts', scripts: t.scripts, serverTests: t.serverTests, ...(o?.tails === true ? { tails: true } : {}) });
       if (!r.results) throw new Error('checks in scripts mode returned no results');
       return { results: r.results };
     },
