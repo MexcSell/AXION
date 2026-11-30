@@ -45,3 +45,4 @@ api-departments-retry.mjs
 api-kpi-tile-retry.mjs
 api-org-proposal-chart-retry.mjs
 api-failure-tags-counts-retry-busy.mjs
+api-skill-vector-retry.mjs
