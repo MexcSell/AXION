@@ -2604,3 +2604,16 @@ test('--inject-defect missed, not reached, refused while the Attacker is off, ne
   assert.ok(!q.calls.includes('finish:requeue'), 'never claimed again unplanted');
   assert.equal(q.finish()[0].body.outcome, 'failed');
 });
+
+test('--inject-defect with a protected or flagged engineer change → failed, never held (C12)', async () => {
+  for (const diff of [() => ({ text: diffOf('evolve/guard/x.ts', ['export const x = 1;']), files: [{ path: 'evolve/guard/x.ts', status: 'M' }] as ClassifyInput[], stat: '' }),
+    () => ({ text: diffOf('web/src/a.ts', ['const u = process.env.X;']), files: [{ path: 'web/src/a.ts', status: 'M' }] as ClassifyInput[], stat: '' })]) {
+    const f = fake({ config: attackCfg(true), diff });
+    const r = await once(f.fx, { inject: false, defect: true });
+    assert.equal(r.kind === 'change' && r.outcome.outcome, 'failed', JSON.stringify(r));
+    assert.match(f.finish()[0].body.text, /inject-defect run: the engineer's change needs the owner/);
+    assert.ok(!f.history.some((e) => e.event === 'held'), 'never held');
+    assert.ok(!f.calls.some((c) => c.startsWith('setRef:') || c === 'deploy' || c.startsWith('attack')));
+    assert.ok(f.history.filter((e) => e.mission === 'M-1').every((e) => e.injected === true));
+  }
+});

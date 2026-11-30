@@ -145,9 +145,11 @@ export function reviewerPrompt(o: { mission: Mission; diff: string; idea?: IdeaI
 
 /** step 5: how the Guard runs a server test file (attack files follow the same rules as the change's own tests) */
 export const SERVER_TEST_CONTRACT = [
-  'Server tests (server/test/*.test.ts): vitest, each file run on its own against a throw-away PostgreSQL database (migrated, no seed beyond the migrations); no network.',
-  '- build the app with makeTestApp() and an administrator with withAdmin(app) from server/test/helpers.ts (read it and a neighbouring test first), and close the app after each test;',
-  '- use app.inject() for HTTP requests (never a URL, never fetch), and fail with expect(...) assertions.',
+  'Server tests (server/test/*.test.ts): vitest (describe/it/expect from \'vitest\'), each file run on its own (`vitest run <file>`); every test app gets a fresh, migrated schema; no network.',
+  '- import { makeTestApp, withAdmin, Browser } from \'./helpers.ts\' (read server/test/helpers.ts and a neighbouring test first, e.g. server/test/agents.test.ts);',
+  '- `const t = await makeTestApp()` in beforeEach and `await t.close()` in afterEach; `const A = await withAdmin(t.app)` signs in the administrator Luca;',
+  '- requests go through a signed-in Browser: `await A.admin.req(\'GET\', \'/missions\')` → {status, body} (the /api/v1 prefix is added for you; a write may need headers such as idempotency-key: copy them from a neighbouring test); never a URL, never fetch;',
+  '- fail with expect(...) assertions.',
 ];
 
 /** the change's diff as the attacker and the referee get it: cut to `max` characters, said so */

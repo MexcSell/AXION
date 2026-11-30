@@ -13,6 +13,7 @@ import type { Exec } from './workshop.ts';
 import { runnerPaths, CAPS, HISTORY_KEEP } from './config.ts';
 import { classify } from '../guard/classify.ts';
 import { gates, loadRules } from './gates.ts';
+import { plantDefect } from './attack.ts';
 import { currentBootId } from '../guard/effects.ts';
 
 const isRoot = process.getuid?.() === 0;
@@ -1204,6 +1205,9 @@ test('step 5 (C8, P6): attackTree on the candidate at <id>/a<n>-attack; attackCo
   assert.deepEqual(c2.diff.files, [{ path: 'server/test/attack-M-7-2.test.ts', status: 'A' }]);
   await w.fx.importObjects(dir, cand, c2.sha);
   assert.equal(inRepo(c2.sha), true);
+  assert.equal(inRepo(c1.sha), false, 'the commit with the flagged file never reaches repo.git');
+  const flaggedBlob = spawnSync('git', ['hash-object', '--stdin'], { input: 'process.exit(1);\n', encoding: 'utf8' }).stdout.trim();
+  assert.equal(inRepo(flaggedBlob), false, 'nor the flagged file\'s blob');
   assert.equal(git(w.repo, ['rev-parse', `${c2.sha}^`]), cand, 'the attack commit is on the candidate');
   await assert.rejects(w.fx.attackCommit({ changeDir: dir, parent: cand, drop: ['web/src/a.ts'] }), /not an attack path/);
   await assert.rejects(w.fx.attackCommit({ changeDir: eng, parent: cand }), /not an attack tree/);
@@ -1228,4 +1232,20 @@ test('step 5 (S5-R10): injectDefect removes exactly the picked line on the engin
   const d2 = await w.fx.exportTree('M-10', 1, w.base);
   symlinkSync('/tmp', join(d2, 'tree', 'web', 'lnk'));
   await assert.rejects(w.fx.injectDefect({ changeDir: d2, parent: w.base, file: 'web/lnk/a.ts', line: 1, text: 'x' }), /not a plain directory/);
+});
+
+test('step 5 (S5-R10): plantDefect over the real git diff composes with injectDefect: the picked line is the one removed', { skip: !isRoot && 'needs root (chown)' }, async () => {
+  const w = world();
+  const eng = await w.fx.exportTree('M-11', 1, w.base);
+  writeFileSync(join(eng, 'tree', 'web', 'src', 'a.ts'), 'export const a = 1;\nexport function ok(t: string) {\n  if (t === "") return false;\n  return t.length < 80;\n}\n');
+  mkdirSync(join(eng, 'tree', 'web', 'scripts'), { recursive: true });
+  writeFileSync(join(eng, 'tree', 'web', 'scripts', 'ok-check.mjs'), 'process.exit(0);\n');
+  const engSha = (await w.fx.commit({ changeDir: eng, parent: w.base, message: 'eng' }))!;
+  const d = await w.fx.diff(eng, w.base, engSha);
+  const p = plantDefect(d.text, d.files)!;
+  assert.deepEqual(p, { file: 'web/src/a.ts', line: 4, text: '  return t.length < 80;' });
+  const sha = await w.fx.injectDefect({ changeDir: eng, parent: engSha, ...p });
+  await w.fx.importObjects(eng, w.base, sha);
+  assert.equal(fileAt(w, sha, 'web/src/a.ts').stdout, 'export const a = 1;\nexport function ok(t: string) {\n  if (t === "") return false;\n}\n');
+  assert.equal(fileAt(w, sha, 'web/scripts/ok-check.mjs').stdout, 'process.exit(0);\n', 'the test file untouched');
 });

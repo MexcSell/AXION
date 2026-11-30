@@ -1095,6 +1095,8 @@ export function makeEffects(o: EffectsOptions): RunnerEffects {
         }
         await rm(join(changeDir, 'tree', ...parts), { force: true }); // a file or a symlink itself, never its target
       }
+      // C9: the earlier commit's scratch objects (a flagged file's blob among them) go, so importObjects never copies them
+      if (drop.length > 0) await rm(join(changeDir, 'objects'), { recursive: true, force: true });
       const sha = await commitTree(changeDir, parent, `evolve attack: attack files on ${parent.slice(0, 12)}\n\nThe attacker's tests (step 5); never deployed.\n`, ATTACKER);
       if (sha === null) return null;
       return { sha, diff: await self.diff(changeDir, parent, sha) };
