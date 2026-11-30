@@ -33,12 +33,13 @@ function Chip({ hue, children }: { hue: number; children: ReactNode }) {
 const ENDED: ReadonlySet<EvolveState> = new Set<EvolveState>(['live', 'rejected', 'rolled_back', 'needs_owner', 'failed', 'noop']);
 
 /**
- * Step 5: the mission's attack record, with the attempt it belongs to once the change has ended. While a later attempt is in progress the
+ * Step 5: the mission's attack record, with the attempt it belongs to: the record's own `attempt` when it has one, else the mission's once the change has ended. While a later attempt is in progress the
  * record may still describe the previous one (D3: never cleared), so no number is shown then (the header names the current attempt).
  */
 export function missionAttack(e: EvolveInfo): AttackRecord | null {
   const a = (e as EvolveInfo & { attack?: AttackRecord }).attack;
   if (!a) return null;
+  if (typeof a.attempt === 'number' && a.attempt > 0) return a; // the record names its attempt (if Task 2/3 add it): always trust it
   return ENDED.has(e.state) && e.attempt > 0 ? { ...a, attempt: e.attempt } : { ...a, attempt: undefined };
 }
 

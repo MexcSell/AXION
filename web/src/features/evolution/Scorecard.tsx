@@ -103,10 +103,10 @@ export function ChangesList({ changes, onVote, onOpen, busyId }: {
               <div className="evo-change-meta">
                 <OriginBadge origin={c.origin} owner={c.owner} />
                 <Pill hue={o.hue} title={c.failedStep ? `failed at ${c.failedStep}` : undefined}><span className="dot sm" />{o.label}</Pill>
-                <code className="evo-sha" title={c.commit}><GitCommitHorizontal size={12} aria-hidden /> {shortSha(c.commit)}</code>
-                <time className="dim" dateTime={c.at}>{when(c.at)}</time>
                 {/* step 5: the attack outcome, read from the mission record (P4) */}
                 <AttackChip attack={(c as ChangeWithAttack).attack} />
+                <code className="evo-sha" title={c.commit}><GitCommitHorizontal size={12} aria-hidden /> {shortSha(c.commit)}</code>
+                <time className="dim" dateTime={c.at}>{when(c.at)}</time>
                 {c.rollbackSeconds != null && <span className="dim">rolled back in {fmtDuration(c.rollbackSeconds)}</span>}
                 {c.testsPassed != null && <span className="dim">{c.testsPassed} tests</span>}
                 {c.mission && (

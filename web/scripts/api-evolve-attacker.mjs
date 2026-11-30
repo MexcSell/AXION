@@ -138,6 +138,23 @@ try {
   const scoreRe = /\/api\/v1\/evolve\/scorecard(\?|$)/;
   let served = full;
   await p.route(scoreRe, (route) => (route.request().method() === 'GET' ? route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(served) }) : route.continue()));
+  // a full Strategy section under the scorecard (as api-evolve-strategy.mjs seeds it: 3 versions, 5 bench runs), so the fit is measured
+  // with the attack line AND the tallest Strategy section (this script runs no strategy fixture); the server answers bare arrays
+  const ago = (h) => new Date(Date.now() - h * 3600_000).toISOString();
+  const bench = (v, t, h) => ({ benchBase: 'b'.repeat(40), trainSolved: t, trainTotal: 12, holdoutSolved: h, holdoutTotal: h == null ? null : 5, engineerSeconds: 1860, runIds: [] });
+  const strategies = [
+    { version: 3, parentVersion: 1, engineerGuidance: 'Prefer the smallest change; write the browser test first. (v3)', ideaGuidance: 'One small idea.', rationale: 'Ask for the test first.', proposedBy: 'gm', state: 'retired', createdAt: ago(50), decidedAt: ago(48), decisionReason: 'train +2, holdout equal: promoted; later rolled back by an administrator', bench: bench(3, 9, 3), canActivate: true },
+    { version: 2, parentVersion: 1, engineerGuidance: 'Refactor freely. (v2)', ideaGuidance: 'One small idea.', rationale: 'Cleaner code first.', proposedBy: 'gm', state: 'refused', createdAt: ago(80), decidedAt: ago(78), decisionReason: 'train +0: not better than v1', bench: bench(2, 7, null), canActivate: false },
+    { version: 1, parentVersion: null, engineerGuidance: 'Keep every change small and focused; add a test next to the code it covers.', ideaGuidance: 'One small idea.', rationale: 'The guidance the runner started with.', proposedBy: 'seed', state: 'active', createdAt: ago(120), decidedAt: ago(2), decisionReason: null, bench: bench(1, 7, 3), canActivate: false },
+  ];
+  const runs = [['e2e-run-v1-train', 1, 'train', 'done', 7, 12, 100, 'manual'], ['e2e-run-v1-holdout', 1, 'holdout', 'done', 3, 5, 99, 'manual'], ['e2e-run-v2-train', 2, 'train', 'done', 7, 12, 79, 'cycle'],
+    ['e2e-run-v3-train', 3, 'train', 'done', 9, 12, 49, 'cycle'], ['e2e-run-v3-holdout', 3, 'holdout', 'stopped', 1, 2, 1, 'cycle']]
+    .map(([id, v, split, state, solved, total, h, purpose]) => ({ id, strategyVersion: v, split, benchBase: 'b'.repeat(40), state, purpose, solved, total, engineerSeconds: 1500, startedAt: ago(h), endedAt: ago(h - 0.5),
+      results: split === 'train' ? Array.from({ length: total }, (_, i) => ({ taskId: `task-${i + 1}`, solved: i < solved, failedStep: i < solved ? null : 'tests', engineerSeconds: 120, filesChanged: 2 })) : null }));
+  const stratRe = /\/api\/v1\/evolve\/strategies(\?|$)/, runsRe = /\/api\/v1\/evolve\/bench-runs(\?|$)/;
+  const json = (body) => (route) => (route.request().method() === 'GET' ? route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(body) }) : route.continue());
+  await p.route(stratRe, json(strategies));
+  await p.route(runsRe, json(runs));
   await goto('/evolve?tab=scorecard');
   check('Mock: the full scorecard rendered (runner card with its lines)', await until(async () => (await p.locator('.evo-runner[data-paused="1"]').count()) === 1, 15000));
   check('Mock: the line reads "Attacks (7 days): 12 survived · 3 defects found · 4 invalid"', (await text(line)).includes(LINE(fullRunner.attacks)), await text(line));
@@ -148,6 +165,8 @@ try {
   const lbox = await line.boundingBox();
   check('Scorecard: the attack line is on screen without scrolling', !!lbox && lbox.y + lbox.height <= 900 + 1, lbox ? `bottom ${Math.round(lbox.y + lbox.height)}` : 'no box');
   const sec = p.locator('section[data-strategy]');
+  check('Scorecard: the full Strategy section rendered (v1 active, 5 bench runs)', await until(async () => (await sec.locator('[data-active-version]').getAttribute('data-active-version')) === '1' && (await sec.locator('li[data-run]').count()) === 5, 10000));
+  check('Scorecard: with the full Strategy section the page still fits one screen at 1440×900', (await fits()) <= 2, String(await fits()));
   const sbox = await sec.boundingBox().catch(() => null);
   check('Scorecard: the Strategy section is still on screen without scrolling', !!sbox && sbox.y + sbox.height <= 900 + 1, sbox ? `bottom ${Math.round(sbox.y + sbox.height)}` : 'no box');
 
@@ -176,6 +195,8 @@ try {
   check('Older runner: the scorecard renders without the attack line', await until(async () => (await p.locator('.evo-runner').count()) === 1, 15000) && (await line.count()) === 0);
   served = full;
   await p.unroute(scoreRe).catch(() => {});
+  await p.unroute(stratRe).catch(() => {});
+  await p.unroute(runsRe).catch(() => {});
 
   // 6. a failed scorecard load: role=alert with Retry; the Retry click itself re-reads (the failure holds until then: StrictMode)
   let mode = 'fail', failed = 0, after = 0;
