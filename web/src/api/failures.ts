@@ -30,20 +30,22 @@ export function useFailureTags(kind: FailureSubjectKind, id: string): Read<{ sub
   return { data: st.key === key ? st.data : null, error: st.key === key ? st.error : null, retry: bumpFailures };
 }
 
-/** Confirmed tags per mode and category over a window (GET /company/failure-modes). */
-export function useFailureModes(window: ScorecardWindow, includeDemo: boolean): Read<FailureModesDto> {
+/** Confirmed tags per mode and category over a window (GET /company/failure-modes). `loading` is true while the read for the
+ *  current key and tick has not settled yet (also during a Retry, while the previous error is still shown). */
+export function useFailureModes(window: ScorecardWindow, includeDemo: boolean): Read<FailureModesDto> & { loading: boolean } {
   const tick = useTick((s) => s.n);
   const key = `${window}|${includeDemo ? 1 : 0}`;
-  const [st, setSt] = useState<{ key: string; data: FailureModesDto | null; error: string | null }>({ key, data: null, error: null });
+  const [st, setSt] = useState<{ key: string; tick: number; data: FailureModesDto | null; error: string | null }>({ key, tick: -1, data: null, error: null });
   useEffect(() => {
     if (!isApi()) return;
     let live = true;
     api<FailureModesDto>('GET', `/company/failure-modes?window=${window}&includeDemo=${includeDemo ? 1 : 0}`)
-      .then((r) => { if (live) setSt({ key, data: r, error: null }); })
-      .catch((e) => { if (live) setSt((x) => ({ key, data: x.key === key ? x.data : null, error: msg(e) })); });
+      .then((r) => { if (live) setSt({ key, tick, data: r, error: null }); })
+      .catch((e) => { if (live) setSt((x) => ({ key, tick, data: x.key === key ? x.data : null, error: msg(e) })); });
     return () => { live = false; };
   }, [key, window, includeDemo, tick]);
-  return { data: st.key === key ? st.data : null, error: st.key === key ? st.error : null, retry: bumpFailures };
+  const same = st.key === key;
+  return { data: same ? st.data : null, error: same ? st.error : null, retry: bumpFailures, loading: !same || st.tick !== tick };
 }
 
 export type Write<T> = { ok: true; value: T } | { ok: false; code: string; message: string; fieldErrors?: Record<string, string> };
