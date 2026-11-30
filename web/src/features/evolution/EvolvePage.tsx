@@ -12,7 +12,6 @@ import { useUI } from '@/store/ui';
 import { plainError } from '@/lib/plainError';
 import type { EvolveChangeDto, EvolveVote } from '@contracts';
 import { useEvolveScorecard, useEvolveSettings, useEvolveStrategy, vote } from './api';
-import type { SettingsWithAttacker } from './Attack';
 import { ScorecardView, ChangesList, fmtDuration } from './Scorecard';
 import { StrategyPanel } from './StrategyPanel';
 import '@/theme/pages/evolve.css';
@@ -42,7 +41,7 @@ function EvolveBody() {
   const strategy = useEvolveStrategy();
   // step 5: whether the Attacker is on, for the scorecard's attack line ("Attacker off" instead of zeros); unknown while it loads or fails
   const evolveSettings = useEvolveSettings();
-  const attackerOn = evolveSettings.data ? (evolveSettings.data.settings as SettingsWithAttacker).attackerEnabled === true : null;
+  const attackerOn = evolveSettings.data ? evolveSettings.data.settings.attackerEnabled === true : null;
   const toast = useUI((s) => s.toast);
   const navigate = useNavigate();
   const [busyId, setBusyId] = useState<string | null>(null);

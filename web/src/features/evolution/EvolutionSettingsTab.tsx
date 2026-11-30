@@ -12,7 +12,7 @@ import type { EvolveSettingsDto, EvolveSettingsPatch } from '@contracts';
 import { useEvolveSettings, useEvolveStrategy, saveSettings, pause, resume, activateStrategy } from './api';
 import { LimitsForm, PauseCard, IdeasSwitch } from './EvolutionSettings';
 import { StrategyRollback } from './StrategyPanel';
-import { AttackerSwitch, type SettingsWithAttacker } from './Attack';
+import { AttackerSwitch } from './Attack';
 import '@/theme/pages/evolve.css';
 
 type SaveScope = 'limits' | 'pause' | 'ideas' | 'self' | 'attacker' | 'other';
@@ -105,10 +105,9 @@ export function EvolutionSettingsTab() {
             onCycles={(n) => { void run('Saving', () => saveSettings({ benchCyclesPerDay: n }), `Benchmark cycles: ${n} a day`, 'self'); }} />
           {saveError('self')}
         </Panel>
-        {/* step 5: the Attacker switch (off by default, S5-R7), in the shortest column so the page keeps one screen at 1440×900.
-            TEMPORARY cast and patch until Task 2's contract is merged (see Attack.tsx). */}
+        {/* step 5: the Attacker switch (off by default, S5-R7), in the shortest column so the page keeps one screen at 1440×900 */}
         <Panel icon={Swords} title="Attacker" help="settings.evolution.attacker" sub="Off by default" delay={.3}>
-          <AttackerSwitch value={(settings as SettingsWithAttacker).attackerEnabled === true} busy={busy}
+          <AttackerSwitch value={settings.attackerEnabled === true} busy={busy}
             onChange={(v) => { void run(v ? 'Turning the Attacker on' : 'Turning the Attacker off', () => saveSettings({ attackerEnabled: v }), v ? 'The Attacker is on' : 'The Attacker is off', 'attacker'); }} />
           {saveError('attacker')}
         </Panel>

@@ -1,7 +1,7 @@
 import { motion } from 'motion/react';
 import { Swords, ShieldCheck, Bug, ShieldQuestion, ShieldOff, CircleSlash, ShieldX } from 'lucide-react';
 import type { ReactNode } from 'react';
-import type { EvolveChangeDto, EvolveRunnerStatus, EvolveSettings } from '../../../../shared/contracts/src/evolve-loop';
+import type { EvolveAttack, EvolveAttackOutcome, EvolveRunnerStatus } from '../../../../shared/contracts/src/evolve-loop';
 
 /**
  * Evolution step 5 (Task 4): the pure parts of the attacker UI (the Settings switch, the 7-day counts on the scorecard, the outcome
@@ -9,23 +9,14 @@ import type { EvolveChangeDto, EvolveRunnerStatus, EvolveSettings } from '../../
  * Protected (evolve/protected.txt): an agent must not hide what the attacker found.
  */
 
-/*
- * TEMPORARY (step 5 Task 4, until Task 2 is merged): web-side mirrors of Task 2's contract additions, as step 4 Task 7 did.
- * Each is an intersection with an optional field, so it compiles before the merge and stays correct after it; after the merge,
- * replace them with the shared types (EvolveSettings.attackerEnabled, EvolveRunnerStatus.attacks, EvolveChangeDto.attack, EvolveInfo.attack).
- */
-export const ATTACK_OUTCOMES = ['survived', 'defect', 'invalid', 'error', 'skipped', 'missed'] as const;
-export type AttackOutcome = (typeof ATTACK_OUTCOMES)[number];
 /**
- * The attack record (Task 2's EvolveAttack, S5-R12): on the mission (EvolveInfo.attack, overwritten by each attempt's attack, D3) and on a
- * Changes row (EvolveChangeDto.attack, where Task 2 adds `attempt`: the mission's attempt number at that time, P4). A defect reads
- * "Defect found in attempt n" when `attempt` is known, else "Defect found".
+ * The attack record a chip shows: the mission's (EvolveInfo.attack, an EvolveAttack: overwritten by each attempt's attack, D3) or a
+ * Changes row's (EvolveChangeDto.attack, whose `attempt` is null when unknown, P4). The outcomes are the shared EVOLVE_ATTACK_OUTCOMES.
+ * A defect reads "Defect found in attempt n" when `attempt` is known, else "Defect found".
  */
-export interface AttackRecord { outcome: AttackOutcome; files: number; found: number; invalid: number; attempt?: number | null }
-export interface AttackCounts { survived: number; defect: number; invalid: number; error: number; sinceDays: 7 }
-export type SettingsWithAttacker = EvolveSettings & { attackerEnabled?: boolean };
-export type RunnerWithAttacks = EvolveRunnerStatus & { attacks?: AttackCounts };
-export type ChangeWithAttack = EvolveChangeDto & { attack?: AttackRecord | null };
+export type AttackRecord = Omit<EvolveAttack, 'attempt'> & { attempt?: number | null };
+/** the scorecard's 7-day counts (EvolveRunnerStatus.attacks; an older runner sends none) */
+export type AttackCounts = NonNullable<EvolveRunnerStatus['attacks']>;
 
 /** The D7 note: the counts are read from the runner's history, which keeps its last 1,000 lines. */
 export const ATTACKS_SOURCE = 'from recent runner history';
@@ -37,7 +28,8 @@ export const attacksLine = (a: AttackCounts): string => `Attacks (7 days): ${a.s
  * How each outcome reads: survived green, defect amber, invalid / error grey (the plan). skipped (not attacked: the Attacker was off, a
  * revert, test-only, held) and missed (the injected demo's planted defect was not found) are grey too. An unknown outcome is grey with its raw name.
  */
-const LOOK: Record<AttackOutcome, { label: string; tone: 'good' | 'warn' | 'grey'; icon: typeof Swords; note: string }> = {
+type Look = { label: string; tone: 'good' | 'warn' | 'grey'; icon: typeof Swords; note: string };
+const LOOK: Record<EvolveAttackOutcome, Look> = {
   survived: { label: 'Attack survived', tone: 'good', icon: ShieldCheck, note: 'The attacker\'s tests found no defect.' },
   defect: { label: 'Defect found', tone: 'warn', icon: Bug, note: 'An attack test found a defect, so the change went back to the engineer (or ended failed on the last attempt).' },
   invalid: { label: 'Attack invalid', tone: 'grey', icon: ShieldQuestion, note: 'The attack did not count: its files were void, flagged, broke the build or were judged invalid.' },
@@ -48,7 +40,7 @@ const LOOK: Record<AttackOutcome, { label: string; tone: 'good' | 'warn' | 'grey
 
 /** The chip's text: "Defect found in attempt 2" when the record says which attempt (P4). */
 export function attackLabel(a: Pick<AttackRecord, 'outcome' | 'attempt'>): string {
-  const look = LOOK[a.outcome as AttackOutcome];
+  const look: Look | undefined = LOOK[a.outcome]; // the data may hold an outcome this page does not know
   if (!look) return `Attack: ${String(a.outcome)}`;
   if (a.outcome === 'defect' && typeof a.attempt === 'number' && a.attempt > 0) return `${look.label} in attempt ${a.attempt}`;
   return look.label;
@@ -56,7 +48,7 @@ export function attackLabel(a: Pick<AttackRecord, 'outcome' | 'attempt'>): strin
 
 /** The hover text: what the outcome means, then the file counts. */
 export function attackTitle(a: AttackRecord): string {
-  const look = LOOK[a.outcome as AttackOutcome];
+  const look: Look | undefined = LOOK[a.outcome]; // the data may hold an outcome this page does not know
   const n = (k: number, one: string, many: string) => `${k} ${k === 1 ? one : many}`;
   const counts = a.outcome === 'skipped' ? '' : ` ${n(a.files ?? 0, 'attack file', 'attack files')}, ${n(a.found ?? 0, 'defect', 'defects')} found, ${a.invalid ?? 0} invalid.`;
   return `${look ? look.note : 'An attack outcome this page does not know.'}${counts}`;
@@ -69,7 +61,7 @@ export function attackTitle(a: AttackRecord): string {
  */
 export function AttackChip({ attack }: { attack: AttackRecord | null | undefined }) {
   if (!attack || !attack.outcome || attack.outcome === 'skipped') return null;
-  const look = LOOK[attack.outcome as AttackOutcome];
+  const look: Look | undefined = LOOK[attack.outcome];
   const Icon = look?.icon ?? Swords;
   const tone = look?.tone ?? 'grey';
   const why = attackTitle(attack);

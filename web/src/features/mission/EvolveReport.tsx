@@ -37,9 +37,9 @@ const ENDED: ReadonlySet<EvolveState> = new Set<EvolveState>(['live', 'rejected'
  * record may still describe the previous one (D3: never cleared), so no number is shown then (the header names the current attempt).
  */
 export function missionAttack(e: EvolveInfo): AttackRecord | null {
-  const a = (e as EvolveInfo & { attack?: AttackRecord }).attack;
+  const a = e.attack;
   if (!a) return null;
-  if (typeof a.attempt === 'number' && a.attempt > 0) return a; // the record names its attempt (if Task 2/3 add it): always trust it
+  if (typeof a.attempt === 'number' && a.attempt > 0) return a; // the record names its attempt (S5-R13): always trust it
   return ENDED.has(e.state) && e.attempt > 0 ? { ...a, attempt: e.attempt } : { ...a, attempt: undefined };
 }
 
@@ -58,7 +58,7 @@ function StateHeader({ e, o }: { e: EvolveInfo; o: OriginProps }) {
         <Chip hue={s.hue}><span className="dot sm" />{s.label}</Chip>
         {o.origin && <OriginBadge origin={o.origin} owner={o.owner} revertOf={o.revertOf?.mission} />}
         {e.attempt > 1 && <span className="dim">attempt {e.attempt}</span>}
-        {/* step 5: the last attack's outcome (TEMPORARY cast until Task 2 adds EvolveInfo.attack; see Attack.tsx) */}
+        {/* step 5: the last attack's outcome (EvolveInfo.attack) */}
         <AttackChip attack={missionAttack(e)} />
         <span className="spacer" />
         <time className="dim" dateTime={validUpdated ? e.updatedAt : undefined} style={{ fontSize: 12 }}>updated {validUpdated ? validUpdated.toLocaleString() : '—'}</time>
