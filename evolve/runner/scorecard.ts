@@ -11,6 +11,7 @@ import type { ChangeRow, EvolveRunnerStatus, HistoryEntry } from './loop.ts';
 import type { Limits } from './limits.ts';
 import { blockedAreas } from './churn.ts';
 import type { ChurnEntry } from './churn.ts';
+import { attackCounts } from './attack.ts';
 
 /** the outcomes and origins the CLI accepts (EVOLVE_OUTCOMES / EVOLVE_ORIGINS in shared/contracts/src/evolve-loop.ts) */
 const OUTCOMES = ['live', 'rejected', 'rolled_back', 'needs_owner', 'reverted'];
@@ -113,9 +114,14 @@ export function scorecardRows(guardLines: unknown[], runner: HistoryEntry[], sec
   return rows.slice(-ROWS_MAX);
 }
 
-/** The runner's status for the Evolution page. `paused` is redacted and cut to 200 (the one pause-reason cap, D9). */
+/**
+ * The runner's status for the Evolution page. `paused` is redacted and cut to 200 (the one pause-reason cap, D9). Step 5 (S5-R12,
+ * C6): `attacks` (the 7-day attack counts from recent runner history, injected runs left out) only with `o.attacks`: the live
+ * image's `config` reports the Attacker switch (an older image's strict sync schema refuses the field).
+ */
 export function runnerStatus(o: {
   now: number; paused: string | null; quotaUntil: number | null; history: HistoryEntry[]; limits: Limits; churn: ChurnEntry[]; secrets: string[];
+  attacks?: boolean;
 }): EvolveRunnerStatus {
   const at = iso(o.now) ?? new Date(0).toISOString();
   const lastIdea = [...o.history].reverse().find((e) => e.event === 'idea');
@@ -134,6 +140,7 @@ export function runnerStatus(o: {
     },
     blockedAreas: blockedAreas(o.churn).map((a) => a.slice(0, 400)).slice(0, ROWS_MAX),
     lastIdeaAt: lastIdea ? iso(lastIdea.at) : null,
+    ...(o.attacks === true ? { attacks: attackCounts(o.history, o.now) } : {}),
   };
 }
 

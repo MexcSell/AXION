@@ -330,3 +330,44 @@ test('S4-R21: ideas --dry-run never seeds: no strategy in the DB → the seed te
   await ideaTick(f.fx, { ...HOST_LIMITS, ideasEnabled: true }, { settings: null, revertRequests: [], queuedIdeas: 0 }, { inject: false, cadence: false });
   assert.equal(seeds.length, 1);
 });
+
+test('step 5: parseArgs once --inject-defect and attacker --on|--off; attacker --on sets the switch and starts the brake window (D4); an older image is refused (C6)', async () => {
+  assert.deepEqual(parseArgs(['once', '--inject-defect']), { cmd: 'once', inject: false, defect: true });
+  assert.deepEqual(parseArgs(['attacker', '--on']), { cmd: 'attacker', on: true });
+  assert.deepEqual(parseArgs(['attacker', '--off']), { cmd: 'attacker', on: false });
+  for (const bad of [['attacker'], ['attacker', '--on', '--off'], ['attacker', 'on'], ['once', '--inject-defect', '--inject-failure'], ['run', '--inject-defect']]) {
+    assert.throws(() => parseArgs(bad), UsageError, bad.join(' '));
+  }
+  let attackerEnabled: boolean | undefined = false;
+  const f = fakeFx({ config: () => ({ settings: attackerEnabled === undefined ? { ideasEnabled: false } : { attackerEnabled }, revertRequests: [], queuedIdeas: 0 }) });
+  const sets: unknown[] = [];
+  (f.fx.missions as { settingsSet: unknown }).settingsSet = async (p: { attackerEnabled?: boolean }) => { sets.push(p); attackerEnabled = p.attackerEnabled; };
+  const out: string[] = [];
+  const deps = { env: { AXION_GUARD_ROOT: '/nonexistent-root' }, out: (s: string) => out.push(s), err: (s: string) => out.push(s), effects: () => f.fx, noSignals: true };
+  assert.equal(await main(['attacker', '--on'], deps), 0);
+  assert.deepEqual(sets, [{ attackerEnabled: true }]);
+  assert.deepEqual(f.hist.map((e) => [e.event, e.outcome]), [['note', 'attacker_on']]);
+  assert.match(out.join('\n'), /the Attacker on in Settings › Evolution; stored settings: \{"attackerEnabled":true\}/);
+  assert.equal(await main(['attacker', '--off'], deps), 0);
+  assert.deepEqual(sets.at(-1), { attackerEnabled: false });
+  assert.equal(f.hist.length, 1, 'switching off writes no window line');
+  attackerEnabled = undefined;
+  assert.equal(await main(['attacker', '--on'], deps), 1);
+  assert.equal(sets.length, 2, 'never settings-set to an image without the switch');
+  assert.match(out.at(-1) ?? '', /no Attacker switch/);
+});
+
+test('step 5 (P7): once --inject-defect is refused while the Attacker is off (or unknown); nothing claimed, no lock taken', async () => {
+  for (const settings of [{ attackerEnabled: false }, null, { ideasEnabled: true }]) {
+    const f = fakeFx({ config: () => ({ settings, revertRequests: [], queuedIdeas: 0 }) });
+    (f.fx as { lockFree: boolean }).lockFree = true;
+    let locked = 0;
+    const lock = f.fx.lock.bind(f.fx);
+    (f.fx as { lock: unknown }).lock = async () => { locked++; return lock(); };
+    const out: string[] = [];
+    const code = await main(['once', '--inject-defect'], { env: { AXION_GUARD_ROOT: '/nonexistent-root' }, out: (s: string) => out.push(s), err: (s: string) => out.push(s), effects: () => f.fx, noSignals: true });
+    assert.equal(code, 1, JSON.stringify(settings));
+    assert.match(out.join('\n'), /refused/);
+    assert.equal(locked, 0);
+  }
+});

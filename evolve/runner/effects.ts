@@ -19,11 +19,14 @@ import { Busy } from '../guard/deploy.ts';
 import { readState } from '../guard/state.ts';
 import { envFileValue } from '../guard/effects-util.ts';
 import { assertSha, isPlainRef, MAIN_REF, parseNameStatusZ } from '../guard/effects-git.ts';
+import { isCanonicalPath } from '../guard/classify.ts';
+import { SAFE_PATH } from './gates.ts';
 import { LOG_OPTS } from '../guard/effects-docker.ts';
 import { resolveRunAs } from '../guard/effects-util.ts';
 import { realHost } from '../guard/host.ts';
 import type { Host } from '../guard/host.ts';
-import { realExec, runEngineer, runIdea, runJudge, runProposer, runReviewer, WORKSHOP_DEFAULTS } from './workshop.ts';
+import { realExec, runAttacker, runEngineer, runIdea, runJudge, runProposer, runReviewer, WORKSHOP_DEFAULTS } from './workshop.ts';
+import { ATTACK_REF_PREFIX, isAttackPath } from './attack.ts';
 import type { Exec, WorkshopConfig } from './workshop.ts';
 import type { IdeaInfo, Mission } from './prompts.ts';
 import type { CliConfig, CliSignals, CliStrategy, DeployAnswer, GuardResult, GuardStep, HistoryEntry, MissionCli, RunnerEffects, WriteResult } from './loop.ts';
@@ -281,6 +284,8 @@ const AUTHOR = { GIT_AUTHOR_NAME: 'AXION engineer', GIT_AUTHOR_EMAIL: 'engineer@
 const REVERTER = { GIT_AUTHOR_NAME: 'axion-evolve revert', GIT_AUTHOR_EMAIL: 'evolve@axion.invalid', GIT_COMMITTER_NAME: 'axion-evolve revert', GIT_COMMITTER_EMAIL: 'evolve@axion.invalid' };
 /** step 4 (Task 4): the proof check's base-plus-tests commit */
 const PROVER = { GIT_AUTHOR_NAME: 'axion-evolve proof', GIT_AUTHOR_EMAIL: 'evolve@axion.invalid', GIT_COMMITTER_NAME: 'axion-evolve proof', GIT_COMMITTER_EMAIL: 'evolve@axion.invalid' };
+/** step 5: the attack commit's identity (P6; never deployed, never in evolve/main) */
+const ATTACKER = { GIT_AUTHOR_NAME: 'axion-evolve attack', GIT_AUTHOR_EMAIL: 'evolve@axion.invalid', GIT_COMMITTER_NAME: 'axion-evolve attack', GIT_COMMITTER_EMAIL: 'evolve@axion.invalid' };
 const INJECTOR = { GIT_AUTHOR_NAME: 'axion-evolve inject-failure', GIT_AUTHOR_EMAIL: 'evolve@axion.invalid', GIT_COMMITTER_NAME: 'axion-evolve', GIT_COMMITTER_EMAIL: 'evolve@axion.invalid' };
 
 // ---- the exit demo's failure (once --inject-failure only) ----
@@ -437,6 +442,8 @@ export function makeEffects(o: EffectsOptions): RunnerEffects {
     if (!ID_RE.test(id)) throw new Error(`invalid mission id ${JSON.stringify(id)}`);
     return attempt === undefined ? join(P.changes, id) : join(P.changes, id, `a${attempt}`);
   };
+  /** step 5 (C8): the attacker's tree <changes>/<id>/a<n>-attack */
+  const attackDirOf = (id: string, attempt: number) => `${changeDirOf(id, attempt)}-attack`;
   const must = async (cmd: string, args: string[], po: ProcOpts = {}) => {
     const r = await proc(cmd, args, po);
     if (r.code !== 0) throw new Error(`${cmd} ${args.filter((a) => !a.startsWith('-c') && !a.includes('=')).slice(0, 3).join(' ')}: ${tail(r.stderr || r.stdout) || `exit ${r.code}`}`);
@@ -759,8 +766,10 @@ export function makeEffects(o: EffectsOptions): RunnerEffects {
     async settingsSet(patch) {
       // the patch on stdin; no --by: the CLI acts as the first approved administrator (audited "set from the host by Claude Code")
       // step 4 (Task 6): selfImproveEnabled too (`axion-evolve self-improve --on|--off`); nothing else ever reaches the patch
+      // step 5 (C1): attackerEnabled too (`axion-evolve attacker --on|--off`, the brake)
       const body = { ...(typeof patch.ideasEnabled === 'boolean' ? { ideasEnabled: patch.ideasEnabled } : {}),
-        ...(typeof patch.selfImproveEnabled === 'boolean' ? { selfImproveEnabled: patch.selfImproveEnabled } : {}) };
+        ...(typeof patch.selfImproveEnabled === 'boolean' ? { selfImproveEnabled: patch.selfImproveEnabled } : {}),
+        ...(typeof patch.attackerEnabled === 'boolean' ? { attackerEnabled: patch.attackerEnabled } : {}) };
       if (Object.keys(body).length === 0) throw new Error('evolve-missions settings-set: an empty patch (nothing to set)');
       const { code, out } = await cli('settings-set', [], JSON.stringify(body));
       if (code !== 0 || out.ok !== true) throw new Error(`evolve-missions settings-set: exit ${code} ${JSON.stringify(out).slice(0, 300)}`);
@@ -850,7 +859,8 @@ export function makeEffects(o: EffectsOptions): RunnerEffects {
    * never a pass; exit 1 with a structured `failedStep: 'build'` on an ok:false end event is `build` (S4-R27: the commit's own
    * image build failed); anything else is an error. A history that shrank meanwhile or an end event of another sha fails closed.
    */
-  async function guardTest(ref: string, scripts: string[], serverTests: string[], approve?: { sha: string; base: string }, base?: string): Promise<GuardTestAnswer> {
+  async function guardTest(ref: string, scripts: string[], serverTests: string[], approve?: { sha: string; base: string }, base?: string,
+    opt: { tails?: boolean } = {}): Promise<GuardTestAnswer> {
     const names = scripts.map((x) => (x.startsWith('web/scripts/') ? x.slice('web/scripts/'.length) : x));
     const bad = names.filter((x) => !isScriptTestName(x)); // m8: the Guard's own rule (a _helper is never a test)
     if (bad.length) return { kind: 'error', text: `not a browser test script name: ${bad.slice(0, 5).map((x) => JSON.stringify(x.slice(0, 80))).join(', ')}` };
@@ -870,7 +880,9 @@ export function makeEffects(o: EffectsOptions): RunnerEffects {
       if (approve) return { kind: 'error', text: 'a test run against --base carries no approval' };
     }
     const args = ['test', ref, ...(names.length ? ['--scripts', names.join(',')] : []), ...(serverTests.length ? ['--server-tests', serverTests.join(',')] : []),
-      ...(approve ? ['--approve', approve.sha, '--approve-base', approve.base] : []), ...(base !== undefined ? ['--base', base] : [])];
+      ...(approve ? ['--approve', approve.sha, '--approve-base', approve.base] : []), ...(base !== undefined ? ['--base', base] : []),
+      // step 5 (D2): the failing files' output tails, asked for by the attack only
+      ...(opt.tails === true ? ['--tails'] : [])];
     const offset = await sizeOf(P.guardHistory);
     await mkdir(guardLogDir, { recursive: true, mode: 0o700 });
     await chmod(guardLogDir, 0o700);
@@ -893,7 +905,24 @@ export function makeEffects(o: EffectsOptions): RunnerEffects {
     if (code !== 0) return { kind: 'error', text: `axion-guard test exited ${code}: ${end?.detail ?? (stderr || 'no detail')}` };
     if (!end) return { kind: 'error', text: `axion-guard test exited 0 but its history has no test end event for ${sha.slice(0, 12)}` };
     if (!end.ok || end.results === null) return { kind: 'error', text: `axion-guard test recorded no results for ${sha.slice(0, 12)}${end.detail ? `: ${end.detail}` : ''}` };
-    return { kind: 'ok', results: end.results };
+    return { kind: 'ok', results: end.results, ...(opt.tails === true && end.tails ? { tails: end.tails } : {}) };
+  }
+
+  /** `git archive <sha>` into <dir>/tree (after an rm of <dir>), owned by axion-ws (R31); returns dir */
+  async function exportInto(dir: string, base: string): Promise<string> {
+    assertSha(base, 'export base');
+    await mkdir(P.changes, { recursive: true, mode: 0o700 });
+    await chmod(P.changes, 0o700);
+    await rm(dir, { recursive: true, force: true });
+    await mkdir(dir, { recursive: true, mode: 0o700 });
+    const tar = join(dir, 'tree.tar');
+    await gitMust(['archive', '--format=tar', '-o', tar, base]);
+    await mkdir(join(dir, 'tree'), { mode: 0o755 });
+    await must('tar', ['-x', '--no-same-owner', '-f', tar, '-C', join(dir, 'tree')], { timeoutMs: TIMING.gitMs });
+    await rm(tar, { force: true });
+    // the Workshop runs as axion-ws (R31); -h: a symlink itself, never its target
+    await must('chown', ['-R', '-h', await workerIds(), join(dir, 'tree')], { timeoutMs: TIMING.gitMs });
+    return dir;
   }
 
   const self: RunnerEffects = {
@@ -1025,6 +1054,15 @@ export function makeEffects(o: EffectsOptions): RunnerEffects {
           if (d.code === 0) removed.push(full); else log(`sweep: git update-ref -d ${full}: ${tail(d.stderr)}`);
         }
       }
+      // step 5 (Task 3): the attack refs (incoming/evolve-attack-*) a killed runner left (kept while a Guard still runs)
+      if (existsSync(P.repo) && !(await guardBusy())) {
+        const fr = await git(['for-each-ref', '--format=%(refname)', `refs/heads/${ATTACK_REF_PREFIX}*`]);
+        if (fr.code !== 0) log(`sweep: git for-each-ref (attack refs) failed: ${tail(fr.stderr)}`);
+        for (const full of fr.code === 0 ? fr.stdout.split('\n').map((l) => l.trim()).filter((l) => l.startsWith(`refs/heads/${ATTACK_REF_PREFIX}`)) : []) {
+          const d = await git(['update-ref', '-d', full]);
+          if (d.code === 0) removed.push(full); else log(`sweep: git update-ref -d ${full}: ${tail(d.stderr)}`);
+        }
+      }
       // step 4 (Task 5, C8): the bench trees and refs a killed runner left (<root>/bench/<run>/…, incoming/evolve-bench-*)
       removed.push(...await removeBenchRefs().catch((e: unknown) => { log(`sweep: the bench refs could not be removed: ${msg(e).slice(0, 200)}`); return [] as string[]; }));
       if (existsSync(benchRoot)) {
@@ -1036,20 +1074,50 @@ export function makeEffects(o: EffectsOptions): RunnerEffects {
     liveSha: () => revParse(`${MAIN_REF}^{commit}`),
 
     async exportTree(id, attempt, base) {
-      assertSha(base, 'export base');
-      await mkdir(P.changes, { recursive: true, mode: 0o700 });
-      await chmod(P.changes, 0o700);
-      const dir = changeDirOf(id, attempt);
-      await rm(dir, { recursive: true, force: true });
-      await mkdir(dir, { recursive: true, mode: 0o700 });
-      const tar = join(dir, 'tree.tar');
-      await gitMust(['archive', '--format=tar', '-o', tar, base]);
-      await mkdir(join(dir, 'tree'), { mode: 0o755 });
-      await must('tar', ['-x', '--no-same-owner', '-f', tar, '-C', join(dir, 'tree')], { timeoutMs: TIMING.gitMs });
-      await rm(tar, { force: true });
-      // the Workshop runs as axion-ws (R31); -h: a symlink itself, never its target
-      await must('chown', ['-R', '-h', await workerIds(), join(dir, 'tree')], { timeoutMs: TIMING.gitMs });
-      return dir;
+      return exportInto(changeDirOf(id, attempt), base);
+    },
+    // ---- step 5 (Task 3): the attacker (attack.ts) ----
+    async attackTree(id, attempt, sha) {
+      if (!Number.isInteger(attempt) || attempt < 1 || attempt > 99) throw new Error(`invalid attempt ${attempt}`);
+      return exportInto(attackDirOf(id, attempt), sha); // C8: never the engineer's a<n>
+    },
+    async attacker(a) {
+      return runAttacker(a, exec, await workshopCfg());
+    },
+    async attackCommit({ changeDir, parent, drop = [] }) {
+      const m = /\/(M-\d{1,30})\/a\d{1,2}-attack$/.exec(changeDir);
+      if (!m || !changeDir.startsWith(`${P.changes}/`)) throw new Error(`attackCommit: not an attack tree: ${JSON.stringify(changeDir).slice(0, 200)}`);
+      for (const p of drop) {
+        if (!isAttackPath(m[1], p)) throw new Error(`attackCommit: not an attack path: ${JSON.stringify(p).slice(0, 200)}`);
+        const parts = p.split('/');
+        for (let i = 1; i < parts.length; i++) {
+          if (!(await lstat(join(changeDir, 'tree', ...parts.slice(0, i)))).isDirectory()) throw new Error(`attackCommit: ${parts.slice(0, i).join('/')} is not a plain directory`);
+        }
+        await rm(join(changeDir, 'tree', ...parts), { force: true }); // a file or a symlink itself, never its target
+      }
+      const sha = await commitTree(changeDir, parent, `evolve attack: attack files on ${parent.slice(0, 12)}\n\nThe attacker's tests (step 5); never deployed.\n`, ATTACKER);
+      if (sha === null) return null;
+      return { sha, diff: await self.diff(changeDir, parent, sha) };
+    },
+    async removeAttackTree(id, attempt) {
+      await rm(attackDirOf(id, attempt), { recursive: true, force: true });
+    },
+    async injectDefect({ changeDir, parent, file, line, text }) {
+      // S5-R10: the line picked by plantDefect from the engineer's diff, removed from the engineer's tree (never through a symlink)
+      if (!isCanonicalPath(file) || !SAFE_PATH.test(file)) throw new Error(`inject-defect: unusable path ${JSON.stringify(file).slice(0, 200)}`);
+      const parts = file.split('/');
+      for (let i = 1; i < parts.length; i++) {
+        if (!(await lstat(join(changeDir, 'tree', ...parts.slice(0, i)))).isDirectory()) throw new Error(`inject-defect: ${parts.slice(0, i).join('/')} is not a plain directory in the tree`);
+      }
+      const full = join(changeDir, 'tree', ...parts);
+      if (!(await lstat(full)).isFile()) throw new Error(`inject-defect: ${file} is not a regular file in the tree`);
+      const lines = (await readFile(full, 'utf8')).split('\n');
+      if (!Number.isInteger(line) || line < 1 || lines[line - 1] !== text) throw new Error(`inject-defect: line ${line} of ${file} is not the picked line`);
+      lines.splice(line - 1, 1);
+      await writeFile(full, lines.join('\n'));
+      const sha = await commitTree(changeDir, parent, `evolve: injected defect (axion-evolve once --inject-defect)\n\nLine ${line} of ${file} removed; the attacker must find it.\n`, INJECTOR);
+      if (!sha) throw new Error('inject-defect: the removal produced no change');
+      return sha;
     },
 
     async engineer(e) {
@@ -1441,7 +1509,7 @@ export function makeEffects(o: EffectsOptions): RunnerEffects {
     },
 
     // ---- step 4 (Task 4): the proof check ----
-    guardTest: (ref, scripts, serverTests, approve, base) => guardTest(ref, scripts, serverTests, approve, base),
+    guardTest: (ref, scripts, serverTests, approve, base, opt) => guardTest(ref, scripts, serverTests, approve, base, opt),
     async baseWithTests(base, cand, paths) {
       assertSha(base, 'proof base');
       assertSha(cand, 'proof candidate');

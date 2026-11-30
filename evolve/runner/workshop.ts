@@ -17,11 +17,12 @@ import { readdirSync } from 'node:fs';
 import { isAbsolute, join } from 'node:path';
 import { globToRegExp, isCanonicalPath } from '../guard/classify.ts';
 import { LOG_OPTS } from '../guard/effects-docker.ts';
-import { engineerPrompt, parseReport, parseReview, reviewerPrompt } from './prompts.ts';
+import { attackerPrompt, engineerPrompt, parseReport, parseReview, reviewerPrompt } from './prompts.ts';
 import type { Mission } from './prompts.ts';
 import { loadRules, redactSecrets, SAFE_PATH } from './gates.ts';
 import { isQuotaError, quotaUntil } from './limits.ts';
-import { IDEAS } from './config.ts';
+import { ATTACK_LIMITS, IDEAS } from './config.ts';
+import { ATTACK_MISSION_RE, attackPaths } from './attack.ts';
 import { capGuidance } from './strategy.ts';
 
 export type RunResult = { code: number; stdout: string; stderr: string };
@@ -36,6 +37,8 @@ export interface Exec {
 export const ENGINEER_TOOLS = 'Read,Edit,Write,Glob,Grep';
 /** step 3: the GM's idea call reads the code only */
 export const IDEA_TOOLS = 'Read,Glob,Grep';
+/** step 5 (P5): the attacker reads the code and writes its attack files only (no Edit) */
+export const ATTACKER_TOOLS = 'Read,Write,Glob,Grep';
 export const WORK = '/work';
 export const HOME = '/home/w';
 const MODEL_RE = /^claude-[a-z0-9-]{1,60}$/;
@@ -62,6 +65,8 @@ export type WorkshopConfig = {
   /** step 3: the GM's idea call and the idea judge (host ceilings: 10 and 5 min) */
   ideaCapMs: number;
   judgeCapMs: number;
+  /** step 5: the attacker's wall cap (ATTACK_LIMITS.attackerMs, 10 min) */
+  attackerCapMs: number;
   /** a larger diff is not sent to the reviewer (not ok) */
   maxReviewDiff: number;
   /** protected rules (the runner's installed evolve/protected.txt) */
@@ -85,6 +90,7 @@ export const WORKSHOP_DEFAULTS: Omit<WorkshopConfig, 'secrets' | 'user'> = {
   reviewerCapMs: 5 * 60_000,
   ideaCapMs: IDEAS.ideaMs,
   judgeCapMs: IDEAS.judgeMs,
+  attackerCapMs: ATTACK_LIMITS.attackerMs,
   maxReviewDiff: 400_000,
   get rules() { return loadRules(); },
 };
@@ -163,6 +169,21 @@ export function ideaSettings(): object {
   };
 }
 
+/**
+ * Step 5 (P5): the attacker's --settings. Read, Glob and Grep allowed on /work; Write allowed on exactly the 6 attack paths of the
+ * mission (attack.ts attackPaths) and nowhere else (dontAsk refuses anything not allowed); no broad Edit or Write deny (with CLI
+ * 2.1.325 a directory-wide deny also refuses Write of a new file under it, R27), and Edit is not a tool of the run; Read denied
+ * on /proc, /etc, /srv, /root, HOME and /tmp as for every Workshop run. The runner checks the tree after the run as well.
+ */
+export function attackerSettings(mission: string): object {
+  return {
+    permissions: {
+      allow: [...['Read', 'Glob', 'Grep'].map((t) => `${t}(/${WORK}/**)`), ...attackPaths(mission).map((p) => `Write(/${WORK}/${p})`)],
+      deny: NO_READ.flatMap((d) => [`Read(/${d})`, `Read(/${d}/**)`]),
+    },
+  };
+}
+
 function baseArgs(model: string, settings: object): string[] {
   if (!MODEL_RE.test(model)) throw new Error('invalid model id');
   return ['-p', '--model', model, '--output-format', 'json', '--setting-sources', '', '--strict-mcp-config', '--disable-slash-commands',
@@ -182,6 +203,11 @@ export function reviewerArgs(o: { model: string; settings: object }): string[] {
 /** step 3: the claude argv of the GM's idea call: Read, Glob and Grep only (the prompt goes on stdin) */
 export function ideaArgs(o: { model: string; settings: object }): string[] {
   return [...baseArgs(o.model, o.settings), '--tools', IDEA_TOOLS];
+}
+
+/** step 5 (P5): the claude argv of the attacker: Read, Write, Glob and Grep (the prompt goes on stdin) */
+export function attackerArgs(o: { model: string; settings: object }): string[] {
+  return [...baseArgs(o.model, o.settings), '--tools', ATTACKER_TOOLS];
 }
 
 /** `readOnly` (step 3, the GM's idea call): the tree is mounted `:ro` */
@@ -418,13 +444,41 @@ export async function runProposer(o: { changeDir: string; prompt: string }, x: E
   return readOnlyRun('propose', o, x, cfg);
 }
 
-/** Step 3 (C1): the idea judge (tester-01): no tools, no mount; the container <namePrefix>-<name>; cfg.judgeCapMs wall. */
-export async function runJudge(o: { prompt: string; name: string }, x: Exec, cfg: WorkshopConfig): Promise<WorkshopRun> {
+/**
+ * Step 3 (C1): the idea judge (tester-01): no tools, no mount; the container <namePrefix>-<name>; cfg.judgeCapMs wall. Step 5 (C7):
+ * `capMs` (the attack's referee: 2 min) lowers the wall of this call; it never exceeds cfg.judgeCapMs.
+ */
+export async function runJudge(o: { prompt: string; name: string; capMs?: number }, x: Exec, cfg: WorkshopConfig): Promise<WorkshopRun> {
   checkSecrets(cfg);
   if (!ID_RE.test(o.name)) throw new Error(`invalid judge run name: ${JSON.stringify(o.name)}`);
   const name = `${cfg.namePrefix}-${o.name}`;
   const args = dockerRun(cfg, name, null, reviewerArgs({ model: cfg.model, settings: ideaSettings() }));
-  return plainRun(x, cfg, name, args, o.prompt, cfg.judgeCapMs);
+  const capMs = typeof o.capMs === 'number' && Number.isFinite(o.capMs) && o.capMs > 0 ? Math.min(o.capMs, cfg.judgeCapMs) : cfg.judgeCapMs;
+  return plainRun(x, cfg, name, args, o.prompt, capMs);
+}
+
+/** step 5 (C8): the attacker's tree: <changes>/<mission>/a<n>-attack (never the engineer's a<n>) */
+const ATTACK_DIR_RE = /\/(M-\d{1,30})\/a(\d{1,2})-attack\/?$/;
+
+/**
+ * Step 5 (spec §4.2, P5, C8): the attacker. A Workshop container (the engineer's image, network, user and token) named
+ * <namePrefix>-<mission>-a<n>-attack on the candidate's fresh tree <changes>/<mission>/a<n>-attack/tree (read-write: it writes its
+ * attack files there); tools Read, Write, Glob, Grep (attackerSettings); the fixed prompt (attackerPrompt: no strategy text) on
+ * stdin; cfg.attackerCapMs wall. Throws on a changeDir of another shape or one of another mission or attempt.
+ */
+export async function runAttacker(o: { changeDir: string; mission: Mission; attempt: number; diff: string; ownTests: string[] }, x: Exec, cfg: WorkshopConfig): Promise<WorkshopRun> {
+  checkMission(o.mission, o.attempt);
+  checkSecrets(cfg);
+  if (!ATTACK_MISSION_RE.test(o.mission.id)) throw new Error(`invalid mission id for an attack: ${JSON.stringify(o.mission.id)}`);
+  const m = ATTACK_DIR_RE.exec(o.changeDir);
+  if (!isAbsolute(o.changeDir) || /[:,\0\n]/.test(o.changeDir) || o.changeDir.split('/').includes('..') || !m || m[1] !== o.mission.id || Number(m[2]) !== o.attempt) {
+    throw new Error(`invalid changeDir for the attacker (want <changes>/${o.mission.id}/a${o.attempt}-attack): ${JSON.stringify(o.changeDir)}`);
+  }
+  const name = `${cfg.namePrefix}-${o.mission.id}-a${o.attempt}-attack`;
+  const tree = `${o.changeDir.replace(/\/+$/, '')}/tree`;
+  const args = dockerRun(cfg, name, tree, attackerArgs({ model: cfg.model, settings: attackerSettings(o.mission.id) }));
+  const prompt = attackerPrompt({ mission: o.mission, diff: o.diff, ownTests: o.ownTests, paths: attackPaths(o.mission.id), maxFiles: ATTACK_LIMITS.maxFiles, diffMax: ATTACK_LIMITS.promptDiffChars });
+  return plainRun(x, cfg, name, args, prompt, cfg.attackerCapMs);
 }
 
 function collector() {

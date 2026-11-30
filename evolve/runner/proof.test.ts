@@ -297,3 +297,15 @@ test('runProof (S4-R25): after the approval each run carries --approve <its own 
   await g.run(FILES);
   assert.ok(g.tests.every((t) => !('approve' in t)));
 });
+
+test('step 5 (P3): parseTestEnd keeps a failing file\'s string `tail` (bounded); a non-string tail is ignored, never a reason to drop the results', () => {
+  const C = 'c'.repeat(40);
+  const e = parseTestEnd(JSON.stringify({ sha: C, step: 'test', event: 'end', ok: true, results: [
+    { file: 'web/scripts/attack-M-1-1.mjs', pass: false, tail: `[untrusted output] ${'x'.repeat(5000)}END` },
+    { file: 'server/test/attack-M-1-2.test.ts', pass: false, tail: { forged: true } },
+    { file: 'web/scripts/attack-M-1-3.mjs', pass: true }] }), C)!;
+  assert.deepEqual([...e.results!], [['web/scripts/attack-M-1-1.mjs', false], ['server/test/attack-M-1-2.test.ts', false], ['web/scripts/attack-M-1-3.mjs', true]]);
+  assert.deepEqual([...e.tails!.keys()], ['web/scripts/attack-M-1-1.mjs']);
+  assert.ok(e.tails!.get('web/scripts/attack-M-1-1.mjs')!.endsWith('END') && e.tails!.get('web/scripts/attack-M-1-1.mjs')!.length === 4000);
+  assert.equal(parseTestEnd(JSON.stringify({ sha: C, step: 'test', event: 'end', ok: true, results: [{ file: 'a', pass: true }] }), C)!.tails, undefined);
+});

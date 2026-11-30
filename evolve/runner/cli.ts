@@ -6,6 +6,9 @@
 //                                         only) adds the failure commit the Guard's watch must roll back. Never from `run`.
 //   axion-evolve once --inject-vacuous    step 4 (P11): adds a vacuous browser check after the engineer; the proof check must
 //                                         refuse it (the change ends failed, never held or deployed). Never from `run`.
+//   axion-evolve once --inject-defect     step 5 (S5-R10, P7): removes a line of the engineer's product code (one attempt); the
+//                                         attacker must find it; the change ends failed right after the attack (found: defect, else
+//                                         missed), never held or deployed. Refused while the Attacker is off. Never from `run`.
 //   axion-evolve approve <mission>        deploy the change held for the owner (Claude Code / the owner only)
 //   axion-evolve status                   PAUSED, the quota pause, locks, the limits in force, day count, rollback streak,
 //                                         blocked areas, the last history lines
@@ -35,6 +38,9 @@
 //                                         cooling-off (no promotion). Exit 0 done, 1 refused
 //   axion-evolve self-improve --on | --off   step 4 (Task 6): Settings › Evolution self-improvement on/off from the host (the
 //                                         mission CLI's settings-set, as the first approved administrator); prints the stored settings
+//   axion-evolve attacker --on | --off    step 5: Settings › Evolution's Attacker on/off from the host (the mission CLI's settings-set,
+//                                         as the first approved administrator; only when the live image knows the switch, C6); --on
+//                                         also starts the brake's window afresh (D4); prints the stored settings
 //   axion-evolve bench --strategy <v> [--split train|holdout]   step 4 (Task 5): one manual replay-benchmark run of strategy
 //                                         version v on one split (default train) under runner.lock (at most 2 per UTC day); it
 //                                         stops between tasks when a mission is claimable or a pause is set. Prints one JSON line
@@ -61,12 +67,14 @@ import type { RunnerPaths } from './config.ts';
 import { capGuidance, SEED_STRATEGY } from './strategy.ts';
 import { closeLeftoverBenchRuns, runBench } from './bench.ts';
 import { proposeDryRun } from './selfimprove.ts';
+import { ATTACKER_ON, attackerState } from './attack.ts';
 import type { BenchOutcome, BenchSplit } from './bench.ts';
 
 export const USAGE = `usage: axion-evolve <command>
   axion-evolve run                      (the service: loop forever, poll 30 s)
   axion-evolve once [--inject-failure]  (one change, then exit; --inject-failure: Claude Code's exit demo only)
   axion-evolve once --inject-vacuous    (one change with a vacuous test the proof check must refuse; a demo only)
+  axion-evolve once --inject-defect     (one change with a planted defect the attacker must find; a demo only; needs the Attacker on)
   axion-evolve approve <mission>        (deploy the change held for the owner's approval)
   axion-evolve status
   axion-evolve pause [reason…]
@@ -81,15 +89,17 @@ export const USAGE = `usage: axion-evolve <command>
   axion-evolve strategy propose --dry-run   (one GM strategy proposal and screen; nothing written; prints one JSON line)
   axion-evolve strategy rollback <v>    (make an earlier active version active again; 24 h without promotion)
   axion-evolve self-improve --on | --off   (Settings › Evolution: the self-improvement cycle on or off)
+  axion-evolve attacker --on | --off    (Settings › Evolution: the Attacker on or off)
   axion-evolve bench --strategy <v> [--split train|holdout]   (one manual replay-benchmark run; at most 2 per UTC day)
 exit codes: 0 live/noop/done, 1 failed/refused/error, 2 usage, 3 needs the owner's approval, 4 busy, 5 nothing claimed (bench: stopped)`;
 
 export type Command =
-  | { cmd: 'help' } | { cmd: 'run' } | { cmd: 'once'; inject: boolean; vacuous?: true } | { cmd: 'approve'; mission: string }
+  | { cmd: 'help' } | { cmd: 'run' } | { cmd: 'once'; inject: boolean; vacuous?: true; defect?: true } | { cmd: 'approve'; mission: string }
   | { cmd: 'status' } | { cmd: 'pause'; reason: string; settings?: true } | { cmd: 'resume'; settings?: true } | { cmd: 'sweep' }
   | { cmd: 'file'; owner: string; text: string } | { cmd: 'ideas'; mode: 'dry-run' | 'on' | 'off' }
   | { cmd: 'strategy'; action: 'status' } | { cmd: 'strategy'; action: 'propose' } | { cmd: 'strategy'; action: 'rollback'; version: number }
   | { cmd: 'self-improve'; on: boolean }
+  | { cmd: 'attacker'; on: boolean }
   | { cmd: 'bench'; strategy: number; split: BenchSplit };
 
 /** D9: the one pause-reason cap (EVOLVE_PAUSE_REASON_MAX) */
@@ -108,8 +118,12 @@ export function parseArgs(argv: string[]): Command {
     // the service never injects: `run --inject-failure` is a usage error like any other argument
     case 'run': none(); return { cmd: 'run' };
     case 'once':
-      if (rest.length > 1 || (rest.length === 1 && rest[0] !== '--inject-failure' && rest[0] !== '--inject-vacuous')) throw new UsageError('once takes only --inject-failure or --inject-vacuous');
-      return rest[0] === '--inject-vacuous' ? { cmd: 'once', inject: false, vacuous: true } : { cmd: 'once', inject: rest[0] === '--inject-failure' };
+      if (rest.length > 1 || (rest.length === 1 && !['--inject-failure', '--inject-vacuous', '--inject-defect'].includes(rest[0]))) {
+        throw new UsageError('once takes only --inject-failure, --inject-vacuous or --inject-defect');
+      }
+      if (rest[0] === '--inject-vacuous') return { cmd: 'once', inject: false, vacuous: true };
+      if (rest[0] === '--inject-defect') return { cmd: 'once', inject: false, defect: true };
+      return { cmd: 'once', inject: rest[0] === '--inject-failure' };
     case 'approve':
       if (rest.length !== 1) throw new UsageError('approve takes one mission id');
       return { cmd: 'approve', mission: rest[0] };
@@ -153,6 +167,9 @@ export function parseArgs(argv: string[]): Command {
     case 'self-improve':
       if (rest.length !== 1 || (rest[0] !== '--on' && rest[0] !== '--off')) throw new UsageError('self-improve takes exactly one of --on, --off');
       return { cmd: 'self-improve', on: rest[0] === '--on' };
+    case 'attacker':
+      if (rest.length !== 1 || (rest[0] !== '--on' && rest[0] !== '--off')) throw new UsageError('attacker takes exactly one of --on, --off');
+      return { cmd: 'attacker', on: rest[0] === '--on' };
     case 'bench': {
       const o: Record<string, string> = {};
       for (let i = 0; i < rest.length; i += 2) {
@@ -292,8 +309,20 @@ export async function main(argv: string[], deps: MainDeps = {}): Promise<number>
       err('axion-evolve: the runner stopped');
       return 0;
     case 'once': {
-      const r = await once(fx, { inject: c.inject, ...(c.vacuous ? { vacuous: true } : {}) });
-      out(JSON.stringify(r.kind === 'change' ? { kind: 'change', ...r.outcome, ...(c.inject || c.vacuous ? { injected: true } : {}) } : r));
+      if (c.defect) {
+        // P7: refused while the Attacker is off (or the live image has no switch); nothing is claimed
+        let st: ReturnType<typeof attackerState>;
+        try { st = attackerState(await fx.missions.config()); } catch (e) {
+          err(`axion-evolve once --inject-defect: the Evolution settings cannot be read (${e instanceof Error ? e.message.slice(0, 200) : String(e)}); refused`);
+          return 1;
+        }
+        if (!st.enabled) {
+          err(`axion-evolve once --inject-defect: refused: ${st.supported ? 'the Attacker is off (axion-evolve attacker --on)' : 'the live image has no Attacker switch'}; nothing was claimed`);
+          return 1;
+        }
+      }
+      const r = await once(fx, { inject: c.inject, ...(c.vacuous ? { vacuous: true } : {}), ...(c.defect ? { defect: true } : {}) });
+      out(JSON.stringify(r.kind === 'change' ? { kind: 'change', ...r.outcome, ...(c.inject || c.vacuous || c.defect ? { injected: true } : {}) } : r));
       return onceCode(r);
     }
     case 'approve': {
@@ -409,6 +438,19 @@ export async function main(argv: string[], deps: MainDeps = {}): Promise<number>
       await fx.missions.settingsSet({ selfImproveEnabled: c.on });
       const st = (await fx.missions.config()).settings;
       out(`axion-evolve: self-improvement ${c.on ? 'on' : 'off'} in Settings › Evolution; stored settings: ${JSON.stringify(st)}`);
+      return 0;
+    }
+    case 'attacker': {
+      // C6: settings-set {attackerEnabled} only to an image whose config reports the switch (an older strict schema refuses it)
+      if (!attackerState(await fx.missions.config()).supported) {
+        err('axion-evolve attacker: the live image has no Attacker switch (its config does not report attackerEnabled); nothing changed');
+        return 1;
+      }
+      await fx.missions.settingsSet({ attackerEnabled: c.on });
+      // D4: an owner's switch-on starts the brake's window afresh
+      if (c.on) await fx.appendHistory({ event: 'note', outcome: ATTACKER_ON, reason: 'the Attacker was switched on from the host (axion-evolve attacker --on)' });
+      const st = (await fx.missions.config()).settings;
+      out(`axion-evolve: the Attacker ${c.on ? 'on' : 'off'} in Settings › Evolution; stored settings: ${JSON.stringify(st)}`);
       return 0;
     }
     case 'resume': {
