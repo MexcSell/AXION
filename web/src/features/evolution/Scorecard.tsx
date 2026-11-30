@@ -2,6 +2,7 @@ import { motion, useReducedMotion } from 'motion/react';
 import { ThumbsUp, ThumbsDown, GitCommitHorizontal, ExternalLink, Gauge, Timer, Activity, Bot, ShieldAlert, Hourglass, Undo2, User, Sparkles, Inbox } from 'lucide-react';
 import type { ReactNode } from 'react';
 import type { EvolveChangeDto, EvolveOrigin, EvolveRunnerStatus, EvolveScorecardDto, EvolveVote } from '../../../../shared/contracts/src/evolve-loop';
+import { AttackChip, AttacksLine, type ChangeWithAttack, type RunnerWithAttacks } from './Attack';
 
 /**
  * Evolution step 3: the pure parts of the Evolution page (scorecard, changes list, thumbs, origin badge). Relative imports only, no store and
@@ -104,6 +105,8 @@ export function ChangesList({ changes, onVote, onOpen, busyId }: {
                 <Pill hue={o.hue} title={c.failedStep ? `failed at ${c.failedStep}` : undefined}><span className="dot sm" />{o.label}</Pill>
                 <code className="evo-sha" title={c.commit}><GitCommitHorizontal size={12} aria-hidden /> {shortSha(c.commit)}</code>
                 <time className="dim" dateTime={c.at}>{when(c.at)}</time>
+                {/* step 5: the attack outcome, read from the mission record (P4) */}
+                <AttackChip attack={(c as ChangeWithAttack).attack} />
                 {c.rollbackSeconds != null && <span className="dim">rolled back in {fmtDuration(c.rollbackSeconds)}</span>}
                 {c.testsPassed != null && <span className="dim">{c.testsPassed} tests</span>}
                 {c.mission && (
@@ -177,8 +180,8 @@ export function RunnerCard({ runner }: { runner: EvolveRunnerStatus | null }) {
   );
 }
 
-/** The Scorecard tab: the day bars, the headline numbers, the test sparkline and the runner card. */
-export function ScorecardView({ data }: { data: EvolveScorecardDto }) {
+/** The Scorecard tab: the day bars, the headline numbers (step 5: and the 7-day attack line), the test sparkline and the runner card. */
+export function ScorecardView({ data, attacksHelp }: { data: EvolveScorecardDto; attacksHelp?: ReactNode }) {
   return (
     <div className="evo-score">
       <section className="subpanel evo-card" aria-label="Changes per day">
@@ -195,6 +198,7 @@ export function ScorecardView({ data }: { data: EvolveScorecardDto }) {
             <Stat icon={ThumbsUp} label="thumbs up" value={data.thumbs.up} hue={150} />
             <Stat icon={ThumbsDown} label="thumbs down" value={data.thumbs.down} hue={0} />
           </div>
+          <AttacksLine attacks={(data.runner as RunnerWithAttacks | null)?.attacks} help={attacksHelp} />
         </section>
         <section className="subpanel evo-card" aria-label="Tests passed">
           <div className="row evo-card-h"><Activity size={15} className="info" aria-hidden /><b>Tests passed per change</b></div>

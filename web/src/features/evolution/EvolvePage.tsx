@@ -82,7 +82,7 @@ function EvolveBody() {
             <div className="evo-stack">
               {!data
                 ? (error ? scoreError : <LiveStatus className="dim">Loading…</LiveStatus>)
-                : <ScorecardView data={data} />}
+                : <ScorecardView data={data} attacksHelp={<HelpTrigger k="evolve.attacks" />} />}
               {/* step 4: the strategy in use, its history and the last bench runs; loads (and fails) on its own, under the scorecard */}
               <StrategyPanel data={strategy.data} error={strategy.error} loading={strategy.loading} onRetry={strategy.refresh} />
             </div>

@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { motion } from 'motion/react';
-import { Sparkles, SlidersHorizontal, OctagonAlert, Lightbulb, FlaskConical, Compass, RefreshCw } from 'lucide-react';
+import { Sparkles, SlidersHorizontal, OctagonAlert, Lightbulb, FlaskConical, Compass, RefreshCw, Swords } from 'lucide-react';
 import { Panel } from '@/components/ui/Panel';
 import { EmptyState } from '@/components/ui/EmptyState';
 import { LiveStatus } from '@/components/ui/LiveStatus';
@@ -12,6 +12,7 @@ import type { EvolveSettingsDto, EvolveSettingsPatch } from '@contracts';
 import { useEvolveSettings, useEvolveStrategy, saveSettings, pause, resume, activateStrategy } from './api';
 import { LimitsForm, PauseCard, IdeasSwitch } from './EvolutionSettings';
 import { StrategyRollback } from './StrategyPanel';
+import { AttackerSwitch, type SettingsWithAttacker } from './Attack';
 import '@/theme/pages/evolve.css';
 
 /** Step 4: the self-improvement switch (off by default, S4-R9) and the benchmark cycles per UTC day (0..2, S4-R11). */
@@ -39,7 +40,7 @@ function SelfImprove({ on, cycles, busy, onToggle, onCycles }: { on: boolean; cy
   );
 }
 
-/** Settings › Evolution (administrators): the limits, Pause with a reason, ideas on/off; step 4: self-improvement and the strategy rollback. Protected (evolve/protected.txt). */
+/** Settings › Evolution (administrators): the limits, Pause with a reason, ideas on/off; step 4: self-improvement and the strategy rollback; step 5: the Attacker. Protected (evolve/protected.txt). */
 export function EvolutionSettingsTab() {
   const { data, error, apply, refresh } = useEvolveSettings();
   const strategy = useEvolveStrategy();
@@ -55,12 +56,19 @@ export function EvolutionSettingsTab() {
   const { settings, limits, runner } = data;
   return (
     <div className="grid g-3 evo-set">
-      <Panel icon={SlidersHorizontal} title="Limits" help="settings.evolution.limits" sub="You can go lower than the ceiling, never higher" delay={.05}>
-        {/* keyed on what is stored: a save (or a reload) resets the form to the stored numbers */}
-        <LimitsForm key={`${settings.updatedAt}-${settings.changesPerDay}-${settings.wallMinutes}-${settings.engineerMinutes}-${settings.rollbacksToPause}`}
-          value={settings} limits={limits} busy={busy}
-          onSave={(patch: EvolveSettingsPatch) => { void run('Saving the limits', () => saveSettings(patch), 'Limits saved'); }} />
-      </Panel>
+      <div className="evo-col">
+        <Panel icon={SlidersHorizontal} title="Limits" help="settings.evolution.limits" sub="You can go lower than the ceiling, never higher" delay={.05}>
+          {/* keyed on what is stored: a save (or a reload) resets the form to the stored numbers */}
+          <LimitsForm key={`${settings.updatedAt}-${settings.changesPerDay}-${settings.wallMinutes}-${settings.engineerMinutes}-${settings.rollbacksToPause}`}
+            value={settings} limits={limits} busy={busy}
+            onSave={(patch: EvolveSettingsPatch) => { void run('Saving the limits', () => saveSettings(patch), 'Limits saved'); }} />
+        </Panel>
+        {/* step 5: the Attacker switch (off by default, S5-R7). TEMPORARY cast and patch until Task 2's contract is merged (see Attack.tsx). */}
+        <Panel icon={Swords} title="Attacker" help="settings.evolution.attacker" sub="Off by default" delay={.3}>
+          <AttackerSwitch value={(settings as SettingsWithAttacker).attackerEnabled === true} busy={busy}
+            onChange={(v) => { void run('Saving', () => saveSettings({ attackerEnabled: v }), v ? 'The Attacker is on' : 'The Attacker is off'); }} />
+        </Panel>
+      </div>
       <div className="evo-col">
         <Panel icon={OctagonAlert} title="Pause" help="settings.evolution.pause" sub={settings.paused ? 'The loop is paused' : 'The loop is running'} delay={.1}>
           <PauseCard key={settings.paused ? 'p' : 'r'} settings={settings} runner={runner} busy={busy}

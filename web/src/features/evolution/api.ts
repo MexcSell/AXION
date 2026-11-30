@@ -10,8 +10,11 @@ import { mergeVote } from './Scorecard';
  * Every call is administrators-only; the pages do not call it for anyone else.
  */
 
-/** PUT /evolve/settings. `patch` carries only the fields that changed: an empty patch is a 400. */
-export const saveSettings = (patch: EvolveSettingsPatch) => api<EvolveSettingsDto>('PUT', '/evolve/settings', patch);
+/**
+ * PUT /evolve/settings. `patch` carries only the fields that changed: an empty patch is a 400.
+ * Step 5: `attackerEnabled` (TEMPORARY intersection until Task 2's EvolveSettingsPatch carries it; see Attack.tsx).
+ */
+export const saveSettings = (patch: EvolveSettingsPatch & { attackerEnabled?: boolean }) => api<EvolveSettingsDto>('PUT', '/evolve/settings', patch);
 /** POST /evolve/pause {paused:true, reason}: the kill switch (reason 1..200 characters). */
 export const pause = (reason: string) => api<EvolveSettingsDto>('POST', '/evolve/pause', { paused: true, reason });
 /** POST /evolve/pause {paused:false}. */

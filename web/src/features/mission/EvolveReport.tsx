@@ -2,6 +2,7 @@ import { Sparkles, GitCommitHorizontal, FileDiff, ShieldAlert, ClipboardCheck, H
 import { useState, type ReactNode } from 'react';
 import type { EvolveInfo, EvolveState, IdeaInfo } from '../../data/types';
 import { OriginBadge } from '../evolution/Scorecard';
+import { AttackChip, type AttackRecord } from '../evolution/Attack';
 
 /**
  * Evolution step 2: what an `improve` mission shows once the host runner has written `presentation.evolve`.
@@ -43,6 +44,8 @@ function StateHeader({ e, o }: { e: EvolveInfo; o: OriginProps }) {
         <Chip hue={s.hue}><span className="dot sm" />{s.label}</Chip>
         {o.origin && <OriginBadge origin={o.origin} owner={o.owner} revertOf={o.revertOf?.mission} />}
         {e.attempt > 1 && <span className="dim">attempt {e.attempt}</span>}
+        {/* step 5: the last attack's outcome (TEMPORARY cast until Task 2 adds EvolveInfo.attack; see Attack.tsx) */}
+        <AttackChip attack={(e as EvolveInfo & { attack?: AttackRecord }).attack} />
         <span className="spacer" />
         <time className="dim" dateTime={validUpdated ? e.updatedAt : undefined} style={{ fontSize: 12 }}>updated {validUpdated ? validUpdated.toLocaleString() : '—'}</time>
       </div>

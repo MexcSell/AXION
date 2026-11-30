@@ -25,6 +25,9 @@ api-dimensions-retry.mjs
 # Evolution step 4: the Strategy section of Settings › Evolution (the versions, the bench runs, the rollback select)
 api-evolve-strategy.mjs
 
+# Evolution step 5 (C13): the Attacker switch of Settings › Evolution, the 7-day attack line and the attack outcome chips
+api-evolve-attacker.mjs
+
 # Agent missions M-161…M-170 (live 2026-11-29, their own tests; added when merged into step 4)
 api-attachment-preview-retry.mjs
 api-coverage-retry.mjs
