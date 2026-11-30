@@ -15,7 +15,7 @@ import type { EvidenceMission, StrategyBench } from './selfimprove.ts';
 import type { BenchRunRow, BenchTask, BenchTaskSet, CliStrategyRow } from './bench.ts';
 import type { CliConfig, HistoryEntry, RunnerEffects, WriteResult } from './loop.ts';
 import type { DbSettings } from './limits.ts';
-import { HOST_LIMITS } from './limits.ts';
+import { HOST_LIMITS, SELF_IMPROVE_WALL_MS } from './limits.ts';
 import type { WorkshopRun } from './workshop.ts';
 import { SEED_STRATEGY, STRATEGY_HEADER } from './strategy.ts';
 import { pruneProposerTree } from './effects.ts';
@@ -668,4 +668,48 @@ test('I4: the proposer tree gets the cycle\'s forbidden names; the count of rewr
   await tick(f);
   assert.deepEqual(f.treeForbidden, [forbiddenOf(SET())]);
   assert.deepEqual(cycleLines(f.history).map((e) => e.scrubbedFiles), [2, 2]);
+});
+
+test('F3: a cycle past its 3 h wall-time limit ends stopped with no decision: before the next bench task, before the train check\'s decision and before the decision', async () => {
+  assert.equal(SELF_IMPROVE_WALL_MS, 3 * 3_600_000);
+  const H3 = SELF_IMPROVE_WALL_MS;
+  // past the limit inside the candidate's train run: it stops before its next task; nothing else is benched; no decision
+  let advA: (ms: number) => void = () => {};
+  const a = fake({ onJudge: (v, t) => { if (v === 2 && t === 't148') advA(H3); } });
+  advA = a.advance;
+  assert.deepEqual(await tick(a), { kind: 'self-improve', outcome: 'stopped', version: 2 });
+  assert.deepEqual(a.decides, [], 'no decision: the candidate stays a candidate (refused at the next cycle\'s start)');
+  assert.deepEqual(a.benchStarts.map((x) => `v${x.strategyVersion}:${x.split}`), ['v2:train']);
+  assert.ok(a.calls.includes('benchEnd:v2:stopped'), a.calls.join(' '));
+  assert.match(String(a.history.filter((e) => e.event === 'bench').at(-1)!.reason), /^stopped before t151: the cycle reached its wall-time limit of 3 h$/);
+  assert.match(String(cycleLines(a.history).at(-1)!.reason), /^the candidate's train run stopped \(the cycle reached its wall-time limit of 3 h\); no decision$/);
+  // past the limit in the active's last train task: no train-check refusal is written (the train check would refuse here)
+  let advB: (ms: number) => void = () => {};
+  const b = fake({ solve: (_v, t) => t === 't148', onJudge: (v, t) => { if (v === 1 && t === 't151') advB(H3); } });
+  advB = b.advance;
+  assert.equal((await tick(b))?.outcome, 'stopped');
+  assert.deepEqual(b.decides, []);
+  assert.match(String(cycleLines(b.history).at(-1)!.reason), /^stopped before the train check's decision: the cycle reached its wall-time limit of 3 h; no decision$/);
+  // past the limit in the very last task (the active's holdout): every run is done, but no decision (no promotion)
+  let advC: (ms: number) => void = () => {};
+  const c = fake({ onJudge: (v, t) => { if (v === 1 && t === 't152') advC(H3); } });
+  advC = c.advance;
+  assert.equal((await tick(c))?.outcome, 'stopped');
+  assert.deepEqual(c.decides, []);
+  assert.ok(c.calls.includes('benchEnd:v1:done'));
+  assert.match(String(cycleLines(c.history).at(-1)!.reason), /^stopped before the decision: the cycle reached its wall-time limit of 3 h; no decision$/);
+  // past the limit exactly when the candidate's train run ends (60 s per task in the fake): the gate before the next run stops it
+  let advD: (ms: number) => void = () => {};
+  const d = fake({ onJudge: (v, t) => { if (v === 2 && t === 't151') advD(H3 - 2 * 60_000); } });
+  advD = d.advance;
+  assert.equal((await tick(d))?.outcome, 'stopped');
+  assert.deepEqual(d.decides, []);
+  assert.deepEqual(d.benchStarts.map((x) => `v${x.strategyVersion}:${x.split}`), ['v2:train']);
+  assert.ok(d.calls.includes('benchEnd:v2:done'));
+  assert.match(String(cycleLines(d.history).at(-1)!.reason), /^stopped before the active's train run: the cycle reached its wall-time limit of 3 h; no decision$/);
+  // just under the limit: the cycle decides as before
+  let advE: (ms: number) => void = () => {};
+  const e = fake({ onJudge: (v, t) => { if (v === 2 && t === 't148') advE(H3 - 60 * 60_000); } });
+  advE = e.advance;
+  assert.equal((await tick(e))?.outcome, 'promoted');
 });

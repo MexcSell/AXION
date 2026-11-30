@@ -16,12 +16,12 @@
 import { createHash, randomBytes } from 'node:crypto';
 import { AGENTS } from './config.ts';
 import { redactSecrets } from './gates.ts';
-import { BENCH_CYCLES_CEILING } from './limits.ts';
+import { BENCH_CYCLES_CEILING, SELF_IMPROVE_WALL_MS } from './limits.ts';
 import type { DbSettings, Limits } from './limits.ts';
 import { stopReason, storable } from './loop.ts';
 import type { CliConfig, HistoryEntry, Refusal, RunnerEffects, WriteResult } from './loop.ts';
 import { benchDropList, benchStopReason, parseTaskSet, runBench } from './bench.ts';
-import type { BenchOutcome, BenchSplit, BenchTaskSet, CliStrategyRow } from './bench.ts';
+import type { BenchDeadline, BenchOutcome, BenchSplit, BenchTaskSet, CliStrategyRow } from './bench.ts';
 import { capGuidance, STRATEGY_HEADER } from './strategy.ts';
 import type { Strategy } from './strategy.ts';
 import { jsonObjects } from './prompts.ts';
@@ -522,6 +522,9 @@ export type DryRun = { evidenceSha256: string; evidenceBytes: number; removedPat
 async function runCycle(fx: RunnerEffects, o: { dryRun: boolean }): Promise<CycleOut> {
   const now = fx.now();
   const cycle = `s${stamp(now)}`;
+  /** F3 (step 4.1): the cycle's wall-time limit, from its start (bench runs check it before each task) */
+  const deadline: BenchDeadline = { at: now + SELF_IMPROVE_WALL_MS, reason: `the cycle reached its wall-time limit of ${SELF_IMPROVE_WALL_MS / 3_600_000} h` };
+  const overTime = () => fx.now() >= deadline.at;
   const id = `propose-${stamp(now)}`;
   const secrets = await fx.secrets().catch(() => [] as string[]);
   const red = (s: string) => storable(secrets.length ? redactSecrets(s, secrets) : s);
@@ -651,20 +654,24 @@ async function runCycle(fx: RunnerEffects, o: { dryRun: boolean }): Promise<Cycl
     // ---- bench (C12): the candidate's and the active's train, the train check, then both holdouts ----
     if (proposal === null || version === undefined) return await end('error', 'no candidate to bench');
     const candS = { version, engineerGuidance: proposal.engineerGuidance };
-    /** S4-R30 (I2): before each bench run, the owner's switches (a stop ends the cycle `stopped`, no decision) */
+    /** S4-R30 (I2): before each bench run, the owner's switches (a stop ends the cycle `stopped`, no decision); F3: and the wall-time limit */
     const gate = async (what: string): Promise<CycleOut | null> => {
+      if (overTime()) return end('stopped', `stopped before ${what}: ${deadline.reason}; no decision`);
       const why = await ownerStop(fx);
       return why === null ? null : end('stopped', `stopped before ${what}: ${why}; no decision`);
     };
+    /** a bench run that did not end `done`: the cycle ends with its kind, no decision (F3: a run stopped by the limit says so) */
+    const notDone = (who: string, r: Exclude<BenchOutcome, { kind: 'done' }>) => end(r.kind,
+      `${who} ${r.kind === 'stopped' ? `stopped${overTime() ? ` (${deadline.reason})` : ''}` : `failed: ${r.text}`}; no decision`);
     let g: CycleOut | null;
     if ((g = await gate('the candidate\'s train run'))) return g;
     const split = (s: BenchSplit) => set.tasks.filter((t) => t.split === s);
-    const cTrain = await runBench(fx, { strategy: candS, split: 'train', purpose: 'cycle' });
-    if (cTrain.kind !== 'done') return await end(cTrain.kind, `the candidate's train run ${cTrain.kind === 'stopped' ? 'stopped' : `failed: ${cTrain.text}`}; no decision`);
+    const cTrain = await runBench(fx, { strategy: candS, split: 'train', purpose: 'cycle', deadline });
+    if (cTrain.kind !== 'done') return await notDone('the candidate\'s train run', cTrain);
     scores = { candidate: agg(cTrain, null), active: null, regressions: null };
     if ((g = await gate('the active\'s train run'))) return g;
-    const aTrain = await cachedOrRun(fx, { strategy: active, split: 'train', set, tasks: split('train').map((t) => t.id) });
-    if (aTrain.kind !== 'done') return await end(aTrain.kind, `the active's train run ${aTrain.kind === 'stopped' ? 'stopped' : `failed: ${aTrain.text}`}; no decision`);
+    const aTrain = await cachedOrRun(fx, { strategy: active, split: 'train', set, tasks: split('train').map((t) => t.id), deadline });
+    if (aTrain.kind !== 'done') return await notDone('the active\'s train run', aTrain);
     scores.active = agg(aTrain, null);
     const t = trainCheck({ cand: { train: cTrain.solved, trainTotal: cTrain.total, perTask: cTrain.perTask }, active: { train: aTrain.solved, trainTotal: aTrain.total, perTask: aTrain.perTask } });
     scores.regressions = t.regressions;
@@ -674,19 +681,23 @@ async function runCycle(fx: RunnerEffects, o: { dryRun: boolean }): Promise<Cycl
       runIds: [cTrain, h].flatMap((x) => (x?.kind === 'done' && x.run ? [x.run] : [])).slice(0, 8) });
     const totals = (c: AggScore, a: AggScore) => ` (train ${c.trainSolved}/${c.trainTotal} vs ${a.trainSolved}/${a.trainTotal}`
       + `${c.holdoutSolved !== null && a.holdoutSolved !== null ? `, holdout ${c.holdoutSolved}/${c.holdoutTotal} vs ${a.holdoutSolved}/${a.holdoutTotal}` : ''}, engineer ${Math.round(c.engineerSeconds / 60)} vs ${Math.round(a.engineerSeconds / 60)} min)`;
+    // F3: no decision (not even the train check's refusal) past the wall-time limit
+    if (overTime()) return await end('stopped', `stopped before the train check's decision: ${deadline.reason}; no decision`);
     if (!t.ok) {
       const reason = `refused: ${t.reason}${totals(scores.candidate!, scores.active)}`;
       await refuse(reason, benchOf(null));
       return await end('refused', reason);
     }
     if ((g = await gate('the candidate\'s holdout run'))) return g;
-    const cHold = await runBench(fx, { strategy: candS, split: 'holdout', purpose: 'cycle' });
-    if (cHold.kind !== 'done') return await end(cHold.kind, `the candidate's holdout run ${cHold.kind === 'stopped' ? 'stopped' : `failed: ${cHold.text}`}; no decision`);
+    const cHold = await runBench(fx, { strategy: candS, split: 'holdout', purpose: 'cycle', deadline });
+    if (cHold.kind !== 'done') return await notDone('the candidate\'s holdout run', cHold);
     scores.candidate = agg(cTrain, cHold);
     if ((g = await gate('the active\'s holdout run'))) return g;
-    const aHold = await cachedOrRun(fx, { strategy: active, split: 'holdout', set, tasks: split('holdout').map((x) => x.id) });
-    if (aHold.kind !== 'done') return await end(aHold.kind, `the active's holdout run ${aHold.kind === 'stopped' ? 'stopped' : `failed: ${aHold.text}`}; no decision`);
+    const aHold = await cachedOrRun(fx, { strategy: active, split: 'holdout', set, tasks: split('holdout').map((x) => x.id), deadline });
+    if (aHold.kind !== 'done') return await notDone('the active\'s holdout run', aHold);
     scores.active = agg(aTrain, aHold);
+    // F3: the limit is checked again before the decision (the last run may have ended past it)
+    if (overTime()) return await end('stopped', `stopped before the decision: ${deadline.reason}; no decision`);
     // ---- decide (S4-R6) ----
     const d = decide({
       cand: { train: cTrain.solved, trainTotal: cTrain.total, holdout: cHold.solved, holdoutTotal: cHold.total, minutes: (cTrain.engineerSeconds + cHold.engineerSeconds) / 60, perTask: cTrain.perTask },
@@ -735,7 +746,7 @@ function agg(train: Extract<BenchOutcome, { kind: 'done' }>, hold: Extract<Bench
  * days) when it matches the task set (a train run: its results name exactly the split's tasks; a holdout run: its total), else
  * a fresh cycle run (which becomes the cache). A failing cache read is a fresh run.
  */
-async function cachedOrRun(fx: RunnerEffects, o: { strategy: Strategy; split: BenchSplit; set: BenchTaskSet; tasks: string[] }): Promise<BenchOutcome & { cached?: true }> {
+async function cachedOrRun(fx: RunnerEffects, o: { strategy: Strategy; split: BenchSplit; set: BenchTaskSet; tasks: string[]; deadline: BenchDeadline }): Promise<BenchOutcome & { cached?: true }> {
   try {
     const row = await fx.missions.benchCached({ strategyVersion: o.strategy.version, split: o.split, benchBase: o.set.benchBase, maxAgeDays: CACHE_DAYS });
     const ended = row?.endedAt ? Date.parse(row.endedAt) : Number.NaN;
@@ -756,7 +767,7 @@ async function cachedOrRun(fx: RunnerEffects, o: { strategy: Strategy; split: Be
   } catch (e) {
     fx.log(`self-improve: the cached score cannot be read (${msg(e).slice(0, 200)}); the active is benched now`);
   }
-  return runBench(fx, { strategy: o.strategy, split: o.split, purpose: 'cycle' });
+  return runBench(fx, { strategy: o.strategy, split: o.split, purpose: 'cycle', deadline: o.deadline });
 }
 
 /**

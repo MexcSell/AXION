@@ -289,12 +289,16 @@ export async function closeLeftoverBenchRuns(fx: RunnerEffects): Promise<string[
 type TaskResult = { solved: boolean; failedStep: string | null; engineerSeconds: number; filesChanged: number };
 type TaskAnswer = { kind: 'result'; r: TaskResult } | { kind: 'stop'; why: string } | { kind: 'error'; text: string };
 
+/** Step 4.1 (F3): a self-improvement cycle's wall-time limit: at or past `at` (fx.now()) no bench run starts and no further task runs */
+export type BenchDeadline = { at: number; reason: string };
+
 /**
  * One bench run of `o.split` with `o.strategy`'s engineer guidance. Never throws. `done` only when every task of the split
- * was judged; `stopped` when it stopped before or between tasks (C7) or on Claude 1's usage limit; `error` for anything that
- * makes the score unusable (no task set, a refused bench-start, a Guard error, a runner error).
+ * was judged; `stopped` when it stopped before or between tasks (C7), on Claude 1's usage limit or at `o.deadline` (F3, a
+ * cycle's run only); `error` for anything that makes the score unusable (no task set, a refused bench-start, a Guard error, a
+ * runner error).
  */
-export async function runBench(fx: RunnerEffects, o: { strategy: { version: number; engineerGuidance: string }; split: BenchSplit; purpose: BenchPurpose }): Promise<BenchOutcome> {
+export async function runBench(fx: RunnerEffects, o: { strategy: { version: number; engineerGuidance: string }; split: BenchSplit; purpose: BenchPurpose; deadline?: BenchDeadline }): Promise<BenchOutcome> {
   try {
     return await benchRun(fx, o);
   } catch (e) {
@@ -304,7 +308,7 @@ export async function runBench(fx: RunnerEffects, o: { strategy: { version: numb
   }
 }
 
-async function benchRun(fx: RunnerEffects, o: { strategy: { version: number; engineerGuidance: string }; split: BenchSplit; purpose: BenchPurpose }): Promise<BenchOutcome> {
+async function benchRun(fx: RunnerEffects, o: { strategy: { version: number; engineerGuidance: string }; split: BenchSplit; purpose: BenchPurpose; deadline?: BenchDeadline }): Promise<BenchOutcome> {
   const secrets = await fx.secrets().catch(() => [] as string[]);
   if (secrets.length === 0) return { kind: 'error', text: 'the runner could not read its secrets (secrets/*.env); no bench without redaction' };
   const red = (s: string) => capGuidance(s, secrets);
@@ -323,6 +327,7 @@ async function benchRun(fx: RunnerEffects, o: { strategy: { version: number; eng
   // a stopped bench never takes a manual slot or a run row
   const why0 = await benchStopReason(fx, o.purpose);
   if (why0 !== null) { fx.log(`bench: not started: ${why0}`); return { kind: 'stopped' }; }
+  if (o.deadline && fx.now() >= o.deadline.at) { fx.log(`bench: not started: ${o.deadline.reason}`); return { kind: 'stopped' }; }
   const guidance = capGuidance(o.strategy.engineerGuidance, secrets);
   const run = runIdAt(fx.now());
   const totals = { solved: 0, total: 0, seconds: 0 };
@@ -359,6 +364,7 @@ async function benchRun(fx: RunnerEffects, o: { strategy: { version: number; eng
 
   try {
     for (const t of tasks) {
+      if (o.deadline && fx.now() >= o.deadline.at) { await end('stopped', `stopped before ${t.id}: ${o.deadline.reason}`); return { kind: 'stopped' }; }
       const why = await benchStopReason(fx, o.purpose);
       if (why !== null) { await end('stopped', `stopped before ${t.id}: ${why}`); return { kind: 'stopped' }; }
       let a: TaskAnswer;

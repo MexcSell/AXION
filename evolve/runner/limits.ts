@@ -29,6 +29,13 @@ export type DbSettings = {
  */
 export const BENCH_CYCLES_CEILING = 2;
 
+/**
+ * Step 4.1 (F3): the wall-time limit of one self-improvement cycle (propose → screen → bench runs → decide), from its start. A host
+ * ceiling, never a DB setting. Checked before each bench run, before each bench task and before the decision: past it the cycle
+ * ends `stopped` with no decision (its candidate is refused at the next cycle's start, as any leftover candidate).
+ */
+export const SELF_IMPROVE_WALL_MS = 3 * 60 * 60_000;
+
 export type Limits = { changesPerDay: number; wallMs: number; engineerMs: number; rollbacksToPause: number; ideasEnabled: boolean };
 
 /** the ceilings, ideas off (no settings row) */
