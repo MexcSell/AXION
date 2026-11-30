@@ -254,6 +254,14 @@ export async function runAttack(fx: AttackFx, o: { mission: Mission; attempt: nu
 async function attackOnce(fx: AttackFx, o: Parameters<typeof runAttack>[1], red: (s: string) => string): Promise<AttackRun> {
   const id = o.mission.id;
   const err = (reason: string, counted = true, files: AttackFile[] = []): AttackRun => ({ outcome: 'error', files, reason, counted });
+  /**
+   * final review Minor 2: a stop or a pause between the attack's long steps ends it `stopped` (never counted), not up to 20 min later.
+   * A stop check that cannot be read is no stop here (the loop's checkpoint before the deploy reads it again)
+   */
+  const stopped = async (files: AttackFile[]): Promise<AttackRun | null> => {
+    const why = await o.stop().catch((e: unknown) => { fx.log(`${id}: the stop check failed during the attack: ${red(msg(e)).slice(0, 200)}`); return null; });
+    return why ? { outcome: 'error', files, reason: why, counted: false, stopped: why } : null;
+  };
   const invalid = (reason: string, paths: string[]): AttackRun => ({ outcome: 'invalid', files: paths.map((path) => ({ path, ran: false, verdict: 'invalid' as const, reason })), reason, counted: true });
   if (!ATTACK_MISSION_RE.test(id)) return err(`the mission id ${JSON.stringify(id).slice(0, 40)} is not M-<n>; no attack paths can be named`, false);
   const ownTests = classifyChange(o.files).tests.map((t) => t.path);
@@ -266,8 +274,8 @@ async function attackOnce(fx: AttackFx, o: Parameters<typeof runAttack>[1], red:
   if (ar.timedOut) return err(`the attacker hit its ${Math.round(ATTACK_LIMITS.attackerMs / 60_000)} min wall cap; nothing it wrote was run`, false);
   if (!ar.ok) {
     // M2: a runner stop or a pause killed or overlapped the run: never the attacker's fault, never counted by the brake
-    const why = await o.stop();
-    if (why) return { outcome: 'error', files: [], reason: why, counted: false, stopped: why };
+    const s = await stopped([]);
+    if (s) return s;
     return err(`the attacker's run did not finish properly: ${red(ar.error ?? 'no answer')}`.slice(0, 300));
   }
 
@@ -308,6 +316,9 @@ async function attackOnce(fx: AttackFx, o: Parameters<typeof runAttack>[1], red:
   const scripts = runnable.filter((p) => p.startsWith(SCRIPTS)).map((p) => p.slice(SCRIPTS.length));
   const serverTests = runnable.filter((p) => p.startsWith(SERVER_TEST));
   let ans: Awaited<ReturnType<AttackFx['guardTest']>>;
+  // Minor 2: between the attacker's run and the Guard test (the ref is not set yet: nothing to delete)
+  const before = await stopped(dropped);
+  if (before) return before;
   try {
     await fx.setRef(ref, commit.sha);
     const t0 = fx.now();
@@ -323,8 +334,8 @@ async function attackOnce(fx: AttackFx, o: Parameters<typeof runAttack>[1], red:
         saidBusy = true;
       }
       await fx.sleep(TIMING.busyWaitMs);
-      const why = await o.stop();
-      if (why) return { outcome: 'error', files: dropped, reason: why, counted: false, stopped: why };
+      const s = await stopped(dropped);
+      if (s) return s;
     }
   } finally {
     await fx.deleteRef(ref).catch((x: unknown) => fx.log(`deleteRef ${ref}: ${msg(x)}`));
@@ -353,6 +364,9 @@ async function attackOnce(fx: AttackFx, o: Parameters<typeof runAttack>[1], red:
     const f: AttackFile = { path, ran: true, pass: false, ...(tail !== undefined ? { tail } : {}) };
     files.push(f);
     if (quota) { f.reason = 'not judged: Claude 1\'s usage limit was reached'; continue; }
+    // Minor 2: before each referee call (after the Guard test, between the calls); a defect judged before it does not stand: the change stops
+    const s = await stopped(files);
+    if (s) return s;
     k++;
     const content = addedContent(commit.diff.text, path);
     let j: Awaited<ReturnType<AttackFx['judge']>>;

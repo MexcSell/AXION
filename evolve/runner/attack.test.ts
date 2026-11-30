@@ -389,6 +389,38 @@ test('M2: a stop or a pause that killed the attacker\'s run is recorded stopped,
   assert.deepEqual([g.outcome, g.counted, g.stopped], ['error', true, undefined], 'no stop: a counted error as before');
 });
 
+test('final review Minor 2: a stop between the attacker\'s run and the Guard test, or before a referee call, ends the attack stopped (never counted)', async () => {
+  // a pause set during the attacker's run: no Guard test, no ref
+  const g = fake({ stop: () => 'the runner is paused (PAUSED: owner)' });
+  const rg = await g.run();
+  assert.equal(rg.stopped, 'the runner is paused (PAUSED: owner)');
+  assert.deepEqual([rg.outcome, rg.counted], ['error', false]);
+  assert.ok(g.calls.includes('attacker:server/test/m.test.ts') && !g.calls.includes('guardTest') && !g.calls.some((c) => c.startsWith('setRef')), g.calls.join(' '));
+  assert.equal(g.lines[0].outcome, 'stopped');
+  // a stop set during the Guard test: the first referee call is not made; between two referee calls: the second is not made
+  const two = diffOf({ [S1]: ['x();'], [T2]: ['y();'] });
+  const failing = () => ({ kind: 'ok' as const, results: new Map([[S1, false], [T2, false]]) });
+  let stopAt = 0;
+  let checks = 0;
+  const mk = () => fake({ commits: [two], guard: failing, judge: () => ({ ok: true, text: '{"verdict":"defect","reason":"empty titles pass"}', timedOut: false }),
+    stop: () => (++checks >= stopAt ? 'the runner is stopping' : null) });
+  for (const [at, judged] of [[2, 0], [3, 1]] as const) {
+    stopAt = at; checks = 0;
+    const f = mk();
+    const r = await f.run();
+    assert.equal(r.stopped, 'the runner is stopping', `stop at check ${at}`);
+    assert.equal(r.counted, false);
+    assert.equal(f.judged.length, judged, `stop at check ${at}: ${f.calls.join(' ')}`);
+    assert.ok(f.calls.includes('deleteRef:incoming/evolve-attack-M-7-a1'), 'the attack ref is deleted');
+    assert.equal(f.lines[0].outcome, 'stopped');
+  }
+  // a stop check that cannot be read is no stop: the attack goes on
+  const e = fake({ stop: () => { throw new Error('evolve-missions halted: exit 1'); } });
+  const re = await e.run();
+  assert.equal(re.stopped, undefined);
+  assert.equal(re.outcome, 'survived');
+});
+
 test('M3: a referee call that throws counts that file invalid; a defect judged before it stands', async () => {
   const two = diffOf({ [S1]: ['x();'], [T2]: ['y();'] });
   const f = fake({ commits: [two], guard: () => ({ kind: 'ok', results: new Map([[S1, false], [T2, false]]) }) });
