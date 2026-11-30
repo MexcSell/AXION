@@ -414,7 +414,7 @@ export interface EvidenceMission {
 
 /**
  * The outcomes of the improve missions created after `since` and not in `exclude` (S4-R10: no task-set mission, nothing before the bench base),
- * newest first, at most `limit`. Only missions the runner has claimed (they have an evolve record). No member data. The title can hold the
+ * and never an injected demo run (step 4.1 F1: `evolve.injected`, on the current change or an earlier one in `evolve.history`), newest first, at most `limit`. Only missions the runner has claimed (they have an evolve record). No member data. The title can hold the
  * start of an owner's request (an owner mission's title is cut from its text). Nothing here is redacted, the title included: text is only
  * clipped, and the runner redacts the whole output before any prompt sees it (C2).
  */
@@ -433,6 +433,10 @@ export async function strategyEvidence(db: Q, tenant: string, q: { since: string
       from missions m join mission_revisions r on r.mission_id = m.id and r.revision = m.current_revision
      where m.tenant_id = $1 and m.deleted_at is null and r.kind = 'improve' and m.presentation ? 'evolve'
        and m.created_at > $2::timestamptz and not (m.id = any($4::text[]))
+       and coalesce(m.presentation->'evolve'->'injected', 'false'::jsonb) <> 'true'::jsonb
+       and not exists (select 1 from jsonb_array_elements(case when jsonb_typeof(m.presentation->'evolve'->'history') = 'array'
+             then m.presentation->'evolve'->'history' else '[]'::jsonb end) as hx(h)
+           where jsonb_typeof(h) = 'object' and h->'injected' = 'true'::jsonb)
      order by m.created_at desc, m.id desc limit $5`, [tenant, q.since, EVIDENCE_NOT_FEEDBACK, q.exclude, q.limit])).rows;
   return rows.map((m) => ({
     id: m.id, title: m.title, origin: m.origin, status: m.status, state: m.state ?? null, attempts: Number(m.attempt ?? 0) || 0,

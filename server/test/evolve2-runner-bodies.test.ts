@@ -240,7 +240,8 @@ function fakeRunner(plan: Plan = {}) {
     async exportTree(id, attempt) { attemptNow = attempt; return `/changes/${id}/a${attempt}`; },
     async engineer(o) { return plan.engineer?.(o.attempt) ?? { ok: true, report: `{"goal":"denser rows","changed":"web/src/a.ts","attempt":${o.attempt}}`, timedOut: false }; },
     async commit() { return plan.commit?.(attemptNow) ?? shaOf(attemptNow); },
-    async injectFailure() { throw new Error('not in this test'); },
+    // step 4.1 (F1): the injected failure commit (its diff is the default one)
+    async injectFailure() { return 'f'.repeat(40); },
     async diff(_dir, base, sha) { return plan.diffOf?.(base, sha) ?? plan.diff?.(attemptNow) ?? { text: diffOf('web/src/a.ts', [`export const rows = ${attemptNow};`]), files: [{ path: 'web/src/a.ts', status: 'M' }], stat: ' web/src/a.ts | 1 +' }; },
     async importObjects() {},
     async typecheck() { return { ok: true, log: '' }; },
@@ -767,6 +768,25 @@ describe('step 4 (Task 6): the self-improvement cycle through the real mission C
     const lines = f.history.filter((h) => h.event === 'self-improve');
     expect(lines.map((h) => h.outcome)).toEqual(['start', 'promoted', 'start', 'skipped']);
     expect(lines.every((h) => /^[0-9a-f]{64}$/.test(String(h.evidenceSha256)) && typeof h.evidenceBytes === 'number')).toBe(true);
+  });
+
+  it('step 4.1 (F1): an --inject-failure run\'s bodies (evolve.injected) are accepted; strategy-evidence leaves its mission out even with no exclude list', async () => {
+    const inj = await fileOne('Injected demo change.');
+    const f = fakeRunner({ deploys: [{ code: 1, result: { outcome: 'rolled_back', failedStep: 'watch', reason: 'watch failed' }, stderr: '' }] });
+    const r = await once(f.fx, { inject: true });
+    expect(r.kind === 'change' && r.outcome.outcome, JSON.stringify(f.bodies.filter((b) => b.code !== 0))).toBe('rolled_back');
+    expect(f.bodies.filter((b) => b.code !== 0)).toEqual([]);
+    expect((await pres(inj)).presentation.evolve).toMatchObject({ state: 'rolled_back', injected: true });
+    const plain = await fileOne('A real change.');
+    const g = fakeRunner();
+    g.advance(3_600_000);
+    expect((await once(g.fx, { inject: false })).kind).toBe('change');
+    expect((await pres(plain)).presentation.evolve.injected).toBeUndefined();
+    const ev = await cli(['strategy-evidence'], { since: '2000-01-01T00:00:00.000Z', excludeMissions: [], limit: 30 });
+    expect((ev.missions as { id: string }[]).map((m) => m.id)).toEqual([plain]);
+    // the runner's own filter (runner-history) names it as well
+    const { injectedMissions } = await import('../../evolve/runner/selfimprove.ts');
+    expect(injectedMissions(f.history)).toEqual([inj]);
   });
 
   it('a screened-out candidate is refused with no bench run; the leftover candidate of a stopped cycle is refused by the next', async () => {

@@ -148,6 +148,31 @@ describe('strategy-evidence', () => {
       expect((await cli(['strategy-evidence'], bad)).code, JSON.stringify(bad)).toBe(2);
     }
   });
+
+  it('step 4.1 (F1): never an injected demo run: evolve.injected on the current change or on an earlier one (a re-claim) leaves the mission out', async () => {
+    const since = new Date(Date.now() - 3_600_000).toISOString();
+    const now = await fileOne('An injected demo run.');
+    const earlier = await fileOne('Injected once, claimed again later.');
+    const plain = await fileOne('A real change.');
+    const odd = await fileOne('A history that is not an array.');
+    const ev = (o: Record<string, unknown>) => JSON.stringify({ state: 'failed', attempt: 1, updatedAt: new Date().toISOString(), ...o });
+    const set = (id: string, e: string) => t.pool.query(`update missions set presentation = presentation || jsonb_build_object('evolve', $2::jsonb) where id = $1`, [id, e]);
+    await set(now, ev({ injected: true }));
+    await set(earlier, ev({ state: 'live', history: [{ state: 'rolled_back', attempt: 1, updatedAt: 'x', injected: true }] }));
+    await set(plain, ev({ history: [{ state: 'failed', attempt: 1, updatedAt: 'x' }, 'junk'] }));
+    await set(odd, ev({ history: { injected: true } }));
+    const r = ok<{ missions: any[] }>(await cli(['strategy-evidence'], { since, excludeMissions: [], limit: 30 }));
+    expect(r.missions.map((m) => m.id).sort()).toEqual([odd, plain].sort());
+  });
+
+  it('step 4.1 (F1): progress takes evolve.injected: true (the runner sends it on an inject run only); any other value is refused', async () => {
+    const id = await fileOne('An injected demo run.');
+    expect(ok<{ mission: { id: string } }>(await cli(['next'])).mission.id).toBe(id);
+    expect((await cli(['progress', id], { by: 'gm', text: 'Attempt 1.', evolve: { state: 'working', attempt: 1, injected: false } })).code).toBe(2);
+    expect((await cli(['progress', id], { by: 'gm', text: 'Attempt 1.', evolve: { state: 'working', attempt: 1, injected: 'yes' } })).code).toBe(2);
+    ok(await cli(['progress', id], { by: 'gm', text: 'Attempt 1.', evolve: { state: 'working', attempt: 1, injected: true } }));
+    expect((await t.pool.query('select presentation from missions where id = $1', [id])).rows[0].presentation.evolve).toMatchObject({ state: 'working', injected: true });
+  });
 });
 
 describe('claimable, config, settings-set, sync', () => {

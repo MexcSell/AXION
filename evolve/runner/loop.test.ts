@@ -655,6 +655,22 @@ test('once --inject-failure: the injected commit is gated, typechecked and deplo
   assert.equal(f.finish()[0].body.evolve.state, 'rolled_back');
 });
 
+test('F1: an inject run marks its claim line and its evolve record injected (no evidence for self-improvement); a plain run carries no mark', async () => {
+  const f = fake({ deploys: [rolledBack()] });
+  await once(f.fx, { inject: true });
+  assert.equal(f.history.find((e) => e.event === 'claim')!.injected, true);
+  const working = f.writes.filter((w) => w.kind === 'progress' && w.body.evolve.state === 'working');
+  assert.ok(working.length > 0 && working.every((w) => w.body.evolve.injected === true));
+  const g = fake();
+  await once(g.fx, { inject: false });
+  assert.ok(g.history.every((e) => e.injected === undefined), 'a plain run marks nothing');
+  assert.ok(g.writes.every((w) => w.body.evolve === undefined || !('injected' in w.body.evolve)), 'an older CLI never gets the key on a plain run');
+  // a revert is never injected (--inject-failure does not apply to it)
+  const r = fake({ missions: [{ ...mission('M-71'), origin: 'revert', revertOf: { mission: 'M-1', commit: TARGET } }] });
+  await once(r.fx, { inject: true });
+  assert.ok(r.history.every((e) => e.injected === undefined));
+});
+
 test('approve: approved → Guard deploy --approve <sha> --approve-base <live> → finish completed; the held ref goes', async () => {
   const held: HistoryEntry = { at: '2026-11-27T09:00:00Z', event: 'held', mission: 'M-1', attempt: 1, ref: 'incoming/evolve-M-1-a1', commit: shaOf(1), base: BASE };
   const f = fake({ history: [held], refs: { 'incoming/evolve-M-1-a1': shaOf(1) } });
@@ -2135,7 +2151,8 @@ test('P11: once --inject-vacuous adds a vacuous browser check after the engineer
   assert.ok(!f.calls.includes('idea') && !f.calls.includes('fileRevert'));
   assert.ok(!f.reviewerDiffs[0].includes('inject-vacuous'), 'the reviewer reads the engineer\'s diff only');
   assert.match(f.finish()[0].body.text, /inject-vacuous run: the proof check refused the injected vacuous test web\/scripts\/inject-vacuous-M-1\.mjs, as it must/);
-  assert.ok(f.history.filter((e) => e.mission === 'M-1' && e.event !== 'claim').every((e) => e.injected === true), 'kept out of the scorecard like inject runs');
+  assert.ok(f.history.filter((e) => e.mission === 'M-1').every((e) => e.injected === true), 'kept out of the scorecard like inject runs (F1: the claim line too)');
+  assert.ok(f.writes.filter((w) => w.kind === 'progress' && w.body.evolve.state === 'working').every((w) => w.body.evolve.injected === true), 'F1: the evolve record is marked');
   // the proof did not refuse it (a Guard that fails every file on the base would be a broken proof check): still failed, never deployed
   const g = fake({ diff: (_a, sha) => (sha === V ? withTest([{ path: 'web/scripts/inject-vacuous-M-1.mjs', status: 'A' }])() : withTest()()) });
   await once(g.fx, { inject: false, vacuous: true });

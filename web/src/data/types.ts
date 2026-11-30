@@ -76,6 +76,8 @@ export interface EvolveInfo {
   commit?: string; base?: string; filesChanged?: string[]; diffStat?: string; checks?: string;
   guard?: { outcome: string; failedStep?: string; reason?: string };
   report?: string; hits?: string[];
+  /** step 4.1 (F1): an injected demo run of the runner (`once --inject-failure`, `--inject-vacuous`): never evidence for self-improvement; not rendered */
+  injected?: true;
   /** earlier changes of this mission (a re-claim after one ended without going live), oldest first, at most 5; not rendered */
   history?: Omit<EvolveInfo, 'history'>[];
 }

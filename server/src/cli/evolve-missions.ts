@@ -59,7 +59,7 @@
  *   bench-count-today  stdin {purpose} → {count}   runs of that purpose started since UTC midnight, whatever their state
  *   strategy-evidence  stdin {since: ISO, excludeMissions: M-id[], limit? (1..30, default 30)} → {missions: EvidenceMission[]}   the outcomes of
  *                                    improve missions created after `since` and not excluded (state, attempts, failed step, reviewer/proof/Guard
- *                                    lines), clipped, not redacted (the runner redacts)
+ *                                    lines), clipped, not redacted (the runner redacts); never one marked evolve.injected (step 4.1 F1)
  *
  * Texts from the runner and the agents are stored verbatim (never interpreted), cut to fixed lengths (see CAPS). Every write takes the
  * mission row lock first (`select … for update`) and merges into the row it read; state changes use system actions only.
@@ -134,6 +134,7 @@ const EVOLVE_SHAPE = {
   filesChanged: list, hits: list,
   diffStat: cut(CAPS.medium), checks: cut(CAPS.medium), report: cut(CAPS.long),
   guard: z.object({ outcome: cut(CAPS.short), failedStep: cut(CAPS.short).optional(), reason: cut(CAPS.text).optional() }).strict(),
+  injected: z.literal(true), // step 4.1 (F1): an injected demo run; strategy-evidence leaves the mission out
 } satisfies Record<Exclude<keyof EvolveInfo, 'history'>, z.ZodType>; // history is the CLI's own (a re-claim), never input
 const EvolvePatch = z.object(EVOLVE_SHAPE).partial().strict();
 // `finish` sets the end state itself (the outcome decides); a given rejected/rolled_back state of a failed change is kept

@@ -713,3 +713,42 @@ test('F3: a cycle past its 3 h wall-time limit ends stopped with no decision: be
   advE = e.advance;
   assert.equal((await tick(e))?.outcome, 'promoted');
 });
+
+test('F1: injected demo runs never reach the proposer: their missions are excluded at the CLI and dropped again (checked on the actual prompt)', async () => {
+  const history: HistoryEntry[] = [
+    { at: '2026-11-29T08:00:00.000Z', event: 'claim', mission: 'M-171', origin: 'owner', injected: true },
+    { at: '2026-11-29T08:10:00.000Z', event: 'end', mission: 'M-171', attempt: 1, outcome: 'rolled_back', commit: 'f'.repeat(40), reason: 'x', injected: true },
+    // only its claim line survived (the run died before any other line)
+    { at: '2026-11-29T08:20:00.000Z', event: 'claim', mission: 'M-173', origin: 'idea', injected: true },
+    { at: '2026-11-29T08:30:00.000Z', event: 'claim', mission: 'M-172', origin: 'owner' },
+    { at: '2026-11-29T08:40:00.000Z', event: 'end', mission: 'M-172', attempt: 1, outcome: 'live', commit: 'a'.repeat(40), reason: 'Live' },
+  ];
+  // an older CLI that does not filter: the injected missions come back anyway
+  const evidence = [
+    evid('M-171', '2026-11-29T08:00:00.000Z', { title: 'INJECTED-FAILURE-DEMO', state: 'failed', guardReason: 'inject-failure run: rolled back by the watch' }),
+    evid('M-173', '2026-11-29T08:20:00.000Z', { title: 'INJECTED-VACUOUS-DEMO', state: 'failed' }),
+    evid('M-172', '2026-11-29T08:30:00.000Z', { title: 'A real change that went live' }),
+  ];
+  const f = fake({ history, evidence });
+  assert.equal((await tick(f))?.outcome, 'promoted');
+  assert.deepEqual(f.evidenceQueries, [{ since: BUILT, excludeMissions: ['M-139', 'M-148', 'M-151', 'M-152', 'M-171', 'M-173'], limit: 30 }]);
+  const prompt = f.proposeInputs[0].prompt;
+  for (const x of ['M-171', 'M-173', 'INJECTED-FAILURE-DEMO', 'INJECTED-VACUOUS-DEMO', 'inject-failure run']) assert.ok(!prompt.includes(x), `the proposer prompt holds ${x}`);
+  assert.ok(prompt.includes('M-172') && prompt.includes('A real change that went live'));
+  // the dry run's count is the same evidence
+  const d = await proposeDryRun(fake({ history, evidence, dryRun: true }).fx);
+  assert.equal(d.missions, 1);
+  // the task set's missions keep their place in the CLI's 500 (an injected one past it is dropped here)
+  const many: HistoryEntry[] = Array.from({ length: 600 }, (_, i) => ({ at: '2026-11-29T08:00:00.000Z', event: 'claim' as const, mission: `M-${1000 + i}`, injected: true }));
+  const g = fake({ history: many, evidence: [evid('M-1599', '2026-11-29T08:00:00.000Z', { title: 'LAST-INJECTED' })] });
+  await tick(g);
+  const q = g.evidenceQueries[0] as { excludeMissions: string[] };
+  assert.equal(q.excludeMissions.length, 500);
+  assert.deepEqual(q.excludeMissions.slice(0, 4), ['M-139', 'M-148', 'M-151', 'M-152']);
+  assert.ok(!g.proposeInputs[0].prompt.includes('LAST-INJECTED'));
+  // a runner history that cannot be read: no proposer call (fail closed)
+  const h = fake({ dryRun: true });
+  (h.fx as { readHistory: () => Promise<HistoryEntry[]> }).readHistory = async () => { throw new Error('EIO'); };
+  assert.equal((await proposeDryRun(h.fx)).outcome, 'error');
+  assert.ok(!h.calls.includes('propose') && !h.calls.includes('strategyEvidence'));
+});

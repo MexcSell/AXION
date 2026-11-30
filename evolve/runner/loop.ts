@@ -72,6 +72,11 @@ export type EvolvePatch = {
   state?: 'claimed' | 'working' | 'checking' | 'deploying';
   attempt?: number; commit?: string; base?: string; filesChanged?: string[]; diffStat?: string; checks?: string;
   guard?: Guard; report?: string; hits?: string[];
+  /**
+   * F1 (step 4.1): an injected demo run (`once --inject-failure`, `--inject-vacuous`), sent only on such a run (an older CLI
+   * refuses the key). Durable on the mission (runner-history is trimmed): `strategy-evidence` leaves the mission out.
+   */
+  injected?: true;
 };
 export type FinishEvolve = Omit<EvolvePatch, 'state'> & { state?: 'rejected' | 'rolled_back' | 'failed' };
 /** M4: the change fields of an earlier attempt, removed from the mission at the start of each attempt */
@@ -691,7 +696,7 @@ export async function runChange(fx: RunnerEffects, m: Mission, opts: { inject: b
         await w.say(AGENTS.gm, attempt === 1
           ? `The GM handed the change to ${AGENTS.engineer} (attempt 1 of ${CAPS.attempts}, on evolve/main ${short(base)}).`
           : `Attempt ${attempt} of ${CAPS.attempts}: back to ${AGENTS.engineer} with the feedback (on evolve/main ${short(base)}).`,
-        { state: 'working', attempt, base }, [...ATTEMPT_FIELDS]);
+        { state: 'working', attempt, base, ...(opts.inject || opts.vacuous ? { injected: true as const } : {}) }, [...ATTEMPT_FIELDS]);
         changeDir = await fx.exportTree(m.id, attempt, base);
 
         // ---- engineer (nothing it produced is shown before the gates) ----
@@ -1305,7 +1310,9 @@ async function tickBody(fx: RunnerEffects, inject: boolean, cadence: boolean, t:
   // step 4 (Task 3, P4): one strategy read per claimed change (never for a revert: no engineer); it never throws, and a failed
   // read uses the last version read, else the seed text (Review Focus 3). Its version goes on the claim line (never EvolvePatch)
   const strategy = m.origin === 'revert' ? undefined : await activeStrategy(fx);
-  await fx.appendHistory({ event: 'claim', mission: m.id, origin: m.origin, ...(strategy && strategy.source !== 'seed' ? { strategyVersion: strategy.version } : {}) });
+  // F1 (step 4.1): an inject run's claim line is marked too (a run that dies before its first marked line is still no evidence)
+  await fx.appendHistory({ event: 'claim', mission: m.id, origin: m.origin, ...(strategy && strategy.source !== 'seed' ? { strategyVersion: strategy.version } : {}),
+    ...(inject && m.origin !== 'revert' ? { injected: true } : {}) });
   const prev = lastEnd(h, m.id);
   let liveSha: string | null;
   try {

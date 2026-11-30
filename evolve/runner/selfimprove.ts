@@ -36,6 +36,8 @@ export const CACHE_DAYS = 7;
 /** spec §6.4: the evidence holds at most the last 30 missions and the last 5 decisions */
 export const EVIDENCE_MISSIONS = 30;
 export const EVIDENCE_DECISIONS = 5;
+/** the CLI's cap on `strategy-evidence` excludeMissions (CAPS.list) */
+const EXCLUDE_MAX = 500;
 /** S4-R10 and C11: the directories the proposer's tree never holds (plus every *.test.* file anywhere) */
 export const PROPOSER_DROP_DIRS = ['evolve', 'server/test', 'web/docs', 'web/scripts'] as const;
 const TEST_FILE_RE = /(?:^|\/)[^/]*\.test\.[^/]*$/;
@@ -158,13 +160,24 @@ export function namesTask(text: string, f: Forbidden): boolean {
 }
 
 /**
- * S4-R22: the CLI's evidence, redacted (every string, with every form of every secret) and scrubbed of every forbidden name.
- * A mission of the task set, one created before `since`, or one of another shape is dropped (the CLI's filter, checked again).
+ * F1 (step 4.1): the missions of an injected demo run (`once --inject-failure`, `once --inject-vacuous`): every mission with a
+ * runner-history line marked `injected` (its claim, deploy, end, unsettled or reconcile lines). They are no evidence.
  */
-export function cleanEvidence(raw: EvidenceMission[], o: { secrets: string[]; forbidden: Forbidden; since: number }): Evidence {
+export function injectedMissions(h: HistoryEntry[]): string[] {
+  const out = new Set<string>();
+  for (const e of h) if (e.injected === true && typeof e.mission === 'string' && /^M-\d{1,9}$/.test(e.mission)) out.add(e.mission);
+  return [...out].sort();
+}
+
+/**
+ * S4-R22: the CLI's evidence, redacted (every string, with every form of every secret) and scrubbed of every forbidden name.
+ * A mission of the task set, one created before `since`, an injected one (F1: `injected`, from runner-history), or one of
+ * another shape is dropped (the CLI's filter, checked again).
+ */
+export function cleanEvidence(raw: EvidenceMission[], o: { secrets: string[]; forbidden: Forbidden; since: number; injected?: string[] }): Evidence {
   const scrub = scrubber(o.forbidden);
   const red = (s: unknown, max: number) => (typeof s === 'string' ? cleanText(s, o.secrets, scrub).slice(0, max) : '');
-  const excluded = new Set(o.forbidden.missions);
+  const excluded = new Set([...o.forbidden.missions, ...(o.injected ?? [])]);
   const missions: EvidenceMission[] = [];
   for (const m of raw) {
     if (!m || typeof m !== 'object' || typeof m.id !== 'string' || !/^M-\d{1,9}$/.test(m.id) || excluded.has(m.id)) continue;
@@ -581,12 +594,16 @@ async function runCycle(fx: RunnerEffects, o: { dryRun: boolean }): Promise<Cycl
       }
     }
     const decisions = decisionsOf(list, { secrets, forbidden });
-    // ---- the evidence (S4-R10, S4-R22) ----
+    // ---- the evidence (S4-R10, S4-R22; F1: no injected demo run) ----
+    let injected: string[];
+    try { injected = injectedMissions(await fx.readHistory()); } catch (e) { return await end('error', `the runner history cannot be read, so injected runs cannot be left out of the evidence (${msg(e).slice(0, 200)})`); }
+    // the task set's missions first (the CLI takes at most 500); an injected mission past that is still dropped by cleanEvidence
+    const excludeMissions = [...new Set([...forbidden.missions, ...injected])].slice(0, EXCLUDE_MAX);
     let raw: EvidenceMission[];
     try {
-      raw = await fx.missions.strategyEvidence({ since: new Date(since).toISOString(), excludeMissions: forbidden.missions.slice(0, 500), limit: EVIDENCE_MISSIONS });
+      raw = await fx.missions.strategyEvidence({ since: new Date(since).toISOString(), excludeMissions, limit: EVIDENCE_MISSIONS });
     } catch (e) { return await end('error', `the evidence cannot be read (${msg(e).slice(0, 200)})`); }
-    const evidence = cleanEvidence(raw, { secrets, forbidden, since });
+    const evidence = cleanEvidence(raw, { secrets, forbidden, since, injected });
     const block = evidenceBlock({ active: shown, evidence, decisions });
     // fail closed: nothing the proposer gets names a task (the active guidance was screened, the evidence scrubbed)
     if (namesTask(block, forbidden)) return await end('error', 'the evidence block still names a benchmark task after the scrub; nothing was sent');
