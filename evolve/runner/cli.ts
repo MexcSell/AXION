@@ -67,7 +67,7 @@ import type { RunnerPaths } from './config.ts';
 import { capGuidance, SEED_STRATEGY } from './strategy.ts';
 import { closeLeftoverBenchRuns, runBench } from './bench.ts';
 import { proposeDryRun } from './selfimprove.ts';
-import { ATTACKER_ON, attackerState } from './attack.ts';
+import { ATTACKER_OFF, ATTACKER_ON, attackerState } from './attack.ts';
 import type { BenchOutcome, BenchSplit } from './bench.ts';
 
 export const USAGE = `usage: axion-evolve <command>
@@ -441,14 +441,23 @@ export async function main(argv: string[], deps: MainDeps = {}): Promise<number>
       return 0;
     }
     case 'attacker': {
-      // C6: settings-set {attackerEnabled} only to an image whose config reports the switch (an older strict schema refuses it)
-      if (!attackerState(await fx.missions.config()).supported) {
-        err('axion-evolve attacker: the live image has no Attacker switch (its config does not report attackerEnabled); nothing changed');
+      // C6: settings-set {attackerEnabled} only to a step 5 image. A config with settings that lack the switch is an older image;
+      // with no settings row (settings null) the version cannot be read, so the write itself is the probe (M5): a step 5 image
+      // creates the row, an older strict schema refuses the patch and changes nothing
+      const cfg = await fx.missions.config();
+      if (cfg.settings !== null && !attackerState(cfg).supported) {
+        err('axion-evolve attacker: the live image is older than step 5 (its config does not report attackerEnabled); nothing changed');
         return 1;
       }
-      await fx.missions.settingsSet({ attackerEnabled: c.on });
-      // D4: an owner's switch-on starts the brake's window afresh
-      if (c.on) await fx.appendHistory({ event: 'note', outcome: ATTACKER_ON, reason: 'the Attacker was switched on from the host (axion-evolve attacker --on)' });
+      try {
+        await fx.missions.settingsSet({ attackerEnabled: c.on });
+      } catch (e) {
+        if (cfg.settings !== null) throw e;
+        err(`axion-evolve attacker: settings-set refused the switch (no settings row yet, and the live image may be older than step 5): ${e instanceof Error ? e.message.slice(0, 200) : String(e)}`);
+        return 1;
+      }
+      // S5-R14 (D4): the switch as recorded; a switch-on starts the brake's window afresh
+      await fx.appendHistory({ event: 'note', outcome: c.on ? ATTACKER_ON : ATTACKER_OFF, reason: `the Attacker was switched ${c.on ? 'on' : 'off'} from the host (axion-evolve attacker --${c.on ? 'on' : 'off'})` });
       const st = (await fx.missions.config()).settings;
       out(`axion-evolve: the Attacker ${c.on ? 'on' : 'off'} in Settings › Evolution; stored settings: ${JSON.stringify(st)}`);
       return 0;

@@ -2534,7 +2534,9 @@ test('attack infra error never blocks (Review Focus 2, loop): a Guard error on t
 });
 
 test('the brake (S5-R5): the 7th invalid of 10 attacked attempts turns the Attacker off through settings-set and records why; the 6th does not', async () => {
-  const past = (n: number): HistoryEntry[] => Array.from({ length: n }, (_, i) => ({ at: new Date(T0 - 1000 * (i + 1)).toISOString(), event: 'attack' as const, mission: `M-${300 + i}`, outcome: 'invalid' }));
+  // the switch was seen on before these attempts (S5-R14: otherwise this tick's first sight of it would restart the window)
+  const past = (n: number): HistoryEntry[] => [{ at: new Date(T0 - 100_000).toISOString(), event: 'note' as const, outcome: 'attacker_on' },
+    ...Array.from({ length: n }, (_, i) => ({ at: new Date(T0 - 1000 * (n - i)).toISOString(), event: 'attack' as const, mission: `M-${300 + i}`, outcome: 'invalid' }))];
   const six = fake({ config: attackCfg(true), history: past(6), attackCommit: () => null });
   const r = await once(six.fx, { inject: false });
   assert.equal(r.kind === 'change' && r.outcome.outcome, 'live', 'an invalid attack never blocks');
@@ -2615,5 +2617,50 @@ test('--inject-defect with a protected or flagged engineer change → failed, ne
     assert.ok(!f.history.some((e) => e.event === 'held'), 'never held');
     assert.ok(!f.calls.some((c) => c.startsWith('setRef:') || c === 'deploy' || c.startsWith('attack')));
     assert.ok(f.history.filter((e) => e.mission === 'M-1').every((e) => e.injected === true));
+  }
+});
+
+test('S5-R14 (I1): a switch-on from the UI restarts the brake window: 6 bad attempts, off and on again in Settings, 1 invalid → no brake; recorded once, durably', async () => {
+  let on = true;
+  const six: HistoryEntry[] = [{ at: new Date(T0 - 100_000).toISOString(), event: 'note', outcome: 'attacker_on' },
+    ...Array.from({ length: 6 }, (_, i) => ({ at: new Date(T0 - 1000 * (6 - i)).toISOString(), event: 'attack' as const, mission: `M-${300 + i}`, outcome: 'invalid' }))];
+  const f = fake({ missions: [], history: six, config: () => attackCfg(on)() });
+  on = false;
+  await once(f.fx, { inject: false }); // the owner switched it off in the UI: seen
+  on = true;
+  await once(f.fx, { inject: false }); // and on again: the switch-on marker
+  const notes = f.history.filter((e) => e.event === 'note' && /^attacker_/.test(e.outcome ?? '')).map((e) => e.outcome);
+  assert.deepEqual(notes, ['attacker_on', 'attacker_off', 'attacker_on']);
+  f.requeue(mission());
+  const g = fake({ history: f.history.map((e) => ({ ...e })), config: attackCfg(true), attackCommit: () => null }); // a fresh process, the same history
+  const r = await once(g.fx, { inject: false });
+  assert.equal(r.kind === 'change' && r.outcome.outcome, 'live');
+  assert.equal(attackLines(g.history).filter((e) => e.outcome === 'invalid').length, 7);
+  assert.ok(!g.calls.some((c) => c.startsWith('settingsSet')), 'no brake: the window restarted at the switch-on');
+  assert.equal(g.history.filter((e) => e.event === 'note' && e.outcome === 'attacker_on').length, 2, 'a fresh process writes no duplicate marker');
+  // the same 6 bad attempts with no switch-on in between: the 7th fires it
+  const h = fake({ history: six.map((e) => ({ ...e })), config: attackCfg(true), attackCommit: () => null });
+  await once(h.fx, { inject: false });
+  assert.ok(h.calls.includes('settingsSet:{"attackerEnabled":false}'));
+});
+
+test('M1: --inject-defect whose removal leaves a test-only change → "not reached", never missed', async () => {
+  const both = { text: diffOf('web/src/a.ts', ['export const a = 1;']) + diffOf(NEW_TEST, ['check();']), files: [{ path: 'web/src/a.ts', status: 'M' }, { path: NEW_TEST, status: 'A' }] as ClassifyInput[], stat: '' };
+  const testOnly = { text: diffOf(NEW_TEST, ['check();']), files: [{ path: NEW_TEST, status: 'A' }] as ClassifyInput[], stat: '' };
+  const f = fake({ config: attackCfg(true), diff: (_a, sha) => (sha === 'd'.repeat(40) ? testOnly : both) });
+  const r = await once(f.fx, { inject: false, defect: true });
+  assert.equal(r.kind === 'change' && r.outcome.outcome, 'failed', JSON.stringify(r));
+  assert.match(f.finish()[0].body.text, /^inject-defect run: the attack was not reached.*The attack was skipped \(a test-only change/s);
+  assert.ok(!attackRecords(f.writes).some((a) => a.outcome === 'missed'));
+  assert.ok(!f.calls.includes('deploy'));
+});
+
+test('M4: an engineer file at an attack-file name goes back to the engineer (the names are the attacker\'s)', async () => {
+  for (const p of ['web/scripts/attack-M-1-1.mjs', 'server/test/attack-M-9-2.test.ts']) {
+    const f = fake({ diff: (a) => (a === 1 ? { text: diffOf('web/src/a.ts', ['x();']) + diffOf(p, ['y();']), files: [{ path: 'web/src/a.ts', status: 'M' }, { path: p, status: 'A' }] as ClassifyInput[], stat: '' } : CLEAN) });
+    const r = await once(f.fx, { inject: false });
+    assert.equal(r.kind === 'change' && r.outcome.attempt, 2, p);
+    assert.match(f.engineerInputs[1].feedback ?? '', /reserved for the attacker; give the test another name/);
+    assert.ok(!f.calls.includes('typecheck') || f.calls.indexOf('typecheck') > f.calls.indexOf('engineer:a2'), 'attempt 1 never reached the typecheck');
   }
 });

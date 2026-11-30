@@ -2,7 +2,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { randomBytes } from 'node:crypto';
-import { aggregate, attackCounts, attackerState, attackPaths, attackRef, attackSkip, brake, cleanTail, defectFeedback, plantDefect, runAttack } from './attack.ts';
+import { aggregate, attackCounts, attackerState, attackPaths, attackRef, attackSkip, brake, cleanTail, defectFeedback, isReservedAttackName, plantDefect, runAttack, switchNote } from './attack.ts';
 import type { AttackFile, AttackFx } from './attack.ts';
 import type { Diff, HistoryEntry } from './loop.ts';
 import type { Mission } from './prompts.ts';
@@ -360,4 +360,61 @@ test('refereePrompt: the rule, the mission and the diff; a nonce that occurs in 
   assert.match(p, /When in doubt, answer invalid/);
   assert.match(p, /Reject empty titles/);
   assert.ok(!/STRATEGY GUIDANCE/.test(p), 'no strategy text');
+});
+
+test('I2: the picker skips lines whose removal breaks the build: unbalanced brackets, a leading } ) ], else, return (, JSX tags (.tsx and .ts tables)', () => {
+  const pick = (file: string, added: string[]) => plantDefect([`diff --git a/${file} b/${file}`, `--- a/${file}`, `+++ b/${file}`, `@@ -1,0 +1,${added.length} @@`, ...added.map((l) => `+${l}`), ''].join('\n'),
+    [{ path: file, status: 'M' }] as Diff['files'])?.text ?? null;
+  const tsx = ['export function Card({ title }: { title: string }) {', '  const label = title.trim();', '  if (label === "") {', '    return null;', '  } else {',
+    '  return (', '    <section className="card">', '      <Button onClick={() => go(label)} />', '      <h2>{label}</h2>', '    </section>', '  );', '}'];
+  assert.equal(pick('web/src/Card.tsx', tsx), '    return null;');
+  for (const [lines, want] of [
+    [['  const n = items.filter((x) => x.ok).length;', '  if (n > 0) {', '  }'], '  const n = items.filter((x) => x.ok).length;'],
+    [['  const s = "a { b";', '  doIt(s);', '  ]);'], '  doIt(s);'],
+    [['  x = 1;', '  } else if (y) {', '  ), [deps]);', '  return ('], '  x = 1;'],
+    [['  const m = new Map([', '  ["a", 1],'], '  ["a", 1],'],
+    [['  </div>', '  <div>', '  />'], null],
+  ] as [string[], string | null][]) {
+    assert.equal(pick('server/src/x.ts', lines), want, JSON.stringify(lines));
+  }
+});
+
+test('M2: a stop or a pause that killed the attacker\'s run is recorded stopped, never a counted error', async () => {
+  const f = fake({ attacker: () => ({ ok: false, text: '', timedOut: false, error: 'exit 137' }), stop: () => 'the runner is stopping' });
+  const r = await f.run();
+  assert.equal(r.stopped, 'the runner is stopping');
+  assert.equal(f.lines[0].outcome, 'stopped');
+  assert.ok(!f.calls.includes('attackCommit'));
+  const g = await fake({ attacker: () => ({ ok: false, text: '', timedOut: false, error: 'exit 1' }) }).run();
+  assert.deepEqual([g.outcome, g.counted, g.stopped], ['error', true, undefined], 'no stop: a counted error as before');
+});
+
+test('M3: a referee call that throws counts that file invalid; a defect judged before it stands', async () => {
+  const two = diffOf({ [S1]: ['x();'], [T2]: ['y();'] });
+  const f = fake({ commits: [two], guard: () => ({ kind: 'ok', results: new Map([[S1, false], [T2, false]]) }) });
+  let n = 0;
+  f.fx.judge = async () => { if (n++ === 0) return { ok: true, text: '{"verdict":"defect","reason":"empty titles pass"}', timedOut: false }; throw new Error('docker client failed'); };
+  const r = await f.run();
+  assert.equal(r.outcome, 'defect');
+  assert.deepEqual(r.files.map((x) => x.verdict), ['defect', 'invalid']);
+  assert.match(r.files[1].reason ?? '', /the referee call failed/);
+  const g = fake({ guard: () => ({ kind: 'ok', results: new Map([[S1, false]]) }) });
+  g.fx.judge = async () => { throw new Error('boom'); };
+  assert.equal((await g.run()).outcome, 'invalid');
+});
+
+test('M4: the attack-file names are reserved for any mission; the defect feedback says so', () => {
+  for (const p of ['web/scripts/attack-M-1-1.mjs', 'web/scripts/attack-x.mjs', 'server/test/attack-M-2-3.test.ts']) assert.ok(isReservedAttackName(p), p);
+  for (const p of ['web/scripts/x-attack.mjs', 'web/scripts/sub/attack-1.mjs', 'server/test/attack.ts', 'web/src/attack-1.mjs']) assert.ok(!isReservedAttackName(p), p);
+  assert.match(defectFeedback([], '', (s) => s), /reserved for the attacker/);
+});
+
+test('S5-R14: switchNote: on after off (or never seen) → attacker_on; off after on → attacker_off; a brake line counts as off', () => {
+  const n = (outcome: string, event: HistoryEntry['event'] = 'note'): HistoryEntry => ({ at: at(0), event, outcome });
+  assert.equal(switchNote([], true), 'attacker_on');
+  assert.equal(switchNote([], false), null);
+  assert.equal(switchNote([n('attacker_on')], true), null);
+  assert.equal(switchNote([n('attacker_on')], false), 'attacker_off');
+  assert.equal(switchNote([n('attacker_on'), n('brake', 'attack')], true), 'attacker_on');
+  assert.equal(switchNote([n('attacker_on'), n('attacker_off')], false), null);
 });

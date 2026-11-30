@@ -74,7 +74,7 @@ import { selfImproveTick } from './selfimprove.ts';
 import { recoverRebootDeploy } from './reboot.ts';
 import type { GuardDeploying, GuardLockInfo } from './reboot.ts';
 import type { CycleScores, SelfImproveCli, SelfImproveEffects } from './selfimprove.ts';
-import { attackerState, attackRecord, attackSkip, brake, BRAKE_OUTCOME, plantDefect, runAttack } from './attack.ts';
+import { attackerState, attackRecord, attackSkip, brake, BRAKE_OUTCOME, isReservedAttackName, plantDefect, runAttack, switchNote } from './attack.ts';
 import type { AttackFileLine, AttackRecord, AttackRun } from './attack.ts';
 
 export type Refusal = { error: string; [k: string]: unknown };
@@ -827,6 +827,16 @@ export async function runChange(fx: RunnerEffects, m: Mission, opts: { inject: b
           fx.log(`${m.id}: secret gate hit (${g.secretHits.length}); tree and scratch objects deleted`);
           return await end('failed', 'failed', SECRET_TEXT, { state: 'failed' });
         }
+        // ---- M4 (step 5): the attack file names are the attacker's; an engineer file there goes back to the engineer ----
+        const reserved = d.files.filter((f) => !f.status.startsWith('D') && isReservedAttackName(f.path)).map((f) => f.path);
+        if (reserved.length > 0) {
+          const text = `The engineer's change of attempt ${attempt} adds ${reserved.slice(0, 3).map((x) => JSON.stringify(x).slice(0, 120)).join(', ')}: the names `
+            + 'web/scripts/attack-*.mjs and server/test/attack-*.test.ts are reserved for the attacker; give the test another name.';
+          feedback = text;
+          lastRejected = { text, evolve: { state: 'rejected', base } };
+          if (attempt < maxAttempts) { await w.say(AGENTS.reviewer, `${text} Back to the engineer.`, { state: 'working', attempt }); continue; }
+          break;
+        }
         // ---- anti-churn: the engineer's diff must not be a patch the Guard already refused, rolled back or that was reverted ----
         engDiff = sha === engSha ? d.text : (await fx.diff(changeDir, base, engSha)).text;
         patchId = '';
@@ -942,11 +952,8 @@ export async function runChange(fx: RunnerEffects, m: Mission, opts: { inject: b
           await hist({ event: 'attack', attempt, commit: sha, base, outcome: 'skipped', reason: skip });
           await w.say(checker, `No attack on this change: ${skip}.`, { state: 'checking', attempt, attack: { outcome: 'skipped', files: 0, found: 0, invalid: 0, attempt } });
         }
-        if (opts.defect) {
-          attackReached = true;
-          return await end('failed', 'failed', `inject-defect run: missed: the attack did not run (${skip}), so the planted defect (${planted?.file}:${planted?.line}) was not found. An injected run is never held or deployed; nothing was deployed.`,
-            { ...shown, state: 'failed', ...(atk.supported ? { attack: { outcome: 'missed', files: 0, found: 0, invalid: 0, attempt } } : {}) });
-        }
+        // M1 (P7): a skipped attack on a demo run (e.g. the planted removal left a test-only change) is "not reached", never missed
+        if (opts.defect) return await end('failed', 'failed', `The attack was skipped (${skip}). An injected run is never held or deployed; nothing was deployed.`, { ...shown, state: 'failed' });
       } else {
         await checkpoint('the attack');
         attackReached = true;
@@ -1458,6 +1465,15 @@ async function tickBody(fx: RunnerEffects, inject: boolean, cadence: boolean, t:
   const cfg = await config();
   const attacker = attackerState(cfg);
   t.attacks = attacker.supported;
+  // S5-R14: a switch seen changing since the last recorded one is written to runner-history (durable): a switch-on (also from the
+  // UI) restarts the brake's window. Never fails the tick.
+  if (attacker.supported) {
+    const note = switchNote(await fx.readHistory(), attacker.enabled);
+    if (note) {
+      await fx.appendHistory({ event: 'note', outcome: note, reason: `the Attacker was seen switched ${attacker.enabled ? 'on' : 'off'} in Settings › Evolution` })
+        .catch((e: unknown) => fx.log(`the Attacker switch note was not written: ${msg(e).slice(0, 200)}`));
+    }
+  }
   // P7: --inject-defect is refused while the Attacker is off (or the live image has no switch), before anything is claimed
   if (defect && !attacker.enabled) {
     return { kind: 'halted', reason: `--inject-defect needs the Attacker on (${attacker.supported ? 'it is off: axion-evolve attacker --on' : 'the live image has no Attacker switch'}); nothing was claimed` };

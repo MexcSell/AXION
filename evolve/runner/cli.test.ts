@@ -350,11 +350,31 @@ test('step 5: parseArgs once --inject-defect and attacker --on|--off; attacker -
   assert.match(out.join('\n'), /the Attacker on in Settings › Evolution; stored settings: \{"attackerEnabled":true\}/);
   assert.equal(await main(['attacker', '--off'], deps), 0);
   assert.deepEqual(sets.at(-1), { attackerEnabled: false });
-  assert.equal(f.hist.length, 1, 'switching off writes no window line');
+  assert.deepEqual(f.hist.map((e) => e.outcome), ['attacker_on', 'attacker_off'], 'the switch as recorded (S5-R14)');
   attackerEnabled = undefined;
   assert.equal(await main(['attacker', '--on'], deps), 1);
-  assert.equal(sets.length, 2, 'never settings-set to an image without the switch');
-  assert.match(out.at(-1) ?? '', /no Attacker switch/);
+  assert.equal(sets.length, 2, 'never settings-set to an image whose settings lack the switch');
+  assert.match(out.at(-1) ?? '', /older than step 5/);
+});
+
+test('M5: no settings row: attacker --on creates it through settings-set (a step 5 image); an older image refuses the write → exit 1, nothing recorded', async () => {
+  let settings: Record<string, unknown> | null = null;
+  const f = fakeFx({ config: () => ({ settings, revertRequests: [], queuedIdeas: 0 }) });
+  let refuse = false;
+  (f.fx.missions as { settingsSet: unknown }).settingsSet = async (p: { attackerEnabled?: boolean }) => {
+    if (refuse) throw new Error('evolve-missions settings-set: exit 2 {"error":"bad_input"}');
+    settings = { attackerEnabled: p.attackerEnabled };
+  };
+  const out: string[] = [];
+  const deps = { env: { AXION_GUARD_ROOT: '/nonexistent-root' }, out: (s: string) => out.push(s), err: (s: string) => out.push(s), effects: () => f.fx, noSignals: true };
+  assert.equal(await main(['attacker', '--on'], deps), 0);
+  assert.deepEqual(settings, { attackerEnabled: true });
+  assert.deepEqual(f.hist.map((e) => e.outcome), ['attacker_on']);
+  settings = null;
+  refuse = true;
+  assert.equal(await main(['attacker', '--on'], deps), 1);
+  assert.match(out.at(-1) ?? '', /refused the switch \(no settings row yet/);
+  assert.equal(f.hist.length, 1);
 });
 
 test('step 5 (P7): once --inject-defect is refused while the Attacker is off (or unknown); nothing claimed, no lock taken', async () => {
