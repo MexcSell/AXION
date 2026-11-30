@@ -8,6 +8,7 @@ import { Segmented } from '@/components/ui/Form';
 import { HelpTrigger } from '@/components/ui/HelpTrigger';
 import { Tip } from '@/components/ui/Tip';
 import { EmptyState } from '@/components/ui/EmptyState';
+import { LiveStatus } from '@/components/ui/LiveStatus';
 import { RobotAvatar } from '@/components/art/RobotAvatar';
 import { useCanEditAgents } from '@/hooks/useCanEditAgents';
 import { useAgentsCatalog } from '@/api/agents';
@@ -27,7 +28,7 @@ export function ServerDepartments() {
   const canEdit = useCanEditAgents();
   const nav = useNavigate();
   const [win, setWin] = useState<ScorecardWindow>('30d');
-  const { data, error } = useDepartments(win, false);
+  const { data, error, retry } = useDepartments(win, false);
   const shown = data && data.window === win && !data.includeDemo ? data : null;
   const list = shown ? [...shown.departments].sort((a, b) => departmentOrder(a.name) - departmentOrder(b.name) || (a.name < b.name ? -1 : 1)) : [];
   return (
@@ -37,7 +38,9 @@ export function ServerDepartments() {
         <button className="btn sm" data-six-dimensions onClick={() => nav('/operations?tab=agents&sub=dimensions')}><Layers size={14} />Six dimensions</button>
         <Segmented size="sm" ariaLabel="Outcome window" value={win} onChange={setWin} options={(['7d', '30d', '90d'] as const).map((k) => ({ key: k, label: k, title: WINDOW_LABEL[k] }))} />
       </div>}>
-      {!shown ? <div className="dim dpa-empty" data-state={error ? 'error' : 'loading'}>{error ?? 'Counting department facts…'}</div>
+      {!shown ? (error
+        ? <LiveStatus kind="error" className="dim dpa-empty" data-state="error">{error} <button type="button" className="btn sm ghost" data-departments-retry onClick={retry}>Retry</button></LiveStatus>
+        : <div className="dim dpa-empty" data-state="loading">Counting department facts…</div>)
         : list.length === 0 ? <EmptyState icon={Building2} title="No departments" body="Departments come from the agents' catalog department." />
           : <div className="oa-dept-grid">{list.map((d, i) => <DeptCard key={d.name} d={d} i={i} win={win} canEdit={canEdit} />)}</div>}
     </Panel>
