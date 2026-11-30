@@ -217,7 +217,7 @@ function TagFailure({ close, props }: DialogComponentProps<{ missionId?: string;
                   {modeId && <span className="tnum"><span className="dim">{modeId}</span> <b data-mode-total>{modeCount ?? '—'}</b></span>}
                   {c.proposed > 0 && <span className="dim">· {c.proposed} proposed, not counted</span>}
                   {data?.subject.demo && <DemoTag title="This mission is a DEMO sample; DEMO tags are included in these counts" />}
-                </> : counts.error ? <LiveStatus kind="error" className="dim">{counts.error} <button type="button" className="btn sm ghost" data-failure-counts-retry onClick={counts.retry}>Retry</button></LiveStatus> : <LiveStatus className="dim">Reading the counts…</LiveStatus>}
+                </> : counts.error ? <LiveStatus kind="error" className="dim">{counts.error} <button type="button" className="btn sm ghost" data-failure-counts-retry disabled={counts.loading} aria-busy={counts.loading || undefined} onClick={counts.retry}>{counts.loading && <Loader2 size={12} className="spin" aria-hidden />}Retry</button></LiveStatus> : <LiveStatus className="dim">Reading the counts…</LiveStatus>}
               <span className="spacer" /><HelpTrigger k="failure.counts" />
             </div>
             {api_ && c && (
