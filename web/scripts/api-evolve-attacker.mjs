@@ -1,13 +1,13 @@
 // api mode, evolution step 5 (Task 4): the attacker in Settings › Evolution, on the Evolution page and on a mission.
 // The e2e-only harness server/src/cli/e2e-attacker-fixture.ts (Task 2, C4; it refuses any database that is not axion_e2e*, listed in
-// c66) is given this script's own mission (newMission, _mission.mjs) and seeds: that mission as an improve change with an evolve record
-// carrying `attack`, its Guard outcome row (the Changes list), and a runner status with the 7-day `attacks` counts. It prints one JSON
-// line with at least { mission }. An administrator then sees:
+// c66) is given this script's own four improve missions (DEMO missions are hidden) and seeds, in that order, an evolve record with an
+// attack (survived, attempt 2 / defect, rejected in attempt 1 / invalid / error), one Changes row per mission, and a runner status with
+// the 7-day `attacks` counts. It prints one JSON line { tenant, missions: [{id, commit, outcome, attack}], attacks }. An administrator then sees:
 //  - Settings › Evolution: an "Attacker" switch with a ? help, off by default (S5-R7); it turns on, is stored on the server and stays on
 //    after a reload; the page fits one screen at 1440×900;
 //  - Evolution › Scorecard: the line "Attacks (7 days): N survived · M defects found · K invalid" with the counts the API reports,
 //    labelled "from recent runner history" (D7), with a ? help; no line when the runner reports no counts (an older runner);
-//  - Evolution › Changes and the mission: the attack outcome chip of the seeded change;
+//  - Evolution › Changes and the missions: each seeded change's attack outcome chip; the defect reads "Defect found in attempt 1" (P4);
 //  - every chip look (survived green, defect amber "found in attempt n", invalid / error / skipped / missed grey, none before step 5)
 //    from a mocked scorecard (a defect can never reach a real Changes row, P4), and both tabs fit one screen at 1440×900;
 //  - a failed scorecard load shows a role=alert with Retry, and the Retry click itself re-reads (the mocked failure holds until then).
@@ -16,7 +16,6 @@ import { chromium } from 'playwright';
 import { execFileSync } from 'node:child_process';
 import { signIn, settle } from './_session.mjs';
 import { resolveBase } from './_base.mjs';
-import { newMission } from './_mission.mjs';
 const base = resolveBase();
 const b = await chromium.launch();
 let bad = 0;
@@ -37,26 +36,35 @@ const LABEL = { survived: 'Attack survived', defect: 'Defect found', invalid: 'A
 const TONE = { survived: 'good', defect: 'warn', invalid: 'grey', error: 'grey', skipped: 'grey', missed: 'grey' };
 
 try {
-  // 0. this script's own mission (DEMO missions are hidden); the fixture turns it into an attacked improve change (e2e database only)
-  const own = await newMission(p, base, 'evolve-attacker');
-  check('a mission of this script was created', !!own, String(own));
+  // 0. this script's own improve missions (an administrator's "Improve AXION itself"), made attacked changes by the fixture (e2e database only)
+  const me = await (await p.request.get(base + '/api/v1/me')).json();
+  const own = [];
+  for (let i = 1; i <= 4; i++) {
+    const r = await p.request.post(base + '/api/v1/missions', { data: { text: `Attacker check change ${i}.`, files: [], shared: false, improve: true }, headers: { 'x-csrf': me.me.csrf, 'idempotency-key': `evolve-attacker-${i}-${Date.now()}` } });
+    const id = (await r.json().catch(() => ({}))).mission?.id;
+    if (id) own.push(id);
+  }
+  check('four improve missions of this script were created', own.length === 4, JSON.stringify(own));
   let fx = null;
   try {
-    const out = execFileSync('node', ['--env-file=.env', '--import', 'tsx', 'src/cli/e2e-attacker-fixture.ts', ...(own ? [own] : [])], {
+    const out = execFileSync('node', ['--env-file=.env', '--import', 'tsx', 'src/cli/e2e-attacker-fixture.ts', ...own], {
       cwd: new URL('../../server/', import.meta.url).pathname, encoding: 'utf8', stdio: ['ignore', 'pipe', 'inherit'], timeout: 60000,
     });
     fx = JSON.parse(out.trim().split('\n').pop());
   } catch (e) { check('the attacker fixture ran', false, String(e.message ?? e).split('\n')[0]); }
-  const mission = fx?.mission ?? own;
-  check('the attacker fixture names the seeded mission', typeof mission === 'string' && /^M-\d+$/.test(mission), JSON.stringify(fx));
+  const seeded = Array.isArray(fx?.missions) ? fx.missions : [];
+  check('the attacker fixture seeded the four missions', seeded.length === 4 && seeded.every((m, i) => m.id === own[i] && typeof m.attack?.outcome === 'string'), JSON.stringify(fx).slice(0, 300));
 
   // what the API reports is what the page must show (never hard-coded fixture numbers)
   const sc = await get('/evolve/scorecard?days=14');
   const attacks = sc.body?.runner?.attacks;
   check('GET /evolve/scorecard: the runner reports the 7-day attack counts', sc.status === 200 && !!attacks && ['survived', 'defect', 'invalid', 'error'].every((k) => Number.isInteger(attacks[k])) && attacks.sinceDays === 7,
     `${sc.status} ${JSON.stringify(attacks)}`);
-  const change = (sc.body?.changes ?? []).find((c) => c.mission === mission && c.attack);
-  check('GET /evolve/scorecard: the seeded change carries its attack outcome', !!change && typeof change.attack.outcome === 'string', JSON.stringify(change ?? null).slice(0, 200));
+  const changes = seeded.map((m) => (sc.body?.changes ?? []).find((c) => c.mission === m.id && c.commit === m.commit) ?? null);
+  check('GET /evolve/scorecard: each seeded change carries its attack outcome and attempt', changes.every((c, i) => c?.attack?.outcome === seeded[i].attack.outcome && Number.isInteger(c?.attack?.attempt)),
+    JSON.stringify(changes.map((c) => c?.attack ?? null)));
+  const defect = changes.find((c) => c?.attack?.outcome === 'defect') ?? null;
+  check('the seeded changes include a defect (P4: "found in attempt n")', !!defect);
 
   // 1. Settings › Evolution: the Attacker switch, off by default (S5-R7), stored, kept after a reload
   const s0 = await get('/evolve/settings');
@@ -73,6 +81,9 @@ try {
   check('Settings: the on text explains the attack', /attacker agent writes up to 3 tests/.test(await text(p.locator('[data-attacker]'))));
   await goto('/settings?tab=evolution');
   check('Settings: after a reload the switch is still on', await until(async () => (await p.getByRole('switch', { name: 'Attacker' }).getAttribute('aria-checked')) === 'true', 15000));
+  await p.getByRole('switch', { name: 'Attacker' }).click();
+  check('Settings: the switch turns off again and the server stores false', await until(async () => (await p.getByRole('switch', { name: 'Attacker' }).getAttribute('aria-checked')) === 'false')
+    && await until(async () => (await get('/evolve/settings')).body?.settings?.attackerEnabled === false));
 
   // 2. Evolution › Scorecard: the 7-day line from the seeded runner status
   await goto('/evolve?tab=scorecard');
@@ -82,19 +93,24 @@ try {
   check('Scorecard: the counts are labelled "from recent runner history" (D7)', (await text(line.locator('[data-attacks-source]'))) === 'from recent runner history');
   check('Scorecard: the attack line has a ? help', (await line.locator('[data-help-key="evolve.attacks"]').count()) === 1);
 
-  // 3. Evolution › Changes and the mission: the seeded change's chip
+  // 3. Evolution › Changes and the missions: each seeded change's chip; the defect names its attempt (P4)
   await goto('/evolve?tab=changes');
-  const row = p.locator('li.evo-change', { has: p.locator(`a.evo-link[href="/missions/${mission}"]`) }).first();
-  check('Changes: the seeded change is listed', await until(async () => (await row.count()) === 1, 15000));
-  if (change) {
-    const chip = row.locator('[data-attack]');
-    check('Changes: the seeded change shows its attack outcome chip', (await chip.getAttribute('data-attack', { timeout: 3000 }).catch(() => null)) === change.attack.outcome, String(await chip.getAttribute('data-attack', { timeout: 500 }).catch(() => null)));
-    check('Changes: the chip reads its outcome', (await text(chip)).startsWith(LABEL[change.attack.outcome] ?? '\u0000'), await text(chip));
+  const rowOf = (m) => p.locator('li.evo-change', { has: p.locator(`a.evo-link[href="/missions/${m}"]`) }).first();
+  check('Changes: the seeded changes are listed', await until(async () => (await rowOf(own[0]).count()) === 1, 15000));
+  for (const c of changes) {
+    if (!c) continue;
+    const chip = rowOf(c.mission).locator('[data-attack]');
+    const want = c.attack.outcome === 'defect' ? `Defect found in attempt ${c.attack.attempt}` : LABEL[c.attack.outcome];
+    check(`Changes: ${c.mission} shows its attack chip "${want}"`, (await chip.getAttribute('data-attack', { timeout: 3000 }).catch(() => null)) === c.attack.outcome && (await text(chip)) === want, await text(chip));
   }
-  await goto(`/missions/${mission}?tab=results`);
   const mchip = p.locator('.evo [data-attack]');
-  check('Mission: the change header shows the attack outcome chip', await until(async () => (await mchip.count()) === 1, 15000));
-  if (change) check('Mission: the chip has the mission\'s outcome', (await mchip.getAttribute('data-attack')) === change.attack.outcome, String(await mchip.getAttribute('data-attack').catch(() => null)));
+  for (const c of [changes[0], defect]) {
+    if (!c) continue;
+    await goto(`/missions/${c.mission}?tab=results`);
+    check(`Mission ${c.mission}: the change header shows the attack chip`, await until(async () => (await mchip.count()) === 1, 15000));
+    const want = c.attack.outcome === 'defect' ? `Defect found in attempt ${c.attack.attempt}` : LABEL[c.attack.outcome];
+    check(`Mission ${c.mission}: the chip reads "${want}"`, (await mchip.getAttribute('data-attack')) === c.attack.outcome && (await text(mchip)) === want, await text(mchip));
+  }
 
   // 4. every chip look and the one-screen fit, from a full mocked scorecard (a paused runner with every line and the counts, 14 busy
   // days, a sparkline, one change per outcome plus one from before step 5)
@@ -136,7 +152,6 @@ try {
   check('Scorecard: the Strategy section is still on screen without scrolling', !!sbox && sbox.y + sbox.height <= 900 + 1, sbox ? `bottom ${Math.round(sbox.y + sbox.height)}` : 'no box');
 
   await goto('/evolve?tab=changes');
-  const rowOf = (m) => p.locator('li.evo-change', { has: p.locator(`a.evo-link[href="/missions/${m}"]`) }).first();
   check('Mock: the Changes list rendered', await until(async () => (await rowOf('M-91').count()) === 1, 15000));
   for (const v of variants.slice(0, 7)) {
     const c = rowOf(v.mission).locator('[data-attack]');

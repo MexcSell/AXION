@@ -17,9 +17,9 @@ import type { EvolveChangeDto, EvolveRunnerStatus, EvolveSettings } from '../../
 export const ATTACK_OUTCOMES = ['survived', 'defect', 'invalid', 'error', 'skipped', 'missed'] as const;
 export type AttackOutcome = (typeof ATTACK_OUTCOMES)[number];
 /**
- * The mission's evolve record `attack` (S5-R12), overwritten by each attempt's attack (D3).
- * `attempt` is NOT in Task 2's shape: it is the one field "found in attempt n" (P4) needs, because `evolve.attempt` may already be the
- * next attempt when the record still describes the previous one. Without it a defect reads "Defect found", with no number.
+ * The attack record (Task 2's EvolveAttack, S5-R12): on the mission (EvolveInfo.attack, overwritten by each attempt's attack, D3) and on a
+ * Changes row (EvolveChangeDto.attack, where Task 2 adds `attempt`: the mission's attempt number at that time, P4). A defect reads
+ * "Defect found in attempt n" when `attempt` is known, else "Defect found".
  */
 export interface AttackRecord { outcome: AttackOutcome; files: number; found: number; invalid: number; attempt?: number }
 export interface AttackCounts { survived: number; defect: number; invalid: number; error: number; sinceDays: 7 }
