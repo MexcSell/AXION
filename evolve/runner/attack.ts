@@ -196,17 +196,22 @@ function balanced(t: string): boolean {
 }
 /** imports and re-exports: removing one breaks the typecheck, never the behaviour the attacker should find */
 const IMPORT = /^\s*(?:import\b|export\s+(?:\*|type\s*\{|\{)[^;]*\bfrom\b)/;
+/**
+ * a declaration (const/let/var, function, class, type, interface, enum; exported or not): the name is used later (web tsc has
+ * noUnusedLocals), so removing it breaks the typecheck, never the behaviour (step 5 exit check M-186: `const onRetry = …`)
+ */
+const DECLARATION = /^\s*(?:export\s+)?(?:default\s+)?(?:declare\s+)?(?:const|let|var|(?:async\s+)?function\b|class|type|interface|enum|abstract\s+class)\s/;
 
 /**
  * The line `--inject-defect` removes: the last added non-blank line of a product code file (classifyChange's product, not a test or
  * a helper) in the engineer's diff, skipping lines that are only brackets or punctuation (a lone `}` would break the build),
  * comments and imports, and (I2) lines that would break the build when removed: unbalanced (), {} or [], lines starting with }, ) or
- * ], `else` and `return (` forms, and JSX tag lines (`<…>`, `</…>`, `/>`). `line` is its 1-based number in the new file. null = nothing to plant (the demo is then "not reached").
+ * ], `else` and `return (` forms, JSX tag lines (`<…>`, `</…>`, `/>`) and declarations. `line` is its 1-based number in the new file. null = nothing to plant (the demo is then "not reached").
  */
 export function plantDefect(diff: string, files: ClassifyInput[]): { file: string; line: number; text: string } | null {
   const product = new Set(classifyChange(files).product.filter((p) => CODE_FILE.test(p)));
   for (const f of files) if (f.status.startsWith('D')) product.delete(f.path);
-  const ok = (t: string) => /[A-Za-z0-9]/.test(t) && !COMMENT.test(t) && !IMPORT.test(t) && !t.includes('\r') && !STRUCTURE.test(t) && balanced(t);
+  const ok = (t: string) => /[A-Za-z0-9]/.test(t) && !COMMENT.test(t) && !IMPORT.test(t) && !DECLARATION.test(t) && !t.includes('\r') && !STRUCTURE.test(t) && balanced(t);
   const cands = parseDiff(diff).added.filter((a) => product.has(a.file) && ok(a.text));
   const last = cands[cands.length - 1];
   return last ? { file: last.file, line: last.line, text: last.text } : null;

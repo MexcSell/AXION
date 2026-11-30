@@ -369,23 +369,27 @@ test('I2: the picker skips lines whose removal breaks the build: unbalanced brac
     '  return (', '    <section className="card">', '      <Button onClick={() => go(label)} />', '      <h2>{label}</h2>', '    </section>', '  );', '}'];
   assert.equal(pick('web/src/Card.tsx', tsx), '    return null;');
   for (const [lines, want] of [
-    [['  const n = items.filter((x) => x.ok).length;', '  if (n > 0) {', '  }'], '  const n = items.filter((x) => x.ok).length;'],
+    [['  n = items.filter((x) => x.ok).length;', '  if (n > 0) {', '  }'], '  n = items.filter((x) => x.ok).length;'],
     [['  const s = "a { b";', '  doIt(s);', '  ]);'], '  doIt(s);'],
     [['  x = 1;', '  } else if (y) {', '  ), [deps]);', '  return ('], '  x = 1;'],
-    [['  const m = new Map([', '  ["a", 1],'], '  ["a", 1],'],
+    [['  m.set("a", 1);', '  ["a", 1],'], '  ["a", 1],'],
     [['  </div>', '  <div>', '  />'], null],
   ] as [string[], string | null][]) {
     assert.equal(pick('server/src/x.ts', lines), want, JSON.stringify(lines));
   }
-  // step 5 exit check (M-186): a JSX element opened mid-line (after a ternary ? or :, &&, ||, =, ( or a JSX {) is structure too;
-  // TS generics and comparisons are not
-  const m186 = ['  const onRetry = () => { setRetry((s) => ({ ...s, pending: true })); rv.retry(); };',
+  // step 5 exit check (M-186): a JSX element opened mid-line (after a ternary ? or :, &&, ||, =, ( or a JSX {) is structure too,
+  // and a declaration is skipped (its name is used later: removing it fails the typecheck); TS generics and comparisons are code
+  const m186 = ['  useEffect(() => { if (rv.errorSeq) setRetry((s) => settleRetry(s, false)); }, [rv.errorSeq]);',
+    '  const onRetry = () => { setRetry((s) => ({ ...s, pending: true })); rv.retry(); };',
     '        ? <div data-review-list-error="" data-failed-retries={retry.failed}>', '          : <span className="dim">',
-    '      {ok && <Badge tone={t}>{x}', '  const el = (<section>'];
+    '      {ok && <Badge tone={t}>{x}', '  x = (<section>'];
   assert.equal(pick('web/src/features/review/TaskReviews.tsx', m186), m186[0]);
-  for (const line of ['  const [retry, setRetry] = useState<RetryState>({ pending: false, failed: 0 });', '  const ok = a<b && c < d;',
-    '  return n<10 ? 1 : 2;']) {
+  for (const line of ['  setRetry(useState<RetryState>(init)[0]);', '  ok = a<b && c < d;', '  return n<10 ? 1 : 2;']) {
     assert.equal(pick('web/src/x.tsx', [line]), line, line);
+  }
+  for (const line of ['  const n = 1;', '  let x = f();', 'export const RETRY_HINT_AFTER = 3;', 'export function f(a: number): number { return a; }',
+    'async function g() { await h(); }', 'export type T = { a: number };', 'interface I { a: number }', 'export default class C {}', 'enum E { A }']) {
+    assert.equal(pick('web/src/x.ts', [line]), null, line);
   }
 });
 

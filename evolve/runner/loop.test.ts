@@ -34,7 +34,7 @@ const REVERT_SHA = 'e'.repeat(40);
 const diffOf = (file: string, added: string[]) =>
   [`diff --git a/${file} b/${file}`, 'index 1111111..2222222 100644', `--- a/${file}`, `+++ b/${file}`,
     `@@ -1,1 +1,${added.length + 1} @@`, ' ctx', ...added.map((l) => `+${l}`), ''].join('\n');
-const CLEAN = { text: diffOf('web/src/a.ts', ['export const a = 1;']), files: [{ path: 'web/src/a.ts', status: 'M' }] as ClassifyInput[], stat: ' web/src/a.ts | 1 +' };
+const CLEAN = { text: diffOf('web/src/a.ts', ['a.value = 1;']), files: [{ path: 'web/src/a.ts', status: 'M' }] as ClassifyInput[], stat: ' web/src/a.ts | 1 +' };
 
 const mission = (id = 'M-1'): Mission => ({ id, title: 'Make the button blue', text: 'Please make it blue.', criteria: ['blue'], owner: 'Luca', origin: 'owner' });
 const live = (): DeployAnswer => ({ code: 0, result: { outcome: 'live', image: 'axion-app:x' }, stderr: '' });
@@ -2603,7 +2603,7 @@ test('--inject-defect found: planted on the engineer\'s commit, attacked, ends f
   const r = await once(f.fx, { inject: false, defect: true });
   assert.equal(r.kind === 'change' && r.outcome.outcome, 'failed', JSON.stringify(r));
   assert.match(r.kind === 'change' ? r.outcome.reason : '', /^inject-defect run: found: the attacker found the planted defect \(the removed line web\/src\/a\.ts:2\)/);
-  assert.deepEqual(f.planted, [{ parent: shaOf(1), file: 'web/src/a.ts', line: 2, text: 'export const a = 1;' }]);
+  assert.deepEqual(f.planted, [{ parent: shaOf(1), file: 'web/src/a.ts', line: 2, text: 'a.value = 1;' }]);
   assert.ok(!f.calls.includes('inject'), 'never the failure commit');
   assert.ok(!f.calls.includes('deploy') && !f.calls.some((c) => c === 'setRef:incoming/evolve-M-1-a1'));
   assert.equal(f.engineerInputs.length, 1, 'one attempt');
@@ -2641,8 +2641,8 @@ test('--inject-defect missed, not reached, refused while the Attacker is off, ne
 });
 
 test('--inject-defect with a protected or flagged engineer change → failed, never held (C12)', async () => {
-  for (const diff of [() => ({ text: diffOf('evolve/guard/x.ts', ['export const x = 1;']), files: [{ path: 'evolve/guard/x.ts', status: 'M' }] as ClassifyInput[], stat: '' }),
-    () => ({ text: diffOf('web/src/a.ts', ['const u = process.env.X;']), files: [{ path: 'web/src/a.ts', status: 'M' }] as ClassifyInput[], stat: '' })]) {
+  for (const diff of [() => ({ text: diffOf('evolve/guard/x.ts', ['x.value = 1;']), files: [{ path: 'evolve/guard/x.ts', status: 'M' }] as ClassifyInput[], stat: '' }),
+    () => ({ text: diffOf('web/src/a.ts', ['u.value = process.env.X;']), files: [{ path: 'web/src/a.ts', status: 'M' }] as ClassifyInput[], stat: '' })]) {
     const f = fake({ config: attackCfg(true), diff });
     const r = await once(f.fx, { inject: false, defect: true });
     assert.equal(r.kind === 'change' && r.outcome.outcome, 'failed', JSON.stringify(r));
@@ -2678,7 +2678,7 @@ test('S5-R14 (I1): a switch-on from the UI restarts the brake window: 6 bad atte
 });
 
 test('M1: --inject-defect whose removal leaves a test-only change → "not reached", never missed', async () => {
-  const both = { text: diffOf('web/src/a.ts', ['export const a = 1;']) + diffOf(NEW_TEST, ['check();']), files: [{ path: 'web/src/a.ts', status: 'M' }, { path: NEW_TEST, status: 'A' }] as ClassifyInput[], stat: '' };
+  const both = { text: diffOf('web/src/a.ts', ['a.value = 1;']) + diffOf(NEW_TEST, ['check();']), files: [{ path: 'web/src/a.ts', status: 'M' }, { path: NEW_TEST, status: 'A' }] as ClassifyInput[], stat: '' };
   const testOnly = { text: diffOf(NEW_TEST, ['check();']), files: [{ path: NEW_TEST, status: 'A' }] as ClassifyInput[], stat: '' };
   const f = fake({ config: attackCfg(true), diff: (_a, sha) => (sha === 'd'.repeat(40) ? testOnly : both) });
   const r = await once(f.fx, { inject: false, defect: true });
