@@ -51,7 +51,7 @@
 #      Scripts mode adds tests: { <repo path>: { exit, seconds, reported? } } (reported:false: vitest's report has no entry
 #      for the file) with missing/badNames for both kinds; passed/failed count files. $CHECKS_OUT/server-tests/<n>.json.
 #      Scripts mode with AXION_CHECKS_TAILS=1 (step 5, P1; set only by `axion-guard test --tails`) also keeps each file's own
-#      output, each file's processes writing files of at most 16 MB: $CHECKS_OUT/e2e/<name>/run.log (the browser script's
+#      output: $CHECKS_OUT/e2e/<name>/run.log (the browser script's
 #      stdout and stderr) and $CHECKS_OUT/server-logs/<repo path, every / as %>.log (vitest's output, then the failure text
 #      of the file's own report entry). The Guard reads them only for `axion-guard test --tails` (untrusted text, never a
 #      verdict).
@@ -173,22 +173,19 @@ browser_scripts() { # the names in AXION_E2E_SCRIPTS that cannot run fail this s
 # each file's own output goes to its own log in $OUT (a plain file redirect, no pipe: a process left behind cannot hold the run
 # open), which the Guard reads for a failing file's tail (untrusted text, never a verdict). The log starts fresh (nothing an
 # earlier file planted there is reused); when it cannot be set up the file runs with its output on stdout, as without logs,
-# so a log problem never decides a result. The file's processes may write files of at most LOG_LIMIT_KB (ulimit -f: the log
-# is on the host's disk; a file that writes more gets SIGXFSZ and fails). Without AXION_CHECKS_TAILS=1 nothing changes.
+# so a log problem never decides a result. Without AXION_CHECKS_TAILS=1 nothing changes.
 LOGS=false; [ "$CHECKS_MODE" = scripts ] && [ "${AXION_CHECKS_TAILS:-}" = 1 ] && LOGS=true
-LOG_LIMIT_KB=16384
 # file_log <path>: prints <path> when it is a fresh empty file now, else nothing (call only while nothing else runs: swept)
 file_log() {
   [ "$LOGS" = true ] || return 0
   rm -f -- "$1" 2>/dev/null && : > "$1" 2>/dev/null && [ -f "$1" ] && [ ! -L "$1" ] && printf '%s' "$1"
   return 0
 }
-# to_log <log or empty> <command...>: the command (its files capped at LOG_LIMIT_KB) with its stdout and stderr appended to the
-# log, or as it is
+# to_log <log or empty> <command...>: the command with its stdout and stderr appended to the log, or as it is
 to_log() {
   local lg=$1; shift
-  # a ulimit that cannot be raised to this (a lower hard limit) leaves the lower one: never a reason not to run the file
-  if [ -n "$lg" ]; then (ulimit -f "$LOG_LIMIT_KB" 2>/dev/null; "$@") >> "$lg" 2>&1; else "$@"; fi
+  # S5-R15: no size cap (ulimit -f would hit every child: Chromium, vite, the API, vitest); the checks timeout bounds the log
+  if [ -n "$lg" ]; then "$@" >> "$lg" 2>&1; else "$@"; fi
 }
 browser_checks() {
   local s r t d lg rc=0

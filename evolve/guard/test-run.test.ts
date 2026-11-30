@@ -507,20 +507,19 @@ test('run-checks.sh: the server test rule is test-run.ts\'s', () => {
  * line (all passed) on stdout. Step 5: every script and vitest run prints a line on stdout and one on stderr; *fails* has a
  * failure message; *plant* (exit 0) puts a FIFO where api-ok's log goes, a directory where server/test/ok.test.ts's log goes
  * and a FIFO where server/test/fails.test.ts's log goes; *block* turns $OUT/e2e into a plain file (no later script can have a
- * log); *big* writes 17 MB of output.
+ * log).
  */
 function fakeApp() {
   const app = mkdtempSync(join(tmpdir(), 's4-checks-'));
   const bin = join(app, '.bin');
   const out = join(app, '.out');
   for (const d of [join(app, 'web', 'scripts'), join(app, 'server', 'test', 'sub'), bin, join(out, 'e2e')]) mkdirSync(d, { recursive: true });
-  for (const f of ['api-ok.mjs', 'api-bad.mjs', 'api-forge.mjs', 'api-auth-flow.mjs', 'api-plant.mjs', 'api-block.mjs', 'api-big.mjs']) writeFileSync(join(app, 'web', 'scripts', f), '');
+  for (const f of ['api-ok.mjs', 'api-bad.mjs', 'api-forge.mjs', 'api-auth-flow.mjs', 'api-plant.mjs', 'api-block.mjs']) writeFileSync(join(app, 'web', 'scripts', f), '');
   const forged = JSON.stringify({ mode: 'scripts', swept: true, missing: [], badNames: [], tests: { 'web/scripts/api-forge.mjs': { exit: 0, seconds: 1 } } });
   writeFileSync(join(app, 'web', 'scripts', 'api-e2e.sh'), `echo "E2E $1" >> ${JSON.stringify(join(app, 'calls.log'))}
 echo "script says: $1 ran"; echo "script warns: $1" >&2
 case "$1" in
   *block*) e2e=$(dirname "$OUT"); rm -rf "$e2e"; echo blocked > "$e2e"; exit 0 ;;
-  *big*) head -c 17000000 /dev/zero; exit 0 ;;
   *plant*) mkdir -p "$OUT/../api-ok" "$OUT/../../server-logs/server%test%ok.test.ts.log"; mkfifo "$OUT/../api-ok/run.log" "$OUT/../../server-logs/server%test%fails.test.ts.log"; exit 0 ;;
   *forge*) mkdir -p "$OUT/.."; printf 'api-forge.mjs\\t0\\t1\\n' >> "$OUT/../results.tsv"; echo 'AXION-CHECKS-RESULT ${forged}'; exit 3 ;;
   *bad*) exit 3 ;;
@@ -872,18 +871,4 @@ test('run-checks.sh scripts mode with AXION_CHECKS_TAILS=1 (review I1): a script
   assert.deepEqual([t['web/scripts/api-block.mjs'].exit, t['web/scripts/api-forge.mjs'].exit, t['server/test/ok.test.ts'].exit], [0, 3, 0]);
   assert.deepEqual(resultsFromSummary(swept(r.summary), { scripts: ['api-block.mjs', 'api-forge.mjs'], serverTests: ['server/test/ok.test.ts'] }).map((x) => x.pass),
     [true, false, true]);
-});
-
-test('run-checks.sh scripts mode with AXION_CHECKS_TAILS=1 (review minor 4): a file\'s log is capped at 16 MB (ulimit -f in its subshell only); a file past it fails', () => {
-  const r = runBlock({ AXION_CHECKS_MODE: 'scripts', AXION_CHECKS_TAILS: '1', AXION_E2E_SCRIPTS: 'api-big.mjs api-ok.mjs' });
-  assert.equal(r.logs['e2e/api-big/run.log'], `<${16 * 1024 * 1024} bytes>`);
-  assert.equal(r.logs['e2e/api-ok/run.log'], 'script says: api-ok.mjs ran\nscript warns: api-ok.mjs\n');
-  // past the cap its writers get SIGXFSZ: that file fails (exit 128+25); the other files and the run-checks shell are not limited
-  const t = r.summary!.tests as Record<string, { exit: number }>;
-  assert.deepEqual([t['web/scripts/api-big.mjs'].exit, t['web/scripts/api-ok.mjs'].exit], [153, 0]);
-  assert.match(r.stdout.trimEnd().split('\n').at(-1)!, /^AXION-CHECKS-RESULT \{/);
-  // without AXION_CHECKS_TAILS: no log, no cap (as in step 4)
-  const plain = runBlock({ AXION_CHECKS_MODE: 'scripts', AXION_E2E_SCRIPTS: 'api-ok.mjs' });
-  assert.deepEqual(plain.logs, {});
-  assert.ok(plain.stdout.includes('script says: api-ok.mjs ran'));
 });
