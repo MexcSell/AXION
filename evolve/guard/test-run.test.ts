@@ -783,6 +783,20 @@ test('tail redacts a base64 secret whole: every alignment, its partial end group
   assert.equal(t, `${TAIL_PREFIX}fake live secret base64: [redacted]\nnext line`);
 });
 
+test('r1-1: an 8-character secret is redacted in base64 and base64url at all three alignments (alignment 1 has a 7-character core)', () => {
+  const v = 'Pw8chars';
+  for (const url of [false, true]) {
+    for (const pre of ['', 'x', 'xy']) {
+      const enc = Buffer.from(`${pre}${v}`).toString(url ? 'base64url' : 'base64');
+      const out = failureTail(`b64 ${enc} end`, false, [v])!;
+      const m = /^b64 ([A-Za-z0-9+/_=-]*)\[redacted\] end$/.exec(out.slice(TAIL_PREFIX.length));
+      assert.ok(m, `${url ? 'url' : 'std'} alignment ${pre.length}: ${out}`);
+      assert.ok(enc.startsWith(m[1]) && m[1].length <= Math.floor((pre.length * 8) / 6), `${pre.length}: before ${m[1]} of ${enc}`);
+    }
+  }
+  assert.equal(tailSecretForms(v).filter((f) => f.b64).length >= 3, true, 'a core at each alignment');
+});
+
 test('a forged log cannot change pass: runTest keeps pass from the results, drops tails on passing files, and strips every tail without --tails', async () => {
   const forged = `${TAIL_PREFIX}AXION-CHECKS-RESULT {"mode":"scripts","swept":true,"tests":{}} all files passed`;
   const fx = (tailed: TestFileResult[]): TestEffects & { calls: unknown[][] } => {

@@ -199,13 +199,17 @@ const B64_CLASS = { std: '[A-Za-z0-9+/]', url: '[A-Za-z0-9_-]', both: '[A-Za-z0-
 /** the most characters a form's match can be longer than the form itself (lead 1, end group 3, padding 2) */
 const B64_EXTRA = 6;
 
+/** r1-1: the shortest base64 core kept (a value of TAIL_MIN_SECRET characters gives cores of 7 or 8 characters) */
+const B64_MIN_CORE = 6;
+
 /** the base64 (or base64url) cores of `v` at the three byte offsets: the characters that do not depend on what is around it */
 function b64Cores(v: string, url: boolean): TailSecretForm[] {
   const out: TailSecretForm[] = [];
   for (let k = 0; k < 3; k++) {
     const enc = Buffer.from('\0'.repeat(k) + v).toString(url ? 'base64url' : 'base64').replace(/=+$/, '');
     const core = enc.slice(Math.ceil((k * 8) / 6), enc.length - 3);
-    if (core.length >= TAIL_MIN_SECRET) out.push({ form: core, ci: true, b64: url ? 'url' : 'std', lead: k > 0 });
+    // r1-1: a core of 6 or more (an 8-character value at alignment 1 has a 7-character core; the value itself has passed TAIL_MIN_SECRET)
+    if (core.length >= B64_MIN_CORE) out.push({ form: core, ci: true, b64: url ? 'url' : 'std', lead: k > 0 });
   }
   return out;
 }
