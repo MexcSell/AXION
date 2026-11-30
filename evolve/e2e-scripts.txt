@@ -36,3 +36,4 @@ api-process-retry.mjs
 api-scorecard-retry.mjs
 api-server-health-retry.mjs
 api-task-review-retry.mjs
+api-hierarchy-retry.mjs
