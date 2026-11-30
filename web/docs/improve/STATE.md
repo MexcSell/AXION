@@ -1,5 +1,14 @@
 # Improvement loop state (resume from here)
 
+## Evolution step 4 (the improver improves itself): live 2026-11-30 00:08Z (`6524cefa`), report `web/docs/evolve/step4-report.md`
+- Proof check before the Guard (new tests must fail on the old code); strategy-as-data (Settings › Evolution, Evolution page);
+  replay benchmark `evolve/bench/tasks.json` (8 tasks, bench base B `0f0c0de3`); daily self-improvement round (on).
+- First round promoted **v2** (GM-written) 02:02Z: train 6/6 vs 5/6, holdout 2/2. Rollback works (`axion-evolve strategy rollback <v>`).
+- Guard: `axion-guard test <ref> [--scripts] [--server-tests] [--base] [--approve --approve-base]` (never deploys). Regression
+  list `evolve/e2e-scripts.txt` = 26 scripts. Test floor 4988.
+- Claude Code cannot stop the runner, install the Guard or approve protected code (permission check): hand those to the owner.
+- Ledger: `.superpowers/sdd/2026-11-29-step4-plan/progress.md` (rulings S4-R18…R37).
+
 ## Evolution step 3 (autonomous loop): done; 24 h run 2026-11-27 20:48Z → 2026-11-28 20:48Z: 5 of 6 criteria passed, chat not measured
 - Report: `web/docs/evolve/step3-report.md`; evidence: `web/docs/evolve/step3-evidence/`.
 - The run: 14 GM ideas, 13 live (M-147…M-160 except M-157, rejected by its checks), probe 1441/1441 minutes 200, 0 rollbacks,
