@@ -694,7 +694,23 @@ export async function runChange(fx: RunnerEffects, m: Mission, opts: { inject: b
   const injected = opts.inject || opts.vacuous === true || opts.defect === true;
   /** P7: an --inject-defect run has one attempt */
   const maxAttempts = isRevert || opts.defect ? 1 : CAPS.attempts;
-  const atk = opts.attacker ?? { supported: false, enabled: false };
+  /**
+   * the Attacker switch as the claim read it; final review Minor 1: read again for every attempt (attackerNow), so a switch-off or the
+   * brake while the change is in flight stops the attacks of its later attempts. C6 stays the claim's: an image without the switch at
+   * the claim gets no step 5 field all change long
+   */
+  let atk = opts.attacker ?? { supported: false, enabled: false };
+  /** the brake turned the Attacker off during this change: off for its remaining attempts, whatever a later read says */
+  let braked = false;
+  const attackerNow = async (): Promise<void> => {
+    if (braked) { atk = { ...atk, enabled: false }; return; }
+    if (!atk.supported) return;
+    try {
+      atk = attackerState(await fx.missions.config());
+    } catch (e) {
+      fx.log(`${m.id}: the Attacker switch could not be read again for attempt ${attempt} (the last state read stands): ${red(msg(e)).slice(0, 200)}`);
+    }
+  };
   /** P7: the --inject-defect attack was reached (an exit before it ends failed "not reached") */
   let attackReached = false;
   /** D5: the usage limit hit during the attack; written when the change ends (a quota pause now would stop the good change at the next checkpoint) */
@@ -944,6 +960,7 @@ export async function runChange(fx: RunnerEffects, m: Mission, opts: { inject: b
       }
 
       // ---- step 5 (S5-R1): the attack, after the proof and before the R34 hold or the Guard; never blocks a good change (S5-R4) ----
+      await attackerNow();
       const skip = attackSkip({ enabled: atk.enabled, revert: isRevert, demo: opts.inject || opts.vacuous === true, held: hits.length > 0, files: d.files });
       if (skip !== null) {
         // C6: recorded (history and mission) only when the live image's config reports the switch: an older image or no settings row
@@ -964,7 +981,7 @@ export async function runChange(fx: RunnerEffects, m: Mission, opts: { inject: b
             hist: (e) => hist({ ...e, ...(e.reason ? { reason: red(e.reason).slice(0, 300) } : {}) }),
             say: (text) => w.say(AGENTS.reviewer, text, { state: 'checking', attempt }) });
         } finally { guardMs += fx.now() - a0; } // attack time: off the wall cap, like the Guard's and the proof's (S5-R3)
-        if (ar.stopped !== undefined) throw new Stop(`Stopped during the attack: ${ar.stopped} (while waiting for the busy Guard).`);
+        if (ar.stopped !== undefined) throw new Stop(`Stopped during the attack: ${ar.stopped}.`);
         if (ar.quota) {
           fx.log(`${m.id}: Claude 1's usage limit was reached during the attack; the quota pause is written when this change ends (D5)`);
           quotaAfter = { until: ar.quota.until, reason: `Claude 1's usage limit was reached (the attacker or its referee, ${m.id} attempt ${attempt})` };
@@ -980,7 +997,7 @@ export async function runChange(fx: RunnerEffects, m: Mission, opts: { inject: b
             : `inject-defect run: missed: the planted defect (the removed line ${planted?.file}:${planted?.line}) was not found; the attack ended ${ar.outcome}.\n${summary}`;
           return await end('failed', 'failed', `${text}\nAn injected run is never held or deployed; nothing was deployed.`, { ...shown, state: 'failed' });
         }
-        await applyBrake(fx, red);
+        if (await applyBrake(fx, red)) braked = true;
         if (ar.outcome === 'defect') {
           feedback = ar.feedback;
           lastRejected = { text: summary, evolve: { state: 'rejected', commit: sha, base } };
@@ -1137,17 +1154,24 @@ function attackSummary(ar: AttackRun, attempt: number): string {
 /**
  * S5-R5: after each attacked attempt (never an injected one), the brake. When it fires: `settings-set {attackerEnabled: false}`, then
  * its history line with why (the window's new start, D4). A failure is logged, never the change's fault; the next attack tries again.
+ * true = the switch was turned off (the change's later attempts are not attacked, Minor 1).
  */
-async function applyBrake(fx: RunnerEffects, red: (s: string) => string): Promise<void> {
+async function applyBrake(fx: RunnerEffects, red: (s: string) => string): Promise<boolean> {
+  let off = false;
   try {
     const b = brake(await fx.readHistory());
-    if (!b.off) return;
+    if (!b.off) return false;
     await fx.missions.settingsSet({ attackerEnabled: false });
+    off = true;
     const why = `the invalid-rate brake turned the Attacker off: ${b.why}. Switch it on again in Settings › Evolution or with: axion-evolve attacker --on`;
     await fx.appendHistory({ event: 'attack', outcome: BRAKE_OUTCOME, reason: why.slice(0, 300) });
     fx.log(why);
+    return true;
   } catch (e) {
-    fx.log(`the attack brake could not turn the Attacker off (tried again after the next attack): ${red(msg(e)).slice(0, 200)}`);
+    fx.log(off ? `the attack brake turned the Attacker off, but its history line was not written: ${red(msg(e)).slice(0, 200)}`
+      : `the attack brake could not turn the Attacker off (tried again after the next attack): ${red(msg(e)).slice(0, 200)}`);
+    // Minor 1: the switch is off once settings-set took it (even if the history line failed): the change's later attempts are not attacked
+    return off;
   }
 }
 

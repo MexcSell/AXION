@@ -2548,6 +2548,39 @@ test('the brake (S5-R5): the 7th invalid of 10 attacked attempts turns the Attac
   assert.ok(!five.calls.some((c) => c.startsWith('settingsSet')));
 });
 
+test('final review Minor 1: the Attacker switch is read per attempt: a switch-off or the brake during the change stops the attacks of its later attempts', async () => {
+  // the owner switches the Attacker off while attempt 1 is attacked (a defect): attempt 2 is not attacked, recorded skipped, and goes live
+  let on = true;
+  let attacks = 0;
+  const off = fake({ config: () => attackCfg(on)(), judgeRun: () => DEFECT,
+    guardTest: (ref, sc, st) => { if (ref.startsWith('incoming/evolve-attack-')) { attacks++; on = false; } return attackFails(() => attacks === 1)(ref, sc, st); } });
+  const r = await once(off.fx, { inject: false });
+  assert.equal(r.kind === 'change' && r.outcome.outcome, 'live', JSON.stringify(r));
+  assert.equal(r.kind === 'change' && r.outcome.attempt, 2);
+  assert.equal(off.attackerInputs.length, 1, 'no attacker run on attempt 2');
+  assert.deepEqual(attackRecords(off.writes).map((a) => [a.outcome, a.attempt]), [['defect', 1], ['skipped', 2]]);
+  assert.match(attackLines(off.history).at(-1)?.reason ?? '', /Attacker is off/);
+  // the brake fires after attempt 1's attack (7 of 8 invalid or an error before it, then this defect): attempt 2 is not attacked even though
+  // the settings read still says on (the fake's settings-set changes nothing)
+  const past: HistoryEntry[] = [{ at: new Date(T0 - 100_000).toISOString(), event: 'note' as const, outcome: 'attacker_on' },
+    ...Array.from({ length: 7 }, (_, i) => ({ at: new Date(T0 - 1000 * (7 - i)).toISOString(), event: 'attack' as const, mission: `M-${300 + i}`, outcome: 'invalid' }))];
+  let n = 0;
+  const br = fake({ config: attackCfg(true), history: past, judgeRun: () => DEFECT,
+    guardTest: (ref, sc, st) => { if (ref.startsWith('incoming/evolve-attack-')) n++; return attackFails(() => n === 1)(ref, sc, st); } });
+  const rb = await once(br.fx, { inject: false });
+  assert.equal(rb.kind === 'change' && rb.outcome.outcome, 'live', JSON.stringify(rb));
+  assert.ok(br.calls.includes('settingsSet:{"attackerEnabled":false}'));
+  assert.equal(br.attackerInputs.length, 1, 'the brake stopped the attack on attempt 2');
+  assert.deepEqual(attackRecords(br.writes).map((a) => [a.outcome, a.attempt]), [['defect', 1], ['skipped', 2]]);
+  // a re-read that fails keeps the last state read: attempt 1 is still attacked
+  let calls = 0;
+  const bad = fake({ config: () => { if (++calls === 2) throw new Error('evolve-missions config: exit 1'); return attackCfg(true)(); } });
+  const rr = await once(bad.fx, { inject: false });
+  assert.equal(rr.kind === 'change' && rr.outcome.outcome, 'live', JSON.stringify(rr));
+  assert.equal(bad.attackerInputs.length, 1);
+  assert.ok(bad.logs.some((l) => /the Attacker switch could not be read again for attempt 1/.test(l)), bad.logs.join('\n'));
+});
+
 test('D5: Claude 1\'s usage limit in the attack → error, the change still goes live (no requeue); the quota pause is written after', async () => {
   const until = T0 + 3_600_000;
   const f = fake({ config: attackCfg(true), attacker: () => ({ ok: false, text: '', timedOut: false, quota: { until } }) });
