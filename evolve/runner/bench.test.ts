@@ -26,8 +26,10 @@ const isRoot = process.getuid?.() === 0;
  */
 const NO_EXEC: Exec = { async run(cmd) { throw new Error(`real Exec in a test (${cmd})`); }, async sleep() {} };
 const NO_DOCKER: Proc = async (cmd, args, po) => { if (cmd === 'docker') throw new Error('real docker in a test'); return realProc(cmd, args, po); };
+/** step 4.1 (F5): never the installed /usr/local/bin/axion-guard: a test that runs the Guard passes its own fake script */
+const NO_GUARD_BIN = join(tmpdir(), 'axion-t4-no-such-guard', 'axion-guard');
 function testEffects(o: EffectsOptions): ReturnType<typeof makeEffects> {
-  return makeEffects({ ...o, proc: o.proc ?? NO_DOCKER, exec: o.exec ?? NO_EXEC, prefix: o.prefix ?? 'axion-t4' });
+  return makeEffects({ ...o, proc: o.proc ?? NO_DOCKER, exec: o.exec ?? NO_EXEC, prefix: o.prefix ?? 'axion-t4', guardBin: o.guardBin ?? NO_GUARD_BIN });
 }
 const SECRET = ['sk', 'ant', 'oat01', randomBytes(24).toString('base64url')].join('-');
 const BASE = 'b'.repeat(40);
