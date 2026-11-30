@@ -132,3 +132,15 @@ Two notes:
 - **S4-R35:** rollback is checked only after a real promotion. It happened, so the check ran.
 - **S4-R36:** the engineer may write its own judge path. Cost: none.
 - **S4-R37:** the 10 newest agent scripts joined the regression list. Cost: about 1 min more per deploy.
+
+## Step 4.1 (follow-ups), live 2026-11-30 12:28Z (`3204bf40`, you ran the approval)
+
+- **F1:** injected demo runs never reach the self-improvement evidence: history lines, a durable `evolve.injected` mark,
+  and a fixed list of the old demos M-141, M-145, M-146 and M-173 (S4-R38).
+- **F3:** a self-improvement round stops after 3 h, with no decision.
+- **F5:** after a reboot, the runner itself rolls back a Guard deploy the reboot cut off, but only when this is provably
+  safe. That means the step is before `switch`, the Guard lock is from another boot, and its pid is dead. In every
+  other case it still waits for you.
+- Review: Spec ✅ Approved, 0 Critical, 0 Important. Checks 4991 passed. Six minor findings are parked in
+  `.superpowers/sdd/2026-11-30-step4-1/review.md`.
+
