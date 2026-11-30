@@ -80,6 +80,12 @@
   .evo-stack .evo-score [aria-label='Tests passed'] { grid-column: 2; grid-row: 2; }
   .evo-stack .evo-score [aria-label='Runner status'] { grid-column: 3; grid-row: 1 / span 2; }
   .evo-stack .evo-runner > div { grid-template-columns: 128px minmax(0, 1fr); }
+  /* step 5 final (fit): with the attack line in the headline card, the sparkline starts at 44 px (its viewBox would make it 79 px)
+     and grows into whatever room the row has; the day rows are 15 px and the headline numbers 8 px apart. The scorecard is then no
+     taller than the runner card, and the Strategy section stays on screen at 1440×900 with every line of the runner and the attacks */
+  .evo-stack .evo-score [aria-label='Tests passed'] .evo-spark { flex: 1 1 44px; height: 44px; min-height: 44px; }
+  .evo-stack .evo-day { line-height: 15px; }
+  .evo-stack .evo-stats { gap: 8px 10px; }
 }
 .evo-stack .evo-runner .chip { white-space: normal; height: auto; min-height: 22px; text-align: left; }
 .evo-strat-sub { font-size: 12px; }
@@ -141,12 +147,23 @@
 
 /* Evolution step 5: the attacker (Settings switch, the scorecard's 7-day attack line, the outcome chip of a change and a mission) */
 .evo-attacker { display: grid; gap: 10px; }
+/* step 5 final (fit): the chip holds its screen-reader text (.sr-only, position: absolute). Unpositioned, that text took .main (the
+   nearest positioned box) as its containing block, so every chip lower in the Changes list stretched the page by its own offset
+   (920 px with 20 changes) instead of staying inside the list's scroll region */
+.evo-attack { position: relative; }
 .evo-attack.good { --h: 150; }
 .evo-attack.warn { --h: 38; }
 .evo-attack.grey { color: var(--text-2); background: var(--panel-2); border-color: var(--border); }
 .evo-attack.warn { box-shadow: 0 0 10px rgba(var(--warn-rgb), .28); }
-.evo-attacks { display: flex; flex-wrap: wrap; align-items: center; column-gap: 8px; row-gap: 2px; margin-top: 10px; padding-top: 8px;
+.evo-attacks { display: flex; flex-wrap: wrap; align-items: center; column-gap: 8px; row-gap: 1px; margin-top: 6px; padding-top: 6px;
   border-top: 1px solid var(--border-soft); font-size: 12.5px; min-width: 0; }
+/* step 5 final (fit): two rows, never three: the heading with its ? and the source note, then the counts (with the "Attacker off"
+   tag). Only the visual order changes: a screen reader still hears the heading, the counts, the help and the note in that order */
+.evo-attacks > .help-btn { order: 1; }
+.evo-attacks-src { order: 2; margin-left: auto; }
+.evo-attacks::after { content: ''; order: 3; flex-basis: 100%; height: 0; }
+.evo-attacks-v, .evo-attacks-v ~ .evo-attacks-off { order: 4; }
+.evo-attacks:not(:has(.evo-attacks-v))::after { content: none; }
 .evo-attacks-h { display: inline-flex; align-items: center; gap: 6px; color: var(--text-2); }
 .evo-attacks-h svg { color: var(--warn); filter: drop-shadow(0 0 6px rgba(var(--warn-rgb), .5)); }
 .evo-attacks-h b { font-weight: 600; }
@@ -158,7 +175,7 @@
 .evo-attacks-n.good > b { color: var(--good); }
 .evo-attacks-n.warn > b { color: var(--warn); }
 .evo-attacks-n.grey > b { color: var(--text-muted); }
-.evo-attacks-off { display: inline-flex; align-items: center; height: 20px; padding: 0 8px; border-radius: 6px; font-size: 11.5px; font-weight: 600;
+.evo-attacks-off { display: inline-flex; align-items: center; height: 18px; padding: 0 8px; border-radius: 6px; font-size: 11.5px; font-weight: 600;
   color: var(--text-2); background: var(--panel-2); border: 1px solid var(--border); }
 .evo-attacks-src { font-size: 11px; }
 .evo-save-error { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; margin-top: 8px; padding: 6px 8px; border-radius: 8px; font-size: 12.5px;
