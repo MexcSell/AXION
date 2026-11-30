@@ -19,6 +19,8 @@ import { HOST_LIMITS } from './limits.ts';
 import { ideaTick } from './ideas.ts';
 import { SEED_STRATEGY } from './strategy.ts';
 import type { GuardTestAnswer } from './proof.ts';
+import type { GuardDeploying, GuardLockInfo } from './reboot.ts';
+import { rebootVerdict } from './reboot.ts';
 
 const SECRET = ['sk', 'ant', 'oat01', randomBytes(24).toString('base64url')].join('-');
 const BASE = 'b'.repeat(40);
@@ -108,6 +110,15 @@ type Script = {
   proposeRun: () => WorkshopRun;
   /** missions.claimable (default: false) */
   claimable: () => boolean;
+  // ---- step 4.1 (F5): an unfinished Guard deploy a host reboot cut off ----
+  /** state.json's deploying at the start (default none; the fake guardDeploying reports it unless `guardDeploying` is given) */
+  deployState: GuardDeploying | null;
+  /** the n-th guardDeployState read (wins over deployState; throw = unreadable) */
+  deployStateAt: (n: number) => GuardDeploying | null;
+  /** the Guard's lock file (default: none) */
+  guardLock: () => GuardLockInfo | null;
+  /** `axion-guard rollback` (default: exit 0 and the deploy cleared) */
+  guardRollback: () => { code: number; text: string; keepDeploying?: true };
 };
 
 const IDEA: IdeaInfo = { title: 'Collapse the files list after 20 files', goal: 'Long file lists push the change report off the screen; collapse them.',
@@ -154,6 +165,10 @@ function fake(s: Partial<Script> = {}) {
   const guardTests: { ref: string; scripts: string[]; serverTests: string[]; approve?: { sha: string; base: string } }[] = [];
   /** step 4 (Task 6): the cycle's calls (kept out of `calls`) */
   const siCalls: string[] = [];
+  /** step 4.1 (F5): state.json's deploying, and every `axion-guard rollback` the runner ran (kept out of `calls`) */
+  let deployState: GuardDeploying | null = s.deployState ?? null;
+  let deployReads = 0;
+  const guardRollbacks: number[] = [];
   const fx: RunnerEffects = {
     missions: {
       async halted() { calls.push('halted'); return s.halted?.() ?? { halted: false }; },
@@ -278,7 +293,22 @@ function fake(s: Partial<Script> = {}) {
     async guardOutcome(sha) { return s.guardOutcome?.(sha) ?? recorded[sha] ?? null; },
     holdsLock: () => true,
     async guardBusy() { return s.guardBusy?.() ?? false; },
-    async guardDeploying() { return s.guardDeploying?.() ?? null; },
+    async guardDeploying() {
+      if (s.guardDeploying) return s.guardDeploying();
+      return deployState ? `state.json: deploying ${deployState.sha.slice(0, 12)} at ${deployState.step} since ${deployState.startedAt}` : null;
+    },
+    async guardDeployState() {
+      const n = deployReads++;
+      if (s.deployStateAt) deployState = s.deployStateAt(n);
+      return deployState ? { ...deployState } : null;
+    },
+    async guardLock() { return s.guardLock?.() ?? null; },
+    async guardRollback() {
+      guardRollbacks.push(now);
+      const { keepDeploying, ...r } = s.guardRollback?.() ?? { code: 0, text: 'rolled back the unfinished deploy' };
+      if (r.code === 0 && !keepDeploying) deployState = null;
+      return r;
+    },
     now: () => now,
     async sleep(ms) { calls.push(`sleep:${ms}`); now += ms; },
     log(m) { logs.push(m); },
@@ -331,7 +361,7 @@ function fake(s: Partial<Script> = {}) {
   };
   const finish = () => writes.filter((w) => w.kind === 'finish');
   return { fx, calls, writes, history, refs, engineerInputs, reviewerDiffs, deployInputs, finish, isPaused: () => paused, ideaInputs, judgeInputs, filed, reviewerMissions,
-    churn, syncs, logs, guard, quota: () => quota, revertInputs, revertsFiled, strategyCalls, guardTests, siCalls, advance: (ms: number) => { now += ms; }, now: () => now,
+    churn, syncs, logs, guard, quota: () => quota, revertInputs, revertsFiled, strategyCalls, guardTests, siCalls, guardRollbacks, advance: (ms: number) => { now += ms; }, now: () => now,
     /** the owner's Retry (or any re-queue): the mission is claimable again */
     requeue: (m: Mission) => { queue.push(m); } };
 }
@@ -961,6 +991,89 @@ test('M2: state.json deploying → nothing claimed (like a halt); an unclear Gua
   assert.match(u.isPaused() ?? '', /unclear.*axion-evolve resume/);
   assert.ok(u.history.some((h) => h.event === 'pause'));
   assert.equal((await once(u.fx, { inject: false })).kind, 'paused');
+});
+
+// ---- step 4.1 (F5): an unfinished Guard deploy a host reboot cut off ----
+const BOOT_NOW = '11111111-1111-4111-8111-111111111111';
+const BOOT_OLD = '22222222-2222-4222-8222-222222222222';
+const DEP = (step: string): GuardDeploying => ({ sha: 'd'.repeat(40), step, startedAt: '2026-11-30T03:50:00.000Z' });
+const OLD_LOCK: GuardLockInfo = { pid: 4242, lockBoot: BOOT_OLD, currentBoot: BOOT_NOW, alive: false };
+
+test('F5: a deploy a reboot cut off before the switch (lock of another boot, its pid dead) is rolled back at startup with a recover line; the tick then claims', async () => {
+  // an open deploy of M-9 (the runner died with the host): settle first (no Guard outcome → recover fails it), then the rollback
+  const open: HistoryEntry = { at: '2026-11-30T03:49:00.000Z', event: 'deploy', mission: 'M-9', attempt: 1, ref: 'incoming/evolve-M-9-a1', commit: 'd'.repeat(40), base: BASE };
+  for (const step of ['lock', 'classify', 'base', 'build', 'checks', 'boot', 'backup', 'migrate', 'start', 'smoke', 'drain']) {
+    const f = fake({ deployState: DEP(step), guardLock: () => OLD_LOCK, history: [open] });
+    const r = await once(f.fx, { inject: false });
+    assert.equal(f.guardRollbacks.length, 1, step);
+    assert.equal(r.kind, 'change', `${step}: ${JSON.stringify(r)}`);
+    const rec = f.history.filter((e) => e.event === 'recover');
+    assert.equal(rec.length, 1);
+    assert.deepEqual({ ...rec[0], at: undefined, reason: undefined }, { at: undefined, event: 'recover', guardRollback: true, sha: 'd'.repeat(40), step, outcome: 'rolled_back', reason: undefined });
+    assert.match(String(rec[0].reason), /^host reboot: axion-guard rollback cleared the unfinished deploy/);
+    // the rollback's outcome is never M-9's own answer: M-9 was settled before it (no rolled_back, no churn, no streak)
+    const m9end = f.history.findIndex((e) => e.event === 'end' && e.mission === 'M-9');
+    assert.ok(m9end >= 0 && m9end < f.history.indexOf(rec[0]), 'settle (the reconcile) comes first');
+    assert.notEqual(f.history[m9end].outcome, 'rolled_back');
+    assert.deepEqual(f.churn, []);
+    // before the claim
+    assert.ok(f.history.indexOf(rec[0]) < f.history.findIndex((e) => e.event === 'claim'));
+  }
+});
+
+test('F5: the halt stays (no rollback) at or after the switch, or whenever the reboot cannot be proved; the tick halts as before', async () => {
+  const cases: [string, Partial<Parameters<typeof fake>[0]>][] = [
+    ['switch', { deployState: DEP('switch'), guardLock: () => OLD_LOCK }],
+    ['watch', { deployState: DEP('watch'), guardLock: () => OLD_LOCK }],
+    ['record', { deployState: DEP('record'), guardLock: () => OLD_LOCK }],
+    ['no lock file', { deployState: DEP('build'), guardLock: () => null }],
+    ['a lock of this boot (pid dead)', { deployState: DEP('build'), guardLock: () => ({ ...OLD_LOCK, lockBoot: BOOT_NOW }) }],
+    ['a live pid', { deployState: DEP('build'), guardLock: () => ({ ...OLD_LOCK, alive: true }) }],
+    ['a lock without a boot id', { deployState: DEP('build'), guardLock: () => ({ ...OLD_LOCK, lockBoot: '' }) }],
+    ['no boot id for this boot', { deployState: DEP('build'), guardLock: () => ({ ...OLD_LOCK, currentBoot: '' }) }],
+    ['a lock without a pid', { deployState: DEP('build'), guardLock: () => ({ ...OLD_LOCK, pid: null }) }],
+    ['an unreadable lock', { deployState: DEP('build'), guardLock: () => { throw new Error('EACCES'); } }],
+    ['an unknown step', { deployState: DEP('reticulate'), guardLock: () => OLD_LOCK }],
+  ];
+  for (const [what, plan] of cases) {
+    const f = fake(plan);
+    const r = await once(f.fx, { inject: false });
+    assert.deepEqual(f.guardRollbacks, [], what);
+    assert.equal(r.kind, 'halted', what);
+    assert.match(r.kind === 'halted' ? r.reason : '', /unfinished deploy .*axion-guard rollback/, what);
+    assert.ok(!f.calls.includes('next'), what);
+    assert.ok(!f.history.some((e) => e.event === 'recover'), what);
+    assert.ok(f.logs.some((l) => /is left for the owner/.test(l)), `${what}: ${f.logs.join(' | ')}`);
+  }
+  // state.json that cannot be read: no rollback (the tick's own read halts as before)
+  const u = fake({ deployStateAt: () => { throw new Error('state.json is invalid: not an object'); }, guardDeploying: () => 'state.json cannot be read: invalid', guardLock: () => OLD_LOCK });
+  assert.equal((await once(u.fx, { inject: false })).kind, 'halted');
+  assert.deepEqual(u.guardRollbacks, []);
+  // the pure rule
+  assert.deepEqual(rebootVerdict(DEP('drain'), OLD_LOCK), { ok: true });
+  assert.equal(rebootVerdict(DEP('switch'), OLD_LOCK).ok, false);
+});
+
+test('F5: a rollback that fails or leaves deploying → a recover line with outcome error, and the halt stays; only at startup (never in a tick)', async () => {
+  const a = fake({ deployState: DEP('build'), guardLock: () => OLD_LOCK, guardRollback: () => ({ code: 4, text: 'axion-guard: a deploy is already running' }) });
+  assert.equal((await once(a.fx, { inject: false })).kind, 'halted');
+  assert.equal(a.guardRollbacks.length, 1);
+  const ra = a.history.find((e) => e.event === 'recover')!;
+  assert.equal(ra.outcome, 'error');
+  assert.match(String(ra.reason), /exited 4, state.json still shows deploying step build .*stays halted for the owner/);
+  const b = fake({ deployState: DEP('checks'), guardLock: () => OLD_LOCK, guardRollback: () => ({ code: 0, text: 'done', keepDeploying: true }) });
+  assert.equal((await once(b.fx, { inject: false })).kind, 'halted');
+  assert.match(String(b.history.find((e) => e.event === 'recover')!.reason), /still shows deploying step checks/);
+  // runForever: startup sees nothing; a deploy that shows up later (provable or not) is never rolled back by a tick
+  let n = 0;
+  const c = fake({ deployStateAt: () => (n++ === 0 ? null : DEP('build')), guardLock: () => OLD_LOCK, guardDeploying: () => (n >= 1 ? 'state.json: deploying dddddddddddd at build' : null), missions: [] });
+  const ticks = await runForever(c.fx, { maxTicks: 3 }).then(() => c.logs.filter((l) => /halted: the Guard has an unfinished deploy/.test(l)).length);
+  assert.ok(ticks >= 1, c.logs.join(' | '));
+  assert.deepEqual(c.guardRollbacks, []);
+  // a stop signal before it: nothing is run
+  const d = fake({ deployState: DEP('build'), guardLock: () => OLD_LOCK, stopping: () => true });
+  await once(d.fx, { inject: false });
+  assert.deepEqual(d.guardRollbacks, []);
 });
 
 test('M3: exit 1 with a live record: live when evolve/main is at the commit (never failed); otherwise unclear (failed + PAUSED)', async () => {

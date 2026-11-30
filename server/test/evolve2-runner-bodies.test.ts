@@ -264,6 +264,10 @@ function fakeRunner(plan: Plan = {}) {
     async guardOutcome(sha) { return recorded[sha] ?? null; },
     async guardBusy() { return false; },
     async guardDeploying() { return null; },
+    // step 4.1 (F5): no unfinished deploy here, so startup never runs the Guard
+    async guardDeployState() { return null; },
+    async guardLock() { return null; },
+    async guardRollback() { throw new Error('not in this test'); },
     async wentLive(id) { return [...wentLive].reverse().find((x) => x.mission === id)?.commit ?? null; },
     now: () => now,
     async sleep(ms) { now += ms; },

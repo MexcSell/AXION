@@ -20,7 +20,8 @@
 // when evolve/main is at the commit (M3). A refused mission write (Gone), an unsettled finish or a runner error is
 // followed at once by that reconcile and `recover` (I3: the mission must not stay working/checking/deploying), recover
 // only when no deploy is left open. Before claiming, an unfinished Guard deploy (state.json `deploying`) stops the tick
-// like a halt (M2); the claim itself checks the run halt (`next`, M7: one container per idle tick).
+// like a halt (M2); the claim itself checks the run halt (`next`, M7: one container per idle tick). Step 4.1 (F5): only at
+// startup, one that a host reboot provably cut off before the switch is rolled back by the runner itself (reboot.ts).
 // `once --inject-failure` (Claude Code's exit demo): the injected commit is never held for approval (a hit or a Guard
 // exit 3 ends the change failed, and approve refuses an injected entry), and if it ever goes live that is an alarm: the
 // mission fails, PAUSED is written, the remedy (axion-guard revert) is logged.
@@ -62,6 +63,8 @@ import type { GuardTestAnswer, ProofFileResult, ProofRun } from './proof.ts';
 import { closeLeftoverBenchRuns } from './bench.ts';
 import type { BenchCli, BenchEffects } from './bench.ts';
 import { selfImproveTick } from './selfimprove.ts';
+import { recoverRebootDeploy } from './reboot.ts';
+import type { GuardDeploying, GuardLockInfo } from './reboot.ts';
 import type { CycleScores, SelfImproveCli, SelfImproveEffects } from './selfimprove.ts';
 
 export type Refusal = { error: string; [k: string]: unknown };
@@ -177,7 +180,14 @@ export type HistoryEntry = {
      * removed tree paths), then one end line (promoted, refused, screened_out, stopped, skipped or error) with the version and the
      * aggregate scores. P7: the day cap counts the distinct `cycle` ids of a UTC day.
      */
-    | 'self-improve';
+    | 'self-improve'
+    /**
+     * step 4.1 (F5): at startup the runner ran `axion-guard rollback` for an unfinished deploy a host reboot cut off (reboot.ts):
+     * `guardRollback`, the deploy's `sha` and `step`, outcome rolled_back (state.json cleared) or error (the halt stays)
+     */
+    | 'recover';
+  /** step 4.1 (F5), on a recover line */
+  guardRollback?: boolean; sha?: string; step?: string;
   mission?: string; attempt?: number; commit?: string; base?: string; ref?: string;
   /** an end's outcome (live, rolled_back, rejected, failed, needs_owner, stopped, gone, error, inject_live, requeued, settled, …) */
   outcome?: string; reason?: string; injected?: boolean; by?: string; since?: string;
@@ -278,6 +288,12 @@ export interface RunnerEffects extends BenchEffects, SelfImproveEffects {
   wentLive(mission: string): Promise<string | null>;
   /** M2: state.json's unfinished deploy (`deploying`), as a reason; null = none. An unreadable state.json is a reason too. */
   guardDeploying(): Promise<string | null>;
+  /** step 4.1 (F5): state.json's `deploying` as it stands; null = none; throws when state.json cannot be read or trusted */
+  guardDeployState(): Promise<GuardDeploying | null>;
+  /** step 4.1 (F5): the Guard's lock file (pid, its boot id, this boot's id, whether the pid is alive); null = no lock file; throws when unreadable */
+  guardLock(): Promise<GuardLockInfo | null>;
+  /** step 4.1 (F5): `axion-guard rollback` (argv only, started like a deploy); its exit code and the tail of its output */
+  guardRollback(): Promise<{ code: number; text: string }>;
   now(): number;
   sleep(ms: number): Promise<void>;
   log(msg: string): void;
@@ -1377,6 +1393,10 @@ export async function startup(fx: RunnerEffects): Promise<void> {
   const secrets = await fx.secrets().catch(() => [] as string[]);
   if (secrets.length === 0) throw new Error('startup: the secrets (secrets/*.env) cannot be read; the runner refuses to write anything unredacted');
   await settle(fx, { wait: true, recover: true, limit: async () => HOST_LIMITS.rollbacksToPause });
+  // step 4.1 (F5): an unfinished Guard deploy a host reboot cut off (before the switch, the lock from another boot, its pid not
+  // running) is rolled back by the runner; anything else stays for the owner (the tick halts on it). After settle: the rollback's
+  // outcome line must never be read as a change's own Guard answer (no rolled_back, no churn, no streak)
+  if (!fx.stopping()) await recoverRebootDeploy(fx);
   // step 4 (C14): seed v1 when the DB holds no strategy (never throws; a failed seed is tried again at the next claim's read)
   if (!fx.stopping()) await seedAtStartup(fx);
 }

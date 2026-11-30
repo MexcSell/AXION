@@ -13,6 +13,7 @@ import type { Exec } from './workshop.ts';
 import { runnerPaths, CAPS, HISTORY_KEEP } from './config.ts';
 import { classify } from '../guard/classify.ts';
 import { gates, loadRules } from './gates.ts';
+import { currentBootId } from '../guard/effects.ts';
 
 const isRoot = process.getuid?.() === 0;
 
@@ -22,8 +23,10 @@ const isRoot = process.getuid?.() === 0;
  */
 const NO_EXEC: Exec = { async run(cmd) { throw new Error(`real Exec in a test (${cmd})`); }, async sleep() {} };
 const NO_DOCKER: Proc = async (cmd, args, po) => { if (cmd === 'docker') throw new Error('real docker in a test'); return realProc(cmd, args, po); };
+/** step 4.1 (F5): never the installed /usr/local/bin/axion-guard: a test that runs the Guard passes its own fake script */
+const NO_GUARD_BIN = join(tmpdir(), 'axion-t4-no-such-guard', 'axion-guard');
 function testEffects(o: EffectsOptions): ReturnType<typeof makeEffects> {
-  return makeEffects({ ...o, proc: o.proc ?? NO_DOCKER, exec: o.exec ?? NO_EXEC, prefix: o.prefix ?? 'axion-t4' });
+  return makeEffects({ ...o, proc: o.proc ?? NO_DOCKER, exec: o.exec ?? NO_EXEC, prefix: o.prefix ?? 'axion-t4', guardBin: o.guardBin ?? NO_GUARD_BIN });
 }
 const SECRET = ['sk', 'ant', 'oat01', randomBytes(24).toString('base64url')].join('-');
 
@@ -367,6 +370,52 @@ test('guardBusy: a lock file of a live pid of this boot is busy; a dead pid or n
   assert.equal(await w.fx.guardBusy(), true);
   writeFileSync(w.paths.guardLock, '999999999\n\n');
   assert.equal(await w.fx.guardBusy(), false);
+});
+
+test('F5 guardLock and guardDeployState: the lock file as found (pid, its boot id, this boot, alive); state.json\'s deploying as it stands', async () => {
+  const w = world();
+  assert.equal(await w.fx.guardLock(), null);
+  const boot = currentBootId();
+  writeFileSync(w.paths.guardLock, `${process.pid}\n${boot}\n`);
+  assert.deepEqual(await w.fx.guardLock(), { pid: process.pid, lockBoot: boot, currentBoot: boot, alive: true });
+  const other = '0a1b2c3d-0000-4000-8000-000000000000';
+  writeFileSync(w.paths.guardLock, `999999999\n${other}\n`);
+  assert.deepEqual(await w.fx.guardLock(), { pid: 999999999, lockBoot: other, currentBoot: boot, alive: false });
+  writeFileSync(w.paths.guardLock, '999999999\n');
+  assert.equal((await w.fx.guardLock())!.lockBoot, '', 'a lock written before M3 has no boot id');
+  writeFileSync(w.paths.guardLock, 'busy\nnot a boot id!\n');
+  assert.deepEqual(await w.fx.guardLock(), { pid: null, lockBoot: '', currentBoot: boot, alive: false });
+  assert.equal(await w.fx.guardDeployState(), null);
+  writeFileSync(join(w.root, 'state.json'), JSON.stringify({ active: 'blue', activeImage: 'x', activeSha: null, previousImage: null, deploying: { sha: 'c'.repeat(40), step: 'build', startedAt: '2026-11-30T03:50:00Z' } }));
+  assert.deepEqual(await w.fx.guardDeployState(), { sha: 'c'.repeat(40), step: 'build', startedAt: '2026-11-30T03:50:00Z' });
+  writeFileSync(join(w.root, 'state.json'), '{bad');
+  await assert.rejects(w.fx.guardDeployState(), /state\.json/);
+});
+
+test('F5 guardRollback: `axion-guard rollback` (argv only, a fake Guard); its exit code and output; its log files go; the default bin is never the installed Guard', async () => {
+  const w = world();
+  // world() passes no guardBin: the test default is a path that does not exist (never /usr/local/bin/axion-guard)
+  const none = await w.fx.guardRollback();
+  assert.equal(none.code, 1);
+  assert.match(none.text, /could not be started/);
+  const bin = join(w.root, 'fake-guard');
+  writeFileSync(bin, `#!/usr/bin/env node
+import { readFileSync, writeFileSync } from 'node:fs';
+writeFileSync(${JSON.stringify(join(w.root, 'guard-argv.json'))}, JSON.stringify(process.argv.slice(2)));
+const f = ${JSON.stringify(join(w.root, 'state.json'))};
+const { deploying, ...rest } = JSON.parse(readFileSync(f, 'utf8'));
+writeFileSync(f, JSON.stringify(rest));
+console.log('rolled back the unfinished deploy of ' + deploying.sha + ' (step ' + deploying.step + '): stopped the candidate slot green; blue unchanged');
+`);
+  chmodSync(bin, 0o755);
+  writeFileSync(join(w.root, 'state.json'), JSON.stringify({ active: 'blue', activeImage: 'x', activeSha: null, previousImage: null, deploying: { sha: 'c'.repeat(40), step: 'build', startedAt: '2026-11-30T03:50:00Z' } }));
+  const fx = testEffects({ paths: w.paths, guardBin: bin, log: () => {}, uidGid: '999:999' });
+  const r = await fx.guardRollback();
+  assert.equal(r.code, 0);
+  assert.match(r.text, /rolled back the unfinished deploy of c{40} \(step build\)/);
+  assert.deepEqual(JSON.parse(readFileSync(join(w.root, 'guard-argv.json'), 'utf8')), ['rollback']);
+  assert.equal(await fx.guardDeployState(), null);
+  assert.deepEqual(readdirSync(join(w.root, 'runner-guard')), []);
 });
 
 test('runner lock: a second holder gets null while the first holds it; released → free again', async () => {

@@ -1238,6 +1238,39 @@ export function makeEffects(o: EffectsOptions): RunnerEffects {
       return d ? `state.json: deploying ${d.sha.slice(0, 12)} at ${d.step} since ${d.startedAt}` : null;
     },
 
+    // ---- step 4.1 (F5): an unfinished deploy a host reboot cut off (reboot.ts decides; these only read and run) ----
+    async guardDeployState() {
+      const d = (await readState(P.root))?.deploying;
+      return d ? { sha: d.sha, step: d.step, startedAt: d.startedAt } : null;
+    },
+
+    async guardLock() {
+      let text: string;
+      try { text = await readFile(P.guardLock, 'utf8'); } catch (e) {
+        if ((e as NodeJS.ErrnoException).code === 'ENOENT') return null;
+        throw e;
+      }
+      // the Guard's own format (guard/effects.ts acquireLock): `<pid>\n<boot_id>\n`
+      const [pidText = '', bootText = ''] = text.split('\n').map((l) => l.trim());
+      const pid = /^[1-9]\d{0,9}$/.test(pidText) ? Number(pidText) : null;
+      return { pid, lockBoot: /^[0-9a-f-]{8,64}$/i.test(bootText) ? bootText : '', currentBoot: currentBootId(), alive: pid !== null && pidAlive(pid) };
+    },
+
+    async guardRollback() {
+      await mkdir(guardLogDir, { recursive: true, mode: 0o700 });
+      await chmod(guardLogDir, 0o700);
+      const stem = join(guardLogDir, `rollback-${hex(4)}`);
+      let code: number;
+      let startErr = '';
+      // argv only, detached like a deploy (a runner stop never kills it halfway); the Guard takes its own lock
+      try { code = await spawnGuard(guardBin, ['rollback'], `${stem}.out`, `${stem}.err`); } catch (e) { code = 1; startErr = `axion-guard could not be started: ${msg(e)}`; }
+      const stdout = await readPart(`${stem}.out`, 'head', 4000);
+      const stderr = await readPart(`${stem}.err`, 'tail', 4000);
+      await rm(`${stem}.out`, { force: true });
+      await rm(`${stem}.err`, { force: true });
+      return { code, text: tail(`${stdout}\n${stderr}\n${startErr}`.trim(), 1000) };
+    },
+
     now: () => Date.now(),
     sleep,
     log,
