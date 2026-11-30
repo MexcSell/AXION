@@ -36,6 +36,12 @@ export const CACHE_DAYS = 7;
 /** spec §6.4: the evidence holds at most the last 30 missions and the last 5 decisions */
 export const EVIDENCE_MISSIONS = 30;
 export const EVIDENCE_DECISIONS = 5;
+/**
+ * S4-R38 (step 4.1): the injected demo missions run before evolve.injected existed (`once --inject-failure`/`--inject-vacuous`).
+ * Their runner-history lines can be trimmed away and the live DB is not backfilled, so they are named here and never reach the
+ * proposer's evidence.
+ */
+export const KNOWN_INJECTED_MISSIONS: readonly string[] = ['M-141', 'M-145', 'M-146', 'M-173'];
 /** the CLI's cap on `strategy-evidence` excludeMissions (CAPS.list) */
 const EXCLUDE_MAX = 500;
 /** S4-R10 and C11: the directories the proposer's tree never holds (plus every *.test.* file anywhere) */
@@ -596,7 +602,7 @@ async function runCycle(fx: RunnerEffects, o: { dryRun: boolean }): Promise<Cycl
     const decisions = decisionsOf(list, { secrets, forbidden });
     // ---- the evidence (S4-R10, S4-R22; F1: no injected demo run) ----
     let injected: string[];
-    try { injected = injectedMissions(await fx.readHistory()); } catch (e) { return await end('error', `the runner history cannot be read, so injected runs cannot be left out of the evidence (${msg(e).slice(0, 200)})`); }
+    try { injected = [...new Set([...KNOWN_INJECTED_MISSIONS, ...injectedMissions(await fx.readHistory())])].sort(); } catch (e) { return await end('error', `the runner history cannot be read, so injected runs cannot be left out of the evidence (${msg(e).slice(0, 200)})`); }
     // the task set's missions first (the CLI takes at most 500); an injected mission past that is still dropped by cleanEvidence
     const excludeMissions = [...new Set([...forbidden.missions, ...injected])].slice(0, EXCLUDE_MAX);
     let raw: EvidenceMission[];

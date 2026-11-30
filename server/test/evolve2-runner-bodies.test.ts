@@ -745,7 +745,7 @@ describe('step 4 (Task 6): the self-improvement cycle through the real mission C
     const r = await selfImproveTick(f.fx, HOST_LIMITS, cfg);
     expect(r, JSON.stringify(f.bodies.filter((b) => b.code !== 0))).toEqual({ kind: 'self-improve', outcome: 'promoted', version: 2 });
     expect(f.bodies.filter((b) => b.code !== 0)).toEqual([]);
-    expect(f.bodies.find((b) => b.cmd === 'strategy-evidence')?.body).toEqual({ since: '2026-11-29T00:00:00.000Z', excludeMissions: ['M-1', 'M-2', 'M-3'], limit: 30 });
+    expect(f.bodies.find((b) => b.cmd === 'strategy-evidence')?.body).toEqual({ since: '2026-11-29T00:00:00.000Z', excludeMissions: ['M-1', 'M-2', 'M-3', 'M-141', 'M-145', 'M-146', 'M-173'], limit: 30 });
     expect(await strategies()).toEqual([{ version: 1, state: 'retired', parent_version: null, proposed_by: 'seed' }, { version: 2, state: 'active', parent_version: 1, proposed_by: 'gm' }]);
     const runs = (await t.pool.query('select strategy_version, split, state, purpose, solved, total from evolve_bench_runs order by started_at, id')).rows;
     expect(runs).toEqual([

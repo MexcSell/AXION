@@ -8,7 +8,7 @@ import { mkdirSync, mkdtempSync, existsSync, symlinkSync, writeFileSync } from '
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
-  cleanEvidence, coolingOff, cyclesToday, decide, decisionsOf, EVIDENCE_CLOSE, evidenceOpenTag, forbiddenOf, namesTask, overrideHit, parseProposal, parseScreen,
+  cleanEvidence, coolingOff, KNOWN_INJECTED_MISSIONS, cyclesToday, decide, decisionsOf, EVIDENCE_CLOSE, evidenceOpenTag, forbiddenOf, namesTask, overrideHit, parseProposal, parseScreen,
   preScreen, proposeDryRun, proposerDrops, proposerPrompt, regressions, screenPrompt, scrubber, selfImproveTick, trainCheck,
 } from './selfimprove.ts';
 import type { EvidenceMission, StrategyBench } from './selfimprove.ts';
@@ -305,7 +305,7 @@ test('the evidence given to the proposer has no excluded mission and no judge pa
   const r = await tick(f);
   assert.equal(r?.outcome, 'promoted');
   // the CLI was asked for missions after the task set was built, without any task-set mission (both splits and the skipped ones)
-  assert.deepEqual(f.evidenceQueries, [{ since: BUILT, excludeMissions: ['M-139', 'M-148', 'M-151', 'M-152'], limit: 30 }]);
+  assert.deepEqual(f.evidenceQueries, [{ since: BUILT, excludeMissions: ['M-139', 'M-148', 'M-151', 'M-152', 'M-141', 'M-145', 'M-146', 'M-173'], limit: 30 }]);
   const prompt = f.proposeInputs[0].prompt;
   for (const x of FORBIDDEN_TEXT) assert.ok(!prompt.includes(x), `the proposer prompt holds ${x}`);
   assert.ok(!prompt.includes('Rebuild what'), 'no task request');
@@ -731,7 +731,7 @@ test('F1: injected demo runs never reach the proposer: their missions are exclud
   ];
   const f = fake({ history, evidence });
   assert.equal((await tick(f))?.outcome, 'promoted');
-  assert.deepEqual(f.evidenceQueries, [{ since: BUILT, excludeMissions: ['M-139', 'M-148', 'M-151', 'M-152', 'M-171', 'M-173'], limit: 30 }]);
+  assert.deepEqual(f.evidenceQueries, [{ since: BUILT, excludeMissions: ['M-139', 'M-148', 'M-151', 'M-152', 'M-141', 'M-145', 'M-146', 'M-171', 'M-173'], limit: 30 }]);
   const prompt = f.proposeInputs[0].prompt;
   for (const x of ['M-171', 'M-173', 'INJECTED-FAILURE-DEMO', 'INJECTED-VACUOUS-DEMO', 'inject-failure run']) assert.ok(!prompt.includes(x), `the proposer prompt holds ${x}`);
   assert.ok(prompt.includes('M-172') && prompt.includes('A real change that went live'));
@@ -751,4 +751,17 @@ test('F1: injected demo runs never reach the proposer: their missions are exclud
   (h.fx as { readHistory: () => Promise<HistoryEntry[]> }).readHistory = async () => { throw new Error('EIO'); };
   assert.equal((await proposeDryRun(h.fx)).outcome, 'error');
   assert.ok(!h.calls.includes('propose') && !h.calls.includes('strategyEvidence'));
+});
+
+test('S4-R38: the known older injected demo missions (M-141, M-145, M-146, M-173) are excluded with no runner-history line of theirs', async () => {
+  assert.deepEqual([...KNOWN_INJECTED_MISSIONS], ['M-141', 'M-145', 'M-146', 'M-173']);
+  const evidence = ['M-141', 'M-145', 'M-146', 'M-173'].map((id) => evid(id, '2026-11-29T08:00:00.000Z', { title: `OLD-DEMO-${id}` }))
+    .concat(evid('M-172', '2026-11-29T08:30:00.000Z', { title: 'A real change' }));
+  const f = fake({ history: [], evidence });
+  assert.equal((await tick(f))?.outcome, 'promoted');
+  const q = f.evidenceQueries[0] as { excludeMissions: string[] };
+  for (const id of KNOWN_INJECTED_MISSIONS) assert.ok(q.excludeMissions.includes(id), id);
+  const prompt = f.proposeInputs[0].prompt;
+  for (const id of KNOWN_INJECTED_MISSIONS) assert.ok(!prompt.includes(id) && !prompt.includes(`OLD-DEMO-${id}`), id);
+  assert.ok(prompt.includes('A real change'));
 });
