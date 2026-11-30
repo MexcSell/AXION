@@ -1,15 +1,19 @@
 // api mode, evolution step 5 (Task 4): the attacker in Settings › Evolution, on the Evolution page and on a mission.
 // The e2e-only harness server/src/cli/e2e-attacker-fixture.ts (Task 2, C4; it refuses any database that is not axion_e2e*, listed in
-// c66) is given this script's own four improve missions (DEMO missions are hidden) and seeds, in that order, an evolve record with an
-// attack (survived, attempt 2 / defect, rejected in attempt 1 / invalid / error), one Changes row per mission, and a runner status with
-// the 7-day `attacks` counts. It prints one JSON line { tenant, missions: [{id, commit, outcome, attack}], attacks }. An administrator then sees:
-//  - Settings › Evolution: an "Attacker" switch with a ? help, off by default (S5-R7); it turns on, is stored on the server and stays on
-//    after a reload; the page fits one screen at 1440×900;
-//  - Evolution › Scorecard: the line "Attacks (7 days): N survived · M defects found · K invalid" with the counts the API reports,
-//    labelled "from recent runner history" (D7), with a ? help; no line when the runner reports no counts (an older runner);
-//  - Evolution › Changes and the missions: each seeded change's attack outcome chip; the defect reads "Defect found in attempt 1" (P4);
-//  - every chip look (survived green, defect amber "found in attempt n", invalid / error / skipped / missed grey, none before step 5)
-//    from a mocked scorecard (a defect can never reach a real Changes row, P4), and both tabs fit one screen at 1440×900;
+// c66) is given this script's own four improve missions (DEMO missions are hidden) and seeds, in that order: survived (live after
+// attempt 2), defect (rejected after a defect in its last attempt, 3: no Changes row, so it shows on the mission and in the counts
+// only), invalid (live) and error (live), each record with its own attempt (S5-R13); a Changes row for each live one; and a runner
+// status with the 7-day `attacks` counts. It prints one JSON line { tenant, missions: [{id, commit, state, row, attack}], attacks }:
+// every expected value below comes from that output. e2e-strategy-fixture.ts loads a full Strategy section too. An administrator sees:
+//  - Settings › Evolution: an "Attacker" switch (name = its visible label "Attacker tests each change") with a ? help, off by default
+//    (S5-R7); it turns on, is stored and stays on after a reload; a failed save shows inline (role=alert, Retry); the page fits one
+//    screen at 1440×900 off, on, and on with a paused loop and the longest pause reason;
+//  - Evolution › Scorecard (real fixture data): "Attacks (7 days): N survived · M defects found · K invalid" read as a 3-item list,
+//    labelled "from recent runner history" (D7), with a ? help, and the page fits 1440×900 with the full Strategy section; with the
+//    Attacker off the counts get an "Attacker off" tag, and with nothing counted the line says only "Attacker off" (no zeros);
+//  - Evolution › Changes and the missions: each seeded chip (no Changes row for the defect); "Defect found in attempt 3" on its mission;
+//  - every chip look from a mocked scorecard (survived green, defect amber, invalid / error / missed grey, no chip for skipped or before
+//    step 5), and both tabs fit 1440×900; an older runner (no counts) gets no line;
 //  - a failed scorecard load shows a role=alert with Retry, and the Retry click itself re-reads (the mocked failure holds until then).
 // Run: ./scripts/api-e2e.sh api-evolve-attacker.mjs  (the base URL comes from _base.mjs)
 import { chromium } from 'playwright';
@@ -32,88 +36,163 @@ const get = async (path) => { const r = await p.request.get(base + '/api/v1' + p
 const fits = () => p.evaluate(() => { const m = document.querySelector('main'); return m ? m.scrollHeight - m.clientHeight : 999; });
 const text = async (loc) => ((await loc.first().textContent({ timeout: 2000 }).catch(() => '')) ?? '').replace(/\s+/g, ' ').trim();
 const LINE = (a) => `Attacks (7 days): ${a.survived} survived · ${a.defect} defects found · ${a.invalid} invalid`;
-const LABEL = { survived: 'Attack survived', defect: 'Defect found', invalid: 'Attack invalid', error: 'Attack error', skipped: 'Not attacked', missed: 'Defect missed' };
-const TONE = { survived: 'good', defect: 'warn', invalid: 'grey', error: 'grey', skipped: 'grey', missed: 'grey' };
+const LABEL = { survived: 'Attack survived', defect: 'Defect found', invalid: 'Attack invalid', error: 'Attack error', missed: 'Defect missed' };
+const TONE = { survived: 'good', defect: 'warn', invalid: 'grey', error: 'grey', missed: 'grey' };
+/** what a chip should read: "Defect found in attempt n" when the record names its attempt */
+const want = (a) => (a.outcome === 'defect' && Number.isInteger(a.attempt) && a.attempt > 0 ? `Defect found in attempt ${a.attempt}` : LABEL[a.outcome]);
+/** the visible line: its heading, then the list items joined the way the CSS separators show them */
+const lineText = (loc) => loc.first().evaluate((el) => {
+  const h = el.querySelector('.evo-attacks-h')?.textContent?.trim() ?? '';
+  const items = [...el.querySelectorAll('[data-attacks-line] > li')].map((li) => li.textContent.replace(/\s+/g, ' ').trim());
+  return items.length ? `${h} ${items.join(' · ')}` : h;
+}, null, { timeout: 2000 }).catch(() => '');
+const sameCounts = (a, b) => !!a && !!b && ['survived', 'defect', 'invalid', 'error', 'sinceDays'].every((k) => a[k] === b[k]);
+const run = (file, args = []) => {
+  const out = execFileSync('node', ['--env-file=.env', '--import', 'tsx', `src/cli/${file}`, ...args], {
+    cwd: new URL('../../server/', import.meta.url).pathname, encoding: 'utf8', stdio: ['ignore', 'pipe', 'inherit'], timeout: 60000,
+  });
+  return JSON.parse(out.trim().split('\n').pop());
+};
+
 
 try {
-  // 0. this script's own improve missions (an administrator's "Improve AXION itself"), made attacked changes by the fixture (e2e database only)
+  // 0. this script's own improve missions (an administrator's "Improve AXION itself"), made attacked changes by the fixture (e2e database
+  // only), and the strategy fixture's full Strategy section, so every fit below is measured with real, full data
   const me = await (await p.request.get(base + '/api/v1/me')).json();
+  const csrf = me.me?.csrf;
   const own = [];
   for (let i = 1; i <= 4; i++) {
-    const r = await p.request.post(base + '/api/v1/missions', { data: { text: `Attacker check change ${i}.`, files: [], shared: false, improve: true }, headers: { 'x-csrf': me.me.csrf, 'idempotency-key': `evolve-attacker-${i}-${Date.now()}` } });
-    const id = (await r.json().catch(() => ({}))).mission?.id;
-    if (id) own.push(id);
+    const r = await p.request.post(base + '/api/v1/missions', { data: { text: `Attacker check change ${i}.`, files: [], shared: false, improve: true }, headers: { 'x-csrf': csrf, 'idempotency-key': `evolve-attacker-${i}-${Date.now()}` } });
+    const body = await r.json().catch(() => ({}));
+    if (body.mission?.id) own.push(body.mission.id);
+    else check(`improve mission ${i} was created`, false, `${r.status()} ${JSON.stringify(body).slice(0, 160)}`);
   }
   check('four improve missions of this script were created', own.length === 4, JSON.stringify(own));
   let fx = null;
-  try {
-    const out = execFileSync('node', ['--env-file=.env', '--import', 'tsx', 'src/cli/e2e-attacker-fixture.ts', ...own], {
-      cwd: new URL('../../server/', import.meta.url).pathname, encoding: 'utf8', stdio: ['ignore', 'pipe', 'inherit'], timeout: 60000,
-    });
-    fx = JSON.parse(out.trim().split('\n').pop());
-  } catch (e) { check('the attacker fixture ran', false, String(e.message ?? e).split('\n')[0]); }
+  try { fx = run('e2e-attacker-fixture.ts', own); } catch (e) { check('the attacker fixture ran', false, String(e.message ?? e).split('\n')[0]); }
+  try { run('e2e-strategy-fixture.ts'); } catch (e) { check('the strategy fixture ran', false, String(e.message ?? e).split('\n')[0]); }
   const seeded = Array.isArray(fx?.missions) ? fx.missions : [];
-  check('the attacker fixture seeded the four missions', seeded.length === 4 && seeded.every((m, i) => m.id === own[i] && typeof m.attack?.outcome === 'string'), JSON.stringify(fx).slice(0, 300));
+  check('the attacker fixture seeded the four missions, each attack with its outcome', seeded.length === 4 && seeded.every((m, i) => m.id === own[i] && typeof m.attack?.outcome === 'string' && m.commit),
+    JSON.stringify(fx).slice(0, 300));
+  const expected = fx?.attacks ?? null;
+  const defect = seeded.find((m) => m.attack?.outcome === 'defect') ?? null;
+  check('the fixture seeded a defect (P4: "found in attempt n")', !!defect && Number.isInteger(defect.attack.attempt), JSON.stringify(defect));
 
-  // what the API reports is what the page must show (never hard-coded fixture numbers)
+  // the API carries exactly what the fixture printed (a Task 2 regression on the counts or on `attempt` fails here)
   const sc = await get('/evolve/scorecard?days=14');
-  const attacks = sc.body?.runner?.attacks;
-  check('GET /evolve/scorecard: the runner reports the 7-day attack counts', sc.status === 200 && !!attacks && ['survived', 'defect', 'invalid', 'error'].every((k) => Number.isInteger(attacks[k])) && attacks.sinceDays === 7,
-    `${sc.status} ${JSON.stringify(attacks)}`);
-  const changes = seeded.map((m) => (sc.body?.changes ?? []).find((c) => c.mission === m.id && c.commit === m.commit) ?? null);
-  check('GET /evolve/scorecard: each seeded change carries its attack outcome and attempt', changes.every((c, i) => c?.attack?.outcome === seeded[i].attack.outcome && Number.isInteger(c?.attack?.attempt)),
-    JSON.stringify(changes.map((c) => c?.attack ?? null)));
-  const defect = changes.find((c) => c?.attack?.outcome === 'defect') ?? null;
-  check('the seeded changes include a defect (P4: "found in attempt n")', !!defect);
+  check('GET /evolve/scorecard: runner.attacks equals the fixture\'s counts', sc.status === 200 && sameCounts(sc.body?.runner?.attacks, expected), `${sc.status} ${JSON.stringify(sc.body?.runner?.attacks)} vs ${JSON.stringify(expected)}`);
+  for (const m of seeded) {
+    const row = (sc.body?.changes ?? []).find((c) => c.mission === m.id) ?? null;
+    if (m.row === null) { check(`GET /evolve/scorecard: ${m.id} (${m.attack.outcome}, ${m.state}) has no Changes row`, row === null, JSON.stringify(row).slice(0, 160)); continue; }
+    check(`GET /evolve/scorecard: ${m.id} has its ${m.row} row with attack ${m.attack.outcome}${m.attack.attempt ? `, attempt ${m.attack.attempt}` : ''}`,
+      !!row && row.outcome === m.row && row.commit === m.commit && row.attack?.outcome === m.attack.outcome && (m.attack.attempt == null || row.attack?.attempt === m.attack.attempt), JSON.stringify(row?.attack ?? null));
+  }
 
-  // 1. Settings › Evolution: the Attacker switch, off by default (S5-R7), stored, kept after a reload
+  // 1. Settings › Evolution: the Attacker switch, off by default (S5-R7), stored, kept after a reload; the fit in every state
   const s0 = await get('/evolve/settings');
   check('GET /evolve/settings: attackerEnabled is false by default', s0.status === 200 && s0.body?.settings?.attackerEnabled === false, `${s0.status} ${JSON.stringify(s0.body?.settings?.attackerEnabled)}`);
   await goto('/settings?tab=evolution');
   const sw = p.getByRole('switch', { name: 'Attacker' });
   check('Settings: the Attacker switch renders', await until(async () => (await sw.count()) === 1, 15000));
+  check('Settings: the switch\'s accessible name is its visible label', (await p.getByRole('switch', { name: 'Attacker tests each change', exact: true }).count()) === 1
+    && (await text(p.locator('#evo-attacker-l'))) === 'Attacker tests each change');
   check('Settings: the Attacker panel has a ? help', (await p.locator('[data-help-key="settings.evolution.attacker"]').count()) === 1);
   check('Settings: the switch is off by default', (await sw.getAttribute('aria-checked')) === 'false');
-  check('Settings: the page fits one screen at 1440×900 (with the Attacker panel)', (await fits()) <= 2, String(await fits()));
+  check('Settings: the Strategy select is loaded (strategy fixture)', await until(async () => (await p.locator('#evo-strategy-select option').count()) >= 2, 10000));
+  check('Settings: the page fits one screen at 1440×900 (Attacker off)', (await fits()) <= 2, String(await fits()));
   await sw.click();
   check('Settings: the switch turns on', await until(async () => (await sw.getAttribute('aria-checked')) === 'true'));
   check('Settings: the server stored attackerEnabled = true', await until(async () => (await get('/evolve/settings')).body?.settings?.attackerEnabled === true));
-  check('Settings: the on text explains the attack', /attacker agent writes up to 3 tests/.test(await text(p.locator('[data-attacker]'))));
+  check('Settings: the on text explains the attack', /up to 3 attack tests/.test(await text(p.locator('#evo-attacker-d'))));
+  check('Settings: the page fits one screen at 1440×900 (Attacker on, the longer text)', (await fits()) <= 2, String(await fits()));
   await goto('/settings?tab=evolution');
   check('Settings: after a reload the switch is still on', await until(async () => (await p.getByRole('switch', { name: 'Attacker' }).getAttribute('aria-checked')) === 'true', 15000));
-  await p.getByRole('switch', { name: 'Attacker' }).click();
-  check('Settings: the switch turns off again and the server stores false', await until(async () => (await p.getByRole('switch', { name: 'Attacker' }).getAttribute('aria-checked')) === 'false')
-    && await until(async () => (await get('/evolve/settings')).body?.settings?.attackerEnabled === false));
 
-  // 2. Evolution › Scorecard: the 7-day line from the seeded runner status
+  // the tallest state: the loop paused with the longest reason and a paused runner, the Attacker on
+  const setRe = /\/api\/v1\/evolve\/settings(\?|$)/;
+  const reason = 'Checking last night\'s rollback of the missions list change before anything else goes live; the attacker found two defects worth a closer look today.'.padEnd(200, '.').slice(0, 200);
+  await p.route(setRe, async (route) => {
+    if (route.request().method() !== 'GET') return route.continue();
+    const res = await route.fetch();
+    const j = await res.json();
+    j.settings = { ...j.settings, paused: true, pauseReason: reason, attackerEnabled: true };
+    j.runner = { ...(j.runner ?? {}), at: new Date().toISOString(), paused: 'quota: usage limit reached on Claude 1', quotaUntil: new Date().toISOString(), streak: 1, changesToday: 3,
+      limits: { changesPerDay: 12, wallMinutes: 45, engineerMinutes: 30, rollbacksToPause: 2, ideasEnabled: true }, blockedAreas: ['server'], lastIdeaAt: null };
+    return route.fulfill({ response: res, json: j });
+  });
+  await goto('/settings?tab=evolution');
+  check('Settings (paused, longest reason, Attacker on): rendered', await until(async () => (await p.locator('[data-paused="1"]').count()) >= 1 && (await sw.getAttribute('aria-checked')) === 'true', 15000));
+  check('Settings (paused, longest reason, Attacker on): the page fits one screen at 1440×900', (await fits()) <= 2, String(await fits()));
+  await p.unroute(setRe).catch(() => {});
+
+  // a failed save shows inline in the Attacker panel (role=alert) with Retry, besides the toast; the failure holds until the Retry click
+  await goto('/settings?tab=evolution');
+  await until(async () => (await sw.getAttribute('aria-checked')) === 'true', 15000);
+  let putFail = true, puts = 0;
+  await p.route(setRe, (route) => {
+    if (route.request().method() !== 'PUT') return route.continue();
+    puts++;
+    return putFail ? route.fulfill({ status: 500, contentType: 'application/json', body: JSON.stringify({ code: 'INTERNAL', message: 'mocked failure' }) }) : route.continue();
+  });
+  await sw.click();
+  const saveErr = p.locator('[role=alert][data-save-error="attacker"]');
+  check('Settings: a failed save shows inline in the Attacker panel (role=alert)', await until(async () => (await saveErr.count()) === 1, 10000) && /Turning the Attacker off failed/.test(await text(saveErr)), await text(saveErr));
+  check('Settings: after the failed save the switch still shows the stored state (on)', (await sw.getAttribute('aria-checked')) === 'true');
+  putFail = false;
+  await saveErr.getByRole('button', { name: 'Retry' }).click();
+  check('Settings: Retry sends the save again and the inline error goes away', await until(async () => (await saveErr.count()) === 0 && (await sw.getAttribute('aria-checked')) === 'false', 10000) && puts >= 2, String(puts));
+  check('Settings: the server stored attackerEnabled = false after the Retry', await until(async () => (await get('/evolve/settings')).body?.settings?.attackerEnabled === false));
+  await p.unroute(setRe).catch(() => {});
+  await sw.click();
+  check('Settings: the switch is on again for the scorecard checks', await until(async () => (await get('/evolve/settings')).body?.settings?.attackerEnabled === true));
+
+  // 2. Evolution › Scorecard with the real fixture data: the line, its note and help, and the fit with the full Strategy section
   await goto('/evolve?tab=scorecard');
   const line = p.locator('[data-attacks]');
   check('Scorecard: the attack line renders', await until(async () => (await line.count()) === 1, 15000));
-  if (attacks) check('Scorecard: the line reads the counts the API reports', (await text(line)).includes(LINE(attacks)), `"${await text(line)}" vs "${LINE(attacks)}"`);
+  if (expected) check('Scorecard: the line reads the fixture\'s counts', (await lineText(line)) === LINE(expected), `"${await lineText(line)}" vs "${LINE(expected)}"`);
+  check('Scorecard: the counts are a list of 3 items (no run-together text for screen readers)', (await line.locator('ul[data-attacks-line] > li').count()) === 3);
   check('Scorecard: the counts are labelled "from recent runner history" (D7)', (await text(line.locator('[data-attacks-source]'))) === 'from recent runner history');
   check('Scorecard: the attack line has a ? help', (await line.locator('[data-help-key="evolve.attacks"]').count()) === 1);
+  check('Scorecard: with the Attacker on there is no "Attacker off" tag', (await line.locator('[data-attacks-off]').count()) === 0);
+  const sec = p.locator('section[data-strategy]');
+  check('Scorecard (real data): the Strategy section is loaded (v1 active)', await until(async () => (await sec.locator('[data-active-version]').getAttribute('data-active-version')) === '1', 10000));
+  check('Scorecard (real data): the page fits one screen at 1440×900', (await fits()) <= 2, String(await fits()));
+  const realRegion = await p.evaluate(() => { const r = [...document.querySelectorAll('main .fit-scroll')].find((e) => e.offsetParent); return r ? r.scrollHeight - r.clientHeight : -1; });
+  check('Scorecard (real data): no scrolling in the page body', realRegion >= 0 && realRegion <= 2, String(realRegion));
+  const rl = await line.boundingBox(), rs = await sec.boundingBox().catch(() => null);
+  check('Scorecard (real data): the attack line and the Strategy section are on screen', !!rl && !!rs && rl.y + rl.height <= 901 && rs.y + rs.height <= 901, `${rl ? Math.round(rl.y + rl.height) : '-'} / ${rs ? Math.round(rs.y + rs.height) : '-'}`);
 
-  // 3. Evolution › Changes and the missions: each seeded change's chip; the defect names its attempt (P4)
+  // the Attacker off with counts still in the window (the brake may have turned it off): the counts stay, with an "Attacker off" tag
+  const off = await p.request.put(base + '/api/v1/evolve/settings', { data: { attackerEnabled: false }, headers: { 'x-csrf': csrf } });
+  check('PUT /evolve/settings {attackerEnabled:false} (the page session)', off.status() === 200, String(off.status()));
+  await goto('/evolve?tab=scorecard');
+  check('Scorecard (Attacker off, counts in the window): the counts stay, with an "Attacker off" tag', await until(async () => (await line.locator('[data-attacks-off]').count()) === 1, 15000)
+    && (!expected || (await lineText(line)) === LINE(expected)), await text(line));
+
+  // 3. Evolution › Changes and the missions: each seeded chip, from the fixture's output; the defect has no row, only its mission
   await goto('/evolve?tab=changes');
   const rowOf = (m) => p.locator('li.evo-change', { has: p.locator(`a.evo-link[href="/missions/${m}"]`) }).first();
-  check('Changes: the seeded changes are listed', await until(async () => (await rowOf(own[0]).count()) === 1, 15000));
-  for (const c of changes) {
-    if (!c) continue;
-    const chip = rowOf(c.mission).locator('[data-attack]');
-    const want = c.attack.outcome === 'defect' ? `Defect found in attempt ${c.attack.attempt}` : LABEL[c.attack.outcome];
-    check(`Changes: ${c.mission} shows its attack chip "${want}"`, (await chip.getAttribute('data-attack', { timeout: 3000 }).catch(() => null)) === c.attack.outcome && (await text(chip)) === want, await text(chip));
+  const firstRow = seeded.find((m) => m.row !== null);
+  check('Changes: the seeded changes are listed', !!firstRow && await until(async () => (await rowOf(firstRow.id).count()) === 1, 15000));
+  for (const m of seeded) {
+    if (m.row === null) { check(`Changes: ${m.id} (${m.attack.outcome}, no Guard outcome) is not listed`, (await rowOf(m.id).count()) === 0); continue; }
+    const chip = rowOf(m.id).locator('[data-attack]');
+    check(`Changes: ${m.id} shows "${want(m.attack)}"`, (await chip.getAttribute('data-attack', { timeout: 3000 }).catch(() => null)) === m.attack.outcome && (await text(chip.locator('[data-attack-label]'))) === want(m.attack),
+      await text(chip.locator('[data-attack-label]')));
+    check(`Changes: ${m.id}'s chip explains itself without hover (screen-reader text)`, (await chip.locator('.sr-only').count()) === 1 && (await text(chip.locator('.sr-only'))).length > 10);
   }
   const mchip = p.locator('.evo [data-attack]');
-  for (const c of [changes[0], defect]) {
-    if (!c) continue;
-    await goto(`/missions/${c.mission}?tab=results`);
-    check(`Mission ${c.mission}: the change header shows the attack chip`, await until(async () => (await mchip.count()) === 1, 15000));
-    const want = c.attack.outcome === 'defect' ? `Defect found in attempt ${c.attack.attempt}` : LABEL[c.attack.outcome];
-    check(`Mission ${c.mission}: the chip reads "${want}"`, (await mchip.getAttribute('data-attack')) === c.attack.outcome && (await text(mchip)) === want, await text(mchip));
+  for (const m of seeded) {
+    await goto(`/missions/${m.id}?tab=results`);
+    check(`Mission ${m.id}: the change header shows the attack chip`, await until(async () => (await mchip.count()) === 1, 15000));
+    check(`Mission ${m.id}: the chip reads "${want(m.attack)}"`, (await mchip.getAttribute('data-attack')) === m.attack.outcome && (await text(mchip.locator('[data-attack-label]'))) === want(m.attack),
+      await text(mchip.locator('[data-attack-label]')));
   }
+  if (defect) check(`Mission ${defect.id}: the defect reads "Defect found in attempt ${defect.attack.attempt}"`, want(defect.attack) === `Defect found in attempt ${defect.attack.attempt}`);
 
   // 4. every chip look and the one-screen fit, from a full mocked scorecard (a paused runner with every line and the counts, 14 busy
-  // days, a sparkline, one change per outcome plus one from before step 5)
+  // days, a sparkline, one change per outcome plus one from before step 5). The Attacker is off now (section 2).
   const now = new Date().toISOString();
   const mk = (n, outcome, attack) => ({ commit: `${String(n).padStart(2, '0')}${'a'.repeat(38)}`, at: now, outcome, failedStep: null, mission: `M-9${n}`, title: `Attacked change ${n}`, owner: 'Luca', origin: n % 2 ? 'owner' : 'idea',
     testsPassed: 4900 + n, rollbackSeconds: outcome === 'rolled_back' ? 95 : null, thumb: null, revert: null, canVote: outcome === 'live', ...(attack === undefined ? {} : { attack }) });
@@ -138,8 +217,7 @@ try {
   const scoreRe = /\/api\/v1\/evolve\/scorecard(\?|$)/;
   let served = full;
   await p.route(scoreRe, (route) => (route.request().method() === 'GET' ? route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(served) }) : route.continue()));
-  // a full Strategy section under the scorecard (as api-evolve-strategy.mjs seeds it: 3 versions, 5 bench runs), so the fit is measured
-  // with the attack line AND the tallest Strategy section (this script runs no strategy fixture); the server answers bare arrays
+  // the same full Strategy section as the fixture's (3 versions, 5 bench runs), mocked so this section does not depend on it; bare arrays
   const ago = (h) => new Date(Date.now() - h * 3600_000).toISOString();
   const bench = (v, t, h) => ({ benchBase: 'b'.repeat(40), trainSolved: t, trainTotal: 12, holdoutSolved: h, holdoutTotal: h == null ? null : 5, engineerSeconds: 1860, runIds: [] });
   const strategies = [
@@ -157,14 +235,13 @@ try {
   await p.route(runsRe, json(runs));
   await goto('/evolve?tab=scorecard');
   check('Mock: the full scorecard rendered (runner card with its lines)', await until(async () => (await p.locator('.evo-runner[data-paused="1"]').count()) === 1, 15000));
-  check('Mock: the line reads "Attacks (7 days): 12 survived · 3 defects found · 4 invalid"', (await text(line)).includes(LINE(fullRunner.attacks)), await text(line));
+  check('Mock: the line reads "Attacks (7 days): 12 survived · 3 defects found · 4 invalid"', (await lineText(line)) === LINE(fullRunner.attacks), await lineText(line));
   check('Mock: the errors are named on hover', /2 attacks that could not run/.test((await line.getAttribute('title')) ?? ''), String(await line.getAttribute('title')));
   check('Scorecard: the page fits one screen at 1440×900 (main does not scroll)', (await fits()) <= 2, String(await fits()));
   const region = await p.evaluate(() => { const r = [...document.querySelectorAll('main .fit-scroll')].find((e) => e.offsetParent); return r ? r.scrollHeight - r.clientHeight : -1; });
   check('Scorecard: the scorecard and the Strategy section need no scrolling in the page body', region >= 0 && region <= 2, String(region));
   const lbox = await line.boundingBox();
   check('Scorecard: the attack line is on screen without scrolling', !!lbox && lbox.y + lbox.height <= 900 + 1, lbox ? `bottom ${Math.round(lbox.y + lbox.height)}` : 'no box');
-  const sec = p.locator('section[data-strategy]');
   check('Scorecard: the full Strategy section rendered (v1 active, 5 bench runs)', await until(async () => (await sec.locator('[data-active-version]').getAttribute('data-active-version')) === '1' && (await sec.locator('li[data-run]').count()) === 5, 10000));
   check('Scorecard: with the full Strategy section the page still fits one screen at 1440×900', (await fits()) <= 2, String(await fits()));
   const sbox = await sec.boundingBox().catch(() => null);
@@ -175,10 +252,11 @@ try {
   for (const v of variants.slice(0, 7)) {
     const c = rowOf(v.mission).locator('[data-attack]');
     const o = v.attack.outcome;
-    const want = o === 'defect' && v.attack.attempt ? `Defect found in attempt ${v.attack.attempt}` : LABEL[o];
+    if (o === 'skipped') { check(`Chip ${v.mission} (skipped): no chip (no attack ran)`, (await c.count()) === 0); continue; }
     const cls = (await c.getAttribute('class', { timeout: 2000 }).catch(() => '')) ?? '';
-    check(`Chip ${v.mission} (${o}${v.attack.attempt ? `, attempt ${v.attack.attempt}` : ''}): "${want}", ${TONE[o]}`,
-      (await c.getAttribute('data-attack', { timeout: 2000 }).catch(() => null)) === o && (await text(c)) === want && cls.split(/\s+/).includes(TONE[o]), `${await text(c)} [${cls}]`);
+    const got = await text(c.locator('[data-attack-label]'));
+    check(`Chip ${v.mission} (${o}${v.attack.attempt ? `, attempt ${v.attack.attempt}` : ''}): "${want(v.attack)}", ${TONE[o]}`,
+      (await c.getAttribute('data-attack', { timeout: 2000 }).catch(() => null)) === o && got === want(v.attack) && cls.split(/\s+/).includes(TONE[o]), `${got} [${cls}]`);
   }
   check('Chip: the defect chip is amber, the survived chip green (computed colour differs from the grey ones)', await p.evaluate(() => {
     const col = (o) => { const e = document.querySelector(`[data-attack="${o}"]`); return e ? getComputedStyle(e).color : null; };
@@ -193,6 +271,11 @@ try {
   served = { ...full, runner: { ...fullRunner, attacks: undefined } };
   await goto('/evolve?tab=scorecard');
   check('Older runner: the scorecard renders without the attack line', await until(async () => (await p.locator('.evo-runner').count()) === 1, 15000) && (await line.count()) === 0);
+  // the Attacker off and nothing counted: the line says "Attacker off", never zeros
+  served = { ...full, runner: { ...fullRunner, attacks: { survived: 0, defect: 0, invalid: 0, error: 0, sinceDays: 7 } } };
+  await goto('/evolve?tab=scorecard');
+  check('Attacker off, nothing counted: the line says "Attacker off" instead of zeros', await until(async () => (await line.locator('[data-attacks-off]').count()) === 1, 15000)
+    && (await line.locator('[data-attacks-line]').count()) === 0 && !/0 survived/.test(await text(line)), await text(line));
   served = full;
   await p.unroute(scoreRe).catch(() => {});
   await p.unroute(stratRe).catch(() => {});

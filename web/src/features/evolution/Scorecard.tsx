@@ -181,7 +181,7 @@ export function RunnerCard({ runner }: { runner: EvolveRunnerStatus | null }) {
 }
 
 /** The Scorecard tab: the day bars, the headline numbers (step 5: and the 7-day attack line), the test sparkline and the runner card. */
-export function ScorecardView({ data, attacksHelp }: { data: EvolveScorecardDto; attacksHelp?: ReactNode }) {
+export function ScorecardView({ data, attacksHelp, attackerOn }: { data: EvolveScorecardDto; attacksHelp?: ReactNode; attackerOn?: boolean | null }) {
   return (
     <div className="evo-score">
       <section className="subpanel evo-card" aria-label="Changes per day">
@@ -198,7 +198,7 @@ export function ScorecardView({ data, attacksHelp }: { data: EvolveScorecardDto;
             <Stat icon={ThumbsUp} label="thumbs up" value={data.thumbs.up} hue={150} />
             <Stat icon={ThumbsDown} label="thumbs down" value={data.thumbs.down} hue={0} />
           </div>
-          <AttacksLine attacks={(data.runner as RunnerWithAttacks | null)?.attacks} help={attacksHelp} />
+          <AttacksLine attacks={(data.runner as RunnerWithAttacks | null)?.attacks} attackerOn={attackerOn} help={attacksHelp} />
         </section>
         <section className="subpanel evo-card" aria-label="Tests passed">
           <div className="row evo-card-h"><Activity size={15} className="info" aria-hidden /><b>Tests passed per change</b></div>

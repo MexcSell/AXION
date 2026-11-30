@@ -21,7 +21,7 @@ export type AttackOutcome = (typeof ATTACK_OUTCOMES)[number];
  * Changes row (EvolveChangeDto.attack, where Task 2 adds `attempt`: the mission's attempt number at that time, P4). A defect reads
  * "Defect found in attempt n" when `attempt` is known, else "Defect found".
  */
-export interface AttackRecord { outcome: AttackOutcome; files: number; found: number; invalid: number; attempt?: number }
+export interface AttackRecord { outcome: AttackOutcome; files: number; found: number; invalid: number; attempt?: number | null }
 export interface AttackCounts { survived: number; defect: number; invalid: number; error: number; sinceDays: 7 }
 export type SettingsWithAttacker = EvolveSettings & { attackerEnabled?: boolean };
 export type RunnerWithAttacks = EvolveRunnerStatus & { attacks?: AttackCounts };
@@ -62,39 +62,58 @@ export function attackTitle(a: AttackRecord): string {
   return `${look ? look.note : 'An attack outcome this page does not know.'}${counts}`;
 }
 
-/** The attack outcome chip of a change (Changes tab) or a mission (its header). Nothing for a change made before step 5. */
-export function AttackChip({ attack, size }: { attack: AttackRecord | null | undefined; size?: 'sm' }) {
-  if (!attack || !attack.outcome) return null;
+/**
+ * The attack outcome chip of a change (Changes tab) or a mission (its header). Nothing for a change made before step 5, and nothing for
+ * `skipped` (no attack ran: the Attacker off, a revert, test-only or held; ruling of fix round 1). The explanation is in the hover title
+ * and, for screen readers, as hidden text inside the chip; the `?` help of the Changes tab lists every outcome in visible text.
+ */
+export function AttackChip({ attack }: { attack: AttackRecord | null | undefined }) {
+  if (!attack || !attack.outcome || attack.outcome === 'skipped') return null;
   const look = LOOK[attack.outcome as AttackOutcome];
   const Icon = look?.icon ?? Swords;
   const tone = look?.tone ?? 'grey';
+  const why = attackTitle(attack);
   return (
-    <span className={`chip evo-attack ${tone}${size ? ` ${size}` : ''}`} data-attack={attack.outcome} title={attackTitle(attack)}>
-      <Icon size={12} aria-hidden />{attackLabel(attack)}
+    <span className={`chip evo-attack ${tone}`} data-attack={attack.outcome} title={why}>
+      <Icon size={12} aria-hidden /><span data-attack-label="">{attackLabel(attack)}</span><span className="sr-only">. {why}</span>
     </span>
   );
 }
 
-/** The scorecard's attack line: the 7-day counts (only when the runner reports them; an older runner does not). */
-export function AttacksLine({ attacks, help }: { attacks: AttackCounts | null | undefined; help?: ReactNode }) {
+/**
+ * The scorecard's attack line: the 7-day counts (only when the runner reports them; an older runner does not). `attackerOn` is the
+ * Settings switch (null: not known). Off with nothing counted reads "Attacker off" instead of zeros; off with counts keeps them and adds
+ * an "Attacker off" tag (the brake may have turned it off). The counts are a list, so a screen reader hears three items, not run-together text.
+ */
+export function AttacksLine({ attacks, attackerOn, help }: { attacks: AttackCounts | null | undefined; attackerOn?: boolean | null; help?: ReactNode }) {
   if (!attacks) return null;
   const parts: { k: string; n: number; label: string; tone: string }[] = [
     { k: 'survived', n: attacks.survived, label: 'survived', tone: 'good' },
     { k: 'defect', n: attacks.defect, label: 'defects found', tone: 'warn' },
     { k: 'invalid', n: attacks.invalid, label: 'invalid', tone: 'grey' },
   ];
+  const off = attackerOn === false;
+  const none = attacks.survived + attacks.defect + attacks.invalid + attacks.error === 0;
   const errors = attacks.error > 0 ? ` and ${attacks.error} attack${attacks.error === 1 ? '' : 's'} that could not run (errors)` : '';
+  const title = off && none ? 'The Attacker is off: no change was attacked in the last 7 days.' : `${attacksLine(attacks)}${errors}, ${ATTACKS_SOURCE}.${off ? ' The Attacker is off now.' : ''}`;
   return (
-    <motion.div className="evo-attacks" data-attacks="" title={`${attacksLine(attacks)}${errors}, ${ATTACKS_SOURCE}.`}
+    <motion.div className="evo-attacks" data-attacks="" data-attacks-state={off ? 'off' : 'on'} title={title}
       initial={{ opacity: 0, y: 3 }} animate={{ opacity: 1, y: 0 }} transition={{ duration: .3, delay: .15 }}>
       <span className="evo-attacks-h"><Swords size={14} aria-hidden /><b>Attacks (7 days):</b></span>{' '}
-      <span className="evo-attacks-v" data-attacks-line="">
-        {parts.map((p, i) => (
-          <span key={p.k} className={`evo-attacks-n ${p.tone}`} data-attacks-k={p.k}>{i > 0 && <span className="evo-attacks-sep" aria-hidden> · </span>}<b className="tnum">{p.n}</b> {p.label}</span>
-        ))}
-      </span>
+      {off && none
+        ? <span className="evo-attacks-off" data-attacks-off="">Attacker off</span>
+        : (
+          <>
+            <ul className="evo-attacks-v" data-attacks-line="">
+              {parts.map((p) => (
+                <li key={p.k} className={`evo-attacks-n ${p.tone}`} data-attacks-k={p.k}><b className="tnum">{p.n}</b> {p.label}</li>
+              ))}
+            </ul>
+            {off && <span className="evo-attacks-off" data-attacks-off="">Attacker off</span>}
+          </>
+        )}
       {help}
-      <span className="dim evo-attacks-src" data-attacks-source="">{ATTACKS_SOURCE}</span>
+      {!(off && none) && <span className="dim evo-attacks-src" data-attacks-source="">{ATTACKS_SOURCE}</span>}
     </motion.div>
   );
 }
@@ -105,12 +124,13 @@ export function AttackerSwitch({ value, onChange, busy }: { value: boolean; onCh
     <div className="evo-attacker" data-attacker={value ? '1' : '0'}>
       <div className="row" style={{ gap: 12, justifyContent: 'space-between' }}>
         <div style={{ minWidth: 0 }}>
-          <div className="row" style={{ gap: 6, fontWeight: 600, fontSize: 13 }}><Swords size={15} className="info" aria-hidden />An attacker tests each change</div>
-          <div className="dim" style={{ fontSize: 12 }}>{value
-            ? 'On: after the proof, an attacker agent writes up to 3 tests to break the change; a defect sends it back to the engineer.'
+          <div className="row" style={{ gap: 6, fontWeight: 600, fontSize: 13 }}><Swords size={15} className="info" aria-hidden /><span id="evo-attacker-l">Attacker tests each change</span></div>
+          <div className="dim" id="evo-attacker-d" style={{ fontSize: 12 }}>{value
+            ? 'On: up to 3 attack tests try to break each change; a defect sends it back.'
             : 'Off: changes go to the Guard without an attack.'}</div>
         </div>
-        <motion.button type="button" role="switch" aria-checked={value} aria-label="Attacker" className="switch" disabled={busy} onClick={() => onChange(!value)} whileTap={{ scale: .94 }} data-attacker-switch="" />
+        {/* the accessible name is the visible label (WCAG 2.5.3); the state text describes it */}
+        <motion.button type="button" role="switch" aria-checked={value} aria-labelledby="evo-attacker-l" aria-describedby="evo-attacker-d" className="switch" disabled={busy} onClick={() => onChange(!value)} whileTap={{ scale: .94 }} data-attacker-switch="" />
       </div>
     </div>
   );
