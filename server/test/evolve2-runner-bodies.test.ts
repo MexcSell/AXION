@@ -314,6 +314,7 @@ function fakeRunner(plan: Plan = {}) {
     },
     async removeAttackTree() {},
     async injectDefect() { throw new Error('not in this test'); },
+    async restoreLine() { throw new Error('not in this test'); },
     // ---- step 4 (Task 5): the bench (git, the Guard and the trees are fakes; the CLI is real) ----
     async benchTasks() { return { benchBase: BASE, built: '2026-11-29T00:00:00Z', tasks: plan.benchTasks ?? [], skipped: [], dropTests: [] }; },
     async benchPrepare(o) { attemptNow = 1; return { changeDir: `/bench/${o.run}/${o.task}`, sha: shaOf(7) }; },

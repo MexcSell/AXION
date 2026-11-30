@@ -1234,6 +1234,46 @@ test('step 5 (S5-R10): injectDefect removes exactly the picked line on the engin
   await assert.rejects(w.fx.injectDefect({ changeDir: d2, parent: w.base, file: 'web/lnk/a.ts', line: 1, text: 'x' }), /not a plain directory/);
 });
 
+test('exit check (M-188): restoreLine puts a removed candidate back, so the next removal plants on the engineer\'s code; a bad line or a symlinked path is refused', { skip: !isRoot && 'needs root (chown)' }, async () => {
+  const w = world();
+  const eng = await w.fx.exportTree('M-11', 1, w.base);
+  writeFileSync(join(eng, 'tree', 'web', 'src', 'a.ts'), 'export const a = 1;\nlog(a);\ncount(a);\n');
+  const engSha = (await w.fx.commit({ changeDir: eng, parent: w.base, message: 'eng' }))!;
+  const s1 = await w.fx.injectDefect({ changeDir: eng, parent: engSha, file: 'web/src/a.ts', line: 3, text: 'count(a);' });
+  await w.fx.restoreLine({ changeDir: eng, file: 'web/src/a.ts', line: 3, text: 'count(a);' });
+  assert.equal(readFileSync(join(eng, 'tree', 'web', 'src', 'a.ts'), 'utf8'), 'export const a = 1;\nlog(a);\ncount(a);\n');
+  const s2 = await w.fx.injectDefect({ changeDir: eng, parent: engSha, file: 'web/src/a.ts', line: 2, text: 'log(a);' });
+  await w.fx.importObjects(eng, w.base, s2);
+  assert.notEqual(s1, s2);
+  assert.equal(git(w.repo, ['rev-parse', `${s2}^`]), engSha);
+  assert.equal(fileAt(w, s2, 'web/src/a.ts').stdout, 'export const a = 1;\ncount(a);\n');
+  await assert.rejects(w.fx.restoreLine({ changeDir: eng, file: 'web/src/a.ts', line: 0, text: 'x' }), /cannot be put back/);
+  const d2 = await w.fx.exportTree('M-12', 1, w.base);
+  symlinkSync('/tmp', join(d2, 'tree', 'web', 'lnk'));
+  await assert.rejects(w.fx.restoreLine({ changeDir: d2, file: 'web/lnk/a.ts', line: 1, text: 'x' }), /not a plain directory/);
+});
+
+test('exit check (M-188): typecheck reads a planted commit that is not imported yet (the change\'s scratch objects), so the trial runs before the secret gate', { skip: !isRoot && 'needs root (chown)' }, async () => {
+  let seen = '';
+  const f = dockerFake((args) => {
+    if (args[0] === 'run') {
+      const v = args[args.indexOf('-v') + 1].replace(/:\/cand:ro$/, '');
+      seen = readFileSync(join(v, 'web', 'src', 'a.ts'), 'utf8');
+      return { code: 0, stdout: 'AXION-TC server=0 web=0\n' };
+    }
+    return { code: 0 };
+  });
+  const w = world({ proc: f.proc });
+  const eng = await w.fx.exportTree('M-13', 1, w.base);
+  writeFileSync(join(eng, 'tree', 'web', 'src', 'a.ts'), 'export const a = 1;\nlog(a);\ncount(a);\n');
+  const engSha = (await w.fx.commit({ changeDir: eng, parent: w.base, message: 'eng' }))!;
+  const s1 = await w.fx.injectDefect({ changeDir: eng, parent: engSha, file: 'web/src/a.ts', line: 3, text: 'count(a);' });
+  assert.throws(() => git(w.repo, ['cat-file', '-t', s1]), /git cat-file/, 'not in the repository yet');
+  const r = await w.fx.typecheck({ changeDir: eng, sha: s1, name: 'M-13-p1' });
+  assert.equal(r.ok, true, r.log);
+  assert.equal(seen, 'export const a = 1;\nlog(a);\n');
+});
+
 test('step 5 (S5-R10): plantDefect over the real git diff composes with injectDefect: the picked line is the one removed', { skip: !isRoot && 'needs root (chown)' }, async () => {
   const w = world();
   const eng = await w.fx.exportTree('M-11', 1, w.base);

@@ -382,6 +382,7 @@ function fake(s: Partial<Script> = {}) {
     },
     async removeAttackTree() { calls.push('removeAttackTree'); },
     async injectDefect(o) { calls.push('injectDefect'); planted.push({ parent: o.parent, file: o.file, line: o.line, text: o.text }); return 'd'.repeat(40); },
+    async restoreLine(o) { calls.push(`restoreLine:${o.file}:${o.line}`); },
     async proposerTree(o) { siCalls.push(`proposerTree:${o.id}`); return { changeDir: `/changes/${o.id}/a1`, removed: ['evolve/', 'server/test/', 'web/docs/', 'web/scripts/'], scrubbedFiles: 0 }; },
     async propose() { siCalls.push('propose'); return s.proposeRun?.() ?? { ok: true, text: '{"engineerGuidance": "Read the callers first, then keep the change small.", "rationale": "typecheck failures"}', timedOut: false }; },
   };
@@ -2613,6 +2614,24 @@ test('--inject-defect found: planted on the engineer\'s commit, attacked, ends f
   assert.equal(attackLines(f.history)[0].outcome, 'defect');
   assert.ok(!f.calls.some((c) => c.startsWith('settingsSet')), 'an injected run never feeds the brake');
   assert.ok(f.writes.filter((w) => w.kind === 'progress').some((w) => w.body.evolve.injected === true));
+});
+
+test('exit check (M-185…M-188): a planted removal that fails the typecheck is put back and the line before is tried; the first that compiles is attacked', async () => {
+  const two = { text: diffOf('web/src/a.ts', ['a.value = 1;', 'b.value = 2;']), files: [{ path: 'web/src/a.ts', status: 'M' }] as ClassifyInput[], stat: '' };
+  let tcs = 0;
+  const f = fake({ config: attackCfg(true), diff: () => two, judgeRun: () => DEFECT, guardTest: attackFails(() => true),
+    typecheck: () => (++tcs === 1 ? { ok: false, log: 'error TS6133' } : { ok: true, log: '' }) });
+  const r = await once(f.fx, { inject: false, defect: true });
+  assert.equal(r.kind === 'change' && r.outcome.outcome, 'failed', JSON.stringify(r));
+  assert.match(r.kind === 'change' ? r.outcome.reason : '', /^inject-defect run: found: /);
+  assert.deepEqual(f.planted.map((p) => p.text), ['b.value = 2;', 'a.value = 1;'], 'the last line first, then the line before');
+  assert.ok(f.calls.includes('restoreLine:web/src/a.ts:3'), 'the failing removal is put back');
+  assert.equal(f.calls.filter((c) => c === 'typecheck').length, 2, 'the first try, then the normal typecheck (the last candidate is not checked twice)');
+  // one candidate only: never type-checked twice, never put back
+  const one = fake({ config: attackCfg(true), judgeRun: () => DEFECT, guardTest: attackFails(() => true) });
+  await once(one.fx, { inject: false, defect: true });
+  assert.equal(one.calls.filter((c) => c === 'typecheck').length, 1);
+  assert.ok(!one.calls.some((c) => c.startsWith('restoreLine')));
 });
 
 test('--inject-defect missed, not reached, refused while the Attacker is off, never requeued', async () => {

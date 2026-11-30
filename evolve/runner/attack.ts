@@ -227,6 +227,10 @@ function soleUse(a: { file: string; line: number; text: string }, added: { file:
   return false;
 }
 
+/** a line the picker may remove: code (not punctuation, a comment, an import or a declaration), balanced and no structure */
+const plantable = (t: string) => /[A-Za-z0-9]/.test(t) && !COMMENT.test(t) && !IMPORT.test(t) && !DECLARATION.test(t) && !t.includes('\r')
+  && !STRUCTURE.test(t) && balanced(t);
+
 /**
  * The line `--inject-defect` removes: the last added non-blank line of a product code file (classifyChange's product, not a test or
  * a helper) in the engineer's diff, skipping lines that are only brackets or punctuation (a lone `}` would break the build),
@@ -236,11 +240,22 @@ function soleUse(a: { file: string; line: number; text: string }, added: { file:
 export function plantDefect(diff: string, files: ClassifyInput[]): { file: string; line: number; text: string } | null {
   const product = new Set(classifyChange(files).product.filter((p) => CODE_FILE.test(p)));
   for (const f of files) if (f.status.startsWith('D')) product.delete(f.path);
-  const ok = (t: string) => /[A-Za-z0-9]/.test(t) && !COMMENT.test(t) && !IMPORT.test(t) && !DECLARATION.test(t) && !t.includes('\r') && !STRUCTURE.test(t) && balanced(t);
   const added = parseDiff(diff).added.filter((a) => product.has(a.file));
-  const cands = added.filter((a) => ok(a.text) && !soleUse(a, added));
+  const cands = added.filter((a) => plantable(a.text) && !soleUse(a, added));
   const last = cands[cands.length - 1];
   return last ? { file: last.file, line: last.line, text: last.text } : null;
+}
+
+/**
+ * step 5 exit check (M-185…M-188): the lines `plantDefect` may remove, the last first, at most `max`. The runner type-checks each
+ * planted commit and keeps the first that compiles, because line rules alone cannot see every name a removal leaves unused.
+ */
+export function plantCandidates(diff: string, files: ClassifyInput[], max: number): { file: string; line: number; text: string }[] {
+  const product = new Set(classifyChange(files).product.filter((p) => CODE_FILE.test(p)));
+  for (const f of files) if (f.status.startsWith('D')) product.delete(f.path);
+  const added = parseDiff(diff).added.filter((a) => product.has(a.file));
+  return added.filter((a) => plantable(a.text) && !soleUse(a, added)).reverse().slice(0, Math.max(0, max))
+    .map((a) => ({ file: a.file, line: a.line, text: a.text }));
 }
 
 // ---- one attack ----
