@@ -50,7 +50,8 @@
 #      { scripts: { <name>: { exit, seconds } }, missing: [...], badNames: [...] }; $CHECKS_OUT/e2e/<name>/{api,vite}.log.
 #      Scripts mode adds tests: { <repo path>: { exit, seconds, reported? } } (reported:false: vitest's report has no entry
 #      for the file) with missing/badNames for both kinds; passed/failed count files. $CHECKS_OUT/server-tests/<n>.json.
-#      Scripts mode (step 5, P1) also keeps each file's own output: $CHECKS_OUT/e2e/<name>/run.log (the browser script's
+#      Scripts mode with AXION_CHECKS_TAILS=1 (step 5, P1; set only by `axion-guard test --tails`) also keeps each file's own
+#      output, each file's processes writing files of at most 16 MB: $CHECKS_OUT/e2e/<name>/run.log (the browser script's
 #      stdout and stderr) and $CHECKS_OUT/server-logs/<repo path, every / as %>.log (vitest's output, then the failure text
 #      of the file's own report entry). The Guard reads them only for `axion-guard test --tails` (untrusted text, never a
 #      verdict).
@@ -168,27 +169,33 @@ browser_scripts() { # the names in AXION_E2E_SCRIPTS that cannot run fail this s
 # each script on a fresh stack of its own (api-e2e.sh), in api mode (DATA_MODE=api: _session.mjs signs in on the e2e server,
 # as the scripts' own "Run:" lines do; api-auth-flow.mjs ignores it). I1: its exit is kept in E2E_RC (this shell), never
 # in a file; everything it left running goes before the next one
-# step 5 (S5-R8, P1): in scripts mode each file's own output goes to its own log in $OUT (a plain file redirect, no pipe: a
-# process left behind cannot hold the run open), which the Guard reads for a failing file's tail (untrusted text, never a
-# verdict). The log starts fresh (nothing an earlier file planted there is reused); when it cannot be set up the file runs
-# with its output on stdout, as in full mode, so a log problem never decides a result. Full mode is unchanged.
+# step 5 (S5-R8, P1): only in scripts mode with AXION_CHECKS_TAILS=1 (the Guard sets it only for `axion-guard test --tails`)
+# each file's own output goes to its own log in $OUT (a plain file redirect, no pipe: a process left behind cannot hold the run
+# open), which the Guard reads for a failing file's tail (untrusted text, never a verdict). The log starts fresh (nothing an
+# earlier file planted there is reused); when it cannot be set up the file runs with its output on stdout, as without logs,
+# so a log problem never decides a result. The file's processes may write files of at most LOG_LIMIT_KB (ulimit -f: the log
+# is on the host's disk; a file that writes more gets SIGXFSZ and fails). Without AXION_CHECKS_TAILS=1 nothing changes.
+LOGS=false; [ "$CHECKS_MODE" = scripts ] && [ "${AXION_CHECKS_TAILS:-}" = 1 ] && LOGS=true
+LOG_LIMIT_KB=16384
 # file_log <path>: prints <path> when it is a fresh empty file now, else nothing (call only while nothing else runs: swept)
 file_log() {
-  [ "$CHECKS_MODE" = scripts ] || return 0
+  [ "$LOGS" = true ] || return 0
   rm -f -- "$1" 2>/dev/null && : > "$1" 2>/dev/null && [ -f "$1" ] && [ ! -L "$1" ] && printf '%s' "$1"
   return 0
 }
-# to_log <log or empty> <command...>: the command with its stdout and stderr appended to the log, or as they are
+# to_log <log or empty> <command...>: the command (its files capped at LOG_LIMIT_KB) with its stdout and stderr appended to the
+# log, or as it is
 to_log() {
   local lg=$1; shift
-  if [ -n "$lg" ]; then "$@" >> "$lg" 2>&1; else "$@"; fi
+  # a ulimit that cannot be raised to this (a lower hard limit) leaves the lower one: never a reason not to run the file
+  if [ -n "$lg" ]; then (ulimit -f "$LOG_LIMIT_KB" 2>/dev/null; "$@") >> "$lg" 2>&1; else "$@"; fi
 }
 browser_checks() {
   local s r t d lg rc=0
   for s in "$@"; do
     t=$(date +%s)
     d="$OUT/e2e/${s%.mjs}"; lg=""
-    if [ "$CHECKS_MODE" = scripts ] && rm -rf -- "$d" 2>/dev/null && mkdir -p -- "$d" 2>/dev/null; then lg=$(file_log "$d/run.log"); fi
+    if [ "$LOGS" = true ] && rm -rf -- "$d" 2>/dev/null && mkdir -p -- "$d" 2>/dev/null; then lg=$(file_log "$d/run.log"); fi
     (cd "$APP/web" && to_log "$lg" env DATA_MODE=api OUT="$d" bash scripts/api-e2e.sh "$s"); r=$?
     sweep
     E2E_RC[$s]=$r; E2E_SECS[$s]=$(( $(date +%s) - t )); E2E_DONE+=("$s")
@@ -260,15 +267,15 @@ try {
 } catch { /* nothing for the log */ }
 '
 # each file on its own vitest run, with the protected config (I2). I1: its exit and its report's verdict are kept in this
-# shell (SRV_RC, SRV_VERDICT), the report read only after everything the run left behind is gone. Scripts mode (P1): its
-# vitest output goes to $OUT/server-logs/<repo path, every / as %>.log
+# shell (SRV_RC, SRV_VERDICT), the report read only after everything the run left behind is gone. With AXION_CHECKS_TAILS=1
+# (P1): its vitest output goes to $OUT/server-logs/<repo path, every / as %>.log
 server_test_files() {
   local f r t v lg i=0 rc=0
   mkdir -p "$OUT/server-tests" || return 2
   for f in "$@"; do
     i=$((i + 1)); t=$(date +%s)
     rm -f "$OUT/server-tests/$i.json"
-    lg=""; if mkdir -p -- "$OUT/server-logs" 2>/dev/null; then lg=$(file_log "$OUT/server-logs/${f//\//%}.log"); fi
+    lg=""; if [ "$LOGS" = true ] && mkdir -p -- "$OUT/server-logs" 2>/dev/null; then lg=$(file_log "$OUT/server-logs/${f//\//%}.log"); fi
     (cd "$APP/server" && to_log "$lg" node node_modules/vitest/vitest.mjs run --config vitest.config.ts --reporter=json --outputFile="$OUT/server-tests/$i.json" --maxWorkers="${VITEST_MAX_WORKERS:-8}" "${f#server/}"); r=$?
     sweep
     v=$(REP="$OUT/server-tests/$i.json" WANT="$APP/$f" node -e "$VERDICT_JS") || v=$'none\tthe report could not be read'

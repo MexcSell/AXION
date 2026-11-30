@@ -422,6 +422,7 @@ export function dockerOps(cfg: GuardConfig, host: Host, ctx: DeployContext) {
      */
     async checks(tag: string, o: ChecksOpts): Promise<{ ok: boolean; passed: number; log: string; results?: TestFileResult[] }> {
       const scriptsMode = o.mode === 'scripts';
+      const tails = scriptsMode && o.tails === true;
       const files: TestFiles = { scripts: o.scripts, serverTests: scriptsMode ? o.serverTests ?? [] : [] };
       if (o.mode !== 'full' && o.mode !== 'scripts') throw new Error(`checks: unknown mode ${JSON.stringify(o.mode)}`);
       if (scriptsMode) {
@@ -458,6 +459,8 @@ export function dockerOps(cfg: GuardConfig, host: Host, ctx: DeployContext) {
           '-e', 'TEST_DATABASE_URL', '-e', 'E2E_DATABASE_URL', '-e', 'PGUSER=postgres', '-e', 'AXION_REQUIRE_SOCKET_TEST=1',
           // step 4: scripts mode adds its two names; the values are only in the environment, like every other one
           ...(scriptsMode ? ['-e', 'AXION_CHECKS_MODE', '-e', 'AXION_E2E_SCRIPTS', '-e', 'AXION_SERVER_TESTS'] : ['-e', 'AXION_E2E_SCRIPTS']),
+          // step 5 (S5-R8, P1): only for --tails does run-checks.sh keep each file's output in its own log (else as in step 4)
+          ...(tails ? ['-e', 'AXION_CHECKS_TAILS'] : []),
           '-v', `${cfg.repo}:/repo.git:ro`, '-e', 'GIT_DIR=/repo.git', '-e', 'GIT_WORK_TREE=/app',
           '-v', `${vol}:/var/run/postgresql`, '-v', `${out}:/out`, n.checks(tag), 'bash', '/guard/run-checks.sh'], {
           env: {
@@ -466,6 +469,7 @@ export function dockerOps(cfg: GuardConfig, host: Host, ctx: DeployContext) {
             ...(scriptsMode
               ? { AXION_CHECKS_MODE: 'scripts', AXION_E2E_SCRIPTS: files.scripts.join(' '), AXION_SERVER_TESTS: files.serverTests.join(' ') }
               : { AXION_E2E_SCRIPTS: o.scripts.join(' ') }),
+            ...(tails ? { AXION_CHECKS_TAILS: '1' } : {}),
           },
           timeoutMs: cfg.checksTimeoutMs,
         });
@@ -485,7 +489,7 @@ export function dockerOps(cfg: GuardConfig, host: Host, ctx: DeployContext) {
             throw new Error(`the checks' results (${allPass ? 'every file passed' : 'a file failed'}) disagree with the checks container's exit ${r.code}`);
           }
           // step 5 (S5-R8, P2): only now, with pass/fail decided, and before /out goes: the failing files' tails (text only)
-          if (o.tails === true) results = await failureTails(results, out, pw);
+          if (tails) results = await failureTails(results, out, pw);
           return { ok: allPass, passed: results.filter((x) => x.pass).length, log, results };
         }
         const summary = await readSummary(join(out, 'summary.json'));

@@ -1256,12 +1256,18 @@ test('checks --tails (step 5): tail only on failing files, from each file\'s own
   const pw = f.calls.find((c) => c.env?.POSTGRES_PASSWORD)!.env!.POSTGRES_PASSWORD;
   for (const t of [b.tail!, x.tail!]) for (const sec of [pw, LIVE_SECRET, LIVE_DB_PW]) assert.ok(!t.includes(sec));
   assert.ok(!existsSync(out()), '/out is removed after the tails were read');
+  // review minor 1: only a --tails run asks run-checks.sh for the per-file logs (the value in env only)
+  const run = f.calls.find((c) => c.args.includes(`axion-checks:${TAG}`))!;
+  assert.deepEqual(run.args.slice(run.args.indexOf('AXION_SERVER_TESTS') + 1, run.args.indexOf('AXION_SERVER_TESTS') + 3), ['-e', 'AXION_CHECKS_TAILS']);
+  assert.equal(run.env?.AXION_CHECKS_TAILS, '1');
   assert.deepEqual(f.lines().slice(-2), [`docker image rm axion-checks:${TAG}`, `docker image rm axion-app:${TAG}`]);
   // without {tails}: no tail, and nothing about tails is even looked at (the missing live env file is never noticed)
   const n = tailFx(plantAll, { env: null });
   const plain = await n.fx.testChecks(TAG, T5);
   assert.ok(plain.results.every((y) => !('tail' in y)));
   assert.deepEqual(plain.results.map((y) => y.pass), [true, false, false, true]);
+  const plainRun = n.f.calls.find((c) => c.args.includes(`axion-checks:${TAG}`))!;
+  assert.ok(!plainRun.args.includes('AXION_CHECKS_TAILS') && plainRun.env?.AXION_CHECKS_TAILS === undefined, 'no log request without --tails');
   assert.ok(!n.f.logs.some((l) => l.includes('tails')));
   // C5 fail closed: with {tails} but no readable live env file, no tail (and a log line), the results unchanged
   const m = tailFx(plantAll, { env: null });
@@ -1341,4 +1347,20 @@ test('envSecretValues (C5): every value of the live env file, plus a URL\'s user
   // a password with an unencoded '@', on a host: both readings; no password, or a URL without userinfo: the value only
   assert.deepEqual(envSecretValues('U=redis://u:a@b@host:1/0'), ['redis://u:a@b@host:1/0', 'a', 'u:a', 'a@b', 'u:a@b']);
   assert.deepEqual(envSecretValues('U=https://user@host/x\nV=https://host/?q=a:b@c'), ['https://user@host/x', 'https://host/?q=a:b@c']);
+});
+
+test('readLogTail (review minor 5): a swap after the lstat is caught by the inode check, a directory swapped for a link by the /proc/self/fd check', async () => {
+  const { readLogTail } = await import('./effects-util.ts');
+  const { renameSync } = await import('node:fs');
+  const d = tmp('guard-swap-');
+  mkdirSync(join(d, 'a'));
+  writeFileSync(join(d, 'a', 'f.log'), 'the log\n');
+  writeFileSync(join(d, 'other'), 'MARKER another file\n');
+  assert.deepEqual(await readLogTail(d, ['a', 'f.log'], 100), { text: 'the log\n', cut: false }, 'unswapped');
+  // the leaf replaced by another regular file (one link) between lstat and open: only the inode differs
+  assert.equal(await readLogTail(d, ['a', 'f.log'], 100, { afterLstat: () => renameSync(join(d, 'other'), join(d, 'a', 'f.log')) }), null);
+  // the directory moved away and a link to it put in its place: the same inode, one link, but reached through a link
+  writeFileSync(join(d, 'a', 'g.log'), 'MARKER through a link\n');
+  assert.equal(await readLogTail(d, ['a', 'g.log'], 100, { afterLstat: () => { renameSync(join(d, 'a'), join(d, 'b')); symlinkSync(join(d, 'b'), join(d, 'a')); } }), null);
+  assert.equal(readFileSync(join(d, 'a', 'g.log'), 'utf8'), 'MARKER through a link\n', 'the file was reachable: only the fd path check refused it');
 });

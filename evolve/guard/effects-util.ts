@@ -114,7 +114,8 @@ export function envSecretValues(text: string): string[] {
  * caught). Never throws: a refused or unreadable log is no tail, never an error of the run. `cut`: the read did not start
  * at the file's first byte.
  */
-export async function readLogTail(root: string, parts: string[], maxBytes: number): Promise<{ text: string; cut: boolean } | null> {
+export async function readLogTail(root: string, parts: string[], maxBytes: number,
+  o: { /** tests only: runs after the leaf's lstat, before the open (to stage a swap) */ afterLstat?: () => void } = {}): Promise<{ text: string; cut: boolean } | null> {
   try {
     if (parts.length === 0 || !(maxBytes > 0) || parts.some((p) => p === '' || p === '.' || p === '..' || p.includes('/') || p.includes('\0'))) return null;
     let dir = await realpath(root);
@@ -126,6 +127,7 @@ export async function readLogTail(root: string, parts: string[], maxBytes: numbe
     const file = join(dir, parts[parts.length - 1]);
     const before = await lstat(file);
     if (before.isSymbolicLink() || !before.isFile()) return null;
+    o.afterLstat?.();
     const fh = await open(file, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK | constants.O_NOCTTY);
     try {
       const st = await fh.stat();

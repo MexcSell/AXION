@@ -34,9 +34,10 @@
 // must never look like a failing test (the proof check reads "fails on the base" as proof). A server file that does not
 // compile (vitest cannot load it) is a result: pass false.
 // Step 5 (S5-R8, rulings P1, P2, C5, D1, D2): with `--tails` (the attack runs only), each of the first TAIL_MAX_FILES failing
-// files' results carries `tail`: the end of that file's own log in the checks' /out (run-checks.sh writes one per file in scripts
-// mode), read boundedly from the end without following links, redacted (the run's throw-away database password, the live env
-// values, known secret shapes), control characters stripped, at most TAIL_MAX_CHARS, prefixed TAIL_PREFIX. It is merged only
+// files' results carries `tail`: the end of that file's own log in the checks' /out (run-checks.sh writes one per file only when
+// the Guard sets AXION_CHECKS_TAILS=1, i.e. only for --tails), read boundedly from the end without following links, redacted
+// (the run's throw-away database password, the live env values, known secret shapes; any case), control and invisible
+// characters stripped, at most TAIL_MAX_CHARS, prefixed TAIL_PREFIX. It is merged only
 // after resultsFromSummary decided pass/fail from the result line (S4-R33) and never changes it. Without --tails nothing changes.
 
 import type { HistoryEntry } from './deploy.ts';
@@ -155,8 +156,8 @@ export const TAIL_MAX_FILES = 3;
  */
 export const TAIL_READ_BYTES = 65536;
 export const TAIL_PREFIX = '[untrusted output] ';
-/** a secret value shorter than this is not redacted by value (the runner's rule, MIN_SECRET in gates.ts) */
-export const TAIL_MIN_SECRET = 12;
+/** a secret value shorter than this is not redacted by value (the runner's MIN_SECRET is 12: the Guard redacts more) */
+export const TAIL_MIN_SECRET = 8;
 
 /**
  * P1: the log of one file in the checks' /out, as run-checks.sh (scripts mode) writes it, as path parts under /out: a browser
@@ -169,10 +170,14 @@ export function tailLogParts(r: Pick<TestFileResult, 'file' | 'kind'>): string[]
 }
 
 /**
- * control characters (C0 but \n and \t, DEL, C1) and the invisible format characters that reorder or hide text (bidi
- * overrides and isolates, zero-width characters, line/paragraph separators, the BOM, interlinear annotations)
+ * control characters (but \n and \t), every Unicode format character (bidi overrides and isolates, zero-width characters,
+ * the soft hyphen, the BOM, interlinear annotations, the tag block U+E0000-E007F used to smuggle hidden text), line and
+ * paragraph separators, variation selectors, the combining grapheme joiner, the Hangul fillers and the object replacement
+ * character: nothing a reader of the tail cannot see. ANSI CSI sequences (colours, cursor moves) go whole, first, so that
+ * a secret split by one is joined again
  */
-const TAIL_STRIP_RE = /[\u0000-\u0008\u000B-\u001F\u007F-\u009F\u061C\u180E\u200B-\u200F\u2028-\u202E\u2060-\u206F\uFEFF\uFFF9-\uFFFB]/g;
+const TAIL_STRIP_RE = /(?![\n\t])[\p{Cc}\p{Cf}\p{Zl}\p{Zp}\u{E0000}-\u{E007F}\uFE00-\uFE0F\u{E0100}-\u{E01EF}\u00AD\u034F\u115F\u1160\u3164\uFFA0\u180E\uFFFC]/gu;
+const ANSI_CSI_RE = /\x1b\[[0-?]*[ -/]*[@-~]|\x9b[0-?]*[ -/]*[@-~]/g;
 /**
  * secrets in a recognisable shape, value unknown: a URL's user:password@, an Anthropic key. Every part is bounded: the text is
  * the code under test's, and an unbounded scheme backtracks quadratically on input like 'a.a.a.…' (seconds per 64 KB)
@@ -194,8 +199,9 @@ function b64Cores(v: string, url: boolean): string[] {
 }
 
 /**
- * C5: the forms a secret value is redacted in (the Guard's own list; it never imports the runner's): as is, reversed, hex (any
- * case), base64 and base64url cores, URL-encoded, and JSON-escaped. Values shorter than TAIL_MIN_SECRET have none.
+ * C5: the forms a secret value is redacted in (the Guard's own list; it never imports the runner's): as is, reversed, hex,
+ * base64 and base64url cores, URL-encoded, and JSON-escaped; failureTail matches every form in any case (an upper-cased value
+ * is redacted too; a base64 core may then take a few extra characters with it). Values shorter than TAIL_MIN_SECRET have none.
  */
 export function tailSecretForms(v: string): { form: string; ci: boolean }[] {
   const s = v.trim();
@@ -205,7 +211,7 @@ export function tailSecretForms(v: string): { form: string; ci: boolean }[] {
     if (!forms.has(f)) forms.set(f, false);
   }
   forms.set(Buffer.from(s).toString('hex'), true);
-  return [...forms].map(([form, ci]) => ({ form, ci }));
+  return [...forms].map(([form]) => ({ form, ci: true }));
 }
 
 /**
@@ -217,7 +223,7 @@ export function tailSecretForms(v: string): { form: string; ci: boolean }[] {
  */
 export function failureTail(raw: string, cut: boolean, secrets: string[]): string | undefined {
   const forms = [...new Set(secrets)].flatMap(tailSecretForms).sort((a, b) => b.form.length - a.form.length);
-  let t = raw.replace(TAIL_STRIP_RE, '');
+  let t = raw.replace(ANSI_CSI_RE, '').replace(TAIL_STRIP_RE, '');
   for (const { form, ci } of forms) t = t.replace(new RegExp(escapeRe(form), ci ? 'gi' : 'g'), REDACTED);
   t = t.replace(URL_USERINFO_RE, `$1${REDACTED}@`).replace(ANTHROPIC_KEY_RE, REDACTED);
   // positions before a replacement never move: a remainder the window cut lies wholly in the first (longest form) characters
