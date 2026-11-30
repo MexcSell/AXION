@@ -40,3 +40,7 @@ api-scorecard-retry.mjs
 api-server-health-retry.mjs
 api-task-review-retry.mjs
 api-hierarchy-retry.mjs
+api-chat-usage-retry.mjs
+api-departments-retry.mjs
+api-kpi-tile-retry.mjs
+api-org-proposal-chart-retry.mjs
