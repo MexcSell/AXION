@@ -93,12 +93,14 @@ export function ChatModelSettings({ admin }: { admin: boolean }) {
 
 function ChatUsage() {
   const [days, setDays] = useState<'1' | '7' | '30'>('7');
-  const { data, error } = useChatUsage(Number(days), true);
+  const { data, error, refresh } = useChatUsage(Number(days), true);
   const total = (data?.rows ?? []).reduce((s, r) => ({ calls: s.calls + r.calls, errors: s.errors + r.errors, inT: s.inT + r.inputTokens, outT: s.outT + r.outputTokens }), { calls: 0, errors: 0, inT: 0, outT: 0 });
   return (
     <Panel icon={BarChart3} title="Chat usage" sub="model calls made by the chats (from the audit log)" help="settings.chatUsage" delay={.06}
       actions={<Segmented ariaLabel="Period" size="sm" value={days} onChange={setDays} options={[{ key: '1', label: 'Today' }, { key: '7', label: '7 days' }, { key: '30', label: '30 days' }]} />}>
-      {!data ? <LiveStatus kind={error ? 'error' : 'loading'} className="dim">{error ?? 'Loading…'}</LiveStatus> : !data.rows.length ? <EmptyState icon={BarChart3} title="No chat answers in this period" body="Answers from the General Manager and the agents show up here." /> : <>
+      {!data ? (error
+        ? <LiveStatus kind="error"><EmptyState icon={BarChart3} title="Could not load the chat usage" body={error} action={<button className="btn sm" onClick={refresh}><RefreshCw size={13} />Retry</button>} /></LiveStatus>
+        : <LiveStatus className="dim">Loading…</LiveStatus>) : !data.rows.length ? <EmptyState icon={BarChart3} title="No chat answers in this period" body="Answers from the General Manager and the agents show up here." /> : <>
         <div className="row" style={{ gap: 8, flexWrap: 'wrap', marginBottom: 10 }} data-chat-usage-total>
           <Chip hue={210} size="sm">{total.calls} calls</Chip>
           <Chip hue={total.errors ? 0 : 150} size="sm">{total.errors} failed</Chip>

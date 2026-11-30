@@ -37,6 +37,8 @@ export interface KpiItem {
   help?: string;
   /** c66: the Goodhart guard button of a measured tile (top right, beside the ?) */
   guard?: ReactNode;
+  /** a failed load (`live: 'alert'`) that can be read again: shows a small Retry button that does not open the tile */
+  retry?: () => void;
   onClick?: () => void;
 }
 
@@ -60,6 +62,10 @@ export function KpiTile({ k, i = 0 }: { k: KpiItem; i?: number }) {
           {k.text != null
             ? <span className="kpi-val kt-text" {...(k.live ? { role: k.live } : {})}>{k.text}</span>
             : <span className="kpi-val"><CountUp value={k.value} decimals={k.decimals} prefix={k.prefix} suffix={k.suffix} /></span>}
+          {k.retry && (
+            <button type="button" className="btn sm ghost" data-kpi-retry
+              onClick={(e) => { e.stopPropagation(); k.retry?.(); }} onKeyDown={(e) => e.stopPropagation()}>Retry</button>
+          )}
           {k.badge != null && <span className="kt-badge">{k.badge}</span>}
           {k.delta && <span className="kpi-delta">{k.down ? <ArrowDown size={13} strokeWidth={3} /> : <ArrowUp size={13} strokeWidth={3} />}{k.delta}</span>}
         </div>
