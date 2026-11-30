@@ -25,14 +25,16 @@ export function useChatModelRoute() {
 }
 
 export function useChatUsage(days: number, active: boolean) {
-  const [st, setSt] = useState<{ data: ChatUsageDto | null; error: string | null }>({ data: null, error: null });
+  // the state remembers which period it belongs to, so a period switch never shows the previous period's rows or error
+  const [st, setSt] = useState<{ days: number; data: ChatUsageDto | null; error: string | null }>({ days, data: null, error: null });
   const [n, setN] = useState(0);
   useEffect(() => {
     if (!active) return;
     let live = true;
-    api<ChatUsageDto>('GET', `/chat-model/usage?days=${days}`).then((d) => { if (live) setSt({ data: d, error: null }); })
-      .catch((e) => { if (live) setSt((x) => ({ data: x.data, error: plainError(e) })); });
+    api<ChatUsageDto>('GET', `/chat-model/usage?days=${days}`).then((d) => { if (live) setSt({ days, data: d, error: null }); })
+      .catch((e) => { if (live) setSt((x) => ({ days, data: x.days === days ? x.data : null, error: plainError(e) })); });
     return () => { live = false; };
   }, [days, active, n]);
-  return { ...st, refresh: useCallback(() => setN((x) => x + 1), []) };
+  const same = st.days === days;
+  return { data: same ? st.data : null, error: same ? st.error : null, refresh: useCallback(() => setN((x) => x + 1), []) };
 }
