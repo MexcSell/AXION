@@ -61,7 +61,7 @@ export function ContribLog({ kind, id, label }: { kind: 'lessons' | 'skills'; id
       </span>
       {open && (!isApi()
         ? <span className="dim" style={{ fontSize: 11.5 }}>DEMO: contribution logs are stored on the server.</span>
-        : r.error ? <span className="oa-banner" role="alert"><AlertOctagon size={14} /><span>Log not loaded: {r.error}</span></span>
+        : r.error ? <LiveStatus kind="error" className="oa-banner"><AlertOctagon size={14} /><span>Log not loaded: {r.error}</span><button type="button" className="btn sm" data-contrib-log-retry="" aria-label={`Retry loading the contribution log of ${label}`} onClick={r.retry}>Retry</button></LiveStatus>
         : !r.data ? <LiveStatus className="dim" style={{ fontSize: 11.5 }}>Loading the log…</LiveStatus>
         : <ol className="col" style={{ gap: 2, margin: 0, paddingLeft: 16, fontSize: 11.5 }} aria-label={`Contribution log of ${label}`} data-contrib-log={id}>
           {r.data.map((c) => (

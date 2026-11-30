@@ -158,7 +158,7 @@ function History({ m, data }: { m: Mission; data: LedgersDto }) {
           {list.length < 2 ? <div className="dim ld-none">Only one version so far. A diff needs two.</div>
             : from >= to ? <div className="dim ld-none">Pick an older version as From.</div>
             : cur === undefined ? <div className="dim ld-none"><Loader2 size={12} className="spin" aria-hidden /> Loading…</div>
-            : cur === null ? <LiveStatus kind="error" className="dim ld-none">Could not load both versions. <button type="button" onClick={() => setDiffRetry((n) => n + 1)} data-diff-retry><RefreshCw size={12} aria-hidden /><span>Retry</span></button></LiveStatus>
+            : cur === null ? <LiveStatus kind="error" className="dim ld-none">Could not load both versions. <button type="button" className="btn sm ghost" onClick={() => setDiffRetry((n) => n + 1)} data-diff-retry><RefreshCw size={12} aria-hidden /><span>Retry</span></button></LiveStatus>
             : cur.length === 0 ? <div className="dim ld-none">No difference.</div>
             : <ul>{cur.map((c, i) => <Verb key={i} c={c} />)}</ul>}
         </div>
