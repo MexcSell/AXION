@@ -76,6 +76,11 @@ export interface EvolveInfo {
   commit?: string; base?: string; filesChanged?: string[]; diffStat?: string; checks?: string;
   guard?: { outcome: string; failedStep?: string; reason?: string };
   report?: string; hits?: string[];
+  /**
+   * step 5 (S5-R12): the attack of the last attacked attempt (EvolveAttack in shared/contracts/src/evolve-loop.ts): its outcome, the files
+   * written, defects found and invalid files. Overwritten by each attempt, never cleared
+   */
+  attack?: { outcome: 'survived' | 'defect' | 'invalid' | 'error' | 'skipped' | 'missed'; files: number; found: number; invalid: number };
   /** step 4.1 (F1): an injected demo run of the runner (`once --inject-failure`, `--inject-vacuous`): never evidence for self-improvement; not rendered */
   injected?: true;
   /** earlier changes of this mission (a re-claim after one ended without going live), oldest first, at most 5; not rendered */

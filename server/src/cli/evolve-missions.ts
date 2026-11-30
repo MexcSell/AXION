@@ -32,7 +32,7 @@
  *   settings-pause [--by <admin username>]  stdin {reason}  → {ok:true, settings}   the Settings › Evolution pause, as that admin (default: the
  *   settings-resume [--by <admin username>]                 → {ok:true, settings}   first approved admin); audited "set from the host by Claude Code"
  *   settings-set [--by <admin username>]    stdin {ideasEnabled?, changesPerDay?, wallMinutes?, engineerMinutes?, rollbacksToPause?,
- *                                                  selfImproveEnabled?, benchCyclesPerDay? (0..2)} → {ok:true, settings}
+ *                                                  selfImproveEnabled?, benchCyclesPerDay? (0..2), attackerEnabled? (step 5)} → {ok:true, settings}
  *
  * Step 4 (strategy as data, the replay benchmark; migration 0067). Every stdin is one JSON object; unknown keys are exit 2.
  *   claimable                      → {claimable: boolean} | {claimable:false, halted:true, reason}   whether `next` would claim now; reads only
@@ -61,6 +61,12 @@
  *                                    improve missions created after `since` and not excluded (state, attempts, failed step, reviewer/proof/Guard
  *                                    lines), clipped, not redacted (the runner redacts); never one marked evolve.injected (step 4.1 F1)
  *
+ * Step 5 (the attacker; migration 0068). Every new field is optional on input, so an older runner keeps working against this image:
+ *   config / settings-set           settings.attackerEnabled (the Attacker switch, off by default; S5-R7, the brake S5-R5)
+ *   progress / finish               evolve.attack {outcome: survived|defect|invalid|error|skipped|missed, files, found, invalid} (S5-R12);
+ *                                    never in `clear` (each attempt overwrites it)
+ *   sync                            runner.attacks? {survived, defect, invalid, error, sinceDays: 7} (the 7-day counts)
+ *
  * Texts from the runner and the agents are stored verbatim (never interpreted), cut to fixed lengths (see CAPS). Every write takes the
  * mission row lock first (`select … for update`) and merges into the row it read; state changes use system actions only.
  * Strings are cut on a code-point boundary (never between the halves of a surrogate pair); NUL and lone surrogates are refused (exit 2),
@@ -85,7 +91,7 @@ import { readSettings, writeSettings, setPause, upsertChanges, writeRunnerStatus
   activeStrategy, listStrategies, seedStrategy, insertCandidate, decideStrategy, activateStrategy, startBenchRun, recordBenchResult, endBenchRun, cachedBenchRun,
   benchRunsToday, strategyEvidence } from '../evolve-loop/store.ts';
 import { SettingsIn, PauseReason } from '../evolve-loop/schemas.ts';
-import { EVOLVE_OUTCOMES, EVOLVE_ORIGINS, EVOLVE_PAUSE_REASON_MAX, STRATEGY_SLOT_MAX, BENCH_SPLITS, BENCH_PURPOSES, type EvolveRunnerStatus, type EvolveSettings,
+import { EVOLVE_OUTCOMES, EVOLVE_ORIGINS, EVOLVE_ATTACK_OUTCOMES, EVOLVE_PAUSE_REASON_MAX, STRATEGY_SLOT_MAX, BENCH_SPLITS, BENCH_PURPOSES, type EvolveRunnerStatus, type EvolveSettings,
   type StrategyBench } from '../../../shared/contracts/src/evolve-loop.ts';
 import type { EvolveInfo, EvolveState, IdeaInfo } from '../../../web/src/data/types.ts';
 
@@ -125,6 +131,7 @@ const str = () => z.string().refine(storable, 'contains NUL or a lone surrogate 
 const cut = (n: number) => str().transform((s) => clip(s, n));
 const list = z.array(cut(CAPS.path)).transform((a) => a.slice(0, CAPS.list));
 const sha = z.string().regex(/^[0-9a-f]{7,64}$/, 'a lowercase hex commit id');
+const attackCount = z.number().int().min(0).max(999);
 /** Partial<EvolveInfo>, field for field (`satisfies` fails tsc when a key is missing or extra); unknown keys are refused. */
 const EVOLVE_SHAPE = {
   state: z.enum(PROGRESS_STATES),
@@ -135,6 +142,10 @@ const EVOLVE_SHAPE = {
   diffStat: cut(CAPS.medium), checks: cut(CAPS.medium), report: cut(CAPS.long),
   guard: z.object({ outcome: cut(CAPS.short), failedStep: cut(CAPS.short).optional(), reason: cut(CAPS.text).optional() }).strict(),
   injected: z.literal(true), // step 4.1 (F1): an injected demo run; strategy-evidence leaves the mission out
+  // step 5 (S5-R12): the last attacked attempt's attack. Never in ATTEMPT_FIELDS (D3: an older image's strict `clear` enum would refuse it);
+  // each attempt overwrites it
+  // (counts bounded loosely: a void attack may report more files than the 3 allowed, and a refused write would stop the runner's attempt)
+  attack: z.object({ outcome: z.enum(EVOLVE_ATTACK_OUTCOMES), files: attackCount, found: attackCount, invalid: attackCount }).strict(),
 } satisfies Record<Exclude<keyof EvolveInfo, 'history'>, z.ZodType>; // history is the CLI's own (a re-claim), never input
 const EvolvePatch = z.object(EVOLVE_SHAPE).partial().strict();
 // `finish` sets the end state itself (the outcome decides); a given rejected/rolled_back state of a failed change is kept
@@ -534,6 +545,8 @@ const RunnerIn = z.object({
   at: isoTime, paused: cut(EVOLVE_PAUSE_REASON_MAX).nullable(), quotaUntil: isoTime.nullable(), streak: int4, changesToday: int4,
   limits: z.object({ changesPerDay: int4, wallMinutes: int4, engineerMinutes: int4, rollbacksToPause: int4, ideasEnabled: z.boolean() }).strict(),
   blockedAreas: list, lastIdeaAt: isoTime.nullable(),
+  // step 5: the 7-day attack counts; optional, so an older runner's status is still accepted
+  attacks: z.object({ survived: int4, defect: int4, invalid: int4, error: int4, sinceDays: z.literal(7) }).strict().optional(),
 }).strict() satisfies z.ZodType<EvolveRunnerStatus>;
 const SyncIn = z.object({ changes: z.array(z.unknown()).max(500), runner: RunnerIn }).strict();
 

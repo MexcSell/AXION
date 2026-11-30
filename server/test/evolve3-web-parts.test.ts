@@ -20,7 +20,7 @@ import type { EvolveInfo } from '../../web/src/data/types.ts';
 const html = (el: unknown): string => renderToStaticMarkup(el);
 const settings = (o: Partial<EvolveSettings> = {}): EvolveSettings => ({
   changesPerDay: 12, wallMinutes: 45, engineerMinutes: 30, rollbacksToPause: 2, ideasEnabled: false, paused: false, pauseReason: null, updatedAt: null, updatedBy: null,
-  selfImproveEnabled: false, benchCyclesPerDay: 1, lastRollbackAt: null, ...o,
+  selfImproveEnabled: false, benchCyclesPerDay: 1, lastRollbackAt: null, attackerEnabled: false, ...o,
 });
 const runner = (o: Partial<EvolveRunnerStatus> = {}): EvolveRunnerStatus => ({
   at: '2026-11-27T10:00:00.000Z', paused: null, quotaUntil: null, streak: 1, changesToday: 3,
@@ -87,7 +87,7 @@ describe('IdeasSwitch', () => {
 const day = (i: number) => new Date(Date.UTC(2026, 10, 14 + i)).toISOString().slice(0, 10);
 const change = (o: Partial<EvolveChangeDto> = {}): EvolveChangeDto => ({
   commit: 'a'.repeat(40), at: '2026-11-27T09:00:00.000Z', outcome: 'live', failedStep: null, mission: 'M-140', title: 'Denser list', owner: 'Mina', origin: 'owner',
-  testsPassed: 4800, rollbackSeconds: null, thumb: null, revert: null, canVote: true, ...o,
+  testsPassed: 4800, rollbackSeconds: null, thumb: null, revert: null, canVote: true, attack: null, ...o,
 });
 const card = (o: Partial<EvolveScorecardDto> = {}): EvolveScorecardDto => ({
   days: 14, perDay: Array.from({ length: 14 }, (_, i) => ({ day: day(i), live: i % 3, rolledBack: i % 5 === 0 ? 1 : 0, rejected: 0, needsOwner: 0 })),

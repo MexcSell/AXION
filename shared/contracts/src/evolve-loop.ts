@@ -25,6 +25,22 @@ export type EvolveOutcome = (typeof EVOLVE_OUTCOMES)[number];
 export const EVOLVE_ORIGINS = ['owner', 'idea', 'revert'] as const;
 export type EvolveOrigin = (typeof EVOLVE_ORIGINS)[number];
 export type EvolveVote = 'up' | 'down';
+/**
+ * Step 5 (S5-R11): the outcome of one attempt's attack. `skipped`: no attack ran (the Attacker off, a revert, an injected run, a test-only
+ * or held change); `missed`: only `once --inject-defect` (the planted defect was not found).
+ */
+export const EVOLVE_ATTACK_OUTCOMES = ['survived', 'defect', 'invalid', 'error', 'skipped', 'missed'] as const;
+export type EvolveAttackOutcome = (typeof EVOLVE_ATTACK_OUTCOMES)[number];
+/** Step 5 (S5-R12): the attack record of the last attacked attempt on the mission (presentation.evolve.attack; EvolveInfo in web/src/data/types.ts). */
+export interface EvolveAttack {
+  outcome: EvolveAttackOutcome;
+  /** attack files written (0..3) */
+  files: number;
+  /** files the referee judged a defect */
+  found: number;
+  /** files that were invalid (flagged, judged invalid, or a void run) */
+  invalid: number;
+}
 
 export interface EvolveSettings {
   changesPerDay: number; wallMinutes: number; engineerMinutes: number; rollbacksToPause: number;
@@ -36,13 +52,15 @@ export interface EvolveSettings {
   benchCyclesPerDay: number;
   /** step 4: the last rollback of the active strategy; no promotion within 24 h of it (S4-R7) */
   lastRollbackAt: string | null;
+  /** step 5: the Attacker switch (off by default, S5-R7; the runner's invalid-rate brake turns it off, S5-R5) */
+  attackerEnabled: boolean;
   /** null while no settings row exists (the defaults) */
   updatedAt: string | null;
   /** the user id of the administrator who last changed them */
   updatedBy: string | null;
 }
 /** PUT /evolve/settings: any subset; every number within EVOLVE_LIMITS (benchCyclesPerDay within EVOLVE_BENCH_CYCLES). Pause is its own route. */
-export type EvolveSettingsPatch = Partial<Pick<EvolveSettings, EvolveLimitKey | 'ideasEnabled' | 'selfImproveEnabled' | 'benchCyclesPerDay'>>;
+export type EvolveSettingsPatch = Partial<Pick<EvolveSettings, EvolveLimitKey | 'ideasEnabled' | 'selfImproveEnabled' | 'benchCyclesPerDay' | 'attackerEnabled'>>;
 
 /** What the host runner last reported (copied in by its sync). */
 export interface EvolveRunnerStatus {
@@ -59,6 +77,11 @@ export interface EvolveRunnerStatus {
   /** areas (top directories) that ideas may not touch (anti-churn) */
   blockedAreas: string[];
   lastIdeaAt: string | null;
+  /**
+   * step 5: attack outcomes of the attempts in the last 7 days, from the runner's recent history (injected runs left out). Optional: an
+   * older runner's status has none
+   */
+  attacks?: { survived: number; defect: number; invalid: number; error: number; sinceDays: 7 };
 }
 
 export interface EvolveSettingsDto { settings: EvolveSettings; limits: typeof EVOLVE_LIMITS; runner: EvolveRunnerStatus | null }
@@ -78,6 +101,11 @@ export interface EvolveChangeDto {
   /** the revert mission filed for this commit */
   revert: { mission: string } | null;
   canVote: boolean;
+  /**
+   * step 5 (P4): the attack record of the mission, when the row is the mission's current change (its commit); `attempt` is the mission's
+   * attempt number at that time. Null for an older change of the mission, or when the mission has no attack record
+   */
+  attack: (EvolveAttack & { attempt: number }) | null;
 }
 
 export interface EvolveScorecardDto {

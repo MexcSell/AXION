@@ -21,6 +21,8 @@ export type DbSettings = {
   benchCyclesPerDay: number;
   /** step 4: the last strategy rollback; no promotion within 24 h of it (S4-R7) */
   lastRollbackAt: string | null;
+  /** step 5: the Attacker switch (S5-R7). Absent when an older live image answers `config`: read it as off (and send no step 5 fields, C6) */
+  attackerEnabled: boolean;
 };
 
 /**

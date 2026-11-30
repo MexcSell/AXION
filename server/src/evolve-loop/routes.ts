@@ -13,7 +13,7 @@ import { readSettings, writeSettings, setPause, readRunnerStatus, scorecard, set
  * Evolution step 3: the admin API of the autonomous loop. Administrators only (a member gets 403 on every route).
  *  GET  /evolve/settings                 Settings › Evolution: the settings (defaults when none are stored), the limits, the runner's last status
  *  PUT  /evolve/settings                 any of changesPerDay, wallMinutes, engineerMinutes, rollbacksToPause (within EVOLVE_LIMITS), ideasEnabled,
- *                                        selfImproveEnabled, benchCyclesPerDay (within EVOLVE_BENCH_CYCLES)
+ *                                        selfImproveEnabled, benchCyclesPerDay (within EVOLVE_BENCH_CYCLES), attackerEnabled (step 5)
  *  POST /evolve/pause                    the kill switch: {paused: true, reason} | {paused: false}
  *  GET  /evolve/scorecard?days=1..30     the Evolution page (default 14 days)
  *  PUT  /evolve/changes/:id/thumb        {vote: 'up'|'down'|null} on a live improve mission (:id) that is not a revert; a down vote asks the runner for a revert

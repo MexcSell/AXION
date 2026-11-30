@@ -13,6 +13,8 @@ export const SettingsIn = z.object({
   // step 4: the self-improvement switch and its cycles per UTC day (S4-R9, S4-R11)
   selfImproveEnabled: z.boolean().optional(),
   benchCyclesPerDay: z.number().int().min(EVOLVE_BENCH_CYCLES.min).max(EVOLVE_BENCH_CYCLES.max).optional(),
+  // step 5: the Attacker switch (S5-R7; the runner's brake sets it false through `settings-set`, S5-R5)
+  attackerEnabled: z.boolean().optional(),
 }).strict().refine((b) => Object.values(b).some((v) => v !== undefined), { message: 'Change at least one setting.' });
 /** The pause reason: 1..EVOLVE_PAUSE_REASON_MAX characters after trimming. */
 export const PauseReason = z.string().trim().min(1, 'Say why the loop is paused.').max(EVOLVE_PAUSE_REASON_MAX);

@@ -1,7 +1,7 @@
 import type { Db, Tx } from '../db.ts';
 import { advisoryXactLock } from '../locks.ts';
 import type {
-  EvolveSettings, EvolveSettingsPatch, EvolveRunnerStatus, EvolveChangeDto, EvolveScorecardDto, EvolveOrigin, EvolveVote,
+  EvolveAttackOutcome, EvolveSettings, EvolveSettingsPatch, EvolveRunnerStatus, EvolveChangeDto, EvolveScorecardDto, EvolveOrigin, EvolveVote,
   StrategyDto, StrategyBench, StrategyState, BenchRunDto, BenchResultDto, BenchSplit, BenchPurpose, BenchRunState,
 } from '../../../shared/contracts/src/evolve-loop.ts';
 
@@ -17,26 +17,29 @@ type Q = Db | Tx;
 const DEFAULTS: EvolveSettings = {
   changesPerDay: 12, wallMinutes: 45, engineerMinutes: 30, rollbacksToPause: 2,
   ideasEnabled: false, paused: false, pauseReason: null, updatedAt: null, updatedBy: null,
-  selfImproveEnabled: false, benchCyclesPerDay: 1, lastRollbackAt: null,
+  selfImproveEnabled: false, benchCyclesPerDay: 1, lastRollbackAt: null, attackerEnabled: false,
 };
 /** The settings columns a patch may write (a fixed map: no caller text reaches the SQL). */
 const COLUMNS = {
   changesPerDay: 'changes_per_day', wallMinutes: 'wall_minutes', engineerMinutes: 'engineer_minutes', rollbacksToPause: 'rollbacks_to_pause', ideasEnabled: 'ideas_enabled',
-  selfImproveEnabled: 'self_improve_enabled', benchCyclesPerDay: 'bench_cycles_per_day',
+  selfImproveEnabled: 'self_improve_enabled', benchCyclesPerDay: 'bench_cycles_per_day', attackerEnabled: 'attacker_enabled',
 } as const satisfies Record<keyof EvolveSettingsPatch, string>;
 const ORIGINS: readonly EvolveOrigin[] = ['owner', 'idea', 'revert'];
+/** step 5: EVOLVE_ATTACK_OUTCOMES as a literal (pinned equal by evolve5-attacker-api.test.ts) */
+export const ATTACK_OUTCOMES: readonly EvolveAttackOutcome[] = ['survived', 'defect', 'invalid', 'error', 'skipped', 'missed'];
 const iso = (v: unknown): string => new Date(v as string).toISOString();
 
 /** The settings, or the defaults when no row exists. */
 export async function readSettings(db: Q, tenant: string): Promise<EvolveSettings> {
   const r = (await db.query(`select changes_per_day, wall_minutes, engineer_minutes, rollbacks_to_pause, ideas_enabled, paused, pause_reason, updated_by, updated_at,
-    self_improve_enabled, bench_cycles_per_day, last_rollback_at
+    self_improve_enabled, bench_cycles_per_day, last_rollback_at, attacker_enabled
     from evolve_settings where tenant_id = $1`, [tenant])).rows[0];
   if (!r) return { ...DEFAULTS };
   return {
     changesPerDay: r.changes_per_day, wallMinutes: r.wall_minutes, engineerMinutes: r.engineer_minutes, rollbacksToPause: r.rollbacks_to_pause,
     ideasEnabled: r.ideas_enabled, paused: r.paused, pauseReason: r.pause_reason ?? null, updatedAt: iso(r.updated_at), updatedBy: r.updated_by ?? null,
     selfImproveEnabled: r.self_improve_enabled, benchCyclesPerDay: r.bench_cycles_per_day, lastRollbackAt: r.last_rollback_at ? iso(r.last_rollback_at) : null,
+    attackerEnabled: r.attacker_enabled,
   };
 }
 
@@ -139,13 +142,28 @@ export async function revertMission(db: Q, tenant: string, commit: string): Prom
 // ---- the scorecard
 
 const MISSION_COLS = `m.id as m_id, m.presentation->>'origin' as m_origin, m.presentation->'evolve'->>'commit' as m_commit, r.title, u.name as owner,
-  coalesce(${VOTABLE_SQL}, false) as votable, th.vote, rv.mission_id as revert_mission`;
+  coalesce(${VOTABLE_SQL}, false) as votable, th.vote, rv.mission_id as revert_mission,
+  m.presentation->'evolve'->'attack' as m_attack, m.presentation->'evolve'->'attempt' as m_attempt`;
 const MISSION_JOINS = (missionId: string, commit: string) => `
   left join missions m on m.id = ${missionId} and m.tenant_id = $1 and m.deleted_at is null
   left join mission_revisions r on r.mission_id = m.id and r.revision = m.current_revision
   left join users u on u.id = m.owner_id and u.tenant_id = m.tenant_id
   left join evolve_thumbs th on th.tenant_id = $1 and th.mission_id = m.id and th.user_id = $2 and th.commit = ${commit}
   left join evolve_reverts rv on rv.tenant_id = $1 and rv.commit = ${commit}`;
+
+/**
+ * Step 5 (P4): the mission's attack record, read defensively (a JSON field the runner's CLI wrote; anything malformed reads as none). Only on
+ * the row of the mission's current change: the record is the last attempt's, so an older row of a re-claimed mission never shows it.
+ */
+function attackOf(r: Record<string, any>): EvolveChangeDto['attack'] {
+  const a = r.m_attack as Record<string, unknown> | null | undefined;
+  if (!a || typeof a !== 'object' || Array.isArray(a) || !r.m_commit || r.commit !== r.m_commit) return null;
+  const n = (v: unknown) => (typeof v === 'number' && Number.isInteger(v) && v >= 0 ? v : null);
+  const outcome = a.outcome as EvolveAttackOutcome;
+  const [files, found, invalid] = [n(a.files), n(a.found), n(a.invalid)];
+  if (!ATTACK_OUTCOMES.includes(outcome) || files === null || found === null || invalid === null) return null;
+  return { outcome, files, found, invalid, attempt: n(r.m_attempt) ?? 0 };
+}
 
 function changeDto(r: Record<string, any>): EvolveChangeDto {
   const origin = (r.m_id ? (r.m_origin ?? 'owner') : r.row_origin) as EvolveOrigin | null;
@@ -154,6 +172,7 @@ function changeDto(r: Record<string, any>): EvolveChangeDto {
     origin: origin && ORIGINS.includes(origin) ? origin : null, testsPassed: r.tests_passed ?? null, rollbackSeconds: r.rollback_seconds ?? null,
     thumb: r.vote ?? null, revert: r.revert_mission ? { mission: r.revert_mission } : null,
     canVote: r.votable === true && r.outcome === 'live' && r.commit === r.m_commit,
+    attack: attackOf(r),
   };
 }
 

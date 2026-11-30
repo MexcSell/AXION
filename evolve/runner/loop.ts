@@ -111,6 +111,8 @@ export type EvolveRunnerStatus = {
   at: string; paused: string | null; quotaUntil: string | null; streak: number; changesToday: number;
   limits: { changesPerDay: number; wallMinutes: number; engineerMinutes: number; rollbacksToPause: number; ideasEnabled: boolean };
   blockedAreas: string[]; lastIdeaAt: string | null;
+  /** step 5: the 7-day attack counts (optional: an older image's status schema has none, C6) */
+  attacks?: { survived: number; defect: number; invalid: number; error: number; sinceDays: 7 };
 };
 
 /**
