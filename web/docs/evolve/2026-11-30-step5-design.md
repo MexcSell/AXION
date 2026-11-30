@@ -184,3 +184,38 @@ uses the same Claude 1 account and the reviewer's container settings.
 - **S5-R6:** attack tests are thrown away, never added to the repo. Cost: a useful attack is not kept as a regression test
   (a later step can keep survived attacks).
 - **S5-R7:** the Attacker is off by default until the exit check, then on.
+
+## 9. Builder check: answers (controller rulings; they override the sections above where they differ)
+
+- **S5-R8, failure output:** `axion-guard test` adds a `tail` to each **failing** file in its history `test` end event.
+  - The tail is at most 2,000 characters from that file's own log, redacted, with control characters stripped, and labelled
+    untrusted.
+  - It is **text only**: pass/fail still comes from the bash exit codes over the trusted result line (S4-R33), so a forged
+    log can only change the words the referee reads, never a verdict.
+  - It reaches the referee inside a nonce-tagged untrusted block, and the engineer feedback as quoted data.
+  - This is protected Guard work, approved at go-live.
+- **S5-R9, held changes are not attacked:**
+  - A change with protected hits goes to the owner without an attack, and `approve` runs no attacker. That keeps S4-R25
+    intact: no agent code the owner did not see runs under the owner's approval.
+  - The attack covers only changes that go live without the owner.
+  - Cost: protected changes rely on the owner's own review.
+- **S5-R10, `--inject-defect`:**
+  - The defect is planted on attempt 1 only, and the demo **ends failed right after the attack outcome**, like
+    `--inject-vacuous` ends at the proof. Nothing is ever held or deployed, and every line of the run carries the
+    `injected` mark (it never reaches the self-improvement evidence, F1).
+  - The demo uses a controller-filed demo mission, not a real owner request.
+  - The outcome is recorded as `defect` (found, the exit-check pass) or `missed`.
+- **S5-R11, one outcome per attempt:**
+  - `defect` if any file was judged a defect;
+  - else `survived` if at least one attack file ran and passed;
+  - else `invalid` if every file was invalid (flagged, judged invalid, or the run was void);
+  - else `error`.
+  - The brake (S5-R5) counts attempts whose outcome is `invalid` or `error`: more than 6 in the last 10 attacked attempts
+    turns the attacker off.
+- **S5-R12, where it is counted (no `evolve_changes` column):**
+  - Per attempt, it goes in the runner-history `attack` line and the mission's evolve record (`attack: {outcome, files,
+    found, invalid}`, a JSON field: add it to `EvolvePatch` and `EVOLVE_SHAPE`).
+  - The 7-day counts go in the runner status JSON (`evolve_runner_status.status` is jsonb, so no migration for them),
+    extending the status schema.
+  - The UI chips read the mission record.
+  - The only migration is **0068**: `evolve_settings.attacker_enabled boolean not null default false` (expand-only).
