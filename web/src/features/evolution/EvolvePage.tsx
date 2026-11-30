@@ -11,7 +11,8 @@ import { isAdmin, useMe } from '@/store/auth';
 import { useUI } from '@/store/ui';
 import { plainError } from '@/lib/plainError';
 import type { EvolveChangeDto, EvolveVote } from '@contracts';
-import { useEvolveScorecard, useEvolveStrategy, vote } from './api';
+import { useEvolveScorecard, useEvolveSettings, useEvolveStrategy, vote } from './api';
+import type { SettingsWithAttacker } from './Attack';
 import { ScorecardView, ChangesList, fmtDuration } from './Scorecard';
 import { StrategyPanel } from './StrategyPanel';
 import '@/theme/pages/evolve.css';
@@ -39,6 +40,9 @@ function EvolveBody() {
   const [tab, setTab, tabs] = useTab('evolve');
   const { data, error, patchChange, refresh } = useEvolveScorecard(DAYS);
   const strategy = useEvolveStrategy();
+  // step 5: whether the Attacker is on, for the scorecard's attack line ("Attacker off" instead of zeros); unknown while it loads or fails
+  const evolveSettings = useEvolveSettings();
+  const attackerOn = evolveSettings.data ? (evolveSettings.data.settings as SettingsWithAttacker).attackerEnabled === true : null;
   const toast = useUI((s) => s.toast);
   const navigate = useNavigate();
   const [busyId, setBusyId] = useState<string | null>(null);
@@ -82,7 +86,7 @@ function EvolveBody() {
             <div className="evo-stack">
               {!data
                 ? (error ? scoreError : <LiveStatus className="dim">Loading…</LiveStatus>)
-                : <ScorecardView data={data} />}
+                : <ScorecardView data={data} attackerOn={attackerOn} attacksHelp={<HelpTrigger k="evolve.attacks" />} />}
               {/* step 4: the strategy in use, its history and the last bench runs; loads (and fails) on its own, under the scorecard */}
               <StrategyPanel data={strategy.data} error={strategy.error} loading={strategy.loading} onRetry={strategy.refresh} />
             </div>

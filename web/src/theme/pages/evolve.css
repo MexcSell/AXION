@@ -138,3 +138,29 @@
 .evo-strat-reason-btn:hover { color: var(--text); }
 .evo-strat-reason-btn:focus-visible { outline: 2px solid var(--accent-2); outline-offset: 1px; }
 .evo-strat-table td.evo-strat-reason:has(.open) { white-space: normal; }
+
+/* Evolution step 5: the attacker (Settings switch, the scorecard's 7-day attack line, the outcome chip of a change and a mission) */
+.evo-attacker { display: grid; gap: 10px; }
+.evo-attack.good { --h: 150; }
+.evo-attack.warn { --h: 38; }
+.evo-attack.grey { color: var(--text-2); background: var(--panel-2); border-color: var(--border); }
+.evo-attack.warn { box-shadow: 0 0 10px rgba(var(--warn-rgb), .28); }
+.evo-attacks { display: flex; flex-wrap: wrap; align-items: center; column-gap: 8px; row-gap: 2px; margin-top: 10px; padding-top: 8px;
+  border-top: 1px solid var(--border-soft); font-size: 12.5px; min-width: 0; }
+.evo-attacks-h { display: inline-flex; align-items: center; gap: 6px; color: var(--text-2); }
+.evo-attacks-h svg { color: var(--warn); filter: drop-shadow(0 0 6px rgba(var(--warn-rgb), .5)); }
+.evo-attacks-h b { font-weight: 600; }
+.evo-attacks-v { display: inline-flex; flex-wrap: wrap; align-items: baseline; min-width: 0; list-style: none; margin: 0; padding: 0; }
+.evo-attacks-n { white-space: nowrap; color: var(--text-2); }
+/* the separator is decoration: its alternative text is empty, so a screen reader hears three list items */
+.evo-attacks-n + .evo-attacks-n::before { content: ' · ' / ''; white-space: pre; color: var(--text-muted); }
+.evo-attacks-n > b { font-size: 13.5px; font-weight: 700; }
+.evo-attacks-n.good > b { color: var(--good); }
+.evo-attacks-n.warn > b { color: var(--warn); }
+.evo-attacks-n.grey > b { color: var(--text-muted); }
+.evo-attacks-off { display: inline-flex; align-items: center; height: 20px; padding: 0 8px; border-radius: 6px; font-size: 11.5px; font-weight: 600;
+  color: var(--text-2); background: var(--panel-2); border: 1px solid var(--border); }
+.evo-attacks-src { font-size: 11px; }
+.evo-save-error { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; margin-top: 8px; padding: 6px 8px; border-radius: 8px; font-size: 12.5px;
+  color: var(--bad); border: 1px solid rgba(var(--bad-rgb), .45); background: rgba(var(--bad-rgb), .08); }
+.evo-save-error > span { min-width: 0; overflow-wrap: anywhere; flex: 1; }

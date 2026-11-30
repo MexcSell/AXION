@@ -2,6 +2,7 @@ import { Sparkles, GitCommitHorizontal, FileDiff, ShieldAlert, ClipboardCheck, H
 import { useState, type ReactNode } from 'react';
 import type { EvolveInfo, EvolveState, IdeaInfo } from '../../data/types';
 import { OriginBadge } from '../evolution/Scorecard';
+import { AttackChip, type AttackRecord } from '../evolution/Attack';
 
 /**
  * Evolution step 2: what an `improve` mission shows once the host runner has written `presentation.evolve`.
@@ -28,6 +29,20 @@ function Chip({ hue, children }: { hue: number; children: ReactNode }) {
   return <span className="chip" style={{ ['--h' as string]: hue }}>{children}</span>;
 }
 
+/** The change has ended: its last attempt number is the one the last attack belongs to (P4, as on the Changes row). */
+const ENDED: ReadonlySet<EvolveState> = new Set<EvolveState>(['live', 'rejected', 'rolled_back', 'needs_owner', 'failed', 'noop']);
+
+/**
+ * Step 5: the mission's attack record, with the attempt it belongs to: the record's own `attempt` when it has one, else the mission's once the change has ended. While a later attempt is in progress the
+ * record may still describe the previous one (D3: never cleared), so no number is shown then (the header names the current attempt).
+ */
+export function missionAttack(e: EvolveInfo): AttackRecord | null {
+  const a = (e as EvolveInfo & { attack?: AttackRecord }).attack;
+  if (!a) return null;
+  if (typeof a.attempt === 'number' && a.attempt > 0) return a; // the record names its attempt (if Task 2/3 add it): always trust it
+  return ENDED.has(e.state) && e.attempt > 0 ? { ...a, attempt: e.attempt } : { ...a, attempt: undefined };
+}
+
 /** Who asked for this change (evolution step 3). Keys on the mission's own origin, never on the staffing log. */
 interface OriginProps { origin?: 'owner' | 'idea' | 'revert'; idea?: IdeaInfo; revertOf?: { mission: string; commit: string }; owner?: string }
 
@@ -43,6 +58,8 @@ function StateHeader({ e, o }: { e: EvolveInfo; o: OriginProps }) {
         <Chip hue={s.hue}><span className="dot sm" />{s.label}</Chip>
         {o.origin && <OriginBadge origin={o.origin} owner={o.owner} revertOf={o.revertOf?.mission} />}
         {e.attempt > 1 && <span className="dim">attempt {e.attempt}</span>}
+        {/* step 5: the last attack's outcome (TEMPORARY cast until Task 2 adds EvolveInfo.attack; see Attack.tsx) */}
+        <AttackChip attack={missionAttack(e)} />
         <span className="spacer" />
         <time className="dim" dateTime={validUpdated ? e.updatedAt : undefined} style={{ fontSize: 12 }}>updated {validUpdated ? validUpdated.toLocaleString() : '—'}</time>
       </div>
