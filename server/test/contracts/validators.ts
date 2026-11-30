@@ -586,7 +586,7 @@ export const evolveSettingsBody: V<EvolveSettingsDto> = obj<EvolveSettingsDto>({
 const evolveChange: V<EvolveChangeDto> = obj<EvolveChangeDto>({ commit: str, at: iso, outcome: oneOf(EVOLVE_OUTCOMES), failedStep: nullable(str), mission: nullable(str), title: nullable(str),
   owner: nullable(str), origin: nullable(oneOf(EVOLVE_ORIGINS)), testsPassed: nullable(int), rollbackSeconds: nullable(int), thumb: nullable(oneOf(['up', 'down'] as const)),
   revert: nullable(obj<{ mission: string }>({ mission: str })), canVote: bool,
-  attack: nullable(obj<NonNullable<EvolveChangeDto['attack']>>({ outcome: oneOf(EVOLVE_ATTACK_OUTCOMES), files: int, found: int, invalid: int, attempt: int })) });
+  attack: nullable(obj<NonNullable<EvolveChangeDto['attack']>>({ outcome: oneOf(EVOLVE_ATTACK_OUTCOMES), files: int, found: int, invalid: int, attempt: nullable(int) })) });
 export const evolveChangeBody = obj<{ change: EvolveChangeDto }>({ change: evolveChange });
 export const evolveScorecard: V<EvolveScorecardDto> = obj<EvolveScorecardDto>({ days: int,
   perDay: arr(obj<EvolveScorecardDto['perDay'][number]>({ day: str, live: int, rolledBack: int, rejected: int, needsOwner: int })),

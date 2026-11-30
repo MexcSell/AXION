@@ -20,7 +20,9 @@ import type { EvolveRunnerStatus, EvolveSettings } from '../../shared/contracts/
 
 // D7 (step 3): the runner's host copies of the CLI's shapes are the same types (tsc fails here when one side drifts)
 type Same<A, B> = [A] extends [B] ? ([B] extends [A] ? true : never) : never;
-const _pins: [Same<HostChangeRow, ChangeRow>, Same<HostRunnerStatus, EvolveRunnerStatus>, Same<DbSettings, EvolveSettings>, Same<HostIdeaInfo, IdeaInfo>] = [true, true, true, true];
+// step 5 (Minor 5): the host copy reads attackerEnabled as optional (absent from an older image's `config`); every other field is the same
+type HostSettingsView = Omit<EvolveSettings, 'attackerEnabled'> & { attackerEnabled?: boolean };
+const _pins: [Same<HostChangeRow, ChangeRow>, Same<HostRunnerStatus, EvolveRunnerStatus>, Same<DbSettings, HostSettingsView>, Same<HostIdeaInfo, IdeaInfo>] = [true, true, true, true];
 void _pins;
 
 // Evolution step 2 fix wave, M12: the runner's real loop (evolve/runner/loop.ts) writes every progress and finish body it

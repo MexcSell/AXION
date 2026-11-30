@@ -67,7 +67,8 @@ describe('the evolve patch field attack', () => {
     ok(await cli(['progress', id], { by: 'engineer', text: 'attempt 2', evolve: { state: 'working', attempt: 2 }, clear: ['commit', 'filesChanged', 'diffStat', 'report', 'checks', 'guard', 'hits'] }));
     expect(await evolveOf(id)).toMatchObject({ attempt: 2, attack: ATTACK });
     expect(await evolveOf(id)).not.toHaveProperty('commit');
-    const defect = { outcome: 'defect', files: 1, found: 1, invalid: 0 };
+    // S5-R13: the record may carry its own attempt
+    const defect = { outcome: 'defect', files: 1, found: 1, invalid: 0, attempt: 2 };
     ok(await cli(['progress', id], { by: 'attacker', text: 'attack: defect', evolve: { state: 'checking', attack: defect } }));
     expect((await evolveOf(id)).attack).toEqual(defect);
     const last = { outcome: 'missed', files: 3, found: 0, invalid: 1 };
@@ -79,7 +80,7 @@ describe('the evolve patch field attack', () => {
     const id = await claimed();
     ok(await cli(['progress', id], { by: 'attacker', text: 'attack', evolve: { state: 'checking', attack: ATTACK } }));
     const before = await evolveOf(id);
-    for (const attack of [{ ...ATTACK, outcome: 'won' }, { ...ATTACK, files: -1 }, { ...ATTACK, found: 1.5 }, { ...ATTACK, invalid: 1000 }, { ...ATTACK, extra: 1 },
+    for (const attack of [{ ...ATTACK, outcome: 'won' }, { ...ATTACK, files: -1 }, { ...ATTACK, found: 1.5 }, { ...ATTACK, invalid: 1000 }, { ...ATTACK, extra: 1 }, { ...ATTACK, attempt: 0 }, { ...ATTACK, attempt: 4 }, { ...ATTACK, attempt: 1.5 }, { ...ATTACK, attempt: '1' },
       { outcome: 'survived', files: 1, found: 0 }, 'survived', null]) {
       expect((await cli(['progress', id], { by: 'attacker', text: 'attack', evolve: { attack } })).code, JSON.stringify(attack)).toBe(2);
     }

@@ -63,7 +63,8 @@
  *
  * Step 5 (the attacker; migration 0068). Every new field is optional on input, so an older runner keeps working against this image:
  *   config / settings-set           settings.attackerEnabled (the Attacker switch, off by default; S5-R7, the brake S5-R5)
- *   progress / finish               evolve.attack {outcome: survived|defect|invalid|error|skipped|missed, files, found, invalid} (S5-R12);
+ *   progress / finish               evolve.attack {outcome: survived|defect|invalid|error|skipped|missed, files, found, invalid, attempt? (1..3,
+ *                                    S5-R13)} (S5-R12);
  *                                    never in `clear` (each attempt overwrites it)
  *   sync                            runner.attacks? {survived, defect, invalid, error, sinceDays: 7} (the 7-day counts)
  *
@@ -144,8 +145,10 @@ const EVOLVE_SHAPE = {
   injected: z.literal(true), // step 4.1 (F1): an injected demo run; strategy-evidence leaves the mission out
   // step 5 (S5-R12): the last attacked attempt's attack. Never in ATTEMPT_FIELDS (D3: an older image's strict `clear` enum would refuse it);
   // each attempt overwrites it
-  // (counts bounded loosely: a void attack may report more files than the 3 allowed, and a refused write would stop the runner's attempt)
-  attack: z.object({ outcome: z.enum(EVOLVE_ATTACK_OUTCOMES), files: attackCount, found: attackCount, invalid: attackCount }).strict(),
+  // (counts bounded loosely: a void attack may report more files than the 3 allowed, and a refused write would stop the runner's attempt;
+  // S5-R13: `attempt`, optional, is the attempt the attack belongs to)
+  attack: z.object({ outcome: z.enum(EVOLVE_ATTACK_OUTCOMES), files: attackCount, found: attackCount, invalid: attackCount,
+    attempt: z.number().int().min(1).max(3).optional() }).strict(),
 } satisfies Record<Exclude<keyof EvolveInfo, 'history'>, z.ZodType>; // history is the CLI's own (a re-claim), never input
 const EvolvePatch = z.object(EVOLVE_SHAPE).partial().strict();
 // `finish` sets the end state itself (the outcome decides); a given rejected/rolled_back state of a failed change is kept

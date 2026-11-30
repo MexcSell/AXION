@@ -138,30 +138,35 @@ describe('the scorecard: the attack chip of a change (P4)', () => {
   }
   const at = (min: number) => new Date(Date.now() - min * 60_000).toISOString();
 
-  it('only the row of the mission\'s current commit carries the attack (with the attempt); none, or a malformed record, is null', async () => {
+  it('only the row of the mission\'s current commit carries the attack; none, or a malformed record, is null; attempt: the record\'s, else the mission\'s, never 0', async () => {
     const A = await setup();
     const survived = { outcome: 'survived', files: 2, found: 0, invalid: 0 };
     const a = await improveMission(A.admin, { state: 'live', attempt: 2, commit: sha('a'), attack: survived });
     const b = await improveMission(A.admin, { state: 'rejected', attempt: 1, commit: sha('b') });
     const c = await improveMission(A.admin, { state: 'live', attempt: 1, commit: sha('c'), attack: { outcome: 'boom', files: 1, found: 0, invalid: 0 } });
-    const d = await improveMission(A.admin, { state: 'rejected', attempt: 3, commit: sha('d'), attack: { outcome: 'defect', files: 1, found: 1, invalid: 0 } });
+    // S5-R13: the record's own attempt wins over the mission's
+    const d = await improveMission(A.admin, { state: 'live', attempt: 2, commit: sha('d'), attack: { outcome: 'invalid', files: 1, found: 0, invalid: 1, attempt: 1 } });
+    // no attempt on the record and none valid on the mission: null, never 0
+    const g = await improveMission(A.admin, { state: 'live', attempt: 0, commit: sha('9'), attack: { outcome: 'error', files: 1, found: 0, invalid: 0 } });
     await tx(app().pool, (q) => upsertChanges(q, TENANT, [
       { commit: sha('e'), at: at(9), outcome: 'rolled_back', mission: a }, // an earlier change of mission a (another commit)
       { commit: sha('a'), at: at(5), outcome: 'live', mission: a },
       { commit: sha('b'), at: at(4), outcome: 'rejected', mission: b },
       { commit: sha('c'), at: at(3), outcome: 'live', mission: c },
-      { commit: sha('d'), at: at(2), outcome: 'rejected', mission: d },
+      { commit: sha('d'), at: at(2), outcome: 'live', mission: d },
+      { commit: sha('9'), at: at(1.5), outcome: 'live', mission: g },
       { commit: sha('f'), at: at(1), outcome: 'live' }, // no mission
     ]));
     const r = await A.admin.req('GET', '/evolve/scorecard');
     expect(r.status).toBe(200);
     expect(check('GET /evolve/scorecard', evolveScorecard, r.body)).toEqual([]);
     const byCommit = Object.fromEntries((r.body.changes as { commit: string; attack: unknown }[]).map((x) => [x.commit, x.attack]));
-    expect(byCommit[sha('a')]).toEqual({ ...survived, attempt: 2 });
+    expect(byCommit[sha('a')]).toEqual({ ...survived, attempt: 2 }); // a record without attempt (before S5-R13): the mission's
     expect(byCommit[sha('e')]).toBeNull();
     expect(byCommit[sha('b')]).toBeNull();
     expect(byCommit[sha('c')]).toBeNull();
-    expect(byCommit[sha('d')]).toEqual({ outcome: 'defect', files: 1, found: 1, invalid: 0, attempt: 3 });
+    expect(byCommit[sha('d')]).toEqual({ outcome: 'invalid', files: 1, found: 0, invalid: 1, attempt: 1 });
+    expect(byCommit[sha('9')]).toEqual({ outcome: 'error', files: 1, found: 0, invalid: 0, attempt: null });
     expect(byCommit[sha('f')]).toBeNull();
   });
 

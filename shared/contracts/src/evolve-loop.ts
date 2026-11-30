@@ -34,12 +34,14 @@ export type EvolveAttackOutcome = (typeof EVOLVE_ATTACK_OUTCOMES)[number];
 /** Step 5 (S5-R12): the attack record of the last attacked attempt on the mission (presentation.evolve.attack; EvolveInfo in web/src/data/types.ts). */
 export interface EvolveAttack {
   outcome: EvolveAttackOutcome;
-  /** attack files written (0..3) */
+  /** attack files written: 0..3 normally; more on a void attack (the CLI accepts up to 999) */
   files: number;
   /** files the referee judged a defect */
   found: number;
   /** files that were invalid (flagged, judged invalid, or a void run) */
   invalid: number;
+  /** S5-R13: the attempt (1..3) this attack belongs to; absent from a record written before S5-R13 */
+  attempt?: number;
 }
 
 export interface EvolveSettings {
@@ -102,10 +104,11 @@ export interface EvolveChangeDto {
   revert: { mission: string } | null;
   canVote: boolean;
   /**
-   * step 5 (P4): the attack record of the mission, when the row is the mission's current change (its commit); `attempt` is the mission's
-   * attempt number at that time. Null for an older change of the mission, or when the mission has no attack record
+   * step 5 (P4): the attack record of the mission, when the row is the mission's current change (its commit). `attempt` is the record's own
+   * attempt (S5-R13), else the mission's attempt number; null when neither is a valid attempt (never 0). Null for an older change of the
+   * mission, or when the mission has no attack record
    */
-  attack: (EvolveAttack & { attempt: number }) | null;
+  attack: (Omit<EvolveAttack, 'attempt'> & { attempt: number | null }) | null;
 }
 
 export interface EvolveScorecardDto {

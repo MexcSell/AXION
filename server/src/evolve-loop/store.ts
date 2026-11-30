@@ -162,7 +162,9 @@ function attackOf(r: Record<string, any>): EvolveChangeDto['attack'] {
   const outcome = a.outcome as EvolveAttackOutcome;
   const [files, found, invalid] = [n(a.files), n(a.found), n(a.invalid)];
   if (!ATTACK_OUTCOMES.includes(outcome) || files === null || found === null || invalid === null) return null;
-  return { outcome, files, found, invalid, attempt: n(r.m_attempt) ?? 0 };
+  // S5-R13: the record's own attempt, else the mission's; never 0 (null instead)
+  const attempt = (v: unknown) => { const k = n(v); return k !== null && k >= 1 ? k : null; };
+  return { outcome, files, found, invalid, attempt: attempt(a.attempt) ?? attempt(r.m_attempt) };
 }
 
 function changeDto(r: Record<string, any>): EvolveChangeDto {
