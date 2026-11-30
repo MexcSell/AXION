@@ -9,13 +9,14 @@ import { readRunnerStatus } from '../src/evolve-loop/store.ts';
 // Evolution step 5, task 2: the mission CLI's step 5 fields: `settings-set` / `config` attackerEnabled, the evolve patch field `attack`
 // (progress, finish) and the 7-day counts in `sync`'s runner status. Every one is optional on input, so an older runner keeps working.
 let t: TestApp;
+let A: Awaited<ReturnType<typeof withAdmin>>;
 const TENANT = 't-1';
 const NOTE = 'set from the host by Claude Code';
 const SERVER = join(dirname(fileURLToPath(import.meta.url)), '..');
 
 beforeEach(async () => {
   t = await makeTestApp({ staffingStepMs: 100_000 });
-  await withAdmin(t.app);
+  A = await withAdmin(t.app);
 });
 afterEach(async () => { await t?.close(); t = undefined as never; });
 
@@ -60,6 +61,8 @@ describe('the evolve patch field attack', () => {
     expect(await evolveOf(id)).not.toHaveProperty('attack');
     ok(await cli(['progress', id], { by: 'attacker', text: 'attack: survived', evolve: { state: 'checking', commit: 'c'.repeat(40), attack: ATTACK } }));
     expect((await evolveOf(id)).attack).toEqual(ATTACK);
+    // the mission API passes it through (the mission page reads it, P4)
+    expect((await A.admin.req('GET', `/missions/${id}`)).body.mission.evolve.attack).toEqual(ATTACK);
     // attempt 2 starts: `clear` removes the attempt fields, never the attack (D3); the next attack overwrites it
     ok(await cli(['progress', id], { by: 'engineer', text: 'attempt 2', evolve: { state: 'working', attempt: 2 }, clear: ['commit', 'filesChanged', 'diffStat', 'report', 'checks', 'guard', 'hits'] }));
     expect(await evolveOf(id)).toMatchObject({ attempt: 2, attack: ATTACK });

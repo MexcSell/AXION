@@ -64,7 +64,7 @@ describe('migration 0068', () => {
     // the step 4 image writes evolve_settings without the new column: the default is the Attacker off (S5-R7)
     await s.pool.query(`insert into evolve_settings (tenant_id, ideas_enabled) values ($1, true)`, [TENANT]);
     expect((await readSettings(s.pool, TENANT)).attackerEnabled).toBe(false);
-    expect(await migrate(s.pool, 'down')).toBe(67);
+    expect(await migrate(s.pool, 'down', 67)).toBe(67);
     expect(await colExists(s.pool)).toBe(false);
     // the step 4 columns and the row are kept
     expect((await s.pool.query(`select ideas_enabled, self_improve_enabled from evolve_settings where tenant_id = $1`, [TENANT])).rows).toEqual([{ ideas_enabled: true, self_improve_enabled: false }]);
