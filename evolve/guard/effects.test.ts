@@ -892,17 +892,21 @@ test('cache keys (fast deploy): the lockfiles, deps.Dockerfile and the UTC ISO w
   writeFileSync(join(ctx, 'evolve', 'docker', 'deps.Dockerfile'), 'FROM x2\n');
   assert.notEqual(await depsCacheKey(ctx, T0), k2, 'a deps.Dockerfile change rebuilds');
   assert.notEqual(await browsersCacheKey(ctx, k1), await browsersCacheKey(ctx, k2), 'the browser key follows the dependency key');
-  // a lockfile that is a link (to a host file) is hashed as a marker, never read through; a FIFO never blocks
+  // a missing input is part of the key ("missing"); a link (to a host file), a FIFO or a directory refuses the build as the
+  // commit's fault, never read through, never blocking
+  rmSync(join(ctx, 'web', 'package.json'));
+  assert.match(await depsCacheKey(ctx, T0), /^[0-9a-f]{16}$/);
   const secret = join(tmp('guard-key-secret-'), 'shadow');
   writeFileSync(secret, 'host secret');
   rmSync(join(ctx, 'server', 'package-lock.json'));
   symlinkSync(secret, join(ctx, 'server', 'package-lock.json'));
-  const kl = await depsCacheKey(ctx, T0);
-  writeFileSync(secret, 'another host secret');
-  assert.equal(await depsCacheKey(ctx, T0), kl, 'the link target is never read');
+  await assert.rejects(depsCacheKey(ctx, T0), (e: Error & { image?: string }) => e.constructor.name === 'ImageBuildError' && e.image === 'app' && /server\/package-lock\.json is a symbolic link/.test(e.message));
   rmSync(join(ctx, 'server', 'package-lock.json'));
   assert.equal(spawnSync('mkfifo', [join(ctx, 'server', 'package-lock.json')]).status, 0);
-  assert.match(await depsCacheKey(ctx, T0), /^[0-9a-f]{16}$/, 'a FIFO is a marker, the read never hangs');
+  await assert.rejects(depsCacheKey(ctx, T0), /server\/package-lock\.json is not a regular file/);
+  rmSync(join(ctx, 'server', 'package-lock.json'));
+  mkdirSync(join(ctx, 'server', 'package-lock.json'));
+  await assert.rejects(depsCacheKey(ctx, T0), /is not a regular file/);
 });
 
 test('build refuses a candidate tree with a .gitattributes at any depth, before git archive', async () => {

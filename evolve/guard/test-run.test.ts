@@ -518,10 +518,10 @@ function fakeApp() {
     'api-slow1.mjs', 'api-slow2.mjs', 'api-slow3.mjs', 'api-slow4.mjs', 'api-lanefail.mjs']) writeFileSync(join(app, 'web', 'scripts', f), '');
   const forged = JSON.stringify({ mode: 'scripts', swept: true, missing: [], badNames: [], tests: { 'web/scripts/api-forge.mjs': { exit: 0, seconds: 1 } } });
   writeFileSync(join(app, 'web', 'scripts', 'api-e2e.sh'), `echo "E2E $1" >> ${JSON.stringify(join(app, 'calls.log'))}
-[ -n "\${E2E_LANE:-}" ] && echo "LANE $1 lane=$E2E_LANE api=\${E2E_API_PORT:-} web=\${E2E_WEB_PORT:-} db=\${E2E_DATABASE_URL:-} vite=\${AXION_VITE_CACHE_DIR:-} out=\${OUT#*/.out/}" >> ${JSON.stringify(join(app, 'lanes.log'))}
+[ -n "\${E2E_LANE:-}" ] && echo "LANE $1 lane=$E2E_LANE api=\${E2E_API_PORT:-} web=\${E2E_WEB_PORT:-} db=\${E2E_DATABASE_URL:-} same=$([ "\${DATABASE_URL:-}" = "\${E2E_DATABASE_URL:-}" ] && echo y || echo n) vite=\${AXION_VITE_CACHE_DIR:-} out=\${OUT#*/.out/}" >> ${JSON.stringify(join(app, 'lanes.log'))}
 echo "script says: $1 ran"; echo "script warns: $1" >&2
 case "$1" in
-  *slow*) sleep 1; exit 0 ;;
+  *slow*) sleep 2; exit 0 ;;
   *lanefail*) sleep 0.3; exit 5 ;;
   *block*) e2e=$(dirname "$OUT"); rm -rf "$e2e"; echo blocked > "$e2e"; exit 0 ;;
   *plant*) mkdir -p "$OUT/../api-ok" "$OUT/../../server-logs/server%test%ok.test.ts.log"; mkfifo "$OUT/../api-ok/run.log" "$OUT/../../server-logs/server%test%fails.test.ts.log"; exit 0 ;;
@@ -530,6 +530,10 @@ case "$1" in
 esac
 exit 0
 `);
+  // fast deploy: a lane-aware candidate (run-checks.sh looks for these lines before it runs lanes)
+  mkdirSync(join(app, 'server', 'src', 'cli'), { recursive: true });
+  writeFileSync(join(app, 'server', 'src', 'cli', 'e2e-serve.ts'), "const d = e2eUploadName(process.env.E2E_LANE);\n");
+  writeFileSync(join(app, 'web', 'vite.config.ts'), '...(process.env.AXION_VITE_CACHE_DIR ? {} : {}),\n');
   for (const f of ['ok.test.ts', 'broken.test.ts', 'fails.test.ts', 'crash.test.ts', 'skipped.test.ts', 'conflict.test.ts', 'rewrite.test.ts', 'sub/ok.test.ts']) {
     writeFileSync(join(app, 'server', 'test', f), '');
   }
@@ -559,8 +563,9 @@ exit $rc
 }
 
 /** the block on its own; `summary` is the result line (the last stdout line), as the Guard reads it (never summary.json) */
-function runBlock(env: Record<string, string>) {
+function runBlock(env: Record<string, string>, prepare?: (app: string) => void) {
   const { app, out, bin } = fakeApp();
+  prepare?.(app);
   const block = RUN_CHECKS.slice(RUN_CHECKS.indexOf('# S4-RUN-BEGIN'));
   const script = `set -uo pipefail\nAPP=${JSON.stringify(app)}\nOUT=${JSON.stringify(out)}\nT0=$(date +%s)\n${block}`;
   const r = spawnSync('bash', ['-c', script], { encoding: 'utf8', env: { PATH: `${bin}:${process.env.PATH ?? '/usr/bin:/bin'}`, ...env } });
@@ -687,14 +692,14 @@ test('run-checks.sh full mode with AXION_E2E_LANES=3: batches of 3 at once, each
   const r = runBlock({ AXION_E2E_LANES: '3', E2E_DATABASE_URL: E2E_URL, TMPW: '/tmp/axion-checks', AXION_E2E_SCRIPTS: 'api-slow1.mjs api-slow2.mjs api-slow3.mjs api-lanefail.mjs api-slow4.mjs' });
   const took = Date.now() - t0;
   assert.equal(r.code, 1, 'api-lanefail failed');
-  // 5 scripts, 2 batches: about 2 s, never the 4+ s of one at a time
-  assert.ok(took < 3500, `took ${took} ms`);
+  // 5 scripts, 2 batches: about 4 s, never the 8+ s of one at a time
+  assert.ok(took < 7000, `took ${took} ms`);
   assert.deepEqual(r.lanes, [
-    'LANE api-lanefail.mjs lane=0 api=5192 web=5193 db=postgresql://postgres:pw@axion-checks-1-pg:5432/axion_e2e vite= out=e2e/api-lanefail',
-    'LANE api-slow1.mjs lane=0 api=5192 web=5193 db=postgresql://postgres:pw@axion-checks-1-pg:5432/axion_e2e vite= out=e2e/api-slow1',
-    'LANE api-slow2.mjs lane=1 api=5194 web=5195 db=postgresql://postgres:pw@axion-checks-1-pg:5432/axion_e2e1 vite=/tmp/axion-checks/web-vite-1 out=e2e/api-slow2',
-    'LANE api-slow3.mjs lane=2 api=5196 web=5197 db=postgresql://postgres:pw@axion-checks-1-pg:5432/axion_e2e2 vite=/tmp/axion-checks/web-vite-2 out=e2e/api-slow3',
-    'LANE api-slow4.mjs lane=1 api=5194 web=5195 db=postgresql://postgres:pw@axion-checks-1-pg:5432/axion_e2e1 vite=/tmp/axion-checks/web-vite-1 out=e2e/api-slow4',
+    'LANE api-lanefail.mjs lane=0 api=5192 web=5193 db=postgresql://postgres:pw@axion-checks-1-pg:5432/axion_e2e same=y vite= out=e2e/api-lanefail',
+    'LANE api-slow1.mjs lane=0 api=5192 web=5193 db=postgresql://postgres:pw@axion-checks-1-pg:5432/axion_e2e same=y vite= out=e2e/api-slow1',
+    'LANE api-slow2.mjs lane=1 api=5194 web=5195 db=postgresql://postgres:pw@axion-checks-1-pg:5432/axion_e2e1 same=y vite=/tmp/axion-checks/web-vite-1 out=e2e/api-slow2',
+    'LANE api-slow3.mjs lane=2 api=5196 web=5197 db=postgresql://postgres:pw@axion-checks-1-pg:5432/axion_e2e2 same=y vite=/tmp/axion-checks/web-vite-2 out=e2e/api-slow3',
+    'LANE api-slow4.mjs lane=1 api=5194 web=5195 db=postgresql://postgres:pw@axion-checks-1-pg:5432/axion_e2e1 same=y vite=/tmp/axion-checks/web-vite-1 out=e2e/api-slow4',
   ]);
   const e = r.summary!.e2e.scripts as Record<string, { exit: number; seconds: number }>;
   assert.deepEqual(Object.keys(e), ['api-slow1.mjs', 'api-slow2.mjs', 'api-slow3.mjs', 'api-lanefail.mjs', 'api-slow4.mjs'], 'list order, not finish order');
@@ -712,6 +717,12 @@ test('run-checks.sh lanes: scripts mode, a bad lane count or a database URL not 
     const r = runBlock({ ...env, AXION_E2E_SCRIPTS: 'api-ok.mjs api-bad.mjs' });
     assert.deepEqual(r.lanes, [], JSON.stringify(env));
     assert.deepEqual(r.calls.filter((c) => c.startsWith('E2E')), ['E2E api-ok.mjs', 'E2E api-bad.mjs'], JSON.stringify(env));
+  }
+  // a candidate whose e2e-serve.ts or vite.config.ts does not keep lanes apart (an older tree, or an edit that dropped it)
+  for (const f of [['server', 'src', 'cli', 'e2e-serve.ts'], ['web', 'vite.config.ts']]) {
+    const r = runBlock({ AXION_E2E_LANES: '3', E2E_DATABASE_URL: E2E_URL, AXION_E2E_SCRIPTS: 'api-ok.mjs api-bad.mjs' }, (app) => writeFileSync(join(app, ...f), '// no lanes\n'));
+    assert.deepEqual(r.lanes, [], f.join('/'));
+    assert.match(r.stdout, /is not lane-aware; browser scripts run one at a time/);
   }
 });
 

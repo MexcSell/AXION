@@ -46,9 +46,10 @@
 #                      I2: every vitest run is `--config vitest.config.ts` and api-e2e.sh's vite `--config vite.config.ts`
 #                      (the protected files): a sibling config (vitest.config.mts, vite.config.js) is never picked up.
 #   AXION_E2E_LANES    fast deploy (2026-11-30), full mode only: how many browser scripts run at once (1..8; anything else,
-#                      or an E2E_DATABASE_URL that does not end in /axion_e2e, means 1: one at a time, as before). Lane i has
+#                      or an E2E_DATABASE_URL that does not end in /axion_e2e, or a candidate whose e2e-serve.ts or
+#                      vite.config.ts is not lane-aware, means 1: one at a time, as before). Lane i has
 #                      its own API/web ports (5192+2i/5193+2i), database (axion_e2e, then axion_e2e<i>: the Guard creates
-#                      them), upload dir (E2E_LANE=i, server/src/cli/e2e-serve.ts) and vite cache (lane i > 0:
+#                      them; E2E_DATABASE_URL and DATABASE_URL both name it), upload dir (E2E_LANE=i, server/src/cli/e2e-serve.ts) and vite cache (lane i > 0:
 #                      AXION_VITE_CACHE_DIR=/tmp/axion-checks/web-vite-<i>, web/vite.config.ts). They run in batches of that
 #                      size: each exit is this shell's `wait` result (I1) and after each batch everything left running goes.
 #                      Scripts mode stays one at a time (P1's per-file logs assume nothing else runs).
@@ -198,13 +199,19 @@ to_log() {
 E2E_LANES=1
 if [ "$CHECKS_MODE" = full ] && [[ "${AXION_E2E_LANES:-}" =~ ^[1-8]$ ]]; then
   case "${E2E_DATABASE_URL:-}" in */axion_e2e) E2E_LANES=$AXION_E2E_LANES ;; esac
+  # the candidate's own tree must keep lanes apart (its upload dir and its vite cache); a tree without that runs one at a time
+  if [ "$E2E_LANES" -gt 1 ] && ! { grep -qF 'e2eUploadName(process.env.E2E_LANE)' "$APP/server/src/cli/e2e-serve.ts" 2>/dev/null \
+      && grep -qF 'process.env.AXION_VITE_CACHE_DIR' "$APP/web/vite.config.ts" 2>/dev/null; }; then
+    echo "run-checks: the candidate's e2e-serve.ts or vite.config.ts is not lane-aware; browser scripts run one at a time"
+    E2E_LANES=1
+  fi
 fi
 # browser_checks_lanes <script...>: batches of E2E_LANES at once (lane j = the j-th of its batch). I1: each exit comes from
 # `wait <its pid>` in this shell (never `wait -n`: without job control a command substitution can reap a finished job, and
 # `wait -n` then never sees it; `wait <pid>` still finds its status), in list order; then the sweep. A script's seconds run
 # until its status was collected (at most the slowest script of its batch)
 browser_checks_lanes() {
-  local i j s r t rc=0 vite
+  local i j s r t rc=0 vite db
   local -a all=("$@") batch pids
   echo "== browser-checks: $E2E_LANES lanes, ${#all[@]} scripts"
   for ((i = 0; i < ${#all[@]}; i += E2E_LANES)); do
@@ -213,9 +220,11 @@ browser_checks_lanes() {
     t=$(date +%s)
     for j in "${!batch[@]}"; do
       s=${batch[$j]}
-      vite=""; [ "$j" -gt 0 ] && vite="${TMPW:-/tmp/axion-checks}/web-vite-$j"
+      vite=""; db="$E2E_DATABASE_URL"
+      if [ "$j" -gt 0 ]; then vite="${TMPW:-/tmp/axion-checks}/web-vite-$j"; db="$E2E_DATABASE_URL$j"; fi
+      # DATABASE_URL too: test.env names lane 0's database for both (the environment wins over --env-file)
       (cd "$APP/web" && exec env DATA_MODE=api OUT="$OUT/e2e/${s%.mjs}" E2E_LANE="$j" E2E_API_PORT=$((5192 + 2 * j)) E2E_WEB_PORT=$((5193 + 2 * j)) \
-        E2E_DATABASE_URL="$E2E_DATABASE_URL$([ "$j" -gt 0 ] && echo "$j")" ${vite:+AXION_VITE_CACHE_DIR="$vite"} bash scripts/api-e2e.sh "$s") &
+        E2E_DATABASE_URL="$db" DATABASE_URL="$db" ${vite:+AXION_VITE_CACHE_DIR="$vite"} bash scripts/api-e2e.sh "$s") &
       pids[$j]=$!
     done
     for j in "${!batch[@]}"; do

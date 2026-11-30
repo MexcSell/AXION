@@ -67,13 +67,11 @@ export function isoWeek(ms: number): string {
   return `${year}-W${String(Math.floor((thursday - week1Monday) / (7 * 86_400_000)) + 1).padStart(2, '0')}`;
 }
 
-/** a cache-key input that is not a readable regular file (missing, a link, a FIFO, a directory, too big) */
-const MARKER = (why: string) => Buffer.from(`<${why}>`);
 type KeyPart = Buffer | string | undefined;
 function keyHash(parts: [string, KeyPart][]): string {
   const h = createHash('sha256');
   for (const [name, v] of parts) {
-    const b = v === undefined ? MARKER('missing') : typeof v === 'string' ? Buffer.from(v) : v;
+    const b = v === undefined ? Buffer.from('<missing>') : typeof v === 'string' ? Buffer.from(v) : v;
     h.update(`${name}\0${b.length}\0`);
     h.update(b);
   }
@@ -91,24 +89,26 @@ export function browsersCacheKeyOf(depsKey: string, browsersDockerfile: KeyPart)
   return keyHash([['deps', depsKey], ['evolve/docker/browsers.Dockerfile', browsersDockerfile]]);
 }
 /**
- * One key input from a build context: a regular file's bytes, opened with O_NOFOLLOW|O_NONBLOCK so a candidate's link is
- * never read through (no host file goes into a key) and a FIFO never blocks; anything else is a marker. Nothing of the
- * candidate runs while the Guard reads its extracted tree.
+ * One key input from a build context: a regular file's bytes, or undefined when it does not exist. Opened with
+ * O_NOFOLLOW|O_NONBLOCK, so a candidate's link is never read through (no host file goes into a key) and a FIFO never blocks.
+ * Anything else (a link, FIFO, directory, an oversized or unreadable file) refuses the build: the commit's fault
+ * (ImageBuildError 'app'), and no two such trees can share a cached image. Nothing of the candidate runs while it is read.
  */
-async function keyInput(path: string): Promise<Buffer> {
+async function keyInput(ctx: string, rel: string): Promise<Buffer | undefined> {
+  const refuse = (why: string) => new ImageBuildError('app', `${rel} ${why}: the Guard builds only from a regular file there`);
   let fh;
   try {
-    fh = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+    fh = await open(join(ctx, rel), constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
   } catch (e) {
-    return MARKER(`unreadable ${(e as NodeJS.ErrnoException).code ?? 'error'}`);
+    const code = (e as NodeJS.ErrnoException).code;
+    if (code === 'ENOENT') return undefined;
+    throw refuse(code === 'ELOOP' ? 'is a symbolic link' : `cannot be opened (${code ?? 'error'})`);
   }
   try {
     const st = await fh.stat();
-    if (!st.isFile()) return MARKER('not a regular file');
-    if (st.size > CACHE_INPUT_MAX) return MARKER(`too big ${st.size}`);
+    if (!st.isFile()) throw refuse('is not a regular file');
+    if (st.size > CACHE_INPUT_MAX) throw refuse(`is over ${CACHE_INPUT_MAX} bytes`);
     return await fh.readFile();
-  } catch (e) {
-    return MARKER(`unreadable ${(e as NodeJS.ErrnoException).code ?? 'error'}`);
   } finally {
     await fh.close();
   }
@@ -116,16 +116,11 @@ async function keyInput(path: string): Promise<Buffer> {
 /** depsCacheKeyOf for an extracted build context (the trusted evolve/ already copied in) */
 export async function depsCacheKey(ctx: string, now: number): Promise<string> {
   const files: Record<string, KeyPart> = {};
-  for (const p of ['evolve/docker/deps.Dockerfile', ...DEPS_INPUTS]) {
-    const b = await keyInput(join(ctx, p));
-    // the same "missing" as depsCacheKeyOf's absent path, so both agree on a tree without the file
-    files[p] = b.equals(MARKER('unreadable ENOENT')) ? undefined : b;
-  }
+  for (const p of ['evolve/docker/deps.Dockerfile', ...DEPS_INPUTS]) files[p] = await keyInput(ctx, p);
   return depsCacheKeyOf(files, now);
 }
 export async function browsersCacheKey(ctx: string, depsKey: string): Promise<string> {
-  const b = await keyInput(join(ctx, 'evolve', 'docker', 'browsers.Dockerfile'));
-  return browsersCacheKeyOf(depsKey, b.equals(MARKER('unreadable ENOENT')) ? undefined : b);
+  return browsersCacheKeyOf(depsKey, await keyInput(ctx, 'evolve/docker/browsers.Dockerfile'));
 }
 const SLOT_HEALTH = 'http://127.0.0.1:4190/api/v1/health';
 /** <repo>/info/attributes (written by install.sh): overrides any in-tree .gitattributes for `git archive` */
