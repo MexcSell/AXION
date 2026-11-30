@@ -661,8 +661,9 @@ describe('API coverage run', () => {
     {
       const evOwner = (await admin.req('POST', '/missions', { text: 'Make the missions list denser.', files: [], shared: false, improve: true }, key())).body.mission.id as string;
       const evIdea = (await admin.req('POST', '/missions', { text: 'Calm the dashboard colours.', files: [], shared: false, improve: true }, key())).body.mission.id as string;
-      const evolve = (state: string, commit: string) => JSON.stringify({ evolve: { state, attempt: 1, updatedAt: new Date().toISOString(), commit } });
-      await t.pool.query(`update missions set presentation = presentation || $2::jsonb where id = $1`, [evOwner, evolve('live', 'e'.repeat(40))]);
+      const evolve = (state: string, commit: string, attack?: object) => JSON.stringify({ evolve: { state, attempt: 1, updatedAt: new Date().toISOString(), commit, ...(attack ? { attack } : {}) } });
+      // step 5: the owner's change carries the attack record the runner's CLI writes (evolve.attack), so the change DTO's attack is non-null
+      await t.pool.query(`update missions set presentation = presentation || $2::jsonb where id = $1`, [evOwner, evolve('live', 'e'.repeat(40), { outcome: 'survived', files: 2, found: 0, invalid: 0, attempt: 1 })]);
       await t.pool.query(`update missions set presentation = presentation || $2::jsonb || '{"origin":"idea"}'::jsonb where id = $1`, [evIdea, evolve('rolled_back', 'f'.repeat(40))]);
       await tx(t.app.db, (c) => upsertChanges(c, 't-1', [
         // a fixture row with every nullable field filled (a real live row has no failed step or rollback time), so the thumb answer's validator sees them non-null
