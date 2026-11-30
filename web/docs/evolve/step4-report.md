@@ -21,7 +21,7 @@ starting guidance solved 5 of 6, and it lost nothing on the held-out tasks.
 | 3a One self-improvement round end to end on live | **Pass.** Round `s20261130012438`: the GM proposed v2, it passed the screen, then the exam: train **6/6** vs 5/6, 0 lost, holdout 2/2 vs 2/2, 13.5 vs 13.1 min. **Promoted** at 02:02Z |
 | 3b An administrator rollback works | **Pass.** v2 → v1 and back to v2 (03:03Z). Both are recorded, and the 24 h cooling-off is set |
 | 4 The proposer got no exam data, and no exam commit reached a deploy | **Pass.** Before the GM call the runner recorded: the evidence (3,128 bytes) and its sha256; the paths removed from the GM's view (evolve/, server/test/, web/docs/, web/scripts/); 5 files scrubbed of exam names. Since go-live there has been exactly one deploy (M-172). The 20 `axion-guard test` runs never deployed anything, and no exam or proof refs are left |
-| 5 The normal loop still works (2 h watch, S4-R20) | See "The 2 h watch" below |
+| 5 The normal loop still works (2 h watch, S4-R20) | **Pass, then interrupted.** With ideas and self-improvement on, the loop ran by itself: M-174 (idea → proof passed → live 02:34Z, 29 min). The host **rebooted at 03:56Z** during M-175's Guard checks: live stayed up (green `f91146de`, health 200), but the Guard was left with an unfinished deploy, and the runner has halted since 03:58Z, as designed. Clearing it needs `axion-guard rollback`, which Claude Code's permission check does not allow, so it needs you (see Open). The per-minute watch log was lost with the reboot; the Guard and runner histories are the evidence |
 
 ## What is new (in plain terms)
 
@@ -86,13 +86,20 @@ Two notes:
   2026-11-29). The runner paused for one tick and nothing was in flight. The test was fixed, and test helpers now refuse
   real Docker.
 - **I-S4-2:** a draft test tried one real `docker run` with an image that did not exist. Nothing ran.
-- **I-G1-1** (from before): an unexplained redeploy of the same live commit (2026-11-29 00:49Z). Harmless.
+- **I-G1-1 explained:** the redeploy of the same live commit at 2026-11-29 00:49Z was another Claude Code session fixing live chat. The Claude 2 account answered 403 (its org disabled Claude Code access), so that session added the working account to `live.env` as TOKEN1 with `CHAT_MODEL=claude-1` and redeployed. The first real chat replies on the containerised site came at 01:58Z, which also settles step 3's unmeasured chat criterion. `live.env` still holds TOKEN1 and CHAT_MODEL after the step 4 install.
 - **M-171:** my first good-change request targeted the protected Evolution UI, which the engineer may not edit, so it
   ended "no change". That was my choice of request, not a fault.
 - Claude Code's permission check blocked me from stopping the runner service, installing the Guard and approving protected
   code. You ran those steps, and I did not work around the check.
 
-## Open (follow-ups, none blocking)
+## Open (follow-ups)
+
+- **Now, for you:** run `axion-guard rollback` (as root). The reboot left the M-175 deploy unfinished at its checks step, so
+  rollback only stops the candidate container and clears the state; live stays green `f91146de`. The runner then resumes
+  by itself.
+- **F5:** a host reboot during a deploy halts the loop until an owner runs rollback. The Guard could clear an unfinished
+  deploy by itself at boot when no Guard process exists and the step is before the switch. That is protected Guard code,
+  so it needs your approval.
 
 - **F1:** keep demonstration and inject runs out of the self-improvement evidence.
 - **F2:** v2's wrong claim about web tests. A later round can fix it, or you can roll back.
