@@ -9,6 +9,7 @@
 
 import { chmod, copyFile, cp, mkdir, mkdtemp, open, readdir, readFile, rm, unlink } from 'node:fs/promises';
 import { constants, existsSync } from 'node:fs';
+import { createHash } from 'node:crypto';
 import { join } from 'node:path';
 import type { Slot } from './deploy.ts';
 import { names } from './config.ts';
@@ -45,8 +46,87 @@ type State = 'missing' | 'running' | 'stopped';
 
 const DB_NAME_RE = /^[a-z_][a-z0-9_]*$/;
 const TAG_RE = /^[0-9a-f]{12}-\d{8}T\d{6}Z$/;
-/** the stage tags of one build: <prefix>-build:<tag>-deps / -browsers */
+/** the stage tags of one build before the fast-deploy change (<prefix>-build:<tag>-deps / -browsers): leftovers, always pruned */
 const BUILD_TAG_RE = /^[0-9a-f]{12}-\d{8}T\d{6}Z-(deps|browsers)$/;
+/** fast deploy: the cached dependency and browser images, <prefix>-build:deps-<key> / browsers-<key> (depsCacheKey) */
+export const CACHE_TAG_RE = /^(deps|browsers)-[0-9a-f]{16}$/;
+/** pruneImages keeps this many cached images of each kind (the newest; a lockfile flip-flop between candidates stays cached) */
+export const CACHE_KEEP = 2;
+/** the candidate files deps.Dockerfile copies (its only candidate inputs), in its COPY order */
+export const DEPS_INPUTS = ['server/package.json', 'server/package-lock.json', 'web/package.json', 'web/package-lock.json'] as const;
+const CACHE_INPUT_MAX = 64 * 1024 * 1024;
+
+/** the UTC ISO-8601 week of `ms`, e.g. 2026-W49 (Monday 30 Nov 2026); the dependency key changes with it */
+export function isoWeek(ms: number): string {
+  const d = new Date(ms);
+  const day = (d.getUTCDay() + 6) % 7; // Monday 0
+  const thursday = Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate() - day + 3);
+  const year = new Date(thursday).getUTCFullYear();
+  const jan4 = Date.UTC(year, 0, 4);
+  const week1Monday = jan4 - ((new Date(jan4).getUTCDay() + 6) % 7) * 86_400_000;
+  return `${year}-W${String(Math.floor((thursday - week1Monday) / (7 * 86_400_000)) + 1).padStart(2, '0')}`;
+}
+
+/** a cache-key input that is not a readable regular file (missing, a link, a FIFO, a directory, too big) */
+const MARKER = (why: string) => Buffer.from(`<${why}>`);
+type KeyPart = Buffer | string | undefined;
+function keyHash(parts: [string, KeyPart][]): string {
+  const h = createHash('sha256');
+  for (const [name, v] of parts) {
+    const b = v === undefined ? MARKER('missing') : typeof v === 'string' ? Buffer.from(v) : v;
+    h.update(`${name}\0${b.length}\0`);
+    h.update(b);
+  }
+  return h.digest('hex').slice(0, 16);
+}
+/**
+ * The dependency image's key from its inputs (repo path → content; an absent path is "missing"): deps.Dockerfile, the four
+ * package*.json files and the UTC ISO week (so OS packages and the CLI are fetched fresh at least weekly)
+ */
+export function depsCacheKeyOf(files: Record<string, KeyPart>, now: number): string {
+  return keyHash([['evolve/docker/deps.Dockerfile', files['evolve/docker/deps.Dockerfile']], ...DEPS_INPUTS.map((p): [string, KeyPart] => [p, files[p]]), ['week', isoWeek(now)]]);
+}
+/** the browser image's key: the dependency key and browsers.Dockerfile */
+export function browsersCacheKeyOf(depsKey: string, browsersDockerfile: KeyPart): string {
+  return keyHash([['deps', depsKey], ['evolve/docker/browsers.Dockerfile', browsersDockerfile]]);
+}
+/**
+ * One key input from a build context: a regular file's bytes, opened with O_NOFOLLOW|O_NONBLOCK so a candidate's link is
+ * never read through (no host file goes into a key) and a FIFO never blocks; anything else is a marker. Nothing of the
+ * candidate runs while the Guard reads its extracted tree.
+ */
+async function keyInput(path: string): Promise<Buffer> {
+  let fh;
+  try {
+    fh = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+  } catch (e) {
+    return MARKER(`unreadable ${(e as NodeJS.ErrnoException).code ?? 'error'}`);
+  }
+  try {
+    const st = await fh.stat();
+    if (!st.isFile()) return MARKER('not a regular file');
+    if (st.size > CACHE_INPUT_MAX) return MARKER(`too big ${st.size}`);
+    return await fh.readFile();
+  } catch (e) {
+    return MARKER(`unreadable ${(e as NodeJS.ErrnoException).code ?? 'error'}`);
+  } finally {
+    await fh.close();
+  }
+}
+/** depsCacheKeyOf for an extracted build context (the trusted evolve/ already copied in) */
+export async function depsCacheKey(ctx: string, now: number): Promise<string> {
+  const files: Record<string, KeyPart> = {};
+  for (const p of ['evolve/docker/deps.Dockerfile', ...DEPS_INPUTS]) {
+    const b = await keyInput(join(ctx, p));
+    // the same "missing" as depsCacheKeyOf's absent path, so both agree on a tree without the file
+    files[p] = b.equals(MARKER('unreadable ENOENT')) ? undefined : b;
+  }
+  return depsCacheKeyOf(files, now);
+}
+export async function browsersCacheKey(ctx: string, depsKey: string): Promise<string> {
+  const b = await keyInput(join(ctx, 'evolve', 'docker', 'browsers.Dockerfile'));
+  return browsersCacheKeyOf(depsKey, b.equals(MARKER('unreadable ENOENT')) ? undefined : b);
+}
 const SLOT_HEALTH = 'http://127.0.0.1:4190/api/v1/health';
 /** <repo>/info/attributes (written by install.sh): overrides any in-tree .gitattributes for `git archive` */
 export const REPO_ATTRIBUTES = '* -export-ignore -export-subst';
@@ -341,7 +421,9 @@ export function dockerOps(cfg: GuardConfig, host: Host, ctx: DeployContext) {
       assertSha(sha, 'build sha');
       // fail closed: the trusted copy decides what goes into the image, never the candidate (R7/R11)
       if (!existsSync(cfg.dockerignore)) throw new Error(`the Guard's installed .dockerignore is missing (${cfg.dockerignore})`);
-      if (!existsSync(join(cfg.evolveDir, 'docker', 'app.Dockerfile'))) throw new Error(`the Guard's installed evolve/ is incomplete (${cfg.evolveDir})`);
+      for (const f of ['deps.Dockerfile', 'app.Dockerfile', 'browsers.Dockerfile', 'checks.Dockerfile']) {
+        if (!existsSync(join(cfg.evolveDir, 'docker', f))) throw new Error(`the Guard's installed evolve/ is incomplete (${cfg.evolveDir}: no docker/${f})`);
+      }
       // git archive honours in-tree .gitattributes (export-ignore/export-subst): a candidate could drop or rewrite files
       // in its own build. Two layers: the repo's info/attributes neutralises them, and a tree with any .gitattributes is refused.
       const attrFile = join(cfg.repo, 'info', 'attributes');
@@ -368,18 +450,24 @@ export function dockerOps(cfg: GuardConfig, host: Host, ctx: DeployContext) {
         await rm(join(base, '.dockerignore'), { recursive: true, force: true });
         await cp(cfg.evolveDir, join(base, 'evolve'), { recursive: true, force: false, errorOnExist: true });
         await copyFile(cfg.dockerignore, join(base, '.dockerignore'), constants.COPYFILE_EXCL);
-        // I2: only the lockfile stages (target deps / browsers: no candidate file in them) are built with a network; every
-        // stage holding the candidate tree, including the web build that runs the candidate's vite.config.ts, is built
-        // with --network none (their lockfile stages come from the cache of the run before; a miss fails closed)
+        // I2: only the dependency and browser images (deps.Dockerfile / browsers.Dockerfile: no candidate file in them but the
+        // four package*.json files) are built with a network; every image holding the candidate tree, including the web build
+        // that runs the candidate's vite.config.ts, is built with --network none FROM them (no stage of it needs a network).
+        // Fast deploy: both are cached under a key of their inputs (depsCacheKey / browsersCacheKey) and built only when that
+        // tag is missing (Docker 29's containerd store gave the legacy builder no cache: they were rebuilt on every deploy).
+        const depsFile = join(base, 'evolve', 'docker', 'deps.Dockerfile');
         const appFile = join(base, 'evolve', 'docker', 'app.Dockerfile');
+        const browsersFile = join(base, 'evolve', 'docker', 'browsers.Dockerfile');
         const checksFile = join(base, 'evolve', 'docker', 'checks.Dockerfile');
-        const deps = n.build(`${tag}-deps`);
-        const browsers = n.build(`${tag}-browsers`);
+        const depsKey = await depsCacheKey(base, host.now());
+        const deps = n.build(`deps-${depsKey}`);
+        const browsers = n.build(`browsers-${await browsersCacheKey(base, depsKey)}`);
+        const have = async (ref: string) => (await docker(['image', 'inspect', '--format', '{{.Id}}', ref])).code === 0;
         const b = (args: string[]) => must(['build', '--force-rm', ...args, base], { timeoutMs: cfg.buildTimeoutMs, env: BUILD_ENV });
         /**
-         * S4-R27: the candidate's own image builds; their failure is an ImageBuildError (the lockfile stages are not). m9: only
-         * when the output shows a failed RUN step of the commit (candidateBuildFailed); a timeout (host.run throws), a daemon or
-         * disk fault, a killed step is a plain error (failedStep 'prepare')
+         * S4-R27: the candidate's own image builds; their failure is an ImageBuildError (the dependency and browser images are
+         * not). m9: only when the output shows a failed RUN step of the commit (candidateBuildFailed); a timeout (host.run
+         * throws), a daemon or disk fault, a killed step is a plain error (failedStep 'prepare')
          */
         const own = async (image: 'app' | 'checks', args: string[]) => {
           const r = await docker(['build', '--force-rm', ...args, base], { timeoutMs: cfg.buildTimeoutMs, env: BUILD_ENV });
@@ -393,18 +481,18 @@ export function dockerOps(cfg: GuardConfig, host: Host, ctx: DeployContext) {
         let appBuilt = false;
         let done = false;
         try {
-          await b(['-f', appFile, '--target', 'deps', '-t', deps]);
-          await own('app', ['--network', 'none', '-f', appFile, '--build-arg', `AXION_COMMIT=${sha}`, '--build-arg', `AXION_BUILD_UID=${buildUid}`,
-            '--build-arg', `AXION_BUILD_GID=${buildGid}`, '-t', n.app(tag)]);
+          if (!(await have(deps))) await b(['-f', depsFile, '-t', deps]);
+          await own('app', ['--network', 'none', '-f', appFile, '--build-arg', `DEPS_IMAGE=${deps}`, '--build-arg', `AXION_COMMIT=${sha}`,
+            '--build-arg', `AXION_BUILD_UID=${buildUid}`, '--build-arg', `AXION_BUILD_GID=${buildGid}`, '-t', n.app(tag)]);
           appBuilt = true;
-          await b(['-f', checksFile, '--target', 'browsers', '--build-arg', `DEPS_IMAGE=${deps}`, '-t', browsers]);
-          await own('checks', ['--network', 'none', '-f', checksFile, '--build-arg', `DEPS_IMAGE=${deps}`, '--build-arg', `APP_IMAGE=${n.app(tag)}`,
+          if (!(await have(browsers))) await b(['-f', browsersFile, '--build-arg', `DEPS_IMAGE=${deps}`, '-t', browsers]);
+          await own('checks', ['--network', 'none', '-f', checksFile, '--build-arg', `BROWSERS_IMAGE=${browsers}`, '--build-arg', `APP_IMAGE=${n.app(tag)}`,
             '--build-arg', `AXION_COMMIT=${sha}`, '--build-arg', `AXION_BUILD_UID=${buildUid}`, '--build-arg', `AXION_BUILD_GID=${buildGid}`, '-t', n.checks(tag)]);
           done = true;
         } finally {
-          // the stage tags only: their layers stay as long as the app/checks images built on them. An app image whose
-          // checks image did not build is never returned, so nothing would remove it: it goes now
-          await cleanup([['image', 'rm', deps, browsers], ...(appBuilt && !done ? [['image', 'rm', n.app(tag)]] : [])]);
+          // the cached images stay (pruneImages keeps the newest CACHE_KEEP of each kind). An app image whose checks image
+          // did not build is never returned, so nothing would remove it: it goes now
+          if (appBuilt && !done) await cleanup([['image', 'rm', n.app(tag)]]);
         }
         return tag;
       } finally {
@@ -724,7 +812,10 @@ export function dockerOps(cfg: GuardConfig, host: Host, ctx: DeployContext) {
       const byTime = (a: string, b: string) => a.slice(13).localeCompare(b.slice(13)) || a.localeCompare(b);
       const app = (await tags(n.appRepo)).filter((t) => TAG_RE.test(t));
       const checks = (await tags(n.checksRepo)).filter((t) => TAG_RE.test(t));
-      const builds = (await tags(n.buildRepo)).filter((t) => BUILD_TAG_RE.test(t));
+      const buildTags = await tags(n.buildRepo);
+      const builds = buildTags.filter((t) => BUILD_TAG_RE.test(t));
+      // fast deploy: the cached images beyond the newest CACHE_KEEP of each kind (docker image ls lists newest first)
+      const oldCache = (['deps', 'browsers'] as const).flatMap((k) => buildTags.filter((t) => CACHE_TAG_RE.test(t) && t.startsWith(`${k}-`)).slice(CACHE_KEEP));
       const kept: string[] = [];
       for (const t of [active, previous]) if (t && !kept.includes(t)) kept.push(t);
       const removed: string[] = [];
@@ -742,6 +833,13 @@ export function dockerOps(cfg: GuardConfig, host: Host, ctx: DeployContext) {
           warnings.push(`${ref}: kept, a container still uses it (${users.stdout.trim().split('\n').join(' ')})`);
           continue;
         }
+        const r = await docker(['image', 'rm', ref]);
+        if (r.code === 0) removed.push(ref);
+        else warnings.push(`${ref}: ${errTail(r)}`);
+      }
+      // an old cached image is only untagged (never -f): no ancestor check, since every slot and checks image is built on
+      // a dependency image; its layers stay while an image built on it does
+      for (const ref of oldCache.map(n.build)) {
         const r = await docker(['image', 'rm', ref]);
         if (r.code === 0) removed.push(ref);
         else warnings.push(`${ref}: ${errTail(r)}`);

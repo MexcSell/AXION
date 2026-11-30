@@ -165,7 +165,7 @@ export function names(cfg: GuardConfig) {
     buildRepo: `${p}-build`,
     app: (tag: string) => `${p}-app:${tag}`,
     checks: (tag: string) => `${p}-checks:${tag}`,
-    /** the stage images of one build (`<tag>-deps`, `<tag>-browsers`), removed when the build ends */
+    /** the cached dependency and browser images (`deps-<key>`, `browsers-<key>`; fast deploy), and old per-build stage tags */
     build: (tag: string) => `${p}-build:${tag}`,
   };
 }
