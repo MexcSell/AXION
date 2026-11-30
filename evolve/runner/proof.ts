@@ -25,7 +25,12 @@ import { REF_PREFIX, TIMING } from './config.ts';
  * protected changes run without the owner's approval. build (S4-R27): exit 1 and the end event's structured failedStep 'build'
  * (the commit's own image build failed): the bench scores it unsolved('build'); the proof check takes it as an error.
  */
-export type GuardTestAnswer = { kind: 'ok'; results: Map<string, boolean> } | { kind: 'busy' } | { kind: 'error'; text: string; needsOwner?: true }
+export type GuardTestAnswer = { kind: 'ok'; results: Map<string, boolean>;
+  /**
+   * step 5 (P3, S5-R8): the Guard's failure tail of each failing file (`--tails` runs only: the attack). Untrusted text, never a
+   * verdict (pass/fail is `results` only). The proof check and the bench ignore it.
+   */
+  tails?: Map<string, string> } | { kind: 'busy' } | { kind: 'error'; text: string; needsOwner?: true }
   | { kind: 'build'; text: string };
 export type ProofTest = { path: string; isNew: boolean };
 /** `misnamed` (m8): files in a test location whose name the Guard's rule refuses (sent back to be renamed, never run) */
@@ -96,7 +101,12 @@ export function proofVerdict(o: { product: string[]; tests: ProofTest[]; base: M
 }
 
 /** the Guard's history `test` end event of one sha, as parseTestEnd reads it */
-export type TestEnd = { ok: boolean; detail?: string; failedStep?: string; results: Map<string, boolean> | null };
+export type TestEnd = { ok: boolean; detail?: string; failedStep?: string; results: Map<string, boolean> | null;
+  /** step 5 (P3): `results[i].tail` of the files that carry one (a string only; anything else is ignored, never a reason to fail) */
+  tails?: Map<string, string> };
+
+/** step 5: a tail longer than this is cut from its end while parsing (the Guard's own bound is 2,000 plus its label) */
+const TAIL_READ_MAX = 4_000;
 
 /**
  * The newest `test` end event of `sha` in the Guard's history.jsonl text (P3; the one parser for the proof check, the bench and
@@ -112,16 +122,20 @@ export function parseTestEnd(text: string, sha: string): TestEnd | null {
     try { e = JSON.parse(l) as Record<string, unknown>; } catch { continue; }
     if (!e || typeof e !== 'object' || e.sha !== sha || e.step !== 'test' || e.event !== 'end') continue;
     let results: Map<string, boolean> | null = null;
+    const tails = new Map<string, string>();
     if (Array.isArray(e.results)) {
       results = new Map();
       for (const r of e.results as unknown[]) {
         const x = r as Record<string, unknown> | null;
         if (!x || typeof x.file !== 'string' || typeof x.pass !== 'boolean') { results = null; break; }
         results.set(x.file, x.pass && results.get(x.file) !== false);
+        // step 5 (P3): text only, bounded here too (the runner redacts and bounds it again before any use)
+        if (typeof x.tail === 'string' && !tails.has(x.file)) tails.set(x.file, x.tail.slice(-TAIL_READ_MAX));
       }
     }
     found = { ok: e.ok === true, ...(typeof e.detail === 'string' ? { detail: e.detail.slice(0, 600) } : {}),
-      ...(typeof e.failedStep === 'string' ? { failedStep: e.failedStep.slice(0, 40) } : {}), results };
+      ...(typeof e.failedStep === 'string' ? { failedStep: e.failedStep.slice(0, 40) } : {}), results,
+      ...(results !== null && tails.size > 0 ? { tails } : {}) };
   }
   return found;
 }

@@ -119,6 +119,11 @@ type Script = {
   guardLock: () => GuardLockInfo | null;
   /** `axion-guard rollback` (default: exit 0 and the deploy cleared) */
   guardRollback: () => { code: number; text: string; keepDeploying?: true };
+  // ---- step 5 (Task 3): the attacker ----
+  /** the attacker's Workshop run (default: ok); `advance` ms pass during it */
+  attacker: (attempt: number) => WorkshopRun & { advance?: number };
+  /** the attack commit's diff (default: one new browser attack file web/scripts/attack-<id>-1.mjs); null = nothing written */
+  attackCommit: (attempt: number, drop?: string[]) => { text: string; files: ClassifyInput[]; stat: string } | null;
 };
 
 const IDEA: IdeaInfo = { title: 'Collapse the files list after 20 files', goal: 'Long file lists push the change report off the screen; collapse them.',
@@ -169,6 +174,10 @@ function fake(s: Partial<Script> = {}) {
   let deployState: GuardDeploying | null = s.deployState ?? null;
   let deployReads = 0;
   const guardRollbacks: number[] = [];
+  /** step 5: the attacker's inputs and the planted defects */
+  const attackerInputs: { changeDir: string; attempt: number; diff: string; ownTests: string[] }[] = [];
+  const planted: { parent: string; file: string; line: number; text: string }[] = [];
+  let missionNow = 'M-1';
   const fx: RunnerEffects = {
     missions: {
       async halted() { calls.push('halted'); return s.halted?.() ?? { halted: false }; },
@@ -178,7 +187,7 @@ function fake(s: Partial<Script> = {}) {
         const h = s.halted?.();
         if (h?.halted) return { mission: null, halted: h.reason ?? 'halted' };
         const m = queue.shift() ?? null;
-        if (m) { claimed[m.id] = m; reverting = m.origin === 'revert'; }
+        if (m) { claimed[m.id] = m; reverting = m.origin === 'revert'; missionNow = m.id; }
         return { mission: m };
       },
       async file(owner, text) { calls.push(`file:${owner}`); return { id: `M-${text.length}` }; },
@@ -356,12 +365,30 @@ function fake(s: Partial<Script> = {}) {
     async benchJudgeCommit() { throw new Error('the loop tests never bench'); },
     async benchRemove() {},
     // ---- step 4 (Task 6): the proposer ----
+    // ---- step 5 (Task 3): the attacker ----
+    async attackTree(id, attempt, sha) { calls.push(`attackTree:a${attempt}:${sha.slice(0, 1)}`); return `/changes/${id}/a${attempt}-attack`; },
+    async attacker(o) {
+      calls.push(`attacker:a${o.attempt}`);
+      attackerInputs.push({ changeDir: o.changeDir, attempt: o.attempt, diff: o.diff, ownTests: o.ownTests });
+      const { advance, ...r } = s.attacker?.(o.attempt) ?? { ok: true, text: 'wrote attack-1', timedOut: false };
+      if (advance) now += advance;
+      return r;
+    },
+    async attackCommit(o) {
+      calls.push(`attackCommit${o.drop ? ':drop' : ''}`);
+      const d = s.attackCommit ? s.attackCommit(attemptNow, o.drop) : { text: `diff --git a/web/scripts/attack-${missionNow}-1.mjs b/web/scripts/attack-${missionNow}-1.mjs\nnew file mode 100644\n--- /dev/null\n+++ b/web/scripts/attack-${missionNow}-1.mjs\n@@ -0,0 +1,1 @@\n+check();\n`,
+        files: [{ path: `web/scripts/attack-${missionNow}-1.mjs`, status: 'A' }] as ClassifyInput[], stat: '' };
+      return d === null ? null : { sha: 'a'.repeat(40), diff: d };
+    },
+    async removeAttackTree() { calls.push('removeAttackTree'); },
+    async injectDefect(o) { calls.push('injectDefect'); planted.push({ parent: o.parent, file: o.file, line: o.line, text: o.text }); return 'd'.repeat(40); },
     async proposerTree(o) { siCalls.push(`proposerTree:${o.id}`); return { changeDir: `/changes/${o.id}/a1`, removed: ['evolve/', 'server/test/', 'web/docs/', 'web/scripts/'], scrubbedFiles: 0 }; },
     async propose() { siCalls.push('propose'); return s.proposeRun?.() ?? { ok: true, text: '{"engineerGuidance": "Read the callers first, then keep the change small.", "rationale": "typecheck failures"}', timedOut: false }; },
   };
   const finish = () => writes.filter((w) => w.kind === 'finish');
   return { fx, calls, writes, history, refs, engineerInputs, reviewerDiffs, deployInputs, finish, isPaused: () => paused, ideaInputs, judgeInputs, filed, reviewerMissions,
     churn, syncs, logs, guard, quota: () => quota, revertInputs, revertsFiled, strategyCalls, guardTests, siCalls, guardRollbacks, advance: (ms: number) => { now += ms; }, now: () => now,
+    attackerInputs, planted,
     /** the owner's Retry (or any re-queue): the mission is claimable again */
     requeue: (m: Mission) => { queue.push(m); } };
 }
@@ -2402,4 +2429,238 @@ test('the idle tick: ideas off → the cycle; ideas on → only after an idea ro
   const d = fake({ missions: [], config: () => cfgOf({ selfImproveEnabled: true }), claimable: () => true });
   await once(d.fx, { inject: false });
   assert.ok(!d.siCalls.includes('propose'));
+});
+
+// ---- step 5 (Task 3): the attack, after the proof and before the R34 hold or the Guard ----
+const attackCfg = (enabled: boolean, o: Partial<DbSettings> = {}) => () => cfgOf({ ...o, attackerEnabled: enabled } as Partial<DbSettings>);
+const ATTACK_REF = 'incoming/evolve-attack-M-1-a1';
+const attackLines = (h: HistoryEntry[]) => h.filter((e) => (e.event as string) === 'attack');
+const attackRecords = (writes: Write[]) => writes.filter((w) => w.body.evolve && 'attack' in w.body.evolve).map((w) => w.body.evolve.attack);
+/** the attack ref's run fails while `failing()` (the referee then judges), every other run passes */
+const attackFails = (failing: () => boolean) => (ref: string, scripts: string[], serverTests: string[]): GuardTestAnswer => ({
+  kind: 'ok', results: new Map([...scripts.map((x) => `web/scripts/${x}`), ...serverTests].map((p) => [p, ref.startsWith('incoming/evolve-attack-') ? !failing() : !ref.endsWith('-base')])),
+  ...(ref.startsWith('incoming/evolve-attack-') && failing() ? { tails: new Map(scripts.map((x) => [`web/scripts/${x}`, '[untrusted output] FAIL empty title accepted'])) } : {}),
+});
+const DEFECT: WorkshopRun = { ok: true, text: '{"verdict": "defect", "reason": "an empty title is accepted; the mission asks to refuse it"}', timedOut: false };
+
+test('survived → proceeds: the attack after the review (and proof), off the change\'s tree, then the Guard; the record on the mission', async () => {
+  const f = fake({ config: attackCfg(true) });
+  const r = await once(f.fx, { inject: false });
+  assert.equal(r.kind === 'change' && r.outcome.outcome, 'live', JSON.stringify(r));
+  inOrder(f.calls, ['reviewer', `attackTree:a1:${shaOf(1).slice(0, 1)}`, 'attacker:a1', 'attackCommit', 'import', `setRef:${ATTACK_REF}`, `guardTest:${ATTACK_REF}`,
+    `deleteRef:${ATTACK_REF}`, 'removeAttackTree', 'setRef:incoming/evolve-M-1-a1', 'deploy']);
+  assert.equal(f.attackerInputs[0].changeDir, '/changes/M-1/a1-attack', 'C8: never the engineer\'s a1');
+  assert.equal(f.attackerInputs[0].diff, CLEAN.text, 'the candidate\'s diff');
+  assert.deepEqual(attackRecords(f.writes), [{ outcome: 'survived', files: 1, found: 0, invalid: 0, attempt: 1 }]);
+  assert.deepEqual(attackLines(f.history).map((e) => e.outcome), ['survived']);
+  assert.ok(!f.refs[ATTACK_REF], 'the attack ref is gone');
+  assert.ok(f.deployInputs.every((d) => d.sha === shaOf(1)), 'the attack commit is never deployed');
+});
+
+test('a defect → the next attempt with the feedback (path, failure, referee), attacked again; then live', async () => {
+  let attacks = 0;
+  const f = fake({ config: attackCfg(true), judgeRun: () => DEFECT,
+    guardTest: (ref, sc, st) => { if (ref.startsWith('incoming/evolve-attack-')) attacks++; return attackFails(() => attacks === 1)(ref, sc, st); } });
+  const r = await once(f.fx, { inject: false });
+  assert.equal(r.kind === 'change' && r.outcome.outcome, 'live', JSON.stringify(r));
+  assert.equal(r.kind === 'change' && r.outcome.attempt, 2);
+  assert.equal(f.engineerInputs.length, 2);
+  const fb = f.engineerInputs[1].feedback ?? '';
+  assert.match(fb, /An attack test found a defect: web\/scripts\/attack-M-1-1\.mjs\./);
+  assert.match(fb, /Failure \(untrusted output, quoted\): "\[untrusted output\] FAIL empty title accepted"/);
+  assert.match(fb, /Referee: "an empty title is accepted/);
+  assert.equal(f.attackerInputs.length, 2, 'a fresh attack on attempt 2');
+  assert.deepEqual(attackRecords(f.writes).map((a) => [a.outcome, a.attempt, a.found]), [['defect', 1, 1], ['survived', 2, 0]]);
+  assert.ok(f.writes.some((w) => /The attacker found a defect in attempt 1 .*\nBack to the engineer\./s.test(w.body.text ?? '')));
+  assert.equal(f.judgeInputs[0].capMs, 120_000, 'the referee: 2 min');
+  noSecret(f.writes);
+});
+
+test('a defect on attempt 3 → failed, nothing deployed', async () => {
+  const f = fake({ config: attackCfg(true), judgeRun: () => DEFECT, guardTest: attackFails(() => true) });
+  const r = await once(f.fx, { inject: false });
+  assert.equal(r.kind === 'change' && r.outcome.outcome, 'rejected', JSON.stringify(r));
+  assert.equal(f.engineerInputs.length, 3);
+  assert.ok(!f.calls.includes('deploy'));
+  const fin = f.finish()[0].body;
+  assert.equal(fin.outcome, 'failed');
+  assert.match(fin.text, /^Failed after 3 attempts\. The last one: The attacker found a defect in attempt 3/);
+  assert.deepEqual(attackRecords(f.writes).map((a) => a.attempt), [1, 2, 3]);
+});
+
+test('each skip rule in the loop: Attacker off, held, test-only, --inject-failure, a revert → recorded skipped, no attacker run', async () => {
+  const cases: { name: string; f: ReturnType<typeof fake>; inject?: boolean; why: RegExp }[] = [
+    { name: 'off', f: fake({ config: attackCfg(false) }), why: /Attacker is off/ },
+    { name: 'held', f: fake({ config: attackCfg(true), diff: () => ({ text: diffOf('evolve/guard/x.ts', ['x']), files: [{ path: 'evolve/guard/x.ts', status: 'M' }], stat: '' }) }), why: /held for the owner/ },
+    { name: 'test-only', f: fake({ config: attackCfg(true), diff: () => ({ text: diffOf(NEW_TEST, ['check();']), files: [{ path: NEW_TEST, status: 'A' }], stat: '' }) }), why: /test-only/ },
+    { name: 'inject', f: fake({ config: attackCfg(true), deploys: [rolledBack()] }), inject: true, why: /injected demo run/ },
+    { name: 'revert', f: fake({ missions: [], wentLive: [{ mission: 'M-1', commit: TARGET }], config: () => ({ ...attackCfg(true)(), revertRequests: [REQ] }), diff: revertDiffs(),
+      patchId: (d) => (d === TARGET_DIFF.text ? 'd'.repeat(40) : '9'.repeat(40)) }), why: /revert/ },
+  ];
+  for (const c of cases) {
+    await once(c.f.fx, { inject: c.inject === true });
+    assert.ok(!c.f.calls.some((x) => /^(attackTree|attacker|attackCommit)/.test(x)), `${c.name}: ${c.f.calls}`);
+    const l = attackLines(c.f.history);
+    assert.equal(l.length, 1, c.name);
+    assert.equal(l[0].outcome, 'skipped', c.name);
+    assert.match(l[0].reason ?? '', c.why, c.name);
+    assert.deepEqual(attackRecords(c.f.writes).map((a) => a.outcome), ['skipped'], c.name);
+  }
+});
+
+test('no attack field to an old image (Review Focus 5): config without attackerEnabled (or no settings row) → no attack, no record, no attacks in the status', async () => {
+  for (const config of [() => cfgOf({ ideasEnabled: false }), () => cfgOf()]) {
+    const f = fake({ config });
+    const r = await once(f.fx, { inject: false });
+    assert.equal(r.kind === 'change' && r.outcome.outcome, 'live');
+    assert.deepEqual(attackRecords(f.writes), []);
+    assert.ok(!JSON.stringify(f.writes).includes('"attack"'));
+    assert.deepEqual(attackLines(f.history), [], 'no trace in the history either');
+    assert.ok(f.syncs.length > 0 && f.syncs.every((p) => !('attacks' in p.runner)));
+    assert.ok(!f.calls.some((x) => x.startsWith('settingsSet')));
+  }
+  // a new image: the status carries the 7-day counts
+  const n = fake({ config: attackCfg(true) });
+  await once(n.fx, { inject: false });
+  assert.deepEqual(n.syncs.at(-1)?.runner.attacks, { survived: 1, defect: 0, invalid: 0, error: 0, sinceDays: 7 });
+});
+
+test('attack infra error never blocks (Review Focus 2, loop): a Guard error on the attack is recorded error and the change goes live', async () => {
+  const f = fake({ config: attackCfg(true), guardTest: (ref, sc, st) => (ref.startsWith('incoming/evolve-attack-') ? { kind: 'error', text: 'axion-guard test exited 1: the checks container died' } : attackFails(() => false)(ref, sc, st)) });
+  const r = await once(f.fx, { inject: false });
+  assert.equal(r.kind === 'change' && r.outcome.outcome, 'live', JSON.stringify(r));
+  assert.deepEqual(attackRecords(f.writes).map((a) => a.outcome), ['error']);
+  assert.ok(f.writes.some((w) => /an attack error never blocks a change/.test(w.body.text ?? '')));
+});
+
+test('the brake (S5-R5): the 7th invalid of 10 attacked attempts turns the Attacker off through settings-set and records why; the 6th does not', async () => {
+  // the switch was seen on before these attempts (S5-R14: otherwise this tick's first sight of it would restart the window)
+  const past = (n: number): HistoryEntry[] => [{ at: new Date(T0 - 100_000).toISOString(), event: 'note' as const, outcome: 'attacker_on' },
+    ...Array.from({ length: n }, (_, i) => ({ at: new Date(T0 - 1000 * (n - i)).toISOString(), event: 'attack' as const, mission: `M-${300 + i}`, outcome: 'invalid' }))];
+  const six = fake({ config: attackCfg(true), history: past(6), attackCommit: () => null });
+  const r = await once(six.fx, { inject: false });
+  assert.equal(r.kind === 'change' && r.outcome.outcome, 'live', 'an invalid attack never blocks');
+  assert.ok(six.calls.includes('settingsSet:{"attackerEnabled":false}'));
+  const line = six.history.find((e) => (e.event as string) === 'attack' && e.outcome === 'brake');
+  assert.match(line?.reason ?? '', /turned the Attacker off: 7 of the last 7 attacked attempts were invalid or an error/);
+  const five = fake({ config: attackCfg(true), history: past(5), attackCommit: () => null });
+  await once(five.fx, { inject: false });
+  assert.ok(!five.calls.some((c) => c.startsWith('settingsSet')));
+});
+
+test('D5: Claude 1\'s usage limit in the attack → error, the change still goes live (no requeue); the quota pause is written after', async () => {
+  const until = T0 + 3_600_000;
+  const f = fake({ config: attackCfg(true), attacker: () => ({ ok: false, text: '', timedOut: false, quota: { until } }) });
+  const r = await once(f.fx, { inject: false });
+  assert.equal(r.kind === 'change' && r.outcome.outcome, 'live', JSON.stringify(r));
+  assert.ok(!f.calls.includes('finish:requeue'));
+  inOrder(f.calls, ['deploy', 'finish:completed', 'writeQuota']);
+  assert.equal(f.quota()?.until, until);
+  assert.equal(attackLines(f.history)[0].uncounted, true);
+});
+
+test('attack time is off the 45-min wall cap (like the Guard\'s and the proof\'s)', async () => {
+  const f = fake({ config: attackCfg(true), attacker: () => ({ ok: true, text: 'done', timedOut: false, advance: 50 * 60_000 }) });
+  const r = await once(f.fx, { inject: false });
+  assert.equal(r.kind === 'change' && r.outcome.outcome, 'live', JSON.stringify(r));
+});
+
+test('--inject-defect found: planted on the engineer\'s commit, attacked, ends failed `defect`; never held or deployed; every line injected', async () => {
+  const f = fake({ config: attackCfg(true), judgeRun: () => DEFECT, guardTest: attackFails(() => true) });
+  const r = await once(f.fx, { inject: false, defect: true });
+  assert.equal(r.kind === 'change' && r.outcome.outcome, 'failed', JSON.stringify(r));
+  assert.match(r.kind === 'change' ? r.outcome.reason : '', /^inject-defect run: found: the attacker found the planted defect \(the removed line web\/src\/a\.ts:2\)/);
+  assert.deepEqual(f.planted, [{ parent: shaOf(1), file: 'web/src/a.ts', line: 2, text: 'export const a = 1;' }]);
+  assert.ok(!f.calls.includes('inject'), 'never the failure commit');
+  assert.ok(!f.calls.includes('deploy') && !f.calls.some((c) => c === 'setRef:incoming/evolve-M-1-a1'));
+  assert.equal(f.engineerInputs.length, 1, 'one attempt');
+  assert.deepEqual(attackRecords(f.writes).map((a) => [a.outcome, a.attempt]), [['defect', 1]]);
+  const mine = f.history.filter((e) => e.mission === 'M-1');
+  assert.ok(mine.length >= 3 && mine.every((e) => e.injected === true), JSON.stringify(mine));
+  assert.equal(attackLines(f.history)[0].outcome, 'defect');
+  assert.ok(!f.calls.some((c) => c.startsWith('settingsSet')), 'an injected run never feeds the brake');
+  assert.ok(f.writes.filter((w) => w.kind === 'progress').some((w) => w.body.evolve.injected === true));
+});
+
+test('--inject-defect missed, not reached, refused while the Attacker is off, never requeued', async () => {
+  const m = fake({ config: attackCfg(true) });
+  const rm = await once(m.fx, { inject: false, defect: true });
+  assert.match(rm.kind === 'change' ? rm.outcome.reason : '', /^inject-defect run: missed: /);
+  assert.deepEqual(attackRecords(m.writes).map((a) => a.outcome), ['missed']);
+  assert.ok(!m.calls.includes('deploy'));
+
+  const nr = fake({ config: attackCfg(true), typecheck: () => ({ ok: false, log: 'error TS2304' }) });
+  const rn = await once(nr.fx, { inject: false, defect: true });
+  assert.equal(rn.kind === 'change' && rn.outcome.outcome, 'rejected');
+  assert.match(nr.finish()[0].body.text, /^inject-defect run: the attack was not reached/);
+  assert.equal(nr.engineerInputs.length, 1, 'one attempt only (P7)');
+
+  const off = fake({ config: attackCfg(false) });
+  const ro = await once(off.fx, { inject: false, defect: true });
+  assert.equal(ro.kind, 'halted');
+  assert.match(ro.kind === 'halted' ? ro.reason : '', /--inject-defect needs the Attacker on/);
+  assert.ok(!off.calls.includes('next'), 'nothing claimed');
+
+  const q = fake({ config: attackCfg(true), engineer: () => ({ ok: false, report: '', timedOut: false, quota: { until: T0 + 3_600_000 } }) });
+  await once(q.fx, { inject: false, defect: true });
+  assert.ok(!q.calls.includes('finish:requeue'), 'never claimed again unplanted');
+  assert.equal(q.finish()[0].body.outcome, 'failed');
+});
+
+test('--inject-defect with a protected or flagged engineer change → failed, never held (C12)', async () => {
+  for (const diff of [() => ({ text: diffOf('evolve/guard/x.ts', ['export const x = 1;']), files: [{ path: 'evolve/guard/x.ts', status: 'M' }] as ClassifyInput[], stat: '' }),
+    () => ({ text: diffOf('web/src/a.ts', ['const u = process.env.X;']), files: [{ path: 'web/src/a.ts', status: 'M' }] as ClassifyInput[], stat: '' })]) {
+    const f = fake({ config: attackCfg(true), diff });
+    const r = await once(f.fx, { inject: false, defect: true });
+    assert.equal(r.kind === 'change' && r.outcome.outcome, 'failed', JSON.stringify(r));
+    assert.match(f.finish()[0].body.text, /inject-defect run: the engineer's change needs the owner/);
+    assert.ok(!f.history.some((e) => e.event === 'held'), 'never held');
+    assert.ok(!f.calls.some((c) => c.startsWith('setRef:') || c === 'deploy' || c.startsWith('attack')));
+    assert.ok(f.history.filter((e) => e.mission === 'M-1').every((e) => e.injected === true));
+  }
+});
+
+test('S5-R14 (I1): a switch-on from the UI restarts the brake window: 6 bad attempts, off and on again in Settings, 1 invalid → no brake; recorded once, durably', async () => {
+  let on = true;
+  const six: HistoryEntry[] = [{ at: new Date(T0 - 100_000).toISOString(), event: 'note', outcome: 'attacker_on' },
+    ...Array.from({ length: 6 }, (_, i) => ({ at: new Date(T0 - 1000 * (6 - i)).toISOString(), event: 'attack' as const, mission: `M-${300 + i}`, outcome: 'invalid' }))];
+  const f = fake({ missions: [], history: six, config: () => attackCfg(on)() });
+  on = false;
+  await once(f.fx, { inject: false }); // the owner switched it off in the UI: seen
+  on = true;
+  await once(f.fx, { inject: false }); // and on again: the switch-on marker
+  const notes = f.history.filter((e) => e.event === 'note' && /^attacker_/.test(e.outcome ?? '')).map((e) => e.outcome);
+  assert.deepEqual(notes, ['attacker_on', 'attacker_off', 'attacker_on']);
+  f.requeue(mission());
+  const g = fake({ history: f.history.map((e) => ({ ...e })), config: attackCfg(true), attackCommit: () => null }); // a fresh process, the same history
+  const r = await once(g.fx, { inject: false });
+  assert.equal(r.kind === 'change' && r.outcome.outcome, 'live');
+  assert.equal(attackLines(g.history).filter((e) => e.outcome === 'invalid').length, 7);
+  assert.ok(!g.calls.some((c) => c.startsWith('settingsSet')), 'no brake: the window restarted at the switch-on');
+  assert.equal(g.history.filter((e) => e.event === 'note' && e.outcome === 'attacker_on').length, 2, 'a fresh process writes no duplicate marker');
+  // the same 6 bad attempts with no switch-on in between: the 7th fires it
+  const h = fake({ history: six.map((e) => ({ ...e })), config: attackCfg(true), attackCommit: () => null });
+  await once(h.fx, { inject: false });
+  assert.ok(h.calls.includes('settingsSet:{"attackerEnabled":false}'));
+});
+
+test('M1: --inject-defect whose removal leaves a test-only change → "not reached", never missed', async () => {
+  const both = { text: diffOf('web/src/a.ts', ['export const a = 1;']) + diffOf(NEW_TEST, ['check();']), files: [{ path: 'web/src/a.ts', status: 'M' }, { path: NEW_TEST, status: 'A' }] as ClassifyInput[], stat: '' };
+  const testOnly = { text: diffOf(NEW_TEST, ['check();']), files: [{ path: NEW_TEST, status: 'A' }] as ClassifyInput[], stat: '' };
+  const f = fake({ config: attackCfg(true), diff: (_a, sha) => (sha === 'd'.repeat(40) ? testOnly : both) });
+  const r = await once(f.fx, { inject: false, defect: true });
+  assert.equal(r.kind === 'change' && r.outcome.outcome, 'failed', JSON.stringify(r));
+  assert.match(f.finish()[0].body.text, /^inject-defect run: the attack was not reached.*The attack was skipped \(a test-only change/s);
+  assert.ok(!attackRecords(f.writes).some((a) => a.outcome === 'missed'));
+  assert.ok(!f.calls.includes('deploy'));
+});
+
+test('M4: an engineer file at an attack-file name goes back to the engineer (the names are the attacker\'s)', async () => {
+  for (const p of ['web/scripts/attack-M-1-1.mjs', 'server/test/attack-M-9-2.test.ts']) {
+    const f = fake({ diff: (a) => (a === 1 ? { text: diffOf('web/src/a.ts', ['x();']) + diffOf(p, ['y();']), files: [{ path: 'web/src/a.ts', status: 'M' }, { path: p, status: 'A' }] as ClassifyInput[], stat: '' } : CLEAN) });
+    const r = await once(f.fx, { inject: false });
+    assert.equal(r.kind === 'change' && r.outcome.attempt, 2, p);
+    assert.match(f.engineerInputs[1].feedback ?? '', /reserved for the attacker; give the test another name/);
+    assert.ok(!f.calls.includes('typecheck') || f.calls.indexOf('typecheck') > f.calls.indexOf('engineer:a2'), 'attempt 1 never reached the typecheck');
+  }
 });

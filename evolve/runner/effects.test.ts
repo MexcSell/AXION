@@ -13,6 +13,7 @@ import type { Exec } from './workshop.ts';
 import { runnerPaths, CAPS, HISTORY_KEEP } from './config.ts';
 import { classify } from '../guard/classify.ts';
 import { gates, loadRules } from './gates.ts';
+import { plantDefect } from './attack.ts';
 import { currentBootId } from '../guard/effects.ts';
 
 const isRoot = process.getuid?.() === 0;
@@ -1134,4 +1135,117 @@ test('proposerTree (S4-R10, C11): the live tree exported without evolve/, server
   for (const p of ['evolve', 'server/test', 'web/docs', 'web/scripts', 'web/src/c.test.tsx']) assert.ok(!existsSync(join(tree, p)), p);
   await assert.rejects(w.fx.proposerTree({ id: 'idea-20261129100000', base: c, forbidden }), /invalid proposer tree id/);
   // (the proposer's Workshop run itself is tested in workshop.test.ts with a fake Exec: never the real docker here)
+});
+
+// ---- step 5 (Task 3): the attacker's effects ----
+test('step 5 (C1): settings-set attackerEnabled (stdin only, no --by)', async () => {
+  const f = dockerFake((args) => (args.includes('settings-set') ? { code: 0, stdout: '{"ok":true,"settings":{}}\n' } : { code: 1, stdout: '' }));
+  const w = world({ proc: f.proc });
+  await w.fx.missions.settingsSet({ attackerEnabled: false });
+  const c = f.calls.at(-1)!;
+  assert.deepEqual(c.args.slice(c.args.indexOf('src/cli/evolve-missions.ts') + 1), ['settings-set']);
+  assert.deepEqual(JSON.parse(c.input), { attackerEnabled: false });
+});
+
+test('step 5 (D2, P3): guardTest --tails only when asked; the failing files\' tails come from the end event; a bad tail never voids the results', async () => {
+  const w = world();
+  const sha = 'c'.repeat(40);
+  const results = [{ file: 'web/scripts/attack-M-7-1.mjs', kind: 'script', pass: false, seconds: 3, tail: '[untrusted output] FAIL x' },
+    { file: 'server/test/attack-M-7-2.test.ts', kind: 'server', pass: false, seconds: 9, tail: 42 }, { file: 'web/scripts/attack-M-7-3.mjs', kind: 'script', pass: true, seconds: 1 }];
+  const g = fakeGuard(w, { code: 0, lines: [{ sha, step: 'test', event: 'end', ok: true, results }] });
+  const a = await g.guardTest(sha, ['attack-M-7-1.mjs', 'attack-M-7-3.mjs'], ['server/test/attack-M-7-2.test.ts'], undefined, undefined, { tails: true });
+  assert.deepEqual(JSON.parse(readFileSync(join(w.root, 'guard-argv.json'), 'utf8')),
+    ['test', sha, '--scripts', 'attack-M-7-1.mjs,attack-M-7-3.mjs', '--server-tests', 'server/test/attack-M-7-2.test.ts', '--tails']);
+  assert.equal(a.kind, 'ok');
+  if (a.kind !== 'ok') return;
+  assert.deepEqual([...a.results], [['web/scripts/attack-M-7-1.mjs', false], ['server/test/attack-M-7-2.test.ts', false], ['web/scripts/attack-M-7-3.mjs', true]]);
+  assert.deepEqual([...(a.tails ?? [])], [['web/scripts/attack-M-7-1.mjs', '[untrusted output] FAIL x']]);
+  const p = fakeGuard(w, { code: 0, lines: [{ sha, step: 'test', event: 'end', ok: true, results }] });
+  const b = await p.guardTest(sha, ['attack-M-7-1.mjs'], []);
+  assert.ok(!JSON.parse(readFileSync(join(w.root, 'guard-argv.json'), 'utf8')).includes('--tails'), 'the proof and the bench never ask');
+  assert.equal(b.kind === 'ok' && b.tails, undefined);
+});
+
+test('the attack ref is swept (step 5): incoming/evolve-attack-* removed at start (never another ref); kept while a Guard runs', async () => {
+  const w = world({ proc: dockerFake(() => ({ code: 0, stdout: '' })).proc });
+  git(w.repo, ['update-ref', 'refs/heads/incoming/evolve-attack-M-1-a2', w.base]);
+  git(w.repo, ['update-ref', 'refs/heads/incoming/evolve-M-1-a2', w.base]);
+  writeFileSync(w.paths.guardLock, `${process.pid}\n`);
+  await w.fx.sweep();
+  assert.match(git(w.repo, ['for-each-ref', '--format=%(refname)']), /evolve-attack-M-1-a2/, 'a live Guard may still use it');
+  writeFileSync(w.paths.guardLock, '999999999\n');
+  const removed = await w.fx.sweep();
+  assert.ok(removed.includes('refs/heads/incoming/evolve-attack-M-1-a2'));
+  const left = git(w.repo, ['for-each-ref', '--format=%(refname)']);
+  assert.doesNotMatch(left, /evolve-attack-/);
+  assert.match(left, /refs\/heads\/incoming\/evolve-M-1-a2/);
+});
+
+test('step 5 (C8, P6): attackTree on the candidate at <id>/a<n>-attack; attackCommit on the candidate (scratch objects; drop removes a file); removeAttackTree', { skip: !isRoot && 'needs root (chown)' }, async () => {
+  const w = world();
+  const eng = await w.fx.exportTree('M-7', 1, w.base);
+  writeFileSync(join(eng, 'tree', 'web', 'src', 'a.ts'), 'export const a = 2;\n');
+  const cand = (await w.fx.commit({ changeDir: eng, parent: w.base, message: 'eng' }))!;
+  await w.fx.importObjects(eng, w.base, cand);
+  const dir = await w.fx.attackTree('M-7', 1, cand);
+  assert.equal(dir, join(w.paths.changes, 'M-7', 'a1-attack'));
+  assert.equal(readFileSync(join(dir, 'tree', 'web', 'src', 'a.ts'), 'utf8'), 'export const a = 2;\n', 'the candidate\'s tree');
+  assert.ok(existsSync(join(eng, 'tree')), 'the engineer\'s a1 is untouched');
+  assert.equal(await w.fx.attackCommit({ changeDir: dir, parent: cand }), null, 'nothing written');
+  mkdirSync(join(dir, 'tree', 'web', 'scripts'), { recursive: true });
+  mkdirSync(join(dir, 'tree', 'server', 'test'), { recursive: true });
+  writeFileSync(join(dir, 'tree', 'web', 'scripts', 'attack-M-7-1.mjs'), 'process.exit(1);\n');
+  writeFileSync(join(dir, 'tree', 'server', 'test', 'attack-M-7-2.test.ts'), 'it("x", () => {});\n');
+  const c1 = (await w.fx.attackCommit({ changeDir: dir, parent: cand }))!;
+  assert.deepEqual(c1.diff.files, [{ path: 'server/test/attack-M-7-2.test.ts', status: 'A' }, { path: 'web/scripts/attack-M-7-1.mjs', status: 'A' }]);
+  const inRepo = (sha: string) => spawnSync('git', ['--git-dir', w.repo, 'cat-file', '-e', sha]).status === 0;
+  assert.equal(inRepo(c1.sha), false, 'never in repo.git before the import');
+  // a flagged file is dropped from the tree and committed again
+  const c2 = (await w.fx.attackCommit({ changeDir: dir, parent: cand, drop: ['web/scripts/attack-M-7-1.mjs'] }))!;
+  assert.deepEqual(c2.diff.files, [{ path: 'server/test/attack-M-7-2.test.ts', status: 'A' }]);
+  await w.fx.importObjects(dir, cand, c2.sha);
+  assert.equal(inRepo(c2.sha), true);
+  assert.equal(inRepo(c1.sha), false, 'the commit with the flagged file never reaches repo.git');
+  const flaggedBlob = spawnSync('git', ['hash-object', '--stdin'], { input: 'process.exit(1);\n', encoding: 'utf8' }).stdout.trim();
+  assert.equal(inRepo(flaggedBlob), false, 'nor the flagged file\'s blob');
+  assert.equal(git(w.repo, ['rev-parse', `${c2.sha}^`]), cand, 'the attack commit is on the candidate');
+  await assert.rejects(w.fx.attackCommit({ changeDir: dir, parent: cand, drop: ['web/src/a.ts'] }), /not an attack path/);
+  await assert.rejects(w.fx.attackCommit({ changeDir: eng, parent: cand }), /not an attack tree/);
+  // an edited product file shows in the diff (the runner voids such an attack)
+  writeFileSync(join(dir, 'tree', 'web', 'src', 'a.ts'), 'export const a = 3;\n');
+  const c3 = (await w.fx.attackCommit({ changeDir: dir, parent: cand }))!;
+  assert.ok(c3.diff.files.some((x) => x.path === 'web/src/a.ts' && x.status === 'M'));
+  await w.fx.removeAttackTree('M-7', 1);
+  assert.equal(existsSync(dir), false);
+});
+
+test('step 5 (S5-R10): injectDefect removes exactly the picked line on the engineer\'s commit; a different line or a symlinked path is refused', { skip: !isRoot && 'needs root (chown)' }, async () => {
+  const w = world();
+  const eng = await w.fx.exportTree('M-9', 1, w.base);
+  writeFileSync(join(eng, 'tree', 'web', 'src', 'a.ts'), 'export const a = 1;\nexport const b = a + 1;\n');
+  const engSha = (await w.fx.commit({ changeDir: eng, parent: w.base, message: 'eng' }))!;
+  await assert.rejects(w.fx.injectDefect({ changeDir: eng, parent: engSha, file: 'web/src/a.ts', line: 2, text: 'something else' }), /not the picked line/);
+  const sha = await w.fx.injectDefect({ changeDir: eng, parent: engSha, file: 'web/src/a.ts', line: 2, text: 'export const b = a + 1;' });
+  await w.fx.importObjects(eng, w.base, sha);
+  assert.equal(git(w.repo, ['rev-parse', `${sha}^`]), engSha);
+  assert.equal(fileAt(w, sha, 'web/src/a.ts').stdout, 'export const a = 1;\n');
+  const d2 = await w.fx.exportTree('M-10', 1, w.base);
+  symlinkSync('/tmp', join(d2, 'tree', 'web', 'lnk'));
+  await assert.rejects(w.fx.injectDefect({ changeDir: d2, parent: w.base, file: 'web/lnk/a.ts', line: 1, text: 'x' }), /not a plain directory/);
+});
+
+test('step 5 (S5-R10): plantDefect over the real git diff composes with injectDefect: the picked line is the one removed', { skip: !isRoot && 'needs root (chown)' }, async () => {
+  const w = world();
+  const eng = await w.fx.exportTree('M-11', 1, w.base);
+  writeFileSync(join(eng, 'tree', 'web', 'src', 'a.ts'), 'export const a = 1;\nexport function ok(t: string) {\n  if (t === "") return false;\n  return t.length < 80;\n}\n');
+  mkdirSync(join(eng, 'tree', 'web', 'scripts'), { recursive: true });
+  writeFileSync(join(eng, 'tree', 'web', 'scripts', 'ok-check.mjs'), 'process.exit(0);\n');
+  const engSha = (await w.fx.commit({ changeDir: eng, parent: w.base, message: 'eng' }))!;
+  const d = await w.fx.diff(eng, w.base, engSha);
+  const p = plantDefect(d.text, d.files)!;
+  assert.deepEqual(p, { file: 'web/src/a.ts', line: 4, text: '  return t.length < 80;' });
+  const sha = await w.fx.injectDefect({ changeDir: eng, parent: engSha, ...p });
+  await w.fx.importObjects(eng, w.base, sha);
+  assert.equal(fileAt(w, sha, 'web/src/a.ts').stdout, 'export const a = 1;\nexport function ok(t: string) {\n  if (t === "") return false;\n}\n');
+  assert.equal(fileAt(w, sha, 'web/scripts/ok-check.mjs').stdout, 'process.exit(0);\n', 'the test file untouched');
 });

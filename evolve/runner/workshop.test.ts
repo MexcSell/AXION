@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { mkdirSync, mkdtempSync, writeFileSync, symlinkSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { cliSettings, engineerArgs, ideaArgs, ideaSettings, reviewerArgs, runEngineer, runIdea, runJudge, runProposer, runReviewer, WORKSHOP_DEFAULTS, ENGINEER_TOOLS, existingModifyFiles } from './workshop.ts';
+import { attackerArgs, attackerSettings, cliSettings, engineerArgs, ideaArgs, ideaSettings, reviewerArgs, runAttacker, runEngineer, runIdea, runJudge, runProposer, runReviewer, WORKSHOP_DEFAULTS, ENGINEER_TOOLS, existingModifyFiles } from './workshop.ts';
 import type { Exec, ExecOpts, RunResult } from './workshop.ts';
 import { loadRules } from './gates.ts';
 import { LOG_OPTS } from '../guard/effects-docker.ts';
@@ -514,4 +514,52 @@ test('step 4 (Task 6): runProposer is the idea call\'s read-only run on <changes
     await assert.rejects(runProposer({ changeDir: cd, prompt: 'p' }, bad.exec, cfg), /changeDir/, cd);
   }
   assert.equal(bad.calls.length, 0);
+});
+
+test('step 5 (P5, C8): runAttacker: tools Read,Write,Glob,Grep; Write only on the 6 attack paths; no broad Edit deny; <id>-a<n>-attack on the candidate tree; 10 min; no strategy text', async () => {
+  const d = mkdtempSync(join(tmpdir(), 'axion-ws-attack-'));
+  const dir = join(d, 'M-7', 'a2-attack');
+  mkdirSync(join(dir, 'tree'), { recursive: true });
+  const settings = attackerSettings('M-7') as { permissions: { allow: string[]; deny: string[] } };
+  assert.deepEqual(settings.permissions.allow, ['Read(//work/**)', 'Glob(//work/**)', 'Grep(//work/**)',
+    'Write(//work/web/scripts/attack-M-7-1.mjs)', 'Write(//work/server/test/attack-M-7-1.test.ts)', 'Write(//work/web/scripts/attack-M-7-2.mjs)',
+    'Write(//work/server/test/attack-M-7-2.test.ts)', 'Write(//work/web/scripts/attack-M-7-3.mjs)', 'Write(//work/server/test/attack-M-7-3.test.ts)']);
+  assert.ok(!settings.permissions.allow.some((a) => /^(Edit|Bash)/.test(a)));
+  assert.ok(!settings.permissions.deny.some((x) => /^(Edit|Write)\(/.test(x)), 'no Edit/Write deny (a directory deny refuses new files too, R27)');
+  for (const dd of ['proc', 'etc', 'srv', 'root', 'home/w', 'tmp']) assert.ok(settings.permissions.deny.includes(`Read(//${dd}/**)`), dd);
+  assert.deepEqual(attackerArgs({ model: MODEL, settings }), [...CONSTRAINT_FLAGS, '--settings', JSON.stringify(settings), '--tools', 'Read,Write,Glob,Grep']);
+  assert.throws(() => attackerSettings('M-7/../x'), /M-<n>/);
+
+  const { exec, calls, sleeps } = fakeExec({ runAnswer: { stdout: envelope(`wrote web/scripts/attack-M-7-1.mjs ${FAKE_SECRET}`) } });
+  const m7 = { ...mission, origin: 'owner' as const };
+  const r = await runAttacker({ changeDir: dir, mission: m7, attempt: 2, diff: '+export const x = 1;', ownTests: ['web/scripts/x-check.mjs'] }, exec, cfg);
+  assert.deepEqual(r, { ok: true, text: 'wrote web/scripts/attack-M-7-1.mjs [redacted]', timedOut: false });
+  assert.deepEqual(calls[0].args, ['rm', '-f', 'axion-workshop-M-7-a2-attack']);
+  const run = calls[1].args;
+  assert.equal(run[run.indexOf('--name') + 1], 'axion-workshop-M-7-a2-attack');
+  assert.equal(run[run.indexOf('-v') + 1], `${dir}/tree:/work`, 'read-write: it writes its attack files');
+  assert.deepEqual(run.slice(run.indexOf('claude') + 1), attackerArgs({ model: MODEL, settings: attackerSettings('M-7') }));
+  const input = calls[1].opts?.input ?? '';
+  assert.match(input, /web\/scripts\/attack-M-7-3\.mjs/);
+  assert.match(input, /x-check\.mjs/);
+  assert.match(input, /resolveBase\(\) in web\/scripts\/_base\.mjs/);
+  assert.match(input, /Every test must PASS on a correct implementation/);
+  assert.ok(!input.includes('STRATEGY GUIDANCE'), 'no strategy text');
+  assert.ok(sleeps.includes(10 * 60_000), `the attacker's cap is 10 min: ${sleeps}`);
+  assert.equal(WORKSHOP_DEFAULTS.attackerCapMs, 600_000);
+  // only <changes>/<mission>/a<n>-attack of this mission and attempt; never the engineer's a<n>
+  const bad = fakeExec();
+  for (const cd of [join(d, 'M-7', 'a2'), join(d, 'M-8', 'a2-attack'), join(d, 'M-7', 'a1-attack'), 'rel/M-7/a2-attack', `${dir}:/etc`]) {
+    await assert.rejects(runAttacker({ changeDir: cd, mission: m7, attempt: 2, diff: '', ownTests: [] }, bad.exec, cfg), /changeDir/, cd);
+  }
+  assert.equal(bad.calls.length, 0);
+});
+
+test('step 5 (C7): runJudge takes a lower wall cap (the referee: 2 min), never above judgeCapMs', async () => {
+  const j = fakeExec({ runAnswer: { stdout: envelope('{"verdict": "invalid", "reason": "x"}') } });
+  await runJudge({ prompt: 'p', name: 'M-7-a1-referee-1', capMs: 120_000 }, j.exec, cfg);
+  assert.ok(j.sleeps.includes(120_000), `${j.sleeps}`);
+  const k = fakeExec({ runAnswer: { stdout: envelope('{}') } });
+  await runJudge({ prompt: 'p', name: 'M-7-a1-referee-1', capMs: 99 * 60_000 }, k.exec, cfg);
+  assert.ok(k.sleeps.includes(5 * 60_000), `${k.sleeps}`);
 });

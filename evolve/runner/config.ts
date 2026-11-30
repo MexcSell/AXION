@@ -39,6 +39,25 @@ export const QUOTA = { defaultMs: 60 * 60_000, minMs: 5 * 60_000, maxMs: 6 * 60 
  */
 export const IDEAS = { perTick: 1, everyMs: 30 * 60_000, ideaMs: 10 * 60_000, judgeMs: 5 * 60_000, recentDays: 14 } as const;
 
+/**
+ * Evolution step 5 (S5-R3, S5-R5, D8): the attacker and its referee (attack.ts). One attacker run per attempt (10 min wall), at most
+ * `maxFiles` attack files, at most one referee call (2 min, no tools) per failing file; a failure tail of at most `tailChars`; the
+ * attack file quoted in the engineer's feedback cut to `feedbackFileChars`. The brake: more than `brakeMax` invalid or error
+ * outcomes among the last `brakeWindow` attacked attempts turns the Attacker off. The status counts cover `countDays`.
+ */
+export const ATTACK_LIMITS = {
+  attackerMs: 600_000,
+  refereeMs: 120_000,
+  maxFiles: 3,
+  tailChars: 2_000,
+  feedbackFileChars: 6_000,
+  /** the change's diff in the attacker's and the referee's prompts (a larger one is cut, and the prompt says so) */
+  promptDiffChars: 200_000,
+  brakeWindow: 10,
+  brakeMax: 6,
+  countDays: 7,
+} as const;
+
 export const TIMING = {
   /** the service polls for work (and for a lifted kill switch) this often */
   pollMs: 30_000,

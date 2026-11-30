@@ -39,6 +39,14 @@
 // vacuous test after the engineer and always ends failed at the proof check (never held, never deployed).
 // Step 4 (Task 6, S4-R15): an idle tick or the day cap may run the day's self-improvement cycle (selfimprove.ts: propose, screen,
 // bench, decide), under the same lock; its bench stops between tasks when a mission becomes claimable (C7).
+// Step 5 (Task 3, S5-R1..R13): after the proof check and before the R34 hold or the Guard, the attack (attack.ts): an attacker run
+// writes up to 3 attack tests, `axion-guard test --tails` runs them on the candidate, a no-tool referee judges each failure. A defect
+// ⇒ the next attempt with the failing case as feedback (attempt 3 ⇒ failed); survived, invalid or error ⇒ the change goes on. Skipped
+// (recorded only when `config` reports the switch, C6) for the Attacker off, a revert, --inject-failure/--inject-vacuous, a test-only
+// change and a held change (S5-R9); never in approve. Attack time is off the wall cap; the usage limit hit in the attack writes the
+// quota pause when the change ends (D5). After each attacked attempt the invalid-rate brake may switch the Attacker off (S5-R5).
+// `once --inject-defect` (S5-R10, P7): one attempt; a line of the engineer's product code removed; it ends failed right after the
+// attack (found or missed), or "not reached" before it; never held, never deployed, never requeued, every line injected.
 
 import { gates, loadRules, redactSecrets } from './gates.ts';
 import type { GateResult } from './gates.ts';
@@ -66,6 +74,8 @@ import { selfImproveTick } from './selfimprove.ts';
 import { recoverRebootDeploy } from './reboot.ts';
 import type { GuardDeploying, GuardLockInfo } from './reboot.ts';
 import type { CycleScores, SelfImproveCli, SelfImproveEffects } from './selfimprove.ts';
+import { attackerState, attackRecord, attackSkip, brake, BRAKE_OUTCOME, isReservedAttackName, plantDefect, runAttack, switchNote } from './attack.ts';
+import type { AttackFileLine, AttackRecord, AttackRun } from './attack.ts';
 
 export type Refusal = { error: string; [k: string]: unknown };
 export type WriteResult = { ok: true } | { ok: false; refusal: Refusal };
@@ -76,10 +86,15 @@ export type EvolvePatch = {
   attempt?: number; commit?: string; base?: string; filesChanged?: string[]; diffStat?: string; checks?: string;
   guard?: Guard; report?: string; hits?: string[];
   /**
-   * F1 (step 4.1): an injected demo run (`once --inject-failure`, `--inject-vacuous`), sent only on such a run (an older CLI
-   * refuses the key). Durable on the mission (runner-history is trimmed): `strategy-evidence` leaves the mission out.
+   * F1 (step 4.1): an injected demo run (`once --inject-failure`, `--inject-vacuous`, step 5 `--inject-defect`), sent only on such a
+   * run (an older CLI refuses the key). Durable on the mission (runner-history is trimmed): `strategy-evidence` leaves the mission out.
    */
   injected?: true;
+  /**
+   * step 5 (S5-R12, Task 2): the attempt's attack (outcome, files, defects found, invalid files). Sent only when `config` reports
+   * `attackerEnabled` (C6: an older image's strict schema refuses it); never in the clear list, overwritten by each attempt (D3).
+   */
+  attack?: AttackRecord;
 };
 export type FinishEvolve = Omit<EvolvePatch, 'state'> & { state?: 'rejected' | 'rolled_back' | 'failed' };
 /** M4: the change fields of an earlier attempt, removed from the mission at the start of each attempt */
@@ -111,7 +126,7 @@ export type EvolveRunnerStatus = {
   at: string; paused: string | null; quotaUntil: string | null; streak: number; changesToday: number;
   limits: { changesPerDay: number; wallMinutes: number; engineerMinutes: number; rollbacksToPause: number; ideasEnabled: boolean };
   blockedAreas: string[]; lastIdeaAt: string | null;
-  /** step 5: the 7-day attack counts (optional: an older image's status schema has none, C6) */
+  /** step 5 (S5-R12, C2): the 7-day attack counts; sent only when `config` reports attackerEnabled (C6) */
   attacks?: { survived: number; defect: number; invalid: number; error: number; sinceDays: 7 };
 };
 
@@ -145,7 +160,9 @@ export interface MissionCli extends BenchCli, SelfImproveCli {
    * step 3 (G3): `settings-set`, the patch on stdin, no --by (the first approved administrator); throws on failure. Step 4 (Task 6):
    * also `selfImproveEnabled` (`axion-evolve self-improve --on|--off`)
    */
-  settingsSet(patch: { ideasEnabled?: boolean; selfImproveEnabled?: boolean }): Promise<void>;
+  settingsSet(patch: { ideasEnabled?: boolean; selfImproveEnabled?: boolean;
+    /** step 5 (C1): the Attacker switch (`axion-evolve attacker --on|--off`, the brake); sent only to an image whose config reports it (C6) */
+    attackerEnabled?: boolean }): Promise<void>;
   /**
    * step 3 (Task 7): `file --origin revert --of <mission> --commit <sha> --by <user id>` (a thumbs-down request of `config`):
    * the new revert mission, or `exists` (revert_exists: one was filed for that commit before); any other refusal (not_live,
@@ -187,7 +204,16 @@ export type HistoryEntry = {
      * step 4.1 (F5): at startup the runner ran `axion-guard rollback` for an unfinished deploy a host reboot cut off (reboot.ts):
      * `guardRollback`, the deploy's `sha` and `step`, outcome rolled_back (state.json cleared) or error (the halt stays)
      */
-    | 'recover';
+    | 'recover'
+    /**
+     * step 5 (attack.ts): one attempt's attack: outcome survived, defect, invalid, error, skipped (with the reason) or stopped, its
+     * per-file results (`attackFiles`), `uncounted` when the brake does not count it (D6); or the brake's own line (outcome `brake`)
+     */
+    | 'attack';
+  /** step 5, on an attack line: each attack file's result (paths, ran/pass, the referee's verdict and short reason; never a tail) */
+  attackFiles?: AttackFileLine[];
+  /** step 5 (D6, D5): an attack error the brake does not count (an attacker timeout, needs_owner, the usage limit, a Guard busy past its wait) */
+  uncounted?: true;
   /** step 4.1 (F5), on a recover line */
   guardRollback?: boolean; sha?: string; step?: string;
   mission?: string; attempt?: number; commit?: string; base?: string; ref?: string;
@@ -320,8 +346,8 @@ export interface RunnerEffects extends BenchEffects, SelfImproveEffects {
   rawSignals(changeDir: string): Promise<RawSignals>;
   /** the GM's idea call: a read-only Workshop run on <changeDir>/tree (workshop.ts runIdea) */
   idea(o: { changeDir: string; prompt: string }): Promise<WorkshopRun>;
-  /** the idea judge (tester-01): no tools, no mount (workshop.ts runJudge) */
-  judge(o: { prompt: string; name: string }): Promise<WorkshopRun>;
+  /** the idea judge (tester-01): no tools, no mount (workshop.ts runJudge); step 5 (C7): `capMs`, the attack's referee (2 min) */
+  judge(o: { prompt: string; name: string; capMs?: number }): Promise<WorkshopRun>;
   // ---- step 3 (Task 7): the thumbs-down revert ----
   /**
    * the revert of `target` on `live` in the bare repo.git, no worktree: `git merge-tree --write-tree --merge-base=<target>
@@ -341,11 +367,27 @@ export interface RunnerEffects extends BenchEffects, SelfImproveEffects {
    * owner's approval): `--approve <sha> --approve-base <base>`. `base` (S4-R34, the bench's judge runs only): `--base <sha>`, the
    * Guard classifies against that commit (it must be live or an ancestor of live); never together with `approve`.
    */
-  guardTest(ref: string, scripts: string[], serverTests: string[], approve?: { sha: string; base: string }, base?: string): Promise<GuardTestAnswer>;
+  guardTest(ref: string, scripts: string[], serverTests: string[], approve?: { sha: string; base: string }, base?: string,
+    /** step 5 (D2): `--tails`, the failing files' output tails (the attack only) */
+    opt?: { tails?: boolean }): Promise<GuardTestAnswer>;
   /** a commit in repo.git on `base`: the base tree with `paths` as in `cand` (a path absent in `cand` is left out) */
   baseWithTests(base: string, cand: string, paths: string[]): Promise<string>;
   /** P11, `once --inject-vacuous` only: a commit on `parent` adding web/scripts/inject-vacuous-<mission>.mjs, which exits 0 */
   injectVacuous(o: { changeDir: string; parent: string; mission: string }): Promise<string>;
+  // ---- step 5 (Task 3): the attacker (attack.ts) ----
+  /** C8: `git archive <sha>` (the candidate) into <changes>/<id>/a<n>-attack/tree, owned by axion-ws; returns that change dir */
+  attackTree(id: string, attempt: number, sha: string): Promise<string>;
+  /** the attacker (workshop.ts runAttacker) on <changeDir>/tree: Read, Glob, Grep, Write to the attack paths only; 10 min */
+  attacker(o: { changeDir: string; mission: Mission; attempt: number; diff: string; ownTests: string[] }): Promise<WorkshopRun>;
+  /**
+   * P6: the attacker's tree as a commit on `parent` (the candidate; scratch objects in <changeDir>, nothing in repo.git yet) and its
+   * diff on `parent`; `drop`: attack files removed from the tree first (a flagged one is never committed). null: nothing changed.
+   */
+  attackCommit(o: { changeDir: string; parent: string; drop?: string[] }): Promise<{ sha: string; diff: Diff } | null>;
+  /** removes <changes>/<id>/a<n>-attack (the attacker's tree and its scratch objects) */
+  removeAttackTree(id: string, attempt: number): Promise<void>;
+  /** S5-R10, `once --inject-defect` only: a commit on `parent` with line `line` (exactly `text`) of `file` removed from the tree */
+  injectDefect(o: { changeDir: string; parent: string; file: string; line: number; text: string }): Promise<string>;
 }
 
 export type ChangeOutcome = {
@@ -622,7 +664,14 @@ export async function runChange(fx: RunnerEffects, m: Mission, opts: { inject: b
   /** step 4 (Task 3): the strategy read at the claim (one read per change: every attempt gets the same guidance) */
   strategy?: StrategyRead;
   /** P11 (Task 4): `once --inject-vacuous`: a vacuous test on top of the engineer's commit; the proof must refuse it (never deployed) */
-  vacuous?: boolean }): Promise<ChangeOutcome> {
+  vacuous?: boolean;
+  /**
+   * step 5 (S5-R10, P7): `once --inject-defect`: one attempt; a line of the engineer's product code removed after the engineer; the
+   * change ends failed right after the attack (found: `defect`, else `missed`), or "not reached" before it. Never held or deployed.
+   */
+  defect?: boolean;
+  /** step 5: the Attacker switch as `config` reported it at the claim (absent: unsupported and off) */
+  attacker?: { supported: boolean; enabled: boolean } }): Promise<ChangeOutcome> {
   const t0 = fx.now();
   const lim = opts.limits;
   /** M3: the Guard's time (deploys and busy waits) is not the runner's work: excluded from the wall clock */
@@ -641,8 +690,18 @@ export async function runChange(fx: RunnerEffects, m: Mission, opts: { inject: b
   const pushed: string[] = [];
   /** step 3 (Task 7): a thumbs-down revert (one attempt, no engineer, no reviewer; never injected: the tick passes inject false) */
   const isRevert = m.origin === 'revert';
-  const maxAttempts = isRevert ? 1 : CAPS.attempts;
-  const hist = (e: Omit<HistoryEntry, 'at'>) => fx.appendHistory({ mission: m.id, ...e, ...(opts.inject || opts.vacuous ? { injected: true } : {}) });
+  /** C12: every injected demo run (--inject-failure, --inject-vacuous, --inject-defect) */
+  const injected = opts.inject || opts.vacuous === true || opts.defect === true;
+  /** P7: an --inject-defect run has one attempt */
+  const maxAttempts = isRevert || opts.defect ? 1 : CAPS.attempts;
+  const atk = opts.attacker ?? { supported: false, enabled: false };
+  /** P7: the --inject-defect attack was reached (an exit before it ends failed "not reached") */
+  let attackReached = false;
+  /** D5: the usage limit hit during the attack; written when the change ends (a quota pause now would stop the good change at the next checkpoint) */
+  let quotaAfter: { until: number; reason: string } | null = null;
+  const notReached = (text: string) => (opts.defect && !attackReached
+    ? `inject-defect run: the attack was not reached, so the planted defect was never tested. ${text}` : text);
+  const hist = (e: Omit<HistoryEntry, 'at'>) => fx.appendHistory({ mission: m.id, ...e, ...(injected ? { injected: true } : {}) });
   /** the end line (the truth), then the pause rule */
   const done = async (o: ChangeOutcome): Promise<ChangeOutcome> => {
     const reason = red(o.reason).slice(0, 300);
@@ -651,7 +710,8 @@ export async function runChange(fx: RunnerEffects, m: Mission, opts: { inject: b
     return { ...o, reason };
   };
   /** the end line first, then the mission's finish; after a Guard answer a finish that throws leaves an `unsettled` line */
-  const end = async (outcome: FinishBody['outcome'], kind: ChangeOutcome['outcome'], text: string, evolve: FinishEvolve, deployed?: Deployed): Promise<ChangeOutcome> => {
+  const end = async (outcome: FinishBody['outcome'], kind: ChangeOutcome['outcome'], text0: string, evolve: FinishEvolve, deployed?: Deployed): Promise<ChangeOutcome> => {
+    const text = outcome === 'failed' ? notReached(text0) : text0;
     const r = await done({ mission: m.id, outcome: kind, attempt, ...(evolve.commit ? { commit: evolve.commit } : {}), reason: text.split('\n')[0] });
     try {
       // a refused finish (the mission was paused or canceled meanwhile) leaves the change in flight: recover ends it (I3)
@@ -676,6 +736,8 @@ export async function runChange(fx: RunnerEffects, m: Mission, opts: { inject: b
     const why = `Claude 1's usage limit was reached (${who}, ${m.id} attempt ${attempt})`;
     await fx.writeQuotaPause(until, why);
     fx.log(`${why}; the runner pauses until ${isoOf(until)}`);
+    // P7: an --inject-defect run is never requeued (claimed again it would run unplanted, as a normal change)
+    if (opts.defect) return await end('failed', 'failed', `${why}. Nothing was committed or deployed.`, { state: 'failed' });
     // I2: the budget restarts after the mission's newest other end (e.g. a Retry after "reached 4 times"); a settled line is no end
     let n = 1;
     const h = await fx.readHistory();
@@ -697,6 +759,8 @@ export async function runChange(fx: RunnerEffects, m: Mission, opts: { inject: b
     if (secrets.length === 0) return await end('failed', 'error', 'The runner could not read its secrets (secrets/*.env); it refuses to work without redaction.', { state: 'failed' });
     let feedback: string | undefined;
     let lastRejected: { text: string; evolve: FinishEvolve } | null = null;
+    /** S5-R10: the line `--inject-defect` removed (attempt 1, its only attempt) */
+    let planted: { file: string; line: number; text: string } | null = null;
     for (attempt = 1; attempt <= maxAttempts; attempt++) {
       await checkpoint(`attempt ${attempt}`);
       let changeDir: string, base: string, sha: string, d: Diff, g: GateResult, message: string, engDiff: string, patchId: string, areas: string[];
@@ -714,7 +778,7 @@ export async function runChange(fx: RunnerEffects, m: Mission, opts: { inject: b
         await w.say(AGENTS.gm, attempt === 1
           ? `The GM handed the change to ${AGENTS.engineer} (attempt 1 of ${CAPS.attempts}, on evolve/main ${short(base)}).`
           : `Attempt ${attempt} of ${CAPS.attempts}: back to ${AGENTS.engineer} with the feedback (on evolve/main ${short(base)}).`,
-        { state: 'working', attempt, base, ...(opts.inject || opts.vacuous ? { injected: true as const } : {}) }, [...ATTEMPT_FIELDS]);
+        { state: 'working', attempt, base, ...(injected ? { injected: true as const } : {}) }, [...ATTEMPT_FIELDS]);
         changeDir = await fx.exportTree(m.id, attempt, base);
 
         // ---- engineer (nothing it produced is shown before the gates) ----
@@ -744,14 +808,34 @@ export async function runChange(fx: RunnerEffects, m: Mission, opts: { inject: b
         message = `evolve(${m.id}): ${m.title.replace(/\s+/g, ' ').trim().slice(0, 60)}\n\nAttempt ${attempt}, written by ${AGENTS.engineer} in the Workshop.\n`;
         const engSha = await fx.commit({ changeDir, parent: base, message });
         if (engSha === null) return await end('failed', 'failed', 'No change: the engineer changed no file, so nothing was committed or deployed.', { state: 'failed', base });
+        if (opts.defect) {
+          // S5-R10 (C11): the planted defect: the last added code line of a product file of the engineer's commit, removed
+          const ed = await fx.diff(changeDir, base, engSha);
+          planted = plantDefect(ed.text, ed.files);
+          if (planted === null) {
+            return await end('failed', 'failed', 'The engineer\'s change has no added code line in a product file to plant a defect in. Nothing was deployed.', { state: 'failed', base });
+          }
+          fx.log(`${m.id}: inject-defect: removing ${planted.file}:${planted.line} of the engineer's commit`);
+        }
         sha = opts.inject ? await fx.injectFailure({ changeDir, parent: engSha })
-          : opts.vacuous ? await fx.injectVacuous({ changeDir, parent: engSha, mission: m.id }) : engSha;
+          : opts.vacuous ? await fx.injectVacuous({ changeDir, parent: engSha, mission: m.id })
+            : planted ? await fx.injectDefect({ changeDir, parent: engSha, ...planted }) : engSha;
         d = await fx.diff(changeDir, base, sha);
         g = gates({ diff: d.text, files: d.files, secrets, report: eng.report, message });
         if (g.secretHits.length > 0) {
           await fx.removeChange(m.id);
           fx.log(`${m.id}: secret gate hit (${g.secretHits.length}); tree and scratch objects deleted`);
           return await end('failed', 'failed', SECRET_TEXT, { state: 'failed' });
+        }
+        // ---- M4 (step 5): the attack file names are the attacker's; an engineer file there goes back to the engineer ----
+        const reserved = d.files.filter((f) => !f.status.startsWith('D') && isReservedAttackName(f.path)).map((f) => f.path);
+        if (reserved.length > 0) {
+          const text = `The engineer's change of attempt ${attempt} adds ${reserved.slice(0, 3).map((x) => JSON.stringify(x).slice(0, 120)).join(', ')}: the names `
+            + 'web/scripts/attack-*.mjs and server/test/attack-*.test.ts are reserved for the attacker; give the test another name.';
+          feedback = text;
+          lastRejected = { text, evolve: { state: 'rejected', base } };
+          if (attempt < maxAttempts) { await w.say(AGENTS.reviewer, `${text} Back to the engineer.`, { state: 'working', attempt }); continue; }
+          break;
         }
         // ---- anti-churn: the engineer's diff must not be a patch the Guard already refused, rolled back or that was reverted ----
         engDiff = sha === engSha ? d.text : (await fx.diff(changeDir, base, engSha)).text;
@@ -791,8 +875,8 @@ export async function runChange(fx: RunnerEffects, m: Mission, opts: { inject: b
       /** who reports the gates and the typecheck: the reviewer's desk, or the GM for a revert (it has no reviewer) */
       const checker = isRevert ? AGENTS.gm : AGENTS.reviewer;
       const hits = [...g.protectedHits.map((p) => `protected: ${p}`), ...g.flags.map((f) => `flag: ${f}`)];
-      if (hits.length > 0 && (opts.inject || opts.vacuous)) {
-        return await end('failed', 'failed', `${opts.vacuous ? 'inject-vacuous' : 'inject-failure'} run: the engineer's change needs the owner (${hits.length}: ${hits.slice(0, 5).join('; ')}). `
+      if (hits.length > 0 && injected) {
+        return await end('failed', 'failed', `${opts.vacuous ? 'inject-vacuous' : opts.defect ? 'inject-defect' : 'inject-failure'} run: the engineer's change needs the owner (${hits.length}: ${hits.slice(0, 5).join('; ')}). `
           + 'An injected commit is never held for approval, so nothing was kept or deployed.', { ...shown, state: 'failed', hits });
       }
       const n = `${files.length} file${files.length === 1 ? '' : 's'}`;
@@ -857,6 +941,54 @@ export async function runChange(fx: RunnerEffects, m: Mission, opts: { inject: b
           break;
         }
         if (pr.kind === 'ok') await w.say(AGENTS.reviewer, pr.text, { state: 'checking', attempt });
+      }
+
+      // ---- step 5 (S5-R1): the attack, after the proof and before the R34 hold or the Guard; never blocks a good change (S5-R4) ----
+      const skip = attackSkip({ enabled: atk.enabled, revert: isRevert, demo: opts.inject || opts.vacuous === true, held: hits.length > 0, files: d.files });
+      if (skip !== null) {
+        // C6: recorded (history and mission) only when the live image's config reports the switch: an older image or no settings row
+        // (step 5 not live) leaves no trace at all
+        if (atk.supported) {
+          await hist({ event: 'attack', attempt, commit: sha, base, outcome: 'skipped', reason: skip });
+          await w.say(checker, `No attack on this change: ${skip}.`, { state: 'checking', attempt, attack: { outcome: 'skipped', files: 0, found: 0, invalid: 0, attempt } });
+        }
+        // M1 (P7): a skipped attack on a demo run (e.g. the planted removal left a test-only change) is "not reached", never missed
+        if (opts.defect) return await end('failed', 'failed', `The attack was skipped (${skip}). An injected run is never held or deployed; nothing was deployed.`, { ...shown, state: 'failed' });
+      } else {
+        await checkpoint('the attack');
+        attackReached = true;
+        const a0 = fx.now();
+        let ar: AttackRun;
+        try {
+          ar = await runAttack(fx, { mission: m, attempt, base, sha, diff: d.text, files: d.files, secrets, stop: () => stopReason(fx),
+            hist: (e) => hist({ ...e, ...(e.reason ? { reason: red(e.reason).slice(0, 300) } : {}) }),
+            say: (text) => w.say(AGENTS.reviewer, text, { state: 'checking', attempt }) });
+        } finally { guardMs += fx.now() - a0; } // attack time: off the wall cap, like the Guard's and the proof's (S5-R3)
+        if (ar.stopped !== undefined) throw new Stop(`Stopped during the attack: ${ar.stopped} (while waiting for the busy Guard).`);
+        if (ar.quota) {
+          fx.log(`${m.id}: Claude 1's usage limit was reached during the attack; the quota pause is written when this change ends (D5)`);
+          quotaAfter = { until: ar.quota.until, reason: `Claude 1's usage limit was reached (the attacker or its referee, ${m.id} attempt ${attempt})` };
+        }
+        const recOf = (o?: AttackRecord['outcome']) => (atk.supported ? { attack: attackRecord(ar, attempt, o) } : {});
+        const summary = attackSummary(ar, attempt);
+        if (opts.defect) {
+          // S5-R10: the demo ends here, failed, whatever the attack found; never held, never deployed
+          const found = ar.outcome === 'defect';
+          await w.say(AGENTS.reviewer, summary, { state: 'checking', attempt, ...recOf(found ? 'defect' : 'missed') });
+          const text = found
+            ? `inject-defect run: found: the attacker found the planted defect (the removed line ${planted?.file}:${planted?.line}) and the referee called it a defect.\n${summary}`
+            : `inject-defect run: missed: the planted defect (the removed line ${planted?.file}:${planted?.line}) was not found; the attack ended ${ar.outcome}.\n${summary}`;
+          return await end('failed', 'failed', `${text}\nAn injected run is never held or deployed; nothing was deployed.`, { ...shown, state: 'failed' });
+        }
+        await applyBrake(fx, red);
+        if (ar.outcome === 'defect') {
+          feedback = ar.feedback;
+          lastRejected = { text: summary, evolve: { state: 'rejected', commit: sha, base } };
+          if (attempt < maxAttempts) { await w.say(AGENTS.reviewer, `${summary}\nBack to the engineer.`, { state: 'working', attempt, ...recOf() }); continue; }
+          await w.say(AGENTS.reviewer, summary, { state: 'checking', attempt, ...recOf() });
+          break;
+        }
+        await w.say(AGENTS.reviewer, summary, { state: 'checking', attempt, ...recOf() });
       }
 
       // ---- R34: a protected or flagged change is held only after the typecheck and the review passed ----
@@ -952,6 +1084,7 @@ export async function runChange(fx: RunnerEffects, m: Mission, opts: { inject: b
     if (isRevert) {
       return await end('failed', kind, `The revert did not pass: ${last.text}\nA revert gets one attempt: it is not retried and no engineer fixes it. Nothing was deployed.`, { ...last.evolve, state: kind });
     }
+    if (opts.defect) return await end('failed', kind, `${last.text}\nAn injected run gets one attempt; nothing was deployed.`, { ...last.evolve, state: kind });
     return await end('failed', kind, `Failed after ${CAPS.attempts} attempts. The last one: ${last.text}`, { ...last.evolve, state: kind });
   } catch (e) {
     if (e instanceof Gone) {
@@ -959,11 +1092,12 @@ export async function runChange(fx: RunnerEffects, m: Mission, opts: { inject: b
       return { ...o, settle: true };
     }
     if (e instanceof Stop) {
+      e.message = notReached(e.message);
       const ok = await w.finish('failed', e.message, { attempt, state: 'failed' }).catch((x) => { fx.log(`${m.id}: finish failed: ${red(msg(x))}`); return false; });
       const o = await done({ mission: m.id, outcome: 'stopped', attempt, reason: e.message });
       return ok ? o : { ...o, settle: true };
     }
-    const text = `The runner hit an error and stopped this change: ${red(msg(e)).slice(0, 500)}`;
+    const text = notReached(`The runner hit an error and stopped this change: ${red(msg(e)).slice(0, 500)}`);
     fx.log(`${m.id}: ${text}`);
     if (answered) {
       // never a second, different finish after the Guard answered: the next start reconciles from the Guard's history
@@ -976,6 +1110,44 @@ export async function runChange(fx: RunnerEffects, m: Mission, opts: { inject: b
   } finally {
     for (const ref of pushed) if (ref !== heldRef) await fx.deleteRef(ref).catch((x) => fx.log(`deleteRef ${ref}: ${msg(x)}`));
     await fx.removeChange(m.id).catch((x) => fx.log(`removeChange ${m.id}: ${msg(x)}`));
+    // D5: the attack's quota pause, now that nothing of this change needs a checkpoint any more (never shortens a later one)
+    if (quotaAfter) {
+      const q = quotaAfter;
+      await (async () => {
+        const cur = await fx.quotaPause().catch(() => null);
+        if (!cur || cur.until < q.until) await fx.writeQuotaPause(q.until, q.reason);
+      })().catch((x) => fx.log(`${m.id}: the quota pause could not be written: ${msg(x)}`));
+    }
+  }
+}
+
+/** the mission line of an attack (short: the full feedback goes to the engineer only) */
+function attackSummary(ar: AttackRun, attempt: number): string {
+  const n = ar.files.length;
+  const files = `${n} attack file${n === 1 ? '' : 's'}`;
+  if (ar.outcome === 'defect') {
+    const f = ar.files.filter((x) => x.verdict === 'defect');
+    return `The attacker found a defect in attempt ${attempt} (${files}): ${f.map((x) => `${x.path} (referee: ${(x.reason ?? '').slice(0, 300)})`).join('; ')}`;
+  }
+  if (ar.outcome === 'survived') return `The change survived the attack (${files}; none showed a defect). The attack files are thrown away.`;
+  if (ar.outcome === 'invalid') return `The attack was invalid (${files}): ${ar.reason}. The change goes on.`;
+  return `The attack could not give a result: ${ar.reason}. The change goes on (an attack error never blocks a change).`;
+}
+
+/**
+ * S5-R5: after each attacked attempt (never an injected one), the brake. When it fires: `settings-set {attackerEnabled: false}`, then
+ * its history line with why (the window's new start, D4). A failure is logged, never the change's fault; the next attack tries again.
+ */
+async function applyBrake(fx: RunnerEffects, red: (s: string) => string): Promise<void> {
+  try {
+    const b = brake(await fx.readHistory());
+    if (!b.off) return;
+    await fx.missions.settingsSet({ attackerEnabled: false });
+    const why = `the invalid-rate brake turned the Attacker off: ${b.why}. Switch it on again in Settings › Evolution or with: axion-evolve attacker --on`;
+    await fx.appendHistory({ event: 'attack', outcome: BRAKE_OUTCOME, reason: why.slice(0, 300) });
+    fx.log(why);
+  } catch (e) {
+    fx.log(`the attack brake could not turn the Attacker off (tried again after the next attack): ${red(msg(e)).slice(0, 200)}`);
   }
 }
 
@@ -1187,7 +1359,9 @@ function lastEnd(h: HistoryEntry[], id: string): HistoryEntry | undefined {
 }
 
 /** the last successful sync's payload hash and the last limits read, per runner (F10; never a module global) */
-const syncState = new WeakMap<RunnerEffects, { hash?: string; limits?: Limits }>();
+const syncState = new WeakMap<RunnerEffects, { hash?: string; limits?: Limits;
+  /** step 5 (C6): the last `config` reported the Attacker switch: only then does the status carry `attacks` */
+  attacks?: boolean }>();
 
 /**
  * F10: the scorecard rows (the Guard's history) and the runner status, sent with the mission CLI's `sync` only when the payload
@@ -1195,10 +1369,11 @@ const syncState = new WeakMap<RunnerEffects, { hash?: string; limits?: Limits }>
  * here: no extra container per tick); PAUSED and the quota pause are read now, so a change that tripped either reports it at
  * once. A sync failure is logged and retried at the next tick; it never changes the tick's result. No secrets: no sync.
  */
-async function syncIfChanged(fx: RunnerEffects, limits: Limits | null, reason: string | null): Promise<void> {
+async function syncIfChanged(fx: RunnerEffects, limits: Limits | null, reason: string | null, attacks?: boolean): Promise<void> {
   const st = syncState.get(fx) ?? {};
   syncState.set(fx, st);
   if (limits) st.limits = limits;
+  if (attacks !== undefined) st.attacks = attacks;
   let secrets: string[] = [];
   try {
     secrets = await fx.secrets().catch(() => [] as string[]);
@@ -1212,7 +1387,7 @@ async function syncIfChanged(fx: RunnerEffects, limits: Limits | null, reason: s
       ?? (quotaUntil !== null ? `Claude 1's usage limit was reached: paused until ${isoOf(quotaUntil)}` : null);
     const payload = {
       changes: scorecardRows(await fx.guardLines(), history, secrets, { strategyVersion: strategySupported(fx) }),
-      runner: runnerStatus({ now, paused, quotaUntil, history, limits: st.limits ?? HOST_LIMITS, churn: await fx.readChurn(), secrets }),
+      runner: runnerStatus({ now, paused, quotaUntil, history, limits: st.limits ?? HOST_LIMITS, churn: await fx.readChurn(), secrets, attacks: st.attacks === true }),
     };
     const hash = payloadHash(payload);
     if (hash === st.hash) return;
@@ -1239,15 +1414,15 @@ function memo<T>(f: () => Promise<T>): () => Promise<T> {
  * day's self-improvement cycle (selfimprove.ts) before the tick returns `cap` or `idle`. Every result ends with the scorecard sync (syncIfChanged, Task 5). The caller holds the runner lock. `cadence`: the
  * 30-min idea cadence applies (`run`; `once` ignores it, G5).
  */
-async function tickLocked(fx: RunnerEffects, inject: boolean, cadence: boolean, vacuous = false): Promise<TickResult> {
-  const t: { limits: Limits | null } = { limits: null };
-  // P11: an inject-vacuous run is an inject run for the tick (no idea round, no revert filed)
-  const r = await tickBody(fx, inject || vacuous, cadence, t, vacuous);
-  if (!fx.stopping()) await syncIfChanged(fx, t.limits, r.kind === 'paused' || r.kind === 'halted' ? r.reason : null);
+async function tickLocked(fx: RunnerEffects, inject: boolean, cadence: boolean, vacuous = false, defect = false): Promise<TickResult> {
+  const t: { limits: Limits | null; attacks?: boolean } = { limits: null };
+  // P11: an inject-vacuous run is an inject run for the tick (no idea round, no revert filed); step 5 (C12): so is --inject-defect
+  const r = await tickBody(fx, inject || vacuous || defect, cadence, t, vacuous, defect);
+  if (!fx.stopping()) await syncIfChanged(fx, t.limits, r.kind === 'paused' || r.kind === 'halted' ? r.reason : null, t.attacks);
   return r;
 }
 
-async function tickBody(fx: RunnerEffects, inject: boolean, cadence: boolean, t: { limits: Limits | null }, vacuous = false): Promise<TickResult> {
+async function tickBody(fx: RunnerEffects, inject: boolean, cadence: boolean, t: { limits: Limits | null; attacks?: boolean }, vacuous = false, defect = false): Promise<TickResult> {
   const config = memo(() => fx.missions.config());
   // a rollback settled before the settings were read uses their limit; unreadable → the host ceiling (as at startup)
   const limit = async () => {
@@ -1288,6 +1463,21 @@ async function tickBody(fx: RunnerEffects, inject: boolean, cadence: boolean, t:
   // step 3 (Task 7, F17): the Settings › Evolution pause stops the tick here: no revert is filed and nothing is claimed (the run
   // halt stays `next`'s check, M7)
   const cfg = await config();
+  const attacker = attackerState(cfg);
+  t.attacks = attacker.supported;
+  // S5-R14: a switch seen changing since the last recorded one is written to runner-history (durable): a switch-on (also from the
+  // UI) restarts the brake's window. Never fails the tick.
+  if (attacker.supported) {
+    const note = switchNote(await fx.readHistory(), attacker.enabled);
+    if (note) {
+      await fx.appendHistory({ event: 'note', outcome: note, reason: `the Attacker was seen switched ${attacker.enabled ? 'on' : 'off'} in Settings › Evolution` })
+        .catch((e: unknown) => fx.log(`the Attacker switch note was not written: ${msg(e).slice(0, 200)}`));
+    }
+  }
+  // P7: --inject-defect is refused while the Attacker is off (or the live image has no switch), before anything is claimed
+  if (defect && !attacker.enabled) {
+    return { kind: 'halted', reason: `--inject-defect needs the Attacker on (${attacker.supported ? 'it is off: axion-evolve attacker --on' : 'the live image has no Attacker switch'}); nothing was claimed` };
+  }
   if (cfg.settings?.paused) return { kind: 'halted', reason: `paused in Settings › Evolution: ${String(cfg.settings.pauseReason ?? 'no reason given').slice(0, 200)}` };
   // F16: at most one thumbs-down revert request filed per tick, claimed right below (reverts sort first); never on an inject run
   if (!inject && cfg.revertRequests.length > 0) await fileRevertRequest(fx, cfg);
@@ -1356,8 +1546,9 @@ async function tickBody(fx: RunnerEffects, inject: boolean, cadence: boolean, t:
   } else {
     // a revert is never injected (its lines are not marked injected: approve refuses an injected held entry, churn skips one)
     if (inject && m.origin === 'revert') fx.log(`${m.id} is a revert: --inject-failure does not apply to it; it runs as a plain revert`);
-    out = await runChange(fx, m, { inject: inject && !vacuous && m.origin !== 'revert', limits, ...(strategy ? { strategy } : {}),
-      ...(vacuous && m.origin !== 'revert' ? { vacuous: true } : {}) });
+    // never the failure commit on a vacuous or a defect run (`inject` is the tick's "any demo run")
+    out = await runChange(fx, m, { inject: inject && !vacuous && !defect && m.origin !== 'revert', limits, ...(strategy ? { strategy } : {}),
+      ...(vacuous && m.origin !== 'revert' ? { vacuous: true } : {}), ...(defect && m.origin !== 'revert' ? { defect: true } : {}), attacker });
   }
   // I3: a refused write, a finish that threw or a runner error: settle now (reconcile, then recover when nothing is open); N1:
   // also after the "Already live" finish failed
@@ -1404,14 +1595,15 @@ export async function startup(fx: RunnerEffects): Promise<void> {
 }
 
 /** `axion-evolve once`: startup and one tick under one hold of the lock */
-export async function once(fx: RunnerEffects, o: { inject: boolean; /** P11: `--inject-vacuous` */ vacuous?: boolean }): Promise<TickResult> {
+export async function once(fx: RunnerEffects, o: { inject: boolean; /** P11: `--inject-vacuous` */ vacuous?: boolean;
+  /** step 5 (S5-R10): `--inject-defect` */ defect?: boolean }): Promise<TickResult> {
   const release = await fx.lock();
   if (!release) return { kind: 'busy' };
   try {
     await startup(fx);
     if (fx.stopping()) return { kind: 'idle' };
     // G5: `once` ignores the idea cadence (back-to-back watched runs each get an idea)
-    return await tickLocked(fx, o.inject, false, o.vacuous === true);
+    return await tickLocked(fx, o.inject, false, o.vacuous === true, o.defect === true);
   } finally {
     await release();
   }
@@ -1473,7 +1665,8 @@ export async function approve(fx: RunnerEffects, id: string): Promise<{ code: nu
     const h = await fx.readHistory();
     const held = [...h].reverse().find((e) => e.event === 'held' && e.mission === id);
     if (!held || !held.ref || !held.commit || !held.base) return { code: 1, message: `no change is held for ${id} (runner-history has no held entry)` };
-    if (held.injected) return { code: 1, message: `the held entry of ${id} comes from an inject-failure run; an injected commit is never approved` };
+    // C12: any injected demo run (--inject-failure, --inject-vacuous, --inject-defect) marks its lines injected
+    if (held.injected) return { code: 1, message: `the held entry of ${id} comes from an injected demo run; an injected commit is never approved` };
     const later = h.slice(h.lastIndexOf(held) + 1);
     if (later.some((e) => e.mission === id && (e.event === 'claim' || (e.event === 'end' && e.ref === held.ref)))) {
       return { code: 1, message: `the held change ${held.ref} of ${id} was already handled or replaced by a newer claim` };
