@@ -2,7 +2,8 @@ import { motion } from 'motion/react';
 import { useAgentsCatalog, useOrgGraph } from '@/api/agents';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { ZoomIn, ZoomOut, Maximize2, Crown, Move, RotateCcw } from 'lucide-react';
+import { ZoomIn, ZoomOut, Maximize2, Crown, Move, RotateCcw, AlertOctagon } from 'lucide-react';
+import { LiveStatus } from '@/components/ui/LiveStatus';
 import { RobotAvatar } from '@/components/art/RobotAvatar';
 import { IconButton } from '@/components/ui/IconButton';
 import { HelpTrigger } from '@/components/ui/HelpTrigger';
@@ -141,7 +142,9 @@ export function AgentHierarchy({ agents = AGENTS, highlight }: { agents?: Agent[
     const head = x.members.find((m) => { const sup = managerOf(m.id); return sup && !ids.has(sup); });
     return head ? { ...x, d: { ...x.d, managerId: head.id }, members: [head, ...x.members.filter((m) => m !== head)] } : x;
   }), [catalog, edges, agents]); // eslint-disable-line react-hooks/exhaustive-deps
-  if (!org.data) return <div role={org.error ? 'alert' : 'status'}>{org.error ?? 'Loading reporting lines…'}</div>;
+  if (!org.data) return org.error
+    ? <div className="oa-banner" role="alert" data-org-graph-error><AlertOctagon size={15} /><span>Reporting lines not loaded: {org.error}</span><button type="button" className="btn sm" data-org-graph-retry aria-label="Retry loading the reporting lines" onClick={org.retry}>Retry</button></div>
+    : <LiveStatus className="dim">Loading reporting lines…</LiveStatus>;
   if (!gm) return <div className="dim">No General Manager is registered.</div>;
   const W = Math.max(280, depts.length * COL + (depts.length - 1) * GAP);
   const maxN = Math.max(0, ...depts.map((x) => x.members.length));
