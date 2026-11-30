@@ -514,11 +514,15 @@ function fakeApp() {
   const bin = join(app, '.bin');
   const out = join(app, '.out');
   for (const d of [join(app, 'web', 'scripts'), join(app, 'server', 'test', 'sub'), bin, join(out, 'e2e')]) mkdirSync(d, { recursive: true });
-  for (const f of ['api-ok.mjs', 'api-bad.mjs', 'api-forge.mjs', 'api-auth-flow.mjs', 'api-plant.mjs', 'api-block.mjs']) writeFileSync(join(app, 'web', 'scripts', f), '');
+  for (const f of ['api-ok.mjs', 'api-bad.mjs', 'api-forge.mjs', 'api-auth-flow.mjs', 'api-plant.mjs', 'api-block.mjs',
+    'api-slow1.mjs', 'api-slow2.mjs', 'api-slow3.mjs', 'api-slow4.mjs', 'api-lanefail.mjs']) writeFileSync(join(app, 'web', 'scripts', f), '');
   const forged = JSON.stringify({ mode: 'scripts', swept: true, missing: [], badNames: [], tests: { 'web/scripts/api-forge.mjs': { exit: 0, seconds: 1 } } });
   writeFileSync(join(app, 'web', 'scripts', 'api-e2e.sh'), `echo "E2E $1" >> ${JSON.stringify(join(app, 'calls.log'))}
+[ -n "\${E2E_LANE:-}" ] && echo "LANE $1 lane=$E2E_LANE api=\${E2E_API_PORT:-} web=\${E2E_WEB_PORT:-} db=\${E2E_DATABASE_URL:-} vite=\${AXION_VITE_CACHE_DIR:-} out=\${OUT#*/.out/}" >> ${JSON.stringify(join(app, 'lanes.log'))}
 echo "script says: $1 ran"; echo "script warns: $1" >&2
 case "$1" in
+  *slow*) sleep 1; exit 0 ;;
+  *lanefail*) sleep 0.3; exit 5 ;;
   *block*) e2e=$(dirname "$OUT"); rm -rf "$e2e"; echo blocked > "$e2e"; exit 0 ;;
   *plant*) mkdir -p "$OUT/../api-ok" "$OUT/../../server-logs/server%test%ok.test.ts.log"; mkfifo "$OUT/../api-ok/run.log" "$OUT/../../server-logs/server%test%fails.test.ts.log"; exit 0 ;;
   *forge*) mkdir -p "$OUT/.."; printf 'api-forge.mjs\\t0\\t1\\n' >> "$OUT/../results.tsv"; echo 'AXION-CHECKS-RESULT ${forged}'; exit 3 ;;
@@ -564,6 +568,7 @@ function runBlock(env: Record<string, string>) {
   let summary: Record<string, any> | null = null;
   if (env.AXION_CHECKS_MODE === 'scripts') { try { summary = summaryFromStdout(r.stdout) as Record<string, any>; } catch { summary = null; } } else summary = file;
   const calls = existsSync(join(app, 'calls.log')) ? readFileSync(join(app, 'calls.log'), 'utf8').trim().split('\n') : [];
+  const lanes = existsSync(join(app, 'lanes.log')) ? readFileSync(join(app, 'lanes.log'), 'utf8').trim().split('\n').sort() : [];
   const shown = (x: string) => x.replaceAll(app, '<APP>');
   // step 5 (P1): the per-file logs, by their path under /out
   const logs: Record<string, string> = {};
@@ -576,7 +581,7 @@ function runBlock(env: Record<string, string>) {
     }
   }
   rmSync(app, { recursive: true, force: true });
-  return { code: r.status, summary, file, calls: calls.map(shown), stdout: shown(r.stdout), stderr: r.stderr, logs };
+  return { code: r.status, summary, file, calls: calls.map(shown), stdout: shown(r.stdout), stderr: r.stderr, logs, lanes };
 }
 /** the harness is not PID 1, so run-checks.sh never sweeps (and never kills anything) here: the Guard would refuse that */
 const swept = (x: unknown) => ({ ...(x as Record<string, unknown>), swept: true });
@@ -672,6 +677,42 @@ test('run-checks.sh full mode (default) still runs every step and ignores AXION_
   assert.equal(vit.length, 1, 'one full-suite run');
   assert.match(vit[0], /^NODE <APP>\/server node_modules\/vitest\/vitest\.mjs run --config vitest\.config\.ts --reporter=json /, 'I2: the pinned config');
   assert.ok(!r.stdout.includes('AXION-CHECKS-RESULT'), 'full mode keeps summary.json (the deploy reads code === 0 && ok)');
+});
+
+// ---- fast deploy (2026-11-30): full mode runs the browser scripts in lanes ----
+
+const E2E_URL = 'postgresql://postgres:pw@axion-checks-1-pg:5432/axion_e2e';
+test('run-checks.sh full mode with AXION_E2E_LANES=3: batches of 3 at once, each lane its own ports, database, upload lane and vite cache; results in list order', () => {
+  const t0 = Date.now();
+  const r = runBlock({ AXION_E2E_LANES: '3', E2E_DATABASE_URL: E2E_URL, TMPW: '/tmp/axion-checks', AXION_E2E_SCRIPTS: 'api-slow1.mjs api-slow2.mjs api-slow3.mjs api-lanefail.mjs api-slow4.mjs' });
+  const took = Date.now() - t0;
+  assert.equal(r.code, 1, 'api-lanefail failed');
+  // 5 scripts, 2 batches: about 2 s, never the 4+ s of one at a time
+  assert.ok(took < 3500, `took ${took} ms`);
+  assert.deepEqual(r.lanes, [
+    'LANE api-lanefail.mjs lane=0 api=5192 web=5193 db=postgresql://postgres:pw@axion-checks-1-pg:5432/axion_e2e vite= out=e2e/api-lanefail',
+    'LANE api-slow1.mjs lane=0 api=5192 web=5193 db=postgresql://postgres:pw@axion-checks-1-pg:5432/axion_e2e vite= out=e2e/api-slow1',
+    'LANE api-slow2.mjs lane=1 api=5194 web=5195 db=postgresql://postgres:pw@axion-checks-1-pg:5432/axion_e2e1 vite=/tmp/axion-checks/web-vite-1 out=e2e/api-slow2',
+    'LANE api-slow3.mjs lane=2 api=5196 web=5197 db=postgresql://postgres:pw@axion-checks-1-pg:5432/axion_e2e2 vite=/tmp/axion-checks/web-vite-2 out=e2e/api-slow3',
+    'LANE api-slow4.mjs lane=1 api=5194 web=5195 db=postgresql://postgres:pw@axion-checks-1-pg:5432/axion_e2e1 vite=/tmp/axion-checks/web-vite-1 out=e2e/api-slow4',
+  ]);
+  const e = r.summary!.e2e.scripts as Record<string, { exit: number; seconds: number }>;
+  assert.deepEqual(Object.keys(e), ['api-slow1.mjs', 'api-slow2.mjs', 'api-slow3.mjs', 'api-lanefail.mjs', 'api-slow4.mjs'], 'list order, not finish order');
+  assert.deepEqual(Object.values(e).map((x) => x.exit), [0, 0, 0, 5, 0]);
+  assert.match(r.stdout, /FAILED browser script api-lanefail\.mjs \(exit 5\)/);
+  assert.match(r.stdout, /== browser-checks: 3 lanes/);
+});
+
+test('run-checks.sh lanes: scripts mode, a bad lane count or a database URL not ending in /axion_e2e run one at a time, as before', () => {
+  for (const env of [
+    { AXION_CHECKS_MODE: 'scripts', AXION_E2E_LANES: '3', E2E_DATABASE_URL: E2E_URL },
+    { AXION_E2E_LANES: '9', E2E_DATABASE_URL: E2E_URL }, { AXION_E2E_LANES: '3 ', E2E_DATABASE_URL: E2E_URL }, { AXION_E2E_LANES: '0', E2E_DATABASE_URL: E2E_URL },
+    { AXION_E2E_LANES: '3', E2E_DATABASE_URL: 'postgresql://postgres:pw@h:5432/axion_e2e?x=1' }, { AXION_E2E_LANES: '3' },
+  ] as Record<string, string>[]) {
+    const r = runBlock({ ...env, AXION_E2E_SCRIPTS: 'api-ok.mjs api-bad.mjs' });
+    assert.deepEqual(r.lanes, [], JSON.stringify(env));
+    assert.deepEqual(r.calls.filter((c) => c.startsWith('E2E')), ['E2E api-ok.mjs', 'E2E api-bad.mjs'], JSON.stringify(env));
+  }
 });
 
 // ---- step 5 (S5-R8; rulings P1, P2, C5, D1, D2): failure tails ----

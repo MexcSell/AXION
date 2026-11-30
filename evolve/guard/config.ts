@@ -7,6 +7,8 @@
 //   AXION_GUARD_POSTGRES_IMAGE (postgres:16-alpine)  AXION_GUARD_EGRESS (http://axion-egress:3128)
 //   AXION_GUARD_LIVE_ENV (<root>/secrets/live.env)  AXION_GUARD_BACKUP_SCRIPT (<root>/guard/evolve/backup.sh)
 //   AXION_GUARD_FRONT_5XX_LIMIT (5: watch fails on more 5xx answers than this from the candidate, through the front)
+//   AXION_GUARD_E2E_LANES (6, 1..8: browser scripts a deploy's checks run at once; 1 = one at a time)
+//   AXION_GUARD_TEST_WORKERS (12, 1..32: vitest workers of a deploy's full server suite; was run-checks.sh's 8)
 // The trusted files (Dockerfiles, run-checks.sh, entry.mjs, protected.txt, baseline.json, e2e-scripts.txt) come from the
 // evolve/ directory this file is installed in (R7/R11), never from a candidate; `.dockerignore` from the directory above it.
 
@@ -53,6 +55,10 @@ export type GuardConfig = {
   errorLineLimit: number;
   /** watch: more 5xx answers than this from the candidate in the front's access log since the switch fail it */
   front5xxLimit: number;
+  /** fast deploy: browser lanes of a deploy's checks (run-checks.sh AXION_E2E_LANES; one e2e database each) */
+  e2eLanes: number;
+  /** fast deploy: vitest --maxWorkers of a deploy's full server suite (run-checks.sh VITEST_MAX_WORKERS) */
+  testWorkers: number;
   healthTimeoutMs: number;
   healthIntervalMs: number;
   frontTimeoutMs: number;
@@ -103,6 +109,11 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
     if (!/^\d{1,6}$/.test(v)) throw new Error(`${k} must be a whole number, got ${JSON.stringify(v)}`);
     return Number(v);
   };
+  const within = (k: string, d: number, lo: number, hi: number) => {
+    const v = count(k, d);
+    if (v < lo || v > hi) throw new Error(`${k} must be ${lo}..${hi}, got ${v}`);
+    return v;
+  };
   const path = (k: string, d: string) => {
     const v = get(k, d);
     if (!isAbsolute(v)) throw new Error(`${k} must be an absolute path, got ${v}`);
@@ -143,6 +154,8 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
     badPollLimit: 3,
     errorLineLimit: 20,
     front5xxLimit: count('AXION_GUARD_FRONT_5XX_LIMIT', 5),
+    e2eLanes: within('AXION_GUARD_E2E_LANES', 6, 1, 8),
+    testWorkers: within('AXION_GUARD_TEST_WORKERS', 12, 1, 32),
     healthTimeoutMs: 180_000,
     healthIntervalMs: 2_000,
     frontTimeoutMs: 30_000,

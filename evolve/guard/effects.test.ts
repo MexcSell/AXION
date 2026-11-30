@@ -72,6 +72,12 @@ test('config defaults name the real host objects', () => {
   assert.equal(c.frontImage, 'nginx:1.27-alpine');
   assert.equal(c.egressUrl, 'http://axion-egress:3128');
   assert.equal(c.osUser, 'axion');
+  // fast deploy: browser lanes and server-test workers of a deploy's checks (full mode)
+  assert.deepEqual([c.e2eLanes, c.testWorkers], [6, 12]);
+  assert.deepEqual((({ e2eLanes, testWorkers }) => [e2eLanes, testWorkers])(loadConfig({ AXION_GUARD_E2E_LANES: '1', AXION_GUARD_TEST_WORKERS: '32' })), [1, 32]);
+  for (const [k, v] of [['AXION_GUARD_E2E_LANES', '0'], ['AXION_GUARD_E2E_LANES', '9'], ['AXION_GUARD_E2E_LANES', 'x'], ['AXION_GUARD_TEST_WORKERS', '0'], ['AXION_GUARD_TEST_WORKERS', '33']]) {
+    assert.throws(() => loadConfig({ [k]: v }), new RegExp(k), `${k}=${v}`);
+  }
   const t = loadConfig({ AXION_GUARD_ROOT: '/srv/trial', AXION_GUARD_PREFIX: 'axion-trial', AXION_GUARD_LIVE_NETWORK: 'axion-trial-live' });
   assert.equal(t.repo, '/srv/trial/repo.git');
   assert.equal(t.lockFile, '/srv/trial/guard.lock');
@@ -611,6 +617,8 @@ test('checks: internal network, throw-away postgres (300 connections) with the s
     assert.ok(l.includes(`docker exec ${id}-pg pg_isready -U postgres -h 127.0.0.1`));
     assert.ok(l.includes(`docker exec ${id}-pg createdb -U postgres axion_test`));
     assert.ok(l.includes(`docker exec ${id}-pg createdb -U postgres axion_e2e`));
+    // fast deploy: one e2e database per browser lane (cfg.e2eLanes = 6: axion_e2e, then axion_e2e1..5)
+    assert.deepEqual(l.filter((x) => x.includes(' createdb ')).map((x) => x.split(' ').at(-1)), ['axion_test', 'axion_e2e', 'axion_e2e1', 'axion_e2e2', 'axion_e2e3', 'axion_e2e4', 'axion_e2e5']);
     const run = f.calls.find((c) => c.args.includes(`axion-checks:${TAG}`))!;
     const out = run.args[run.args.indexOf(`${id}-sock:/var/run/postgresql`) + 2].split(':')[0];
     // I1: read-only root (all of /app), writable only /tmp (tmpfs), /out and /dev/shm; the Guard's run-checks.sh from outside /app
@@ -619,7 +627,7 @@ test('checks: internal network, throw-away postgres (300 connections) with the s
       '--read-only', '--tmpfs', '/tmp:rw,exec,nosuid,nodev,size=4g', '--cap-drop', 'ALL', '--security-opt', 'no-new-privileges', '--user', '998:997',
       '-v', `${join(cfg.evolveDir, 'slot', 'run-checks.sh')}:/guard/run-checks.sh:ro`,
       '-e', 'TEST_DATABASE_URL', '-e', 'E2E_DATABASE_URL', '-e', 'PGUSER=postgres', '-e', 'AXION_REQUIRE_SOCKET_TEST=1',
-      '-e', 'AXION_E2E_SCRIPTS',
+      '-e', 'AXION_E2E_SCRIPTS', '-e', 'AXION_E2E_LANES', '-e', 'VITEST_MAX_WORKERS',
       '-v', `${cfg.repo}:/repo.git:ro`, '-e', 'GIT_DIR=/repo.git', '-e', 'GIT_WORK_TREE=/app',
       '-v', `${id}-sock:/var/run/postgresql`, '-v', `${out}:/out`, `axion-checks:${TAG}`, 'bash', '/guard/run-checks.sh',
     ]);
@@ -631,6 +639,8 @@ test('checks: internal network, throw-away postgres (300 connections) with the s
       E2E_DATABASE_URL: `postgresql://postgres:${pw}@${id}-pg:5432/axion_e2e`,
       // G1: the browser scripts reach the container in its environment, space-separated, in the Guard's order
       AXION_E2E_SCRIPTS: 'api-auth-flow.mjs api-c05.mjs',
+      // fast deploy: the lanes and the server-test workers (config), as numbers in the environment
+      AXION_E2E_LANES: '6', VITEST_MAX_WORKERS: '12',
     });
     assert.ok(!l.some((x) => x.includes(pw)), 'the password never appears in an argv');
     // I7: the checks image goes right after the run, passed or not
@@ -682,6 +692,8 @@ test('checks scripts mode (step 4, P2): -e AXION_CHECKS_MODE/AXION_E2E_SCRIPTS/A
   const id = 'axion-checks-00000001';
   const run = f.calls.find((c) => c.args.includes(`axion-checks:${TAG}`))!;
   const out = run.args[run.args.indexOf(`${id}-sock:/var/run/postgresql`) + 2].split(':')[0];
+  // fast deploy: scripts mode runs its files one at a time: no lane databases
+  assert.deepEqual(f.lines().filter((x) => x.includes(' createdb ')).map((x) => x.split(' ').at(-1)), ['axion_test', 'axion_e2e']);
   // the same argv as a deploy's checks, with the two scripts-mode names added next to AXION_E2E_SCRIPTS
   assert.deepEqual(run.args, [
     'run', '--name', `${id}-run`, '--network', id, ...LOG, '--shm-size=1g',

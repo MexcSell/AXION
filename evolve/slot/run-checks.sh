@@ -45,7 +45,14 @@
 #                      scripts mode, and requires swept:true and an exit code that agrees with it).
 #                      I2: every vitest run is `--config vitest.config.ts` and api-e2e.sh's vite `--config vite.config.ts`
 #                      (the protected files): a sibling config (vitest.config.mts, vite.config.js) is never picked up.
-#   CHECKS_OUT (default /out), VITEST_MAX_WORKERS (default 8)
+#   AXION_E2E_LANES    fast deploy (2026-11-30), full mode only: how many browser scripts run at once (1..8; anything else,
+#                      or an E2E_DATABASE_URL that does not end in /axion_e2e, means 1: one at a time, as before). Lane i has
+#                      its own API/web ports (5192+2i/5193+2i), database (axion_e2e, then axion_e2e<i>: the Guard creates
+#                      them), upload dir (E2E_LANE=i, server/src/cli/e2e-serve.ts) and vite cache (lane i > 0:
+#                      AXION_VITE_CACHE_DIR=/tmp/axion-checks/web-vite-<i>, web/vite.config.ts). They run in batches of that
+#                      size: each exit is this shell's `wait` result (I1) and after each batch everything left running goes.
+#                      Scripts mode stays one at a time (P1's per-file logs assume nothing else runs).
+#   CHECKS_OUT (default /out), VITEST_MAX_WORKERS (default 8; the Guard sets it in full mode)
 # Out: $CHECKS_OUT/vitest.json, $CHECKS_OUT/summary.json { mode, passed, failed, skipped, seconds, ok, steps, e2e }, where e2e is
 #      { scripts: { <name>: { exit, seconds } }, missing: [...], badNames: [...] }; $CHECKS_OUT/e2e/<name>/{api,vite}.log.
 #      Scripts mode adds tests: { <repo path>: { exit, seconds, reported? } } (reported:false: vitest's report has no entry
@@ -187,8 +194,47 @@ to_log() {
   # S5-R15: no size cap (ulimit -f would hit every child: Chromium, vite, the API, vitest); the checks timeout bounds the log
   if [ -n "$lg" ]; then "$@" >> "$lg" 2>&1; else "$@"; fi
 }
+# fast deploy: the lane count (see the header); 1 = the loop below, one script at a time
+E2E_LANES=1
+if [ "$CHECKS_MODE" = full ] && [[ "${AXION_E2E_LANES:-}" =~ ^[1-8]$ ]]; then
+  case "${E2E_DATABASE_URL:-}" in */axion_e2e) E2E_LANES=$AXION_E2E_LANES ;; esac
+fi
+# browser_checks_lanes <script...>: batches of E2E_LANES at once (lane j = the j-th of its batch). I1: each exit comes from
+# `wait <its pid>` in this shell (never `wait -n`: without job control a command substitution can reap a finished job, and
+# `wait -n` then never sees it; `wait <pid>` still finds its status), in list order; then the sweep. A script's seconds run
+# until its status was collected (at most the slowest script of its batch)
+browser_checks_lanes() {
+  local i j s r t rc=0 vite
+  local -a all=("$@") batch pids
+  echo "== browser-checks: $E2E_LANES lanes, ${#all[@]} scripts"
+  for ((i = 0; i < ${#all[@]}; i += E2E_LANES)); do
+    batch=("${all[@]:i:E2E_LANES}")
+    pids=()
+    t=$(date +%s)
+    for j in "${!batch[@]}"; do
+      s=${batch[$j]}
+      vite=""; [ "$j" -gt 0 ] && vite="${TMPW:-/tmp/axion-checks}/web-vite-$j"
+      (cd "$APP/web" && exec env DATA_MODE=api OUT="$OUT/e2e/${s%.mjs}" E2E_LANE="$j" E2E_API_PORT=$((5192 + 2 * j)) E2E_WEB_PORT=$((5193 + 2 * j)) \
+        E2E_DATABASE_URL="$E2E_DATABASE_URL$([ "$j" -gt 0 ] && echo "$j")" ${vite:+AXION_VITE_CACHE_DIR="$vite"} bash scripts/api-e2e.sh "$s") &
+      pids[$j]=$!
+    done
+    for j in "${!batch[@]}"; do
+      s=${batch[$j]}
+      wait "${pids[$j]}"; r=$?
+      E2E_RC[$s]=$r; E2E_SECS[$s]=$(( $(date +%s) - t ))
+    done
+    sweep
+    for s in "${batch[@]}"; do
+      E2E_DONE+=("$s")
+      echo "== browser script $s: exit ${E2E_RC[$s]}"
+      [ "${E2E_RC[$s]}" -eq 0 ] || rc=1
+    done
+  done
+  return $rc
+}
 browser_checks() {
   local s r t d lg rc=0
+  if [ "$E2E_LANES" -gt 1 ]; then browser_checks_lanes "$@"; return; fi
   for s in "$@"; do
     t=$(date +%s)
     d="$OUT/e2e/${s%.mjs}"; lg=""

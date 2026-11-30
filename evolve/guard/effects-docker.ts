@@ -538,6 +538,10 @@ export function dockerOps(cfg: GuardConfig, host: Host, ctx: DeployContext) {
         await waitPg(pg);
         await must(['exec', pg, 'createdb', '-U', 'postgres', 'axion_test']);
         await must(['exec', pg, 'createdb', '-U', 'postgres', 'axion_e2e']);
+        // fast deploy: a deploy's checks run cfg.e2eLanes browser scripts at once, lane i > 0 on axion_e2e<i> (run-checks.sh);
+        // scripts mode stays one at a time
+        const lanes = scriptsMode ? 1 : cfg.e2eLanes;
+        for (let i = 1; i < lanes; i++) await must(['exec', pg, 'createdb', '-U', 'postgres', `axion_e2e${i}`]);
         // I1: the candidate cannot rewrite its judge. The root filesystem is read-only (all of /app: tests, scripts,
         // node_modules), only /tmp (tmpfs), /out and /dev/shm are writable, and the script that runs is the Guard's
         // installed run-checks.sh, mounted read-only from outside /app. /tmp allows exec: tests run fake CLI scripts from there
@@ -546,7 +550,7 @@ export function dockerOps(cfg: GuardConfig, host: Host, ctx: DeployContext) {
           '-v', `${join(cfg.evolveDir, 'slot', 'run-checks.sh')}:/guard/run-checks.sh:ro`,
           '-e', 'TEST_DATABASE_URL', '-e', 'E2E_DATABASE_URL', '-e', 'PGUSER=postgres', '-e', 'AXION_REQUIRE_SOCKET_TEST=1',
           // step 4: scripts mode adds its two names; the values are only in the environment, like every other one
-          ...(scriptsMode ? ['-e', 'AXION_CHECKS_MODE', '-e', 'AXION_E2E_SCRIPTS', '-e', 'AXION_SERVER_TESTS'] : ['-e', 'AXION_E2E_SCRIPTS']),
+          ...(scriptsMode ? ['-e', 'AXION_CHECKS_MODE', '-e', 'AXION_E2E_SCRIPTS', '-e', 'AXION_SERVER_TESTS'] : ['-e', 'AXION_E2E_SCRIPTS', '-e', 'AXION_E2E_LANES', '-e', 'VITEST_MAX_WORKERS']),
           // step 5 (S5-R8, P1): only for --tails does run-checks.sh keep each file's output in its own log (else as in step 4)
           ...(tails ? ['-e', 'AXION_CHECKS_TAILS'] : []),
           '-v', `${cfg.repo}:/repo.git:ro`, '-e', 'GIT_DIR=/repo.git', '-e', 'GIT_WORK_TREE=/app',
@@ -556,7 +560,7 @@ export function dockerOps(cfg: GuardConfig, host: Host, ctx: DeployContext) {
             E2E_DATABASE_URL: `postgresql://postgres:${pw}@${pg}:5432/axion_e2e`,
             ...(scriptsMode
               ? { AXION_CHECKS_MODE: 'scripts', AXION_E2E_SCRIPTS: files.scripts.join(' '), AXION_SERVER_TESTS: files.serverTests.join(' ') }
-              : { AXION_E2E_SCRIPTS: o.scripts.join(' ') }),
+              : { AXION_E2E_SCRIPTS: o.scripts.join(' '), AXION_E2E_LANES: String(lanes), VITEST_MAX_WORKERS: String(cfg.testWorkers) }),
             ...(tails ? { AXION_CHECKS_TAILS: '1' } : {}),
           },
           timeoutMs: cfg.checksTimeoutMs,

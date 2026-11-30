@@ -4,7 +4,7 @@
  * (and never take the real administrator seat).
  */
 import { buildApp } from '../app.ts';
-import { isE2eDatabaseUrl } from './e2e-url.ts';
+import { e2eUploadName, isE2eDatabaseUrl } from './e2e-url.ts';
 import { makePool } from '../db.ts';
 import { migrate } from '../migrate.ts';
 import { rmSync } from 'node:fs';
@@ -12,7 +12,8 @@ import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 // e2e uploads never mix with the real ones; emptied on every start like the database
-const uploadDir = join(dirname(fileURLToPath(import.meta.url)), '..', '..', 'data', 'e2e-uploads');
+// fast deploy: a browser lane of the Guard's checks (E2E_LANE=1..9) has its own, so parallel lanes never empty each other's
+const uploadDir = join(dirname(fileURLToPath(import.meta.url)), '..', '..', 'data', e2eUploadName(process.env.E2E_LANE));
 rmSync(uploadDir, { recursive: true, force: true });
 
 const url = process.env.E2E_DATABASE_URL;
