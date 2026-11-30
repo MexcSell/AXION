@@ -1,7 +1,8 @@
 // Pure helpers of the Guard's Docker effects (effects-docker.ts): output tails, health parsing, image tags, the front
 // config rendering and its atomic write, env-file reading.
 
-import { mkdir, open, readFile, rename, unlink } from 'node:fs/promises';
+import { lstat, mkdir, open, readFile, readlink, realpath, rename, unlink } from 'node:fs/promises';
+import { constants } from 'node:fs';
 import { basename, dirname, join } from 'node:path';
 import type { RunResult } from './host.ts';
 
@@ -74,6 +75,78 @@ export function envFileValue(text: string, key: string): string | undefined {
     if (i > 0 && line.slice(0, i).trim() === key) v = line.slice(i + 1);
   }
   return v;
+}
+
+/**
+ * C5: every value of an env file (KEY=VALUE lines, # comments, optional `export` and surrounding quotes), plus the user:password
+ * and the password (decoded too) of every value that is a URL with one: the secrets a failure tail is redacted with
+ */
+export function envSecretValues(text: string): string[] {
+  const out = new Set<string>();
+  for (const raw of text.split('\n')) {
+    const m = /^\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)=(.*)$/.exec(raw.replace(/\r$/, ''));
+    if (!m) continue;
+    let v = m[2].trim();
+    if (v.length >= 2 && ((v.startsWith('"') && v.endsWith('"')) || (v.startsWith("'") && v.endsWith("'")))) v = v.slice(1, -1);
+    if (v === '') continue;
+    out.add(v);
+    // by hand: WHATWG URL refuses the socket form postgresql://user:pw@/db (credentials, no host). The userinfo is what comes
+    // before the first '@' and, for a password with an unencoded '@', before the last '@' of the authority as well
+    const u = /^[a-z][a-z0-9+.-]*:\/\/([^/?#]*)@/i.exec(v);
+    const auth = u ? u[1] : '';
+    for (const info of new Set([auth.split('@')[0], auth])) {
+      const i = info.indexOf(':');
+      if (i < 0 || i === info.length - 1) continue;
+      const pw = info.slice(i + 1);
+      out.add(pw);
+      out.add(info);
+      try { out.add(decodeURIComponent(pw)); } catch { /* not percent-encoded */ }
+    }
+  }
+  return [...out];
+}
+
+/**
+ * D1: at most `maxBytes` from the end of the regular file `<root>/<parts…>`, read as root from a directory the code under test
+ * could write (the checks' /out). Refused (null) unless every directory below `root` is a real directory (no symlink), the
+ * file is a regular file with one link (no symlink: O_NOFOLLOW; no FIFO or device: O_NONBLOCK, then fstat), it is the same
+ * inode lstat saw, and the kernel's path of the open descriptor is exactly the expected one (a component swapped in between is
+ * caught). Never throws: a refused or unreadable log is no tail, never an error of the run. `cut`: the read did not start
+ * at the file's first byte.
+ */
+export async function readLogTail(root: string, parts: string[], maxBytes: number): Promise<{ text: string; cut: boolean } | null> {
+  try {
+    if (parts.length === 0 || !(maxBytes > 0) || parts.some((p) => p === '' || p === '.' || p === '..' || p.includes('/') || p.includes('\0'))) return null;
+    let dir = await realpath(root);
+    for (const p of parts.slice(0, -1)) {
+      dir = join(dir, p);
+      const st = await lstat(dir);
+      if (st.isSymbolicLink() || !st.isDirectory()) return null;
+    }
+    const file = join(dir, parts[parts.length - 1]);
+    const before = await lstat(file);
+    if (before.isSymbolicLink() || !before.isFile()) return null;
+    const fh = await open(file, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK | constants.O_NOCTTY);
+    try {
+      const st = await fh.stat();
+      if (!st.isFile() || st.nlink !== 1 || st.ino !== before.ino || st.dev !== before.dev) return null;
+      if ((await readlink(`/proc/self/fd/${fh.fd}`)) !== file) return null;
+      const n = Math.min(st.size, maxBytes);
+      const start = st.size - n;
+      const buf = Buffer.alloc(n);
+      let got = 0;
+      while (got < n) {
+        const { bytesRead } = await fh.read(buf, got, n - got, start + got);
+        if (bytesRead === 0) break;
+        got += bytesRead;
+      }
+      return { text: buf.subarray(0, got).toString('utf8'), cut: start > 0 };
+    } finally {
+      await fh.close();
+    }
+  } catch {
+    return null;
+  }
 }
 
 /** R31: the shells of accounts nobody can log in to */

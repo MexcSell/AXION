@@ -33,6 +33,11 @@
 // the tree, a file without a result) is exit 1 with `ok:false` on the end event and no `results`: an infrastructure failure
 // must never look like a failing test (the proof check reads "fails on the base" as proof). A server file that does not
 // compile (vitest cannot load it) is a result: pass false.
+// Step 5 (S5-R8, rulings P1, P2, C5, D1, D2): with `--tails` (the attack runs only), each of the first TAIL_MAX_FILES failing
+// files' results carries `tail`: the end of that file's own log in the checks' /out (run-checks.sh writes one per file in scripts
+// mode), read boundedly from the end without following links, redacted (the run's throw-away database password, the live env
+// values, known secret shapes), control characters stripped, at most TAIL_MAX_CHARS, prefixed TAIL_PREFIX. It is merged only
+// after resultsFromSummary decided pass/fail from the result line (S4-R33) and never changes it. Without --tails nothing changes.
 
 import type { HistoryEntry } from './deploy.ts';
 import { E2E_SCRIPT_NAME_RE } from './e2e-scripts.ts';
@@ -70,7 +75,12 @@ export function isMisnamedTestPath(p: string): boolean {
 }
 
 export type TestKind = 'script' | 'server';
-export type TestFileResult = { file: string; kind: TestKind; pass: boolean; seconds: number };
+/**
+ * `tail` (step 5, S5-R8; only with `--tails`, only on a failing file): the end of that file's own log in the checks' /out, made
+ * by failureTail (redacted, control characters stripped, at most TAIL_MAX_CHARS, prefixed TAIL_PREFIX). Untrusted text: the
+ * code under test wrote it. It never decides anything: `pass` comes only from the result line (S4-R33).
+ */
+export type TestFileResult = { file: string; kind: TestKind; pass: boolean; seconds: number; tail?: string };
 /** `scripts`: plain names (web/scripts/<name>); `serverTests`: repo paths */
 export type TestFiles = { scripts: string[]; serverTests: string[] };
 
@@ -133,6 +143,111 @@ export function resultsFromSummary(summary: unknown, t: TestFiles): TestFileResu
   });
 }
 
+// ---- step 5 (S5-R8, rulings P1, P2, C5, D1, D2): failure tails, only with `--tails` (the attack runs) ----
+
+/** at most this many characters in a tail, TAIL_PREFIX included */
+export const TAIL_MAX_CHARS = 2000;
+/** D2: tails for at most this many failing files of one run (the first ones, in request order) */
+export const TAIL_MAX_FILES = 3;
+/**
+ * how many bytes are read from a log's end: far more than a tail, so that what the window cut at its start (a secret's
+ * remainder) lies far from the end that is kept, even after control characters are stripped
+ */
+export const TAIL_READ_BYTES = 65536;
+export const TAIL_PREFIX = '[untrusted output] ';
+/** a secret value shorter than this is not redacted by value (the runner's rule, MIN_SECRET in gates.ts) */
+export const TAIL_MIN_SECRET = 12;
+
+/**
+ * P1: the log of one file in the checks' /out, as run-checks.sh (scripts mode) writes it, as path parts under /out: a browser
+ * script's own output `e2e/<name without .mjs>/run.log`; a server file's vitest output (plus its report's failure messages)
+ * `server-logs/<repo path with every / as %>.log` (one flat name per file: `%` is in no test path, so no two files share one)
+ */
+export function tailLogParts(r: Pick<TestFileResult, 'file' | 'kind'>): string[] {
+  if (r.kind === 'script') return ['e2e', r.file.slice(SCRIPTS_DIR.length).replace(/\.mjs$/, ''), 'run.log'];
+  return ['server-logs', `${r.file.replaceAll('/', '%')}.log`];
+}
+
+/**
+ * control characters (C0 but \n and \t, DEL, C1) and the invisible format characters that reorder or hide text (bidi
+ * overrides and isolates, zero-width characters, line/paragraph separators, the BOM, interlinear annotations)
+ */
+const TAIL_STRIP_RE = /[\u0000-\u0008\u000B-\u001F\u007F-\u009F\u061C\u180E\u200B-\u200F\u2028-\u202E\u2060-\u206F\uFEFF\uFFF9-\uFFFB]/g;
+/**
+ * secrets in a recognisable shape, value unknown: a URL's user:password@, an Anthropic key. Every part is bounded: the text is
+ * the code under test's, and an unbounded scheme backtracks quadratically on input like 'a.a.a.…' (seconds per 64 KB)
+ */
+const URL_USERINFO_RE = /\b([a-z][a-z0-9+.-]{0,30}:\/\/)[^\s/@:]{0,256}:[^\s/@]{0,512}@/gi;
+const ANTHROPIC_KEY_RE = /sk-ant-[A-Za-z0-9_-]{8,}/g;
+const REDACTED = '[redacted]';
+const escapeRe = (x: string) => x.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+
+/** the base64 (or base64url) cores of `v` at the three byte offsets: the characters that do not depend on what is around it */
+function b64Cores(v: string, url: boolean): string[] {
+  const out: string[] = [];
+  for (let k = 0; k < 3; k++) {
+    const enc = Buffer.from('\0'.repeat(k) + v).toString(url ? 'base64url' : 'base64').replace(/=+$/, '');
+    const core = enc.slice(Math.ceil((k * 8) / 6), enc.length - 3);
+    if (core.length >= TAIL_MIN_SECRET) out.push(core);
+  }
+  return out;
+}
+
+/**
+ * C5: the forms a secret value is redacted in (the Guard's own list; it never imports the runner's): as is, reversed, hex (any
+ * case), base64 and base64url cores, URL-encoded, and JSON-escaped. Values shorter than TAIL_MIN_SECRET have none.
+ */
+export function tailSecretForms(v: string): { form: string; ci: boolean }[] {
+  const s = v.trim();
+  if (s.length < TAIL_MIN_SECRET) return [];
+  const forms = new Map<string, boolean>();
+  for (const f of [s, [...s].reverse().join(''), ...b64Cores(s, false), ...b64Cores(s, true), encodeURIComponent(s), JSON.stringify(s).slice(1, -1)]) {
+    if (!forms.has(f)) forms.set(f, false);
+  }
+  forms.set(Buffer.from(s).toString('hex'), true);
+  return [...forms].map(([form, ci]) => ({ form, ci }));
+}
+
+/**
+ * S5-R8: a failing file's tail from the end of its log (`raw`, read from the end; `cut`: the read did not start at the file's
+ * first byte). In this order: control characters stripped (a secret split by one is joined again first); every form of every
+ * secret (C5: the run's throw-away database password and the live env values) and the known secret shapes redacted; when cut,
+ * the start of the window dropped (a secret the window cut in two is redacted nowhere); then the last characters kept, at most
+ * TAIL_MAX_CHARS with the TAIL_PREFIX label. undefined when nothing is left. Untrusted text, whatever it says.
+ */
+export function failureTail(raw: string, cut: boolean, secrets: string[]): string | undefined {
+  const forms = [...new Set(secrets)].flatMap(tailSecretForms).sort((a, b) => b.form.length - a.form.length);
+  let t = raw.replace(TAIL_STRIP_RE, '');
+  for (const { form, ci } of forms) t = t.replace(new RegExp(escapeRe(form), ci ? 'gi' : 'g'), REDACTED);
+  t = t.replace(URL_USERINFO_RE, `$1${REDACTED}@`).replace(ANTHROPIC_KEY_RE, REDACTED);
+  // positions before a replacement never move: a remainder the window cut lies wholly in the first (longest form) characters
+  if (cut) t = t.slice(Math.max(256, ...forms.map((f) => f.form.length)));
+  // at most TAIL_MAX_CHARS UTF-16 units in all (what .length and the stored JSON measure), never half a surrogate pair
+  let keep = t.slice(-(TAIL_MAX_CHARS - TAIL_PREFIX.length));
+  const first = keep.charCodeAt(0);
+  if (first >= 0xdc00 && first <= 0xdfff) keep = keep.slice(1);
+  keep = keep.trim();
+  return keep === '' ? undefined : `${TAIL_PREFIX}${keep}`;
+}
+
+/** D2: the failing files whose logs are read (the first TAIL_MAX_FILES, in result order) */
+export const tailCandidates = (results: TestFileResult[]): TestFileResult[] => results.filter((r) => !r.pass).slice(0, TAIL_MAX_FILES);
+
+/**
+ * P2: `tails` (repo path → tail) merged into results already decided by resultsFromSummary (S4-R33). Only a failing file can
+ * get one, at most TAIL_MAX_FILES; a tail that is no prefixed string of at most TAIL_MAX_CHARS is dropped. `pass` is never
+ * touched: whatever a log says, it is text.
+ */
+export function withTails(results: TestFileResult[], tails: ReadonlyMap<string, string>): TestFileResult[] {
+  const allowed = new Set(tailCandidates(results).map((r) => r.file));
+  return results.map((r) => {
+    const { tail: _old, ...plain } = r;
+    const t = tails.get(r.file);
+    const ok = !r.pass && allowed.has(r.file) && typeof t === 'string' && t.startsWith(TAIL_PREFIX) && t.length <= TAIL_MAX_CHARS;
+    return ok ? { ...plain, tail: t } : plain;
+  });
+}
+
 export type TestEffects = {
   resolve(ref: string): Promise<string>;
   /** the live commit (evolve/main) */
@@ -142,8 +257,11 @@ export type TestEffects = {
   /** S4-R34: whether `a` is an ancestor of `b` (git merge-base --is-ancestor; throws on a git error) */
   isAncestor(a: string, b: string): Promise<boolean>;
   build(sha: string): Promise<string>;
-  /** scripts-mode checks of the built image; removes the checks and the app image it ran (P2) */
-  testChecks(image: string, t: TestFiles): Promise<{ results: TestFileResult[] }>;
+  /**
+   * scripts-mode checks of the built image; removes the checks and the app image it ran (P2). With `{tails: true}` (step 5) a
+   * failing file's result may carry a `tail`; without it no log is read
+   */
+  testChecks(image: string, t: TestFiles, o?: { tails: true }): Promise<{ results: TestFileResult[] }>;
   record(entry: HistoryEntry): Promise<void>;
 };
 
@@ -154,6 +272,8 @@ export type TestOptions = {
   approve?: { sha: string; base: string };
   /** S4-R34: classify against this commit (the live commit or an ancestor of it), not the live commit */
   base?: string;
+  /** step 5 (S5-R8, D2; `--tails`, the attack runs only): failing files get the redacted end of their own log as `tail` */
+  tails?: boolean;
 };
 
 export type TestOutput = { sha: string; results: TestFileResult[]; ok: boolean };
@@ -255,7 +375,10 @@ export async function runTest(fx: TestEffects, ref: string, t: TestFiles, o: Tes
     phase = 'build';
     const image = await fx.build(sha);
     phase = 'checks';
-    ({ results } = await fx.testChecks(image, t));
+    ({ results } = await (o.tails === true ? fx.testChecks(image, t, { tails: true }) : fx.testChecks(image, t)));
+    // S5-R8: a tail only when asked, only on a failing file, bounded (the adapter does this too; this core does not trust it)
+    results = o.tails === true ? withTails(results, new Map(results.flatMap((r) => (r.tail !== undefined ? [[r.file, r.tail] as [string, string]] : []))))
+      : results.map(({ tail: _t, ...r }) => r);
   } catch (e) {
     if (phase === 'build' && !(e instanceof ImageBuildError)) phase = 'prepare';
     const reason = tail(msg(e));

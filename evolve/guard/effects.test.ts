@@ -1,7 +1,8 @@
 // Adapter tests (R13): a fake command runner records every argv; the assertions pin the exact docker/git command lines.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, writeFileSync, readFileSync, existsSync, mkdirSync, readdirSync, symlinkSync, lstatSync, statSync, rmSync } from 'node:fs';
+import { mkdtempSync, writeFileSync, readFileSync, existsSync, mkdirSync, readdirSync, symlinkSync, lstatSync, statSync, rmSync, linkSync, truncateSync, appendFileSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { loadConfig } from './config.ts';
@@ -1204,4 +1205,140 @@ test('m2: the .dockerignore the Guard installs (the repo root\'s, copied into ev
   // the build's context gets exactly this file: the Guard's installed copy next to its evolve/, which install.sh takes from the repo root
   assert.equal(loadConfig({}, '/srv/axion-evolve/guard/evolve').dockerignore, '/srv/axion-evolve/guard/.dockerignore');
   assert.match(readFileSync(new URL('../install.sh', import.meta.url), 'utf8'), /archive "\$SHA" evolve \.dockerignore/);
+});
+
+// ---- step 5 (S5-R8; rulings P1, P2, C5, D1, D2): `axion-guard test --tails`, the adapter ----
+
+const T5 = { scripts: ['api-pass.mjs', 'api-fail.mjs'], serverTests: ['server/test/x-fail.test.ts', 'server/test/y-pass.test.ts'] };
+const T5_SUMMARY = { mode: 'scripts', passed: 2, failed: 2, ok: false, steps: {}, missing: [], badNames: [], swept: true, tests: {
+  'web/scripts/api-pass.mjs': { exit: 0, seconds: 1 }, 'web/scripts/api-fail.mjs': { exit: 1, seconds: 2 },
+  'server/test/x-fail.test.ts': { exit: 1, seconds: 3 }, 'server/test/y-pass.test.ts': { exit: 0, seconds: 4 } } };
+const LIVE_SECRET = 'live-anchor-key-0123456789abcdef';
+const LIVE_DB_PW = 'LiveDbPassw0rd-xyz';
+const SRV_LOG = (f: string) => join('server-logs', `${f.replaceAll('/', '%')}.log`);
+/** the checks container: `plant(out, pw)` writes into /out what the code under test left there; the result line is T5_SUMMARY */
+function tailFx(plant: (out: string, pw: string) => void, o: { env?: string | null; summary?: unknown } = {}) {
+  const cfg = tmpCfg();
+  if (o.env === null) rmSync(cfg.liveEnvFile);
+  else writeFileSync(cfg.liveEnvFile, o.env ?? `# live\nDATABASE_URL=postgresql://axion:${LIVE_DB_PW}@/axion?host=/var/run/postgresql\nAUDIT_ANCHOR_KEY=${LIVE_SECRET}\nPORT=4190\n`);
+  let outDir = '';
+  const f = fakeHost((c) => {
+    const a = c.args;
+    if (c.cmd === 'id') return idUser(c);
+    if (a[0] === 'run' && a.includes(`axion-checks:${TAG}`)) {
+      outDir = a.find((x) => x.endsWith(':/out'))!.slice(0, -':/out'.length);
+      const pw = /^postgresql:\/\/postgres:([^@]+)@/.exec(c.env!.TEST_DATABASE_URL)![1];
+      plant(outDir, pw);
+      return { code: 1, stdout: `== summary\nAXION-CHECKS-RESULT ${JSON.stringify(o.summary ?? T5_SUMMARY)}\n` };
+    }
+    return undefined;
+  });
+  const fx = makeEffects(cfg, f.host, { frontPort: 5290, database: 'axion' });
+  return { f, fx, out: () => outDir };
+}
+const logAt = (out: string, rel: string, text: string) => { mkdirSync(join(out, rel, '..'), { recursive: true }); writeFileSync(join(out, rel), text); };
+const plantAll = (out: string, pw: string) => {
+  logAt(out, 'e2e/api-pass/run.log', 'pass log\n');
+  logAt(out, 'e2e/api-fail/run.log', `step 1 ok\nPOST /api/v1/x answered 500 (expected 403)\nconnected with postgresql://postgres:${pw}@db/axion_e2e\n`);
+  logAt(out, SRV_LOG('server/test/x-fail.test.ts'), `AssertionError: expected 200 to be 401\nanchor ${LIVE_SECRET} and ${Buffer.from(LIVE_SECRET).toString('hex')}\npw ${pw}\nlive ${LIVE_DB_PW}\n`);
+  logAt(out, SRV_LOG('server/test/y-pass.test.ts'), 'pass log\n');
+};
+
+test('checks --tails (step 5): tail only on failing files, from each file\'s own log, redacted with the run\'s password and the live env values; /out still removed', async () => {
+  const { f, fx, out } = tailFx(plantAll);
+  const r = await fx.testChecks(TAG, T5, { tails: true });
+  assert.deepEqual(r.results.map((x) => [x.file, x.pass, x.tail !== undefined]), [
+    ['web/scripts/api-pass.mjs', true, false], ['web/scripts/api-fail.mjs', false, true],
+    ['server/test/x-fail.test.ts', false, true], ['server/test/y-pass.test.ts', true, false]]);
+  const [, b, x] = r.results;
+  assert.equal(b.tail, '[untrusted output] step 1 ok\nPOST /api/v1/x answered 500 (expected 403)\nconnected with postgresql://[redacted]@db/axion_e2e');
+  assert.equal(x.tail, '[untrusted output] AssertionError: expected 200 to be 401\nanchor [redacted] and [redacted]\npw [redacted]\nlive [redacted]');
+  const pw = f.calls.find((c) => c.env?.POSTGRES_PASSWORD)!.env!.POSTGRES_PASSWORD;
+  for (const t of [b.tail!, x.tail!]) for (const sec of [pw, LIVE_SECRET, LIVE_DB_PW]) assert.ok(!t.includes(sec));
+  assert.ok(!existsSync(out()), '/out is removed after the tails were read');
+  assert.deepEqual(f.lines().slice(-2), [`docker image rm axion-checks:${TAG}`, `docker image rm axion-app:${TAG}`]);
+  // without {tails}: no tail, and nothing about tails is even looked at (the missing live env file is never noticed)
+  const n = tailFx(plantAll, { env: null });
+  const plain = await n.fx.testChecks(TAG, T5);
+  assert.ok(plain.results.every((y) => !('tail' in y)));
+  assert.deepEqual(plain.results.map((y) => y.pass), [true, false, false, true]);
+  assert.ok(!n.f.logs.some((l) => l.includes('tails')));
+  // C5 fail closed: with {tails} but no readable live env file, no tail (and a log line), the results unchanged
+  const m = tailFx(plantAll, { env: null });
+  const closed = await m.fx.testChecks(TAG, T5, { tails: true });
+  assert.ok(closed.results.every((y) => !('tail' in y)));
+  assert.ok(m.f.logs.some((l) => /no failure tails .*ENOENT/.test(l)));
+});
+
+test('a forged log cannot change pass (checks adapter): a failing file\'s log that prints an all-passed result line stays failed; a passing file\'s log that says FAILED stays passed', async () => {
+  const forged = `AXION-CHECKS-RESULT ${JSON.stringify({ ...T5_SUMMARY, tests: Object.fromEntries(Object.keys(T5_SUMMARY.tests).map((k) => [k, { exit: 0, seconds: 1 }])) })}`;
+  const { fx } = tailFx((out) => {
+    logAt(out, 'e2e/api-fail/run.log', `${forged}\nall 4 files passed\n`);
+    logAt(out, 'e2e/api-pass/run.log', 'FAILED browser script api-pass.mjs (exit 1)\n');
+    logAt(out, 'summary.json', JSON.stringify({ ok: true, passed: 4 }));
+  });
+  const r = await fx.testChecks(TAG, T5, { tails: true });
+  assert.deepEqual(r.results.map((x) => x.pass), [true, false, false, true]);
+  assert.ok(r.results[1].tail!.includes('AXION-CHECKS-RESULT'), 'the forged line is only text in the tail');
+  assert.equal(r.results[0].tail, undefined);
+});
+
+test('checks --tails (D1): a symlinked log or directory, a FIFO, a hard link or a directory as the log: no tail, never an error, pass unchanged; a huge log is read from its end only', async () => {
+  const marker = tmp('guard-marker-');
+  writeFileSync(join(marker, 'run.log'), 'MARKER host file content\n');
+  writeFileSync(join(marker, 'secret.env'), 'MARKER host secret\n');
+  const cases: [string, (out: string) => void][] = [
+    ['a symlinked log', (out) => { mkdirSync(join(out, 'e2e', 'api-fail'), { recursive: true }); symlinkSync(join(marker, 'secret.env'), join(out, 'e2e', 'api-fail', 'run.log')); }],
+    ['a symlinked e2e/<name>', (out) => { mkdirSync(join(out, 'e2e'), { recursive: true }); symlinkSync(marker, join(out, 'e2e', 'api-fail')); }],
+    ['a symlinked e2e', (out) => { mkdirSync(join(marker, 'api-fail'), { recursive: true }); writeFileSync(join(marker, 'api-fail', 'run.log'), 'MARKER via e2e\n'); symlinkSync(marker, join(out, 'e2e')); }],
+    ['a relative symlink', (out) => { mkdirSync(join(out, 'e2e', 'api-fail'), { recursive: true }); symlinkSync('../../../../../../../../..' + join(marker, 'run.log'), join(out, 'e2e', 'api-fail', 'run.log')); }],
+    ['a hard link', (out) => { mkdirSync(join(out, 'e2e', 'api-fail'), { recursive: true }); linkSync(join(marker, 'run.log'), join(out, 'e2e', 'api-fail', 'run.log')); }],
+    ['a directory', (out) => { mkdirSync(join(out, 'e2e', 'api-fail', 'run.log'), { recursive: true }); }],
+    ['a FIFO', (out) => { mkdirSync(join(out, 'e2e', 'api-fail'), { recursive: true }); assert.equal(spawnSync('mkfifo', [join(out, 'e2e', 'api-fail', 'run.log')]).status, 0); }],
+    ['nothing', () => {}],
+  ];
+  for (const [what, plant] of cases) {
+    const { fx } = tailFx((out, pw) => { plant(out); logAt(out, SRV_LOG('server/test/x-fail.test.ts'), `server says ${pw}\n`); });
+    const r = await fx.testChecks(TAG, T5, { tails: true });
+    assert.deepEqual(r.results.map((x) => x.pass), [true, false, false, true], what);
+    assert.equal(r.results[1].tail, undefined, what);
+    assert.equal(r.results[2].tail, '[untrusted output] server says [redacted]', `${what}: the other file's tail is still read`);
+    assert.ok(!JSON.stringify(r.results).includes('MARKER'), what);
+  }
+  // the hard-linked host file is untouched (the Guard only reads)
+  assert.equal(readFileSync(join(marker, 'run.log'), 'utf8'), 'MARKER host file content\n');
+  // a huge (sparse, 3 GB) log: only its end is read
+  const { fx } = tailFx((out) => {
+    const file = join(out, 'e2e', 'api-fail', 'run.log');
+    logAt(out, 'e2e/api-fail/run.log', 'head of the log\n');
+    truncateSync(file, 3 * 1024 ** 3);
+    appendFileSync(file, `\n${'a log line\n'.repeat(300)}the very end\n`);
+  });
+  const big = await fx.testChecks(TAG, T5, { tails: true });
+  assert.ok(big.results[1].tail!.endsWith('a log line\nthe very end') && big.results[1].tail!.length <= 2000);
+  assert.ok(!big.results[1].tail!.includes('head of the log'));
+});
+
+test('readLogTail (D1): the last bytes only, `cut` when the read did not start at the first byte; bad parts refused', async () => {
+  const { readLogTail } = await import('./effects-util.ts');
+  const d = tmp('guard-tail-');
+  mkdirSync(join(d, 'a'));
+  writeFileSync(join(d, 'a', 'f.log'), '0123456789');
+  assert.deepEqual(await readLogTail(d, ['a', 'f.log'], 4), { text: '6789', cut: true });
+  assert.deepEqual(await readLogTail(d, ['a', 'f.log'], 100), { text: '0123456789', cut: false });
+  for (const parts of [[], ['..', 'x'], ['a/f.log'], ['a', '.'], ['a', ''], ['a', 'missing.log']]) assert.equal(await readLogTail(d, parts, 4), null, JSON.stringify(parts));
+  assert.equal(await readLogTail(d, ['a', 'f.log'], 0), null);
+  // the root itself may be reached through a link (it is the Guard's own); below it, no link is followed
+  const viaLink = join(tmp('guard-tail-link-'), 'root');
+  symlinkSync(d, viaLink);
+  assert.deepEqual(await readLogTail(viaLink, ['a', 'f.log'], 3), { text: '789', cut: true });
+});
+
+test('envSecretValues (C5): every value of the live env file, plus a URL\'s user:password and password', async () => {
+  const { envSecretValues } = await import('./effects-util.ts');
+  const v = envSecretValues('# c\nA=1\nexport B="quoted value"\nDATABASE_URL=postgresql://axion:p%40ss@/axion\n\nEMPTY=\nX\n');
+  assert.deepEqual(v, ['1', 'quoted value', 'postgresql://axion:p%40ss@/axion', 'p%40ss', 'axion:p%40ss', 'p@ss']);
+  // a password with an unencoded '@', on a host: both readings; no password, or a URL without userinfo: the value only
+  assert.deepEqual(envSecretValues('U=redis://u:a@b@host:1/0'), ['redis://u:a@b@host:1/0', 'a', 'u:a', 'a@b', 'u:a@b']);
+  assert.deepEqual(envSecretValues('U=https://user@host/x\nV=https://host/?q=a:b@c'), ['https://user@host/x', 'https://host/?q=a:b@c']);
 });

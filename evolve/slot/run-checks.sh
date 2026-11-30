@@ -50,6 +50,10 @@
 #      { scripts: { <name>: { exit, seconds } }, missing: [...], badNames: [...] }; $CHECKS_OUT/e2e/<name>/{api,vite}.log.
 #      Scripts mode adds tests: { <repo path>: { exit, seconds, reported? } } (reported:false: vitest's report has no entry
 #      for the file) with missing/badNames for both kinds; passed/failed count files. $CHECKS_OUT/server-tests/<n>.json.
+#      Scripts mode (step 5, P1) also keeps each file's own output: $CHECKS_OUT/e2e/<name>/run.log (the browser script's
+#      stdout and stderr) and $CHECKS_OUT/server-logs/<repo path, every / as %>.log (vitest's output, then the failure text
+#      of the file's own report entry). The Guard reads them only for `axion-guard test --tails` (untrusted text, never a
+#      verdict).
 # Exit 0 only if every step passed. Every step runs even after a failure, so one run reports everything.
 set -uo pipefail
 APP=/app
@@ -164,11 +168,28 @@ browser_scripts() { # the names in AXION_E2E_SCRIPTS that cannot run fail this s
 # each script on a fresh stack of its own (api-e2e.sh), in api mode (DATA_MODE=api: _session.mjs signs in on the e2e server,
 # as the scripts' own "Run:" lines do; api-auth-flow.mjs ignores it). I1: its exit is kept in E2E_RC (this shell), never
 # in a file; everything it left running goes before the next one
+# step 5 (S5-R8, P1): in scripts mode each file's own output goes to its own log in $OUT (a plain file redirect, no pipe: a
+# process left behind cannot hold the run open), which the Guard reads for a failing file's tail (untrusted text, never a
+# verdict). The log starts fresh (nothing an earlier file planted there is reused); when it cannot be set up the file runs
+# with its output on stdout, as in full mode, so a log problem never decides a result. Full mode is unchanged.
+# file_log <path>: prints <path> when it is a fresh empty file now, else nothing (call only while nothing else runs: swept)
+file_log() {
+  [ "$CHECKS_MODE" = scripts ] || return 0
+  rm -f -- "$1" 2>/dev/null && : > "$1" 2>/dev/null && [ -f "$1" ] && [ ! -L "$1" ] && printf '%s' "$1"
+  return 0
+}
+# to_log <log or empty> <command...>: the command with its stdout and stderr appended to the log, or as they are
+to_log() {
+  local lg=$1; shift
+  if [ -n "$lg" ]; then "$@" >> "$lg" 2>&1; else "$@"; fi
+}
 browser_checks() {
-  local s r t rc=0
+  local s r t d lg rc=0
   for s in "$@"; do
     t=$(date +%s)
-    (cd "$APP/web" && env DATA_MODE=api OUT="$OUT/e2e/${s%.mjs}" bash scripts/api-e2e.sh "$s"); r=$?
+    d="$OUT/e2e/${s%.mjs}"; lg=""
+    if [ "$CHECKS_MODE" = scripts ] && rm -rf -- "$d" 2>/dev/null && mkdir -p -- "$d" 2>/dev/null; then lg=$(file_log "$d/run.log"); fi
+    (cd "$APP/web" && to_log "$lg" env DATA_MODE=api OUT="$d" bash scripts/api-e2e.sh "$s"); r=$?
     sweep
     E2E_RC[$s]=$r; E2E_SECS[$s]=$(( $(date +%s) - t )); E2E_DONE+=("$s")
     echo "== browser script $s: exit $r"
@@ -217,18 +238,43 @@ if (own) {
 }
 process.stdout.write(v + "\t" + why);
 '
+# step 5 (S5-R8, P1): the failure text of one file's own report entry (its message, each failed test's name and failure
+# messages), for its log only: never read for a verdict, run after the verdict was read, its exit ignored. A report that is
+# no regular file or is over 16 MB gives nothing
+FAILTEXT_JS='
+const fs = require("node:fs");
+try {
+  const st = fs.lstatSync(process.env.REP);
+  if (!st.isFile() || st.size > 16 * 1024 * 1024) process.exit(0);
+  const rep = JSON.parse(fs.readFileSync(process.env.REP, "utf8"));
+  const own = ((rep && rep.testResults) || []).find((f) => f && f.name === process.env.WANT);
+  if (!own) process.exit(0);
+  const parts = ["== the report of " + process.env.WANT + ": " + String(own.status)];
+  if (own.message) parts.push(String(own.message));
+  for (const a of Array.isArray(own.assertionResults) ? own.assertionResults : []) {
+    if (!a || a.status !== "failed") continue;
+    parts.push("FAILED " + String(a.fullName || a.title || ""));
+    for (const m of Array.isArray(a.failureMessages) ? a.failureMessages : []) parts.push(String(m));
+  }
+  process.stdout.write(parts.join("\n").slice(-65536) + "\n");
+} catch { /* nothing for the log */ }
+'
 # each file on its own vitest run, with the protected config (I2). I1: its exit and its report's verdict are kept in this
-# shell (SRV_RC, SRV_VERDICT), the report read only after everything the run left behind is gone
+# shell (SRV_RC, SRV_VERDICT), the report read only after everything the run left behind is gone. Scripts mode (P1): its
+# vitest output goes to $OUT/server-logs/<repo path, every / as %>.log
 server_test_files() {
-  local f r t v i=0 rc=0
+  local f r t v lg i=0 rc=0
   mkdir -p "$OUT/server-tests" || return 2
   for f in "$@"; do
     i=$((i + 1)); t=$(date +%s)
     rm -f "$OUT/server-tests/$i.json"
-    (cd "$APP/server" && node node_modules/vitest/vitest.mjs run --config vitest.config.ts --reporter=json --outputFile="$OUT/server-tests/$i.json" --maxWorkers="${VITEST_MAX_WORKERS:-8}" "${f#server/}"); r=$?
+    lg=""; if mkdir -p -- "$OUT/server-logs" 2>/dev/null; then lg=$(file_log "$OUT/server-logs/${f//\//%}.log"); fi
+    (cd "$APP/server" && to_log "$lg" node node_modules/vitest/vitest.mjs run --config vitest.config.ts --reporter=json --outputFile="$OUT/server-tests/$i.json" --maxWorkers="${VITEST_MAX_WORKERS:-8}" "${f#server/}"); r=$?
     sweep
     v=$(REP="$OUT/server-tests/$i.json" WANT="$APP/$f" node -e "$VERDICT_JS") || v=$'none\tthe report could not be read'
     SRV_RC[$f]=$r; SRV_SECS[$f]=$(( $(date +%s) - t )); SRV_VERDICT[$f]=${v%%$'\t'*}; SRV_MSG[$f]=${v#*$'\t'}; SRV_DONE+=("$f")
+    # nothing runs now (swept): the log is still the regular file file_log made, so the append cannot block on a FIFO
+    if [ -n "$lg" ] && [ -f "$lg" ] && [ ! -L "$lg" ]; then REP="$OUT/server-tests/$i.json" WANT="$APP/$f" node -e "$FAILTEXT_JS" >> "$lg" 2>/dev/null || true; fi
     echo "== server test $f: vitest exit $r, report ${SRV_VERDICT[$f]}"
     [ "$r" -eq 0 ] && [ "${SRV_VERDICT[$f]}" = passed ] || rc=1
   done

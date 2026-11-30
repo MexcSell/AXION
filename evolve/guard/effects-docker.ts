@@ -16,9 +16,9 @@ import type { GuardConfig } from './config.ts';
 import type { Host, RunOpts, RunResult } from './host.ts';
 import { assertSha } from './effects-git.ts';
 import { E2E_SCRIPT_NAME_RE } from './e2e-scripts.ts';
-import { candidateBuildFailed, ImageBuildError, resultsFromSummary, summaryFromStdout, testFilesProblems } from './test-run.ts';
+import { candidateBuildFailed, failureTail, ImageBuildError, resultsFromSummary, summaryFromStdout, TAIL_READ_BYTES, tailCandidates, tailLogParts, testFilesProblems, withTails } from './test-run.ts';
 import type { TestFileResult, TestFiles } from './test-run.ts';
-import { envFileValue, errTail, imageTag, parseHealth, readSummary, renderFrontConf, resolveRunAs, writeAtomic } from './effects-util.ts';
+import { envFileValue, envSecretValues, errTail, imageTag, parseHealth, readLogTail, readSummary, renderFrontConf, resolveRunAs, writeAtomic } from './effects-util.ts';
 
 export { errTail, imageTag, renderFrontConf, writeAtomic };
 
@@ -35,8 +35,11 @@ export type DeployContext = {
   sha?: string;
 };
 
-/** checks(): a deploy's full run, or `axion-guard test`'s scripts mode (only the listed files; P2) */
-export type ChecksOpts = { mode: 'full' | 'scripts'; scripts: string[]; serverTests?: string[] };
+/**
+ * checks(): a deploy's full run, or `axion-guard test`'s scripts mode (only the listed files; P2). `tails` (scripts mode only;
+ * step 5, S5-R8): failing files get the redacted end of their own log in /out as `tail`
+ */
+export type ChecksOpts = { mode: 'full' | 'scripts'; scripts: string[]; serverTests?: string[]; tails?: boolean };
 
 type State = 'missing' | 'running' | 'stopped';
 
@@ -125,6 +128,35 @@ export function dockerOps(cfg: GuardConfig, host: Host, ctx: DeployContext) {
     const fh = await open(file, 'wx', 0o600);
     try { await fh.writeFile(derived); } finally { await fh.close(); }
     return { file, done: () => rm(file, { force: true }) };
+  }
+
+  /**
+   * step 5 (S5-R8, C5, D1, D2): `results` with a `tail` on each of the first TAIL_MAX_FILES failing files, from that file's own
+   * log in the checks' /out (`out`, read as root after the container is gone: readLogTail refuses links, FIFOs and swapped
+   * paths), redacted with this run's throw-away database password and every live env value. Never throws and never changes
+   * pass/fail: a log that cannot be read safely, or a live env file that cannot be read (fail closed), is no tail.
+   */
+  async function failureTails(results: TestFileResult[], out: string, pw: string): Promise<TestFileResult[]> {
+    try {
+      const failing = tailCandidates(results);
+      if (failing.length === 0) return results;
+      let secrets: string[];
+      try {
+        secrets = [pw, ...envSecretValues(await readFile(cfg.liveEnvFile, 'utf8'))];
+      } catch (e) {
+        host.log(`axion-guard test: no failure tails (the live env file cannot be read for redaction: ${(e as NodeJS.ErrnoException).code ?? 'error'})`);
+        return results;
+      }
+      const tails = new Map<string, string>();
+      for (const r of failing) {
+        const raw = await readLogTail(out, tailLogParts(r), TAIL_READ_BYTES);
+        const t = raw ? failureTail(raw.text, raw.cut, secrets) : undefined;
+        if (t !== undefined) tails.set(r.file, t);
+      }
+      return withTails(results, tails);
+    } catch {
+      return results;
+    }
   }
 
   /** update --restart no, then a graceful stop (SIGTERM, 30 s): app.close lets in-flight answers finish */
@@ -452,6 +484,8 @@ export function dockerOps(cfg: GuardConfig, host: Host, ctx: DeployContext) {
           if (allPass !== (r.code === 0)) {
             throw new Error(`the checks' results (${allPass ? 'every file passed' : 'a file failed'}) disagree with the checks container's exit ${r.code}`);
           }
+          // step 5 (S5-R8, P2): only now, with pass/fail decided, and before /out goes: the failing files' tails (text only)
+          if (o.tails === true) results = await failureTails(results, out, pw);
           return { ok: allPass, passed: results.filter((x) => x.pass).length, log, results };
         }
         const summary = await readSummary(join(out, 'summary.json'));
