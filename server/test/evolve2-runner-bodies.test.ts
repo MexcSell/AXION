@@ -443,7 +443,7 @@ describe('the runner loop through the real mission CLI (M12: bodies and schemas 
     expect(sync).toHaveLength(1);
     expect(sync[0].out).toEqual({ ok: true, upserted: 1, skipped: 0 });
     const st = (await t.pool.query('select status from evolve_runner_status')).rows[0].status;
-    expect(st.limits).toEqual({ changesPerDay: 12, wallMinutes: 45, engineerMinutes: 30, rollbacksToPause: 2, ideasEnabled: false });
+    expect(st.limits).toEqual({ changesPerDay: 48, wallMinutes: 45, engineerMinutes: 30, rollbacksToPause: 2, ideasEnabled: false });
     expect(st).toMatchObject({ paused: null, quotaUntil: null, changesToday: 1, streak: 0 });
     const row = (await t.pool.query('select commit, outcome, mission_id, origin, tests_passed from evolve_changes')).rows;
     expect(row).toEqual([{ commit: shaOf(1), outcome: 'live', mission_id: id, origin: 'owner', tests_passed: 4878 }]);

@@ -87,7 +87,7 @@ test('runnerStatus: minutes, the redacted pause reason cut to 200, quota until, 
   assert.equal(s.quotaUntil, '2026-11-27T13:00:00.000Z');
   assert.equal(s.streak, 1);
   assert.equal(s.changesToday, 1);
-  assert.deepEqual(s.limits, { changesPerDay: 12, wallMinutes: 45, engineerMinutes: 30, rollbacksToPause: 2, ideasEnabled: false });
+  assert.deepEqual(s.limits, { changesPerDay: 48, wallMinutes: 45, engineerMinutes: 30, rollbacksToPause: 2, ideasEnabled: false });
   assert.deepEqual(s.blockedAreas, ['web/src/a']);
   assert.equal(s.lastIdeaAt, null);
   const free = runnerStatus({ now, paused: null, quotaUntil: null, history: [], limits: HOST_LIMITS, churn: [], secrets: [SECRET] });

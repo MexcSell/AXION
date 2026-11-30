@@ -1,6 +1,6 @@
 // The runner's constants (evolution step 2): caps, kill switches, the agents that act, and every host path it uses.
 // Caps (plan Global Constraints): attempts per change 3; engineer wall time 30 min per attempt; reviewer 5 min; changes
-// per UTC day 12; 2 consecutive rolled-back changes → the runner writes PAUSED and stops claiming. Step 3: the ceilings
+// per UTC day 48 (owner 2026-11-30; was 12); 2 consecutive rolled-back changes → the runner writes PAUSED and stops claiming. Step 3: the ceilings
 // (CEILINGS) that Settings › Evolution may only tighten (limits.ts), and the quota pause (QUOTA).
 // Root: AXION_GUARD_ROOT (default /srv/axion-evolve), the same variable the Guard reads, so a trial root moves both.
 
@@ -11,7 +11,7 @@ import { isAbsolute, join } from 'node:path';
  * its ceiling here. `EVOLVE_LIMITS.*.max` in shared/contracts/src/evolve-loop.ts equals these (server/test/evolve3-api.test.ts).
  */
 export const CEILINGS = {
-  changesPerDay: 12,
+  changesPerDay: 48, // owner 2026-11-30: raised from 12 to 48
   wallMinutes: 45,
   engineerMinutes: 30,
   rollbacksToPause: 2,

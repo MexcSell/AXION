@@ -15,7 +15,7 @@ import type {
 type Q = Db | Tx;
 
 const DEFAULTS: EvolveSettings = {
-  changesPerDay: 12, wallMinutes: 45, engineerMinutes: 30, rollbacksToPause: 2,
+  changesPerDay: 48, wallMinutes: 45, engineerMinutes: 30, rollbacksToPause: 2,
   ideasEnabled: false, paused: false, pauseReason: null, updatedAt: null, updatedBy: null,
   selfImproveEnabled: false, benchCyclesPerDay: 1, lastRollbackAt: null, attackerEnabled: false,
 };

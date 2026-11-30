@@ -282,7 +282,7 @@ describe('settings-pause, settings-resume, settings-set', () => {
   });
 
   it('settings-set: ideasEnabled true is stored and audited "set from the host by Claude Code"; changesPerDay 13 or a paused key → exit 2', async () => {
-    for (const b of [{ changesPerDay: 13 }, { paused: true }, { pauseReason: 'x' }, {}, { ideasEnabled: 'yes' }, { wallMinutes: 9 }, { engineerMinutes: 31 }, { rollbacksToPause: 3 }, { changesPerDay: 1.5 }, 'not json']) {
+    for (const b of [{ changesPerDay: 49 }, { paused: true }, { pauseReason: 'x' }, {}, { ideasEnabled: 'yes' }, { wallMinutes: 9 }, { engineerMinutes: 31 }, { rollbacksToPause: 3 }, { changesPerDay: 1.5 }, 'not json']) {
       expect((await cli(['settings-set'], b)).code, JSON.stringify(b)).toBe(2);
     }
     expect((await cli(['settings-set', '--by', 'Mina'], { ideasEnabled: true })).code).toBe(2);

@@ -39,15 +39,15 @@ describe('LimitsForm', () => {
     // nothing changed: Save is disabled (an empty patch is a 400)
     expect(out).toMatch(/<button[^>]*disabled=""[^>]*>[^<]*(<svg.*?<\/svg>)?\s*Save/);
   });
-  it('refuses 13 changes/day: Save is disabled and an error text shows', () => {
-    const out = html(createElement(LimitsForm, { value: settings({ changesPerDay: 13 }), limits: EVOLVE_LIMITS, onSave: noop, busy: false }));
-    expect(out).toContain('max 12');
-    expect(out).toMatch(/role="alert"[^>]*>[^<]*whole number from 1 to 12/);
+  it('refuses 49 changes/day: Save is disabled and an error text shows', () => {
+    const out = html(createElement(LimitsForm, { value: settings({ changesPerDay: 49 }), limits: EVOLVE_LIMITS, onSave: noop, busy: false }));
+    expect(out).toContain('max 48');
+    expect(out).toMatch(/role="alert"[^>]*>[^<]*whole number from 1 to 48/);
     expect(out).toMatch(/<button[^>]*disabled=""[^>]*>[^<]*(<svg.*?<\/svg>)?\s*Save/);
   });
   it('limitErrors and limitsPatch: only changed fields are sent, never an empty patch', () => {
     const v = settings();
-    expect(limitErrors({ changesPerDay: '13', wallMinutes: '45', engineerMinutes: '30', rollbacksToPause: '2' }, EVOLVE_LIMITS).changesPerDay).toMatch(/1 to 12/);
+    expect(limitErrors({ changesPerDay: '49', wallMinutes: '45', engineerMinutes: '30', rollbacksToPause: '2' }, EVOLVE_LIMITS).changesPerDay).toMatch(/1 to 48/);
     expect(limitErrors({ changesPerDay: '2.5', wallMinutes: '9', engineerMinutes: '', rollbacksToPause: '3' }, EVOLVE_LIMITS)).toMatchObject({
       changesPerDay: expect.any(String), wallMinutes: expect.any(String), engineerMinutes: expect.any(String), rollbacksToPause: expect.any(String) });
     expect(limitErrors({ changesPerDay: '12', wallMinutes: '45', engineerMinutes: '30', rollbacksToPause: '2' }, EVOLVE_LIMITS)).toEqual({});

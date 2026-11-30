@@ -5,7 +5,7 @@
  * runner min()s every stored number with its ceiling anyway, so the database can only tighten.
  */
 export const EVOLVE_LIMITS = {
-  changesPerDay: { min: 1, max: 12, default: 12 },
+  changesPerDay: { min: 1, max: 48, default: 48 }, // owner 2026-11-30: was 12
   wallMinutes: { min: 10, max: 45, default: 45 },
   engineerMinutes: { min: 5, max: 30, default: 30 },
   rollbacksToPause: { min: 1, max: 2, default: 2 },

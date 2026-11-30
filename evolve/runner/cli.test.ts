@@ -71,7 +71,7 @@ test('pause / resume / status: PAUSED written and removed, history lines, status
   assert.match(f.isPaused()!, /paused by the owner at .*: testing/);
   assert.equal(await main(['status'], deps), 0);
   assert.match(out.join('\n'), /paused: YES/);
-  assert.match(out.join('\n'), /changes today \(UTC\): 0 of 12/);
+  assert.match(out.join('\n'), /changes today \(UTC\): 0 of 48/);
   assert.equal(await main(['resume'], deps), 0);
   assert.equal(f.isPaused(), null);
   assert.deepEqual(f.hist.map((h) => h.event), ['pause', 'resume']);

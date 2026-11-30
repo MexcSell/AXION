@@ -15,11 +15,11 @@ test('CAPS derive from CEILINGS (single source); QUOTA values', () => {
   assert.equal(CAPS.engineerMs, CEILINGS.engineerMinutes * 60_000);
   assert.equal(CAPS.rollbacksToPause, CEILINGS.rollbacksToPause);
   assert.deepEqual(QUOTA, { defaultMs: 60 * 60_000, minMs: 5 * 60_000, maxMs: 6 * 60 * 60_000, maxRequeues: 3 });
-  assert.deepEqual(HOST_LIMITS, { changesPerDay: 12, wallMs: 45 * 60_000, engineerMs: 30 * 60_000, rollbacksToPause: 2, ideasEnabled: false });
+  assert.deepEqual(HOST_LIMITS, { changesPerDay: 48, wallMs: 45 * 60_000, engineerMs: 30 * 60_000, rollbacksToPause: 2, ideasEnabled: false });
 });
 
-test('effectiveLimits: DB 20/day → 12; DB 5 → 5; rollbacks 3 → 2; null → HOST_LIMITS with ideas off; "12" (string) → ConfigError', () => {
-  assert.equal(effectiveLimits(db({ changesPerDay: 20 })).changesPerDay, 12);
+test('effectiveLimits: DB 60/day → 48; DB 5 → 5; rollbacks 3 → 2; null → HOST_LIMITS with ideas off; "12" (string) → ConfigError', () => {
+  assert.equal(effectiveLimits(db({ changesPerDay: 60 })).changesPerDay, 48);
   assert.equal(effectiveLimits(db({ changesPerDay: 5 })).changesPerDay, 5);
   assert.equal(effectiveLimits(db({ rollbacksToPause: 3 })).rollbacksToPause, 2);
   assert.equal(effectiveLimits(db({ rollbacksToPause: 1 })).rollbacksToPause, 1);

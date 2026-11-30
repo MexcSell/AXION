@@ -1299,14 +1299,14 @@ test('config unreadable → paused: no next, no idea, no engineer (DB down, an o
   }
 });
 
-test('the DB limits tighten: changesPerDay 3 with 3 claims today → cap; DB 50 → still 12', async () => {
+test('the DB limits tighten: changesPerDay 3 with 3 claims today → cap; DB 50 → still 48', async () => {
   const claims = (n: number): HistoryEntry[] => Array.from({ length: n }, (_, i) => ({ at: `2026-11-27T0${i % 9}:00:00Z`, event: 'claim', mission: `M-${90 + i}` }));
   const a = fake({ history: claims(3), config: () => cfgOf({ changesPerDay: 3 }) });
   assert.deepEqual(await once(a.fx, { inject: false }), { kind: 'cap', count: 3 });
   assert.ok(!a.calls.includes('next'));
-  const b = fake({ history: claims(12), config: () => cfgOf({ changesPerDay: 50 }) });
-  assert.deepEqual(await once(b.fx, { inject: false }), { kind: 'cap', count: 12 });
-  const c = fake({ history: claims(11), config: () => cfgOf({ changesPerDay: 50 }) });
+  const b = fake({ history: claims(48), config: () => cfgOf({ changesPerDay: 50 }) });
+  assert.deepEqual(await once(b.fx, { inject: false }), { kind: 'cap', count: 48 });
+  const c = fake({ history: claims(47), config: () => cfgOf({ changesPerDay: 50 }) });
   assert.equal((await once(c.fx, { inject: false })).kind, 'change');
   assert.ok(a.calls.includes('sync') && b.calls.includes('sync'), 'a cap tick syncs too');
 });
@@ -2364,19 +2364,19 @@ test('S4-R25: a refused proof at approve ends the change failed with the feedbac
 // ---- step 4 (Task 6, S4-R15): the self-improvement cycle in the tick ----
 
 const SCREEN_NO: () => WorkshopRun = () => ({ ok: true, text: '{"ok": false, "reason": "not a plausible improvement"}', timedOut: false });
-const claimsToday12 = (): HistoryEntry[] => Array.from({ length: 12 }, (_, i) => ({ at: new Date(T0 - 1000 * (i + 1)).toISOString(), event: 'claim' as const, mission: `M-${200 + i}` }));
+const claimsToday48 = (): HistoryEntry[] => Array.from({ length: 48 }, (_, i) => ({ at: new Date(T0 - 1000 * (i + 1)).toISOString(), event: 'claim' as const, mission: `M-${200 + i}` }));
 const siLines = (h: HistoryEntry[]) => h.filter((e) => e.event === 'self-improve');
 
 test('a cap tick with self-improvement on runs the cycle once a day; a second tick the same day skips; the next UTC day runs again', async () => {
-  const f = fake({ missions: [], history: claimsToday12(), config: () => cfgOf({ selfImproveEnabled: true }), judgeRun: SCREEN_NO });
-  assert.deepEqual(await once(f.fx, { inject: false }), { kind: 'cap', count: 12 });
+  const f = fake({ missions: [], history: claimsToday48(), config: () => cfgOf({ selfImproveEnabled: true }), judgeRun: SCREEN_NO });
+  assert.deepEqual(await once(f.fx, { inject: false }), { kind: 'cap', count: 48 });
   assert.deepEqual(siLines(f.history).map((e) => e.outcome), ['start', 'screened_out']);
   assert.equal(f.siCalls.filter((c) => c === 'propose').length, 1);
   assert.ok(f.siCalls.includes('strategyDecide:2:refused'));
   assert.ok(!f.siCalls.some((c) => c.startsWith('benchStart')), 'a screened-out candidate is never benched');
   // the same UTC day: the cap tick again, no second cycle (P7: whatever the first one's outcome)
   f.advance(60 * 60_000);
-  assert.deepEqual(await once(f.fx, { inject: false }), { kind: 'cap', count: 12 });
+  assert.deepEqual(await once(f.fx, { inject: false }), { kind: 'cap', count: 48 });
   assert.equal(f.siCalls.filter((c) => c === 'propose').length, 1);
   assert.equal(new Set(siLines(f.history).map((e) => e.cycle)).size, 1);
   // the next UTC day (no claims yet): the idle tick with ideas off runs the day's cycle
@@ -2388,13 +2388,13 @@ test('a cap tick with self-improvement on runs the cycle once a day; a second ti
 
 test('the Settings pause blocks the cycle in the cap path (and PAUSED, a halt, an inject run, self-improvement off or absent): no call at all', async () => {
   const run = async (o: Partial<Script>, inject = false) => {
-    const f = fake({ missions: [], history: claimsToday12(), judgeRun: SCREEN_NO, ...o });
+    const f = fake({ missions: [], history: claimsToday48(), judgeRun: SCREEN_NO, ...o });
     const r = await once(f.fx, { inject });
     assert.ok(!f.siCalls.includes('propose') && siLines(f.history).length === 0, JSON.stringify(o).slice(0, 120));
     return { r, f };
   };
   const { r, f } = await run({ config: () => cfgOf({ selfImproveEnabled: true, paused: true, pauseReason: 'owner' }) });
-  assert.deepEqual(r, { kind: 'cap', count: 12 });
+  assert.deepEqual(r, { kind: 'cap', count: 48 });
   assert.deepEqual(f.siCalls, []);
   await run({ config: () => cfgOf({ selfImproveEnabled: true }), halted: () => ({ halted: true, reason: 'run halt' }) });
   await run({ config: () => cfgOf({ selfImproveEnabled: true }), quota: { until: T0 + 3_600_000, reason: 'limit' } });

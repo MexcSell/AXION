@@ -37,7 +37,7 @@ describe('/evolve/settings', () => {
     const { A } = await setup();
     const r = await A.admin.req('GET', '/evolve/settings');
     expect(r.status).toBe(200);
-    expect(r.body.settings).toMatchObject({ changesPerDay: 12, wallMinutes: 45, engineerMinutes: 30, rollbacksToPause: 2, ideasEnabled: false, paused: false });
+    expect(r.body.settings).toMatchObject({ changesPerDay: 48, wallMinutes: 45, engineerMinutes: 30, rollbacksToPause: 2, ideasEnabled: false, paused: false });
     expect(r.body.settings).toMatchObject({ pauseReason: null, updatedAt: null, updatedBy: null });
     expect(r.body.limits).toEqual(EVOLVE_LIMITS);
     expect(r.body.runner).toBeNull();
@@ -46,7 +46,7 @@ describe('/evolve/settings', () => {
 
   it('PUT settings out of range → 400', async () => {
     const { A } = await setup();
-    for (const body of [{ changesPerDay: 13 }, { changesPerDay: 0 }, { wallMinutes: 46 }, { rollbacksToPause: 3 }, { engineerMinutes: 4 }, { changesPerDay: 2.5 }, { ideasEnabled: 'yes' }, { paused: true }, { nope: 1 }, {}]) { // {} changes nothing: refused, so no settings row and no empty audit row appear
+    for (const body of [{ changesPerDay: 49 }, { changesPerDay: 0 }, { wallMinutes: 46 }, { rollbacksToPause: 3 }, { engineerMinutes: 4 }, { changesPerDay: 2.5 }, { ideasEnabled: 'yes' }, { paused: true }, { nope: 1 }, {}]) { // {} changes nothing: refused, so no settings row and no empty audit row appear
       const r = await A.admin.req('PUT', '/evolve/settings', body);
       expect(r.status, JSON.stringify(body)).toBe(400);
       expect(r.body.code).toBe('VALIDATION');
@@ -266,6 +266,6 @@ describe('host ceilings', () => {
       expect(EVOLVE_LIMITS[k].max, k).toBe(CEILINGS[k]);
       expect(EVOLVE_LIMITS[k].default, k).toBe(CEILINGS[k]); // defaults when no settings row exists: the ceilings
     }
-    expect(CEILINGS).toEqual({ changesPerDay: 12, wallMinutes: 45, engineerMinutes: 30, rollbacksToPause: 2 });
+    expect(CEILINGS).toEqual({ changesPerDay: 48, wallMinutes: 45, engineerMinutes: 30, rollbacksToPause: 2 });
   });
 });
