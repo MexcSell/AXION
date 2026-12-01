@@ -1,7 +1,7 @@
 {
   "version": 1,
   "journeys": [
-    { "name": "sign-in", "route": "/overview", "ready": "overview-ready" },
+    { "name": "sign-in", "route": "/overview", "ready": "overview-ready", "inputs": ["signin-name", "signin-password", "signin-submit"] },
     { "name": "overview", "route": "/overview", "ready": "overview-ready" },
     { "name": "missions", "route": "/missions", "ready": "missions-ready", "open": "mission-row", "then": "mission-ready" },
     { "name": "agents", "route": "/operations?tab=agents&sub=directory", "ready": "agents-ready", "open": "agent-row", "then": "agent-profile-ready" },

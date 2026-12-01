@@ -20,15 +20,18 @@ export const PERSONAS_RESULT_MARK = 'AXION-PERSONAS-RESULT ';
  * The journey contract (evolve/outcomes/journey-contract.json): what the journeys script visits. Each journey opens `route`
  * and waits for the element marked `data-journey="<ready>"`. `open` (an element to click, e.g. the first row of a list) then
  * `then` (the marker that shows after the click) make a second step; `post` (type one message into the chat and send it) then
- * `sent` (the marker that shows once the reply arrived) make a chat step. Markers use the same character rule as names.
+ * `sent` (the marker that shows once the reply arrived) make a chat step. `inputs` (1..5 markers, no duplicates) name the elements
+ * the journey fills or clicks, in order, so no journey depends on visible labels (the sign-in journey: name input, password input,
+ * submit button). Markers use the same character rule as names.
  */
-export type JourneyContract = { version: 1; journeys: { name: string; route: string; ready: string; open?: string; then?: string; post?: boolean; sent?: string }[] };
+export type JourneyContract = { version: 1; journeys: { name: string; route: string; ready: string; open?: string; then?: string; post?: boolean; sent?: string; inputs?: string[] }[] };
 
 const NAME_RE = /^[a-z][a-z0-9-]{1,40}$/;
 const MARKER_RE = NAME_RE;
 const MAX_JOURNEYS = 10;
 const TOP_KEYS = ['version', 'journeys'];
-const JOURNEY_KEYS = ['name', 'route', 'ready', 'open', 'then', 'post', 'sent'];
+const JOURNEY_KEYS = ['name', 'route', 'ready', 'open', 'then', 'post', 'sent', 'inputs'];
+const MAX_INPUTS = 5;
 const MARKER_FIELDS = ['ready', 'open', 'then', 'sent'] as const;
 
 function isObject(x: unknown): x is Record<string, unknown> {
@@ -70,6 +73,12 @@ export function parseContract(text: string): JourneyContract {
       if (typeof v !== 'string' || !MARKER_RE.test(v)) throw new Error(`journey contract: ${at} (${j.name}): ${f} must be a marker matching ${MARKER_RE.source}`);
       out[f] = v;
     }
+    if (j.inputs !== undefined) {
+      if (!Array.isArray(j.inputs) || j.inputs.length < 1 || j.inputs.length > MAX_INPUTS) throw new Error(`journey contract: ${at} (${j.name}): inputs must be a list of 1..${MAX_INPUTS} markers`);
+      for (const m of j.inputs) if (typeof m !== 'string' || !MARKER_RE.test(m)) throw new Error(`journey contract: ${at} (${j.name}): inputs must be markers matching ${MARKER_RE.source}`);
+      if (new Set(j.inputs).size !== j.inputs.length) throw new Error(`journey contract: ${at} (${j.name}): inputs hold a marker twice`);
+      out.inputs = [...(j.inputs as string[])];
+    }
     if (j.post !== undefined) {
       if (typeof j.post !== 'boolean') throw new Error(`journey contract: ${at} (${j.name}): post must be a boolean`);
       out.post = j.post;
@@ -79,10 +88,13 @@ export function parseContract(text: string): JourneyContract {
   return { version: 1, journeys };
 }
 
-/** Every ready/open/then/sent marker of the contract, sorted, without duplicates (the web app must carry each as data-journey). */
+/** Every ready/open/then/sent/inputs marker of the contract, sorted, without duplicates (the web app must carry each as data-journey). */
 export function contractMarkers(c: JourneyContract): string[] {
   const all = new Set<string>();
-  for (const j of c.journeys) for (const f of MARKER_FIELDS) if (j[f] !== undefined) all.add(j[f]);
+  for (const j of c.journeys) {
+    for (const f of MARKER_FIELDS) if (j[f] !== undefined) all.add(j[f]);
+    for (const m of j.inputs ?? []) all.add(m);
+  }
   return [...all].sort();
 }
 

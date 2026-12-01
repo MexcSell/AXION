@@ -43,6 +43,9 @@ test('stepsOf walks ready, open, then, post, sent in that order', () => {
   assert.deepEqual(stepsOf({ name: 'c', route: '/c', ready: 'c-launch', open: 'c-launch', then: 'c-ready', post: true, sent: 'c-sent' }),
     [{ wait: 'c-launch' }, { click: 'c-launch' }, { wait: 'c-ready' }, { post: 'c-ready' }, { sent: 'c-sent' }]);
   assert.deepEqual(stepsOf({ name: 'p', route: '/p', ready: 'p-ready', post: true, sent: 'p-sent' }), [{ wait: 'p-ready' }, { post: 'p-ready' }, { sent: 'p-sent' }]);
+  // inputs (the sign-in form): wait for the first, fill the first two, click the last, then the ready marker
+  assert.deepEqual(stepsOf({ name: 'sign-in', route: '/o', ready: 'o-ready', inputs: ['si-name', 'si-pass', 'si-go'] }),
+    [{ form: ['si-name', 'si-pass', 'si-go'] }, { wait: 'o-ready' }]);
   // a post without a sent marker has nothing to wait for; the journey ends with the post's own marker
   assert.deepEqual(stepsOf({ name: 'q', route: '/q', ready: 'q-ready', post: true }), [{ wait: 'q-ready' }, { post: 'q-ready' }]);
 });
@@ -81,6 +84,9 @@ test('the installed contract is what the script and the Guard both read', () => 
   assert.deepEqual(c.journeys.map((j) => j.name), ['sign-in', 'overview', 'missions', 'agents', 'evolution', 'settings', 'gm-chat']);
   for (const j of c.journeys) assert.ok(!j.route.includes('//') && /^\/[A-Za-z0-9/_?&=.-]*$/.test(j.route), j.route);
   assert.equal(c.journeys.find((j) => j.name === 'gm-chat')?.post, true);
+  // the sign-in journey reaches its form by markers, never by labels (T2-C2)
+  assert.deepEqual(c.journeys.find((j) => j.name === 'sign-in')?.inputs, ['signin-name', 'signin-password', 'signin-submit']);
+  assert.ok(!/getByLabel|getByRole|getByText|getByPlaceholder/.test(readFileSync(new URL('./journeys.mjs', import.meta.url), 'utf8').replace(/\/\/.*$/gm, '')), 'journeys.mjs must not find elements by label, role or text');
 });
 
 function sources(dir: string): string[] {

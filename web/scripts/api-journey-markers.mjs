@@ -4,8 +4,8 @@
 // same function): it opens each route as the signed-in administrator, waits for each marker to become visible, clicks the first
 // `open` element, and for the chat journey posts one message and waits for it to render as `chat-sent`.
 // Reads ../../evolve/outcomes/journey-contract.json (the checks image carries the Guard's evolve/ copy). The seeded DEMO missions are
-// hidden by the web client, so the script creates its own mission (_mission.mjs). The sign-in journey itself (the real form) is
-// not run here: the session comes from the API; its ready marker is still checked.
+// hidden by the web client, so the script creates its own mission (_mission.mjs). The sign-in journey itself (the real form) is not
+// submitted here: the session comes from the API; its input markers are checked signed out, its ready marker signed in.
 // Run: ./scripts/api-e2e.sh api-journey-markers.mjs  (the base URL comes from _base.mjs; DATA_MODE=api is set here)
 import { chromium } from 'playwright';
 import { readFileSync } from 'node:fs';
@@ -25,11 +25,24 @@ const check = (name, ok, extra = '') => { if (!ok) bad++; console.log(`${ok ? 'P
 const errors = [];
 const ctx = await b.newContext({ viewport: { width: 1440, height: 900 } });
 await ctx.addInitScript(() => { try { localStorage.setItem('axion.data-mode', 'api'); localStorage.setItem('axion.settings.v1', JSON.stringify({ state: { themeMode: 'dark', motion: 'reduced' }, version: 0 })); } catch { /* ignore */ } });
+// the sign-in page's markers (a journey's `inputs`) exist only while signed out: checked in a context with no session, before sign-in
+// (nothing is submitted, so no account is registered)
+const out = await b.newContext({ viewport: { width: 1440, height: 900 } });
+await out.addInitScript(() => { try { localStorage.setItem('axion.data-mode', 'api'); } catch { /* ignore */ } });
+const outPage = await out.newPage();
 await signIn(ctx, 'Luca');
 const p = await ctx.newPage();
 p.on('pageerror', (e) => errors.push(e.message));
 
 try {
+  for (const j of contract.journeys.filter((x) => Array.isArray(x.inputs))) {
+    await outPage.goto(base + j.route, { waitUntil: 'domcontentloaded' });
+    for (const m of j.inputs) {
+      try { await outPage.waitForSelector(sel(m), { state: 'visible', timeout: WAIT }); check(`${j.name}: signed out, ${j.route} shows the input ${m}`, true); }
+      catch (e) { check(`${j.name}: signed out, ${j.route} shows the input ${m}`, false, String(e.message ?? e).split('\n')[0]); }
+    }
+  }
+  await out.close();
   check('the contract has journeys', Array.isArray(contract.journeys) && contract.journeys.length >= 1, String(contract.journeys?.length));
   await p.goto(base + '/overview', { waitUntil: 'domcontentloaded' });
   await settle(p);
@@ -42,6 +55,7 @@ try {
       await settle(p);
       let nonce = '';
       for (const s of stepsOf(j)) {
+        if (s.form) continue; // the sign-in form's markers were checked above, signed out
         if (s.wait) {
           await p.waitForSelector(sel(s.wait), { state: 'visible', timeout: WAIT });
           check(`${j.name}: ${j.route} shows ${s.wait}`, true);

@@ -41,11 +41,22 @@ test('parseContract refuses bad names, routes and sizes', () => {
   assert.equal(parseContract(one({ post: true, sent: 'chat-sent', open: 'o-1', then: 't-1' })).journeys[0].post, true);
 });
 
+test('parseContract: inputs are 1..5 unique markers', () => {
+  assert.deepEqual(parseContract(one({ inputs: ['in-name', 'in-pass', 'in-go'] })).journeys[0].inputs, ['in-name', 'in-pass', 'in-go']);
+  assert.equal(parseContract(one({ inputs: ['aa', 'bb', 'cc', 'dd', 'ee'] })).journeys[0].inputs?.length, 5);
+  assert.equal(parseContract(one({})).journeys[0].inputs, undefined);
+  for (const inputs of [[], ['aa', 'bb', 'cc', 'dd', 'ee', 'ff'], 'in-name', { 0: 'aa' }, null, ['Bad Marker'], ['a'], [7], [null], ['aa', 'aa'], ['aa', ['bb']]]) {
+    assert.throws(() => parseContract(one({ inputs })), /inputs/, JSON.stringify(inputs));
+  }
+});
+
 test('contractMarkers is sorted and unique', () => {
   const c = parseContract(JSON.stringify({ version: 1, journeys: [
     { name: 'zed', route: '/z', ready: 'z-ready', open: 'shared', then: 'z-then' },
     { name: 'abe', route: '/a', ready: 'shared', post: true, sent: 'a-sent' }] }));
   assert.deepEqual(contractMarkers(c), ['a-sent', 'shared', 'z-ready', 'z-then']);
+  const withInputs = parseContract(JSON.stringify({ version: 1, journeys: [{ name: 'si', route: '/o', ready: 'o-ready', inputs: ['si-name', 'si-pass', 'o-ready'] }] }));
+  assert.deepEqual(contractMarkers(withInputs), ['o-ready', 'si-name', 'si-pass']);
 });
 
 test('roundOrder alternates (S6-R13)', () => {

@@ -10,9 +10,9 @@
 // path of the contract: evolve/outcomes/journey-contract.json).
 //
 // Every (round, side) gets a fresh browser context with the axion_dev cookie set before the first navigation. The journey named
-// `sign-in` signs in through the real sign-in form and is the first one; every other journey reuses that context's session. A
-// journey touches the app only through its contract route and the `data-journey="<marker>"` attributes (S6-R12; the sign-in form
-// is the one exception: it is found by its labels). No sleeps: every wait is waitForSelector, 20 s.
+// `sign-in` (required, with three `inputs`) signs in through the real sign-in form and is the first one; every other journey reuses that context's session. A
+// journey touches the app only through its contract route and the `data-journey="<marker>"` attributes (S6-R12), the sign-in form
+// included (the journey's `inputs`: name input, password input, submit button). No sleeps: every wait is waitForSelector, 20 s.
 import { createRequire } from 'node:module';
 import { readFileSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
@@ -60,11 +60,12 @@ export function planRuns(plan) {
 }
 
 /**
- * What one contract journey does after its first navigation, in order: wait for `ready`; click the first `open`; wait for `then`;
+ * What one contract journey does after its first navigation, in order: a journey with `inputs` (the sign-in form: name input,
+ * password input, submit button, all found by marker) fills and submits them first; wait for `ready`; click the first `open`; wait for `then`;
  * post one message into `then` (else `ready`); wait for `sent` (the posted message rendered, never an answer).
  */
 export function stepsOf(j) {
-  const steps = [{ wait: j.ready }];
+  const steps = j.inputs ? [{ form: [...j.inputs] }, { wait: j.ready }] : [{ wait: j.ready }];
   if (j.open) steps.push({ click: j.open });
   if (j.then) steps.push({ wait: j.then });
   if (j.post) steps.push({ post: j.then ?? j.ready });
@@ -107,6 +108,8 @@ function readEnv(env) {
   if (!env.JOURNEY_CONTRACT) throw new Error('journeys: JOURNEY_CONTRACT is not set');
   const contract = JSON.parse(readFileSync(env.JOURNEY_CONTRACT, 'utf8'));
   if (contract?.version !== 1 || !Array.isArray(contract.journeys) || contract.journeys.length < 1) throw new Error('journeys: the contract is not a version 1 contract');
+  const signIn = contract.journeys.find((j) => j.name === SIGN_IN);
+  if (!Array.isArray(signIn?.inputs) || signIn.inputs.length !== 3) throw new Error(`journeys: the contract needs a ${SIGN_IN} journey with three inputs (name, password, submit)`);
   const contexts = planRuns(plan);
   for (const { side } of contexts) {
     if (typeof targets?.[side] !== 'string' || !/^http:\/\/[0-9.]+:\d+$/.test(targets[side].replace(/\/$/, ''))) throw new Error(`journeys: no target for ${side}`);
@@ -119,11 +122,12 @@ function newRecord(signIn) {
   return { signIn, failed: 0, errors: [] };
 }
 
-async function signInStep(page, account) {
-  await page.getByLabel('Name', { exact: true }).waitFor({ state: 'visible', timeout: WAIT_MS });
-  await page.getByLabel('Name', { exact: true }).fill(account.name);
-  await page.getByLabel('Password', { exact: true }).fill(account.password);
-  await page.getByRole('button', { name: 'Connect' }).click({ timeout: WAIT_MS });
+/** the sign-in form by its markers: [name input, password input, submit button] */
+async function signInStep(page, [name, password, submit], account) {
+  await page.waitForSelector(sel(name), { state: 'visible', timeout: WAIT_MS });
+  await page.locator(sel(name)).first().fill(account.name, { timeout: WAIT_MS });
+  await page.locator(sel(password)).first().fill(account.password, { timeout: WAIT_MS });
+  await page.locator(sel(submit)).first().click({ timeout: WAIT_MS });
 }
 
 async function oneJourney(page, j, base, ctx, account) {
@@ -132,10 +136,10 @@ async function oneJourney(page, j, base, ctx, account) {
   let ok = true;
   try {
     await page.goto(base + j.route, { waitUntil: 'domcontentloaded', timeout: WAIT_MS });
-    if (j.name === SIGN_IN) await signInStep(page, account);
     let nonce = '';
     for (const s of stepsOf(j)) {
-      if (s.wait) await page.waitForSelector(sel(s.wait), { state: 'visible', timeout: WAIT_MS });
+      if (s.form) await signInStep(page, s.form, account);
+      else if (s.wait) await page.waitForSelector(sel(s.wait), { state: 'visible', timeout: WAIT_MS });
       else if (s.click) await page.locator(sel(s.click)).first().click({ timeout: WAIT_MS });
       else if (s.post) {
         nonce = `journey ${ctx.round} ${ctx.side} ${Math.random().toString(16).slice(2, 10)}`;
@@ -178,18 +182,9 @@ export async function main(env = process.env) {
           cur.errors.push(signature(text));
         });
         page.on('pageerror', (e) => cur.errors.push(signature(e?.message ?? e)));
-        // the sign-in journey first (when the contract has none, the context is signed in before the first journey, unmeasured)
+        // the sign-in journey first; a failed sign-in fails the rest of this context at once
         const ordered = [...journeys.filter((j) => j.name === SIGN_IN), ...journeys.filter((j) => j.name !== SIGN_IN)];
         let signedIn = false;
-        if (!ordered.some((j) => j.name === SIGN_IN)) {
-          cur = newRecord(true);
-          try {
-            await page.goto(base + journeys[0].route, { waitUntil: 'domcontentloaded', timeout: WAIT_MS });
-            await signInStep(page, account);
-            await page.waitForSelector(sel(journeys[0].ready), { state: 'visible', timeout: WAIT_MS });
-            signedIn = true;
-          } catch (e) { log(`sign-in failed: ${String(e?.message ?? e).split('\n')[0]}`); }
-        }
         for (const j of ordered) {
           cur = newRecord(j.name === SIGN_IN);
           // signing in failed: nothing else can work in this context, and each wait would cost 20 s

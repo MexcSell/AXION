@@ -134,18 +134,18 @@ function ConnectCard() {
       </p>
       <label className="auth-field">
         <span>Name</span>
-        <div className="input-wrap"><UserRound size={16} /><input className="input" autoFocus autoComplete="username" value={name} onChange={(e) => { setName(e.target.value); setErr(''); }} placeholder="Your name" aria-label="Name" /></div>
+        <div className="input-wrap"><UserRound size={16} /><input className="input" autoFocus autoComplete="username" value={name} onChange={(e) => { setName(e.target.value); setErr(''); }} placeholder="Your name" aria-label="Name" data-journey="signin-name" /></div>
       </label>
       <label className="auth-field">
         <span>Password</span>
         <div className="input-wrap"><KeyRound size={16} />
-          <input className="input" type={show ? 'text' : 'password'} autoComplete={known ? 'current-password' : 'new-password'} value={pass} onChange={(e) => { setPass(e.target.value); setErr(''); }} placeholder={known ? 'Your password' : 'Choose a password'} aria-label="Password" />
+          <input className="input" type={show ? 'text' : 'password'} autoComplete={known ? 'current-password' : 'new-password'} value={pass} onChange={(e) => { setPass(e.target.value); setErr(''); }} placeholder={known ? 'Your password' : 'Choose a password'} aria-label="Password" data-journey="signin-password" />
           <button type="button" className="icon-btn xs auth-eye" onClick={() => setShow(!show)} aria-label={show ? 'Hide password' : 'Show password'}>{show ? <EyeOff size={14} /> : <Eye size={14} />}</button>
         </div>
       </label>
       {notice && !err && <div className="auth-err" role="status">{notice}</div>}
       <AnimatePresence>{err && <motion.div className="auth-err" role="alert" initial={{ opacity: 0, height: 0 }} animate={{ opacity: 1, height: 'auto' }} exit={{ opacity: 0, height: 0 }}>{err}</motion.div>}</AnimatePresence>
-      <motion.button type="submit" className="btn primary lg block auth-go" disabled={busy || !name.trim() || !pass} whileTap={{ scale: .97 }}>
+      <motion.button type="submit" className="btn primary lg block auth-go" data-journey="signin-submit" disabled={busy || !name.trim() || !pass} whileTap={{ scale: .97 }}>
         {busy ? <><Loader2 size={17} className="spin" />Connecting…</> : <>Connect<ArrowRight size={17} /></>}
       </motion.button>
     </motion.form>
