@@ -51,6 +51,9 @@ api-results-retry.mjs
 api-review-capacity-retry.mjs
 api-ledger-edit-conflict-reread-retry.mjs
 api-needs-you-stale-retry.mjs
+api-missions-snapshot-retry.mjs
+api-scorecard-throughput-retry.mjs
+api-metric-guard-retry.mjs
 
 # Evolution step 6: the journey markers the outcome check measures (api-journey-markers.mjs) and the Outcome section of Settings › Evolution
 api-journey-markers.mjs
