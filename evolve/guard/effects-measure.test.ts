@@ -129,7 +129,7 @@ function world(o: World = {}) {
   const history = (): HistoryEntry[] => readFileSync(cfg.historyFile, 'utf8').trim().split('\n').map((l) => JSON.parse(l) as HistoryEntry).filter((e) => e.step === 'measure');
   return {
     cfg, f, req, dump, root, evolve, history,
-    run: () => runMeasure(makeEffects(cfg, f.host, ctx).measure(), req),
+    run: (opts: { timeoutMs?: number } = {}) => runMeasure(makeEffects(cfg, f.host, ctx).measure(), req, opts),
     docker: () => f.calls.filter((c) => c.cmd === 'docker'),
     lines: () => f.lines().filter((l) => l.startsWith('docker ')),
   };
@@ -624,4 +624,74 @@ test('invariant 9: everything of the run is removed, also after a boot failure',
   assert.equal(!r.ok && r.failedStep, 'restore');
   assert.deepEqual([...w.f.sim.ctrs.keys()].filter((n) => n.startsWith('axion-measure-')), []);
   assert.deepEqual([...w.f.sim.nets], []);
+});
+
+// ---- fix round 1 (I2): the run's time limits ----
+
+test('fix round 1 (I2): the restore, journeys and personas limits are pinned, and every docker call of the run is bounded by the deadline', async () => {
+  const w = world({ personas: true });
+  assert.equal((await w.run()).ok, true);
+  const calls = w.docker();
+  const cleanupAt = calls.findIndex((c) => c.args[0] === 'rm' && c.args.includes(`${I}-pgb`));
+  const inRun = calls.slice(0, cleanupAt);
+  assert.ok(inRun.length > 30 && inRun.every((c) => typeof c.timeoutMs === 'number' && c.timeoutMs > 0), 'every docker call of the run has a limit');
+  const limitOf = (pred: (c: Call) => boolean) => [...new Set(inRun.filter(pred).map((c) => c.timeoutMs))];
+  assert.deepEqual(limitOf((c) => c.args.includes('pg_restore')), [15 * 60_000], 'restoreTimeoutMs');
+  assert.deepEqual(limitOf((c) => c.args.join(' ') === `start -a ${I}-jour`), [20 * 60_000], 'journeysTimeoutMs');
+  assert.deepEqual(limitOf((c) => c.args.join(' ') === `start -a ${I}-pers`), [30 * 60_000], 'personasTimeoutMs');
+  assert.deepEqual(limitOf((c) => c.args.includes('psql')), [120_000]);
+  // a 10-minute run: nothing may be given more than the time left (the fake clock stands still here, so exactly 10 minutes)
+  const s = world({ personas: true });
+  assert.equal((await s.run({ timeoutMs: 10 * 60_000 })).ok, true);
+  const sc = s.docker();
+  const sIn = sc.slice(0, sc.findIndex((c) => c.args[0] === 'rm' && c.args.includes(`${I}-pgb`)));
+  assert.deepEqual([...new Set(sIn.filter((c) => c.args.includes('pg_restore') || c.args[0] === 'start').map((c) => c.timeoutMs))], [10 * 60_000]);
+  assert.ok(sIn.every((c) => c.timeoutMs! <= 10 * 60_000));
+  assert.ok(s.f.calls.filter((c) => c.cmd === 'git').every((c) => c.timeoutMs === 60_000));
+  // the time left shrinks: 9.5 of 10 minutes gone after the first restore; every later docker call (psql, the hash, the boots,
+  // the health polls, network connect, the judge containers) gets at most the 30 s left, never its own 120 s default
+  const d = world();
+  const run0 = d.f.host.run;
+  let mark = -1;
+  d.f.host.run = async (cmd, args, o) => {
+    const r = await run0(cmd, args, o);
+    if (mark < 0 && args.includes('pg_restore')) { mark = d.f.calls.length; d.f.advance(9.5 * 60_000); }
+    return r;
+  };
+  await d.run({ timeoutMs: 10 * 60_000 });
+  const later = d.f.calls.slice(mark).filter((c) => c.cmd === 'docker');
+  const end = later.findIndex((c) => c.args[0] === 'rm' && c.args.includes(`${I}-pgb`));
+  assert.ok(end > 3, 'the run went on after the restore');
+  for (const c of later.slice(0, end)) assert.ok(c.timeoutMs! <= 30_000, `${c.args.slice(0, 3).join(' ')}: ${c.timeoutMs}`);
+});
+
+test('fix round 1 (I2): once the deadline passes mid-run, the step running fails (ok:false) and everything of the run is removed', async () => {
+  const cases: [string, World, (w: ReturnType<typeof world>) => void, number, string][] = [
+    ['during the restore', {}, (w) => {
+      const run0 = w.f.host.run;
+      w.f.host.run = async (cmd, args, o) => { const r = await run0(cmd, args, o); if (args.includes('pg_restore')) w.f.advance(46 * 60_000); return r; };
+    }, 45 * 60_000, 'restore'],
+    ['waiting for health (no answer): the wait ends at the deadline, not after 180 s', { health: { appc: null } }, () => {}, 60_000, 'boot'],
+    ['a journeys container that came back after the deadline', { personas: true }, (w) => {
+      const run0 = w.f.host.run;
+      w.f.host.run = async (cmd, args, o) => { const r = await run0(cmd, args, o); if (args.join(' ') === `start -a ${I}-jour`) w.f.advance(46 * 60_000); return r; };
+    }, 45 * 60_000, 'boot'],
+  ];
+  for (const [why, o, rig, limit, step] of cases) {
+    const w = world(o);
+    rig(w);
+    const t0 = w.f.host.now();
+    const r = await w.run({ timeoutMs: limit });
+    assert.equal(!r.ok && r.failedStep, step, why);
+    const end = w.history().at(-1)!;
+    assert.deepEqual([end.event, end.ok, end.failedStep, end.metrics], ['end', false, step, undefined], why);
+    assert.deepEqual([...w.f.sim.ctrs.keys()].filter((n) => n.startsWith('axion-measure-')), [], why);
+    assert.deepEqual([...w.f.sim.nets], [], why);
+    assert.deepEqual(w.f.sim.ctrs.get('axion-egress')!.networks, ['axion-edge', 'axion-live'], why);
+    if (step === 'boot' && !o.personas) {
+      assert.ok(w.f.host.now() - t0 <= limit + w.cfg.healthIntervalMs, `${why}: stopped at the deadline (${w.f.host.now() - t0} ms)`);
+    }
+    // the cleanup itself runs past the deadline
+    assert.ok(w.lines().some((l) => l.startsWith('docker rm -f -v ')) && w.lines().at(-1)!.startsWith('docker network rm '), why);
+  }
 });

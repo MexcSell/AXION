@@ -89,7 +89,19 @@ async function smallFile(path: string, max: number): Promise<string | null> {
  */
 export function measureOps(cfg: GuardConfig, host: Host, record: (e: HistoryEntry) => Promise<void>): MeasureEffects {
   const n = names(cfg);
-  const docker: DockerRun = (args: string[], opts?: RunOpts) => host.run('docker', args, { timeoutMs: 120_000, ...opts });
+  /**
+   * the run's deadline (measureTimeoutMs after its start; set by imageKept and sandbox). Every docker call of the run gets
+   * min(its own limit, the time left) and none starts after it: the step running then fails with that step's failedStep.
+   * Only the cleanup (`raw`) runs past it.
+   */
+  let deadline = Number.POSITIVE_INFINITY;
+  const budget = (ms: number) => {
+    const left = deadline - host.now();
+    if (left <= 0) throw new Error('the measure ran out of time (measureTimeoutMs)');
+    return Math.max(1, Math.min(ms, left));
+  };
+  const raw: DockerRun = (args: string[], opts?: RunOpts) => host.run('docker', args, { timeoutMs: 120_000, ...opts });
+  const docker: DockerRun = (args: string[], opts?: RunOpts) => host.run('docker', args, { ...opts, timeoutMs: budget(opts?.timeoutMs ?? 120_000) });
   const must = async (args: string[], opts?: RunOpts): Promise<RunResult> => {
     const r = await docker(args, opts);
     if (r.code !== 0) throw new Error(`docker ${args[0]}${args[0] === 'exec' || args[0] === 'network' ? ` ${args[1]}` : ''}: ${errTail(r)}`);
@@ -107,7 +119,7 @@ export function measureOps(cfg: GuardConfig, host: Host, record: (e: HistoryEntr
   };
   const cleanup = async (args: string[][]) => {
     for (const a of args) {
-      try { await docker(a); } catch (e) { host.log(`measure cleanup docker ${a.join(' ')} failed: ${redact(msg(e), 300)}`); }
+      try { await raw(a); } catch (e) { host.log(`measure cleanup docker ${a.join(' ')} failed: ${redact(msg(e), 300)}`); }
     }
   };
 
@@ -126,7 +138,7 @@ export function measureOps(cfg: GuardConfig, host: Host, record: (e: HistoryEntr
   async function cacheKeys(cand: string, now: number): Promise<{ deps: string; browsers: string }> {
     const files: Record<string, string | Buffer | undefined> = {};
     for (const p of DEPS_INPUTS) {
-      const r = await host.run('git', ['--git-dir', cfg.repo, 'show', `${cand}:${p}`], { timeoutMs: 60_000 });
+      const r = await host.run('git', ['--git-dir', cfg.repo, 'show', `${cand}:${p}`], { timeoutMs: budget(60_000) });
       files[p] = r.code === 0 && !r.stdout.startsWith('[…output truncated…]') ? r.stdout : undefined;
     }
     const installed = (f: string) => readFile(join(cfg.evolveDir, 'docker', f)).catch(() => undefined);
@@ -146,6 +158,7 @@ export function measureOps(cfg: GuardConfig, host: Host, record: (e: HistoryEntr
   }
 
   async function sandbox(plan: SandboxPlan): Promise<SandboxResult> {
+    deadline = plan.deadline;
     // ---- 1. everything that needs no Docker object, before the first one exists ----
     let liveEnv: string;
     try {
@@ -164,9 +177,13 @@ export function measureOps(cfg: GuardConfig, host: Host, record: (e: HistoryEntr
         journeyNames = parseContract(await readFile(join(outcomes, 'journey-contract.json'), 'utf8')).journeys.map((j) => j.name);
       } catch (e) { throw new MeasureError('prepare', `the installed journey contract: ${msg(e)}`); }
     }
-    const keys = await cacheKeys(plan.cand.sha, plan.now);
-    const depsImage = await cachedImage('deps', keys.deps);
-    const browsersImage = plan.journeys ? await cachedImage('browsers', keys.browsers) : null;
+    let depsImage: string;
+    let browsersImage: string | null;
+    try {
+      const keys = await cacheKeys(plan.cand.sha, plan.now);
+      depsImage = await cachedImage('deps', keys.deps);
+      browsersImage = plan.journeys ? await cachedImage('browsers', keys.browsers) : null;
+    } catch (e) { throw e instanceof MeasureError ? e : new MeasureError('image', msg(e)); }
     let worker: string;
     let appUser: string;
     try {
@@ -197,11 +214,6 @@ export function measureOps(cfg: GuardConfig, host: Host, record: (e: HistoryEntr
       if (!copies.some((c) => c.net === net) || !net.startsWith(`${m.id}-n`)) throw new Error(`refusing to touch ${net}: not a network of this measure run`);
       return net;
     };
-    const budget = (ms: number) => {
-      const left = plan.deadline - host.now();
-      if (left <= 0) throw new Error('the measure ran out of time (measureTimeoutMs)');
-      return Math.max(1_000, Math.min(ms, left));
-    };
     /** invariant 7: SQL only inside this run's own postgres containers */
     const psql = async (pg: string, sql: string): Promise<string> => {
       if (!copies.some((c) => c.pg === pg)) throw new Error(`refusing SQL outside this run's postgres: ${pg}`);
@@ -218,13 +230,14 @@ export function measureOps(cfg: GuardConfig, host: Host, record: (e: HistoryEntr
     const appEnvFor = (c: Copy, tok: ChatToken | null) => appEnv({ side: c.side, dbUrl: dbUrl(c), migrate: c.migrate, ...(tok ? { token: tok, egressUrl: cfg.egressUrl } : {}) });
     /** health reporting exactly the copy's commit; a failure logs the app's last lines, redacted */
     const healthy = async (c: Copy) => {
-      const h = await waitHealthy(docker, host, cfg, c.app);
+      const limit = budget(cfg.healthTimeoutMs);
+      const h = await waitHealthy(docker, host, cfg, c.app, limit);
       if (!h.ok) {
         // invariant 5: waitHealthy's reason quotes a cut of the app's own health answer (candidate text): never stored or logged;
         // the reason says only what the Guard saw, the app's last log lines go to the log redacted whole
         const l = await docker(['logs', '--tail', '30', c.app]).catch(() => null);
         if (l) host.log(`measure: ${c.app} (${c.side}) did not boot:\n${redact(`${l.stdout}\n${l.stderr}`.trim(), 3000)}`);
-        const why = (h.reason ?? '').endsWith(' is not running') ? 'the container stopped' : `no healthy answer within ${cfg.healthTimeoutMs} ms`;
+        const why = (h.reason ?? '').endsWith(' is not running') ? 'the container stopped' : `no healthy answer within ${limit} ms`;
         throw new MeasureError('boot', `${c.app} (${c.side}, ${n.app(c.image)}) did not become healthy: ${why}`);
       }
       if (h.commit !== c.sha) {
@@ -250,7 +263,7 @@ export function measureOps(cfg: GuardConfig, host: Host, record: (e: HistoryEntr
     const judge = async (name: string, create: string[], env: Record<string, string>, timeoutMs: number, step: MeasureFailedStep, what: string) => {
       await must(['create', '--name', name, '--network', copies[0].net, ...create], { env });
       for (const c of copies.slice(1)) await must(['network', 'connect', c.net, name]);
-      const r = await docker(['start', '-a', name], { timeoutMs: budget(timeoutMs) });
+      const r = await docker(['start', '-a', name], { timeoutMs });
       if (r.code !== 0) throw new MeasureError(step, `the ${what} container exited ${r.code} (an infrastructure error, never a result): ${outputTail(`${r.stderr}\n${r.stdout}`.trim(), 400)}`);
       return r.stdout;
     };
@@ -266,11 +279,11 @@ export function measureOps(cfg: GuardConfig, host: Host, record: (e: HistoryEntr
           '-v', `${plan.dump}:${DUMP_IN_PG}:ro`, cfg.postgresImage], { env: { POSTGRES_PASSWORD: c.pw } });
       }
       for (const c of copies) {
-        await waitPg(docker, host, cfg, c.pg);
+        await waitPg(docker, host, cfg, c.pg, budget(90_000));
         await psql(c.pg, DROP_SQL);
         // the dump is mode 600, owned by axion: pg_restore reads it as root inside the container
         const r = await docker(['exec', '-u', 'root', c.pg, 'pg_restore', '--no-owner', '--no-acl', '-U', 'postgres', '-d', 'axion', DUMP_IN_PG],
-          { timeoutMs: budget(cfg.restoreTimeoutMs) });
+          { timeoutMs: cfg.restoreTimeoutMs });
         if (r.code !== 0) throw new Error(`pg_restore into ${c.pg}: ${errTail(r)}`);
         if (manifest && Object.keys(manifest).length) {
           const tables = Object.keys(manifest);
@@ -371,9 +384,12 @@ export function measureOps(cfg: GuardConfig, host: Host, record: (e: HistoryEntr
     backupsDir: cfg.backupsDir,
     now: () => host.now(),
     record,
-    async imageKept(tag: string) {
+    async imageKept(tag: string, runDeadline: number) {
+      deadline = runDeadline;
       if (!APP_TAG_RE.test(tag)) return false;
-      return (await docker(['image', 'inspect', '--format', '{{.Id}}', n.app(tag)])).code === 0;
+      try {
+        return (await docker(['image', 'inspect', '--format', '{{.Id}}', n.app(tag)])).code === 0;
+      } catch (e) { throw new MeasureError('image', msg(e)); }
     },
     async checkDump(path: string) {
       // S6-P13's name rule allows ':'; a ':' or ',' in a `-v` source would change the mount spec itself

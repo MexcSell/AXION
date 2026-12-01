@@ -3,7 +3,8 @@
 
 import type { Host, RunOpts, RunResult } from './host.ts';
 
-export type Call = { cmd: string; args: string[]; env?: Record<string, string> };
+/** timeoutMs: the limit the caller gave host.run (step 6 pins the measure timeouts); absent when none was given */
+export type Call = { cmd: string; args: string[]; env?: Record<string, string>; timeoutMs?: number };
 type Answer = Partial<RunResult> | undefined;
 export type Handler = (c: Call) => Answer | Promise<Answer>;
 
@@ -183,7 +184,7 @@ export function fakeHost(handler?: Handler, sim: DockerSim = new DockerSim()) {
   const fetchAnswers = new Map<string, (string | Error | { status: number; body: string })[]>();
   const host: Host = {
     async run(cmd: string, args: string[], opts?: RunOpts): Promise<RunResult> {
-      const c: Call = { cmd, args: [...args], ...(opts?.env ? { env: { ...opts.env } } : {}) };
+      const c: Call = { cmd, args: [...args], ...(opts?.env ? { env: { ...opts.env } } : {}), ...(opts?.timeoutMs !== undefined ? { timeoutMs: opts.timeoutMs } : {}) };
       calls.push(c);
       const r = (await handler?.(c)) ?? sim.handle(c);
       return { code: 0, stdout: '', stderr: '', ...r };

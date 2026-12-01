@@ -431,26 +431,55 @@ function mapAnswers(m: MeasureMetrics, f: (a: ChatAnswer) => ChatAnswer): Measur
 }
 
 /**
- * The end line within MEASURE_BOUNDS.endLineBytes: kept as it is when it fits; else the answers are cut (to 200 characters,
- * then emptied), then the judge's reasons; the verdict inputs (journeys, scores, counts, facts) are never trimmed. Still too
- * big: error 'prepare' (no metrics rather than metrics with a hole).
+ * The longest prefix of `s` whose JSON string body is at most `maxBytes` UTF-8 bytes (an escaped `"` or `\\` counts 2, a CJK
+ * character 3), never ending in half a surrogate pair. Deterministic: the same signature always gives the same cut, so equal
+ * signatures stay equal (the verdict's console rule matches them across runs).
+ */
+export function cutToBytes(s: string, maxBytes: number): string {
+  const size = (x: string) => Buffer.byteLength(JSON.stringify(x)) - 2;
+  if (size(s) <= maxBytes) return s;
+  let lo = 0;
+  let hi = s.length;
+  while (lo < hi) {
+    const mid = Math.ceil((lo + hi) / 2);
+    if (size(s.slice(0, mid)) <= maxBytes) lo = mid; else hi = mid - 1;
+  }
+  let out = s.slice(0, lo);
+  const last = out.charCodeAt(out.length - 1);
+  if (last >= 0xd800 && last <= 0xdbff) out = out.slice(0, -1);
+  return out;
+}
+
+/** the byte caps fitEndLine cuts every console signature to, one after the other (MEASURE_BOUNDS.signature is in UTF-16 units) */
+export const SIGNATURE_BYTE_STEPS = [120, 60, 30, 16] as const;
+
+/**
+ * The end line within MEASURE_BOUNDS.endLineBytes, for any candidate output: kept as it is when it fits; else the answers are
+ * cut (to 200 characters, then emptied), then the judge's reasons; then every console signature is cut to 120, 60, 30 and 16
+ * bytes (cutToBytes: deterministic, the same cap for all, so equal signatures stay equal; the count of each run's signatures,
+ * the scores, counts and journey numbers are never touched). If it still does not fit, error 'journeys' (the candidate's
+ * console output, never the Guard's own fault).
  */
 export function fitEndLine(e: HistoryEntry): HistoryEntry {
   const max = MEASURE_BOUNDS.endLineBytes;
-  if (lineBytes(e) <= max || !e.metrics) {
-    if (lineBytes(e) <= max) return e;
-    throw new MeasureError('prepare', `the end line is over ${max} bytes`);
-  }
-  const steps: ((a: ChatAnswer) => ChatAnswer)[] = [
+  if (lineBytes(e) <= max) return e;
+  if (!e.metrics) throw new MeasureError('prepare', `the end line is over ${max} bytes`);
+  const answerSteps: ((a: ChatAnswer) => ChatAnswer)[] = [
     (a) => ({ ...a, answer: a.answer.slice(0, 200) }),
     (a) => ({ ...a, answer: '' }),
     (a) => ({ ...a, answer: '', why: '' }),
   ];
-  for (const f of steps) {
-    const cut: HistoryEntry = { ...e, metrics: mapAnswers(e.metrics, f) };
+  let m: MeasureMetrics = e.metrics;
+  for (const f of answerSteps) {
+    m = mapAnswers(e.metrics, f);
+    const cut: HistoryEntry = { ...e, metrics: m };
     if (lineBytes(cut) <= max) return cut;
   }
-  throw new MeasureError('prepare', `the measure metrics do not fit the ${max}-byte end line even without the answer texts`);
+  for (const cap of SIGNATURE_BYTE_STEPS) {
+    const cut: HistoryEntry = { ...e, metrics: { ...m, journeys: m.journeys.map((j) => ({ ...j, consoleErrors: j.consoleErrors.map((x) => cutToBytes(x, cap)) })) } };
+    if (lineBytes(cut) <= max) return cut;
+  }
+  throw new MeasureError('journeys', `the journeys' console signatures do not fit the ${max}-byte end line even cut to ${SIGNATURE_BYTE_STEPS.at(-1)} bytes each`);
 }
 
 // ---- the run ----
@@ -481,8 +510,8 @@ export interface MeasureEffects {
   readonly backupsDir: string;
   now(): number;
   record(e: HistoryEntry): Promise<void>;
-  /** whether `<p>-app:<tag>` exists (docker image inspect) */
-  imageKept(tag: string): Promise<boolean>;
+  /** whether `<p>-app:<tag>` exists (docker image inspect), bounded by the run's `deadline` */
+  imageKept(tag: string, deadline: number): Promise<boolean>;
   /** S6-P13: the dump is a regular file with no symbolic link on its path; throws error 'backup' */
   checkDump(path: string): Promise<void>;
   /** steps 1 (the cached images) to 7 (cleanup); throws MeasureError for its phase */
@@ -523,7 +552,9 @@ export async function runMeasure(fx: MeasureEffects, req: MeasureRequest, o: { t
   const kind: 'ab' | 'chat' = req.chatOnly ? 'chat' : 'ab';
   const what = req.chatOnly ? `chat check of ${req.cand}` : `${req.cand} against ${req.base === req.cand ? 'itself (A/A)' : req.base}${req.personas ? ' with personas' : ''}`;
   const started = fx.now();
-  await fx.record({ at: at(), sha: req.cand, step: 'measure', event: 'start', detail: `measure ${what}` });
+  // the whole run's limit (measureTimeoutMs): every docker call of the run is bounded by it, from the image checks on
+  const deadline = started + (o.timeoutMs ?? MEASURE_TIMEOUT_MS);
+  await fx.record({ at: new Date(started).toISOString(), sha: req.cand, step: 'measure', event: 'start', detail: `measure ${what}` });
   try {
     // 1. the kept app images (nothing is started before they, the dump and the cached images are known)
     if (req.chatOnly && (req.state?.activeSha !== req.cand)) throw new MeasureError('image', `--chat-only measures the live commit; ${req.cand} is not live`);
@@ -532,7 +563,7 @@ export async function runMeasure(fx: MeasureEffects, req: MeasureRequest, o: { t
     const baseImage = req.base === null ? null : imageOf(req.state, req.base);
     if (req.base !== null && baseImage === null) throw new MeasureError('image', `base image of ${req.base} not kept (state.json keeps the active and the previous one)`);
     for (const tag of new Set([candImage, ...(baseImage ? [baseImage] : [])])) {
-      if (!(await fx.imageKept(tag))) throw new MeasureError('image', `${tag === candImage ? 'candidate' : 'base'} image ${tag} not kept (docker has no such image)`);
+      if (!(await fx.imageKept(tag, deadline))) throw new MeasureError('image', `${tag === candImage ? 'candidate' : 'base'} image ${tag} not kept (docker has no such image)`);
     }
     const dump = findDump(req.historyText, req.chatOnly ? null : req.cand, fx.backupsDir);
     await fx.checkDump(dump);
@@ -540,7 +571,7 @@ export async function runMeasure(fx: MeasureEffects, req: MeasureRequest, o: { t
       kind,
       cand: { sha: req.cand, image: candImage, migrate: migrateFlag('cand', req.cand, req.base, req.chatOnly) },
       base: req.base === null || baseImage === null ? null : { sha: req.base, image: baseImage, migrate: migrateFlag('base', req.cand, req.base, req.chatOnly) },
-      dump, journeys: !req.chatOnly, personas: req.personas || req.chatOnly, now: req.now, deadline: started + (o.timeoutMs ?? MEASURE_TIMEOUT_MS),
+      dump, journeys: !req.chatOnly, personas: req.personas || req.chatOnly, now: req.now, deadline,
     };
     const r = await fx.sandbox(plan);
     // the core does not trust its effects for the count rule (S6-R16)

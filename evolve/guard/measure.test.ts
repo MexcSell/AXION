@@ -9,7 +9,7 @@ import { JOURNEYS_RESULT_MARK, MEASURE_BOUNDS, PERSONAS_RESULT_MARK, roundOrder 
 import type { JourneyRun, MeasureMetrics, PersonaTranscript, Side } from './measure-types.ts';
 import {
   ACCOUNTS, accountsSql, answersAskedSql, answersCausedSql, appEnv, ARGON2_RE, chatTokenFrom, countFrom, DEV_COOKIE_RE, devCookie, factsFrom,
-  FACTS_SQL, findDump, fitEndLine, HASH_JS, imageOf, journeysFromStdout, manifestCounts, MeasureError, migrateFlag, personasFromStdout,
+  cutToBytes, FACTS_SQL, findDump, fitEndLine, HASH_JS, MEASURE_TIMEOUT_MS, SIGNATURE_BYTE_STEPS, imageOf, journeysFromStdout, manifestCounts, MeasureError, migrateFlag, personasFromStdout,
   restoreCountsSql, RESULT_LINE_MAX_BYTES, runMeasure, STAMP_SQL, TENANT,
 } from './measure.ts';
 import type { MeasureEffects, SandboxPlan, SandboxResult } from './measure.ts';
@@ -294,7 +294,7 @@ function metrics(answer = 'a', why = 'w'): MeasureMetrics {
 }
 const endOf = (m: MeasureMetrics): HistoryEntry => ({ at: 'x', sha: CAND, step: 'measure', event: 'end', ok: true, detail: 'd', metrics: m });
 
-test('fitEndLine: a line within endLineBytes is kept; otherwise answers are cut first, then the reasons; still too big is an error', () => {
+test('fitEndLine: a line within endLineBytes is kept; otherwise answers are cut first, then the reasons; still too big is error journeys', () => {
   const small = endOf(metrics());
   assert.deepEqual(fitEndLine(small), small);
   const big = fitEndLine(endOf(metrics('A'.repeat(600), 'W'.repeat(200))));
@@ -307,8 +307,51 @@ test('fitEndLine: a line within endLineBytes is kept; otherwise answers are cut 
   const a = cut.metrics!.chat!.cand.personas[0].answers[0];
   assert.ok(a.answer.length < 600, 'answers go first');
   assert.equal(cut.metrics!.journeys[0].consoleErrors.length, 10, 'verdict inputs are never trimmed');
-  m.journeys = Array.from({ length: 80 }, (_, i) => run(1, 'cand', `j${i}`, { consoleErrors: Array.from({ length: 10 }, () => 'E'.repeat(200)) }));
-  assert.throws(() => fitEndLine(endOf(m)), (e: unknown) => e instanceof MeasureError && e.failedStep === 'prepare');
+  // fix round 1 (I1): more runs than any contract gives (10 journeys × 6) that do not fit even at the smallest signature cut:
+  // the candidate's console output, error journeys, never 'prepare' (the Guard's own fault)
+  m.journeys = Array.from({ length: 1500 }, (_, i) => run(1, 'cand', `j${i}`, { consoleErrors: Array.from({ length: 10 }, () => 'E'.repeat(200)) }));
+  assert.throws(() => fitEndLine(endOf(m)), (e: unknown) => e instanceof MeasureError && e.failedStep === 'journeys');
+});
+
+test('fix round 1 (I1): multi-byte and JSON-escaped console signatures that overflow the end line are cut by bytes, the same way for equal signatures; the line always fits', () => {
+  // a 6-journey contract (the design's size): 36 runs × 10 signatures × 200 UTF-16 units; CJK is 3 bytes a unit, an emoji 4 bytes
+  // per 2 units, `"` and `\\` 2 bytes each in JSON
+  const kinds = ['漢'.repeat(200), '"\\'.repeat(100), `${'😀'.repeat(99)}x`, `TypeError: ${'字'.repeat(189)}`];
+  const sigs = (r: number) => Array.from({ length: 10 }, (_, k) => `${kinds[k % kinds.length].slice(0, 199)}${k}`);
+  const m = metrics();
+  m.chat = null;
+  m.journeys = roundOrder().flatMap((sides, i) => sides.flatMap((side) => ['a', 'b', 'c', 'd', 'e', 'f'].map((j) => run(i + 1, side, `journey-${j}`, { consoleErrors: sigs(i) }))));
+  const e = endOf(m);
+  assert.ok(Buffer.byteLength(JSON.stringify(e)) > MEASURE_BOUNDS.endLineBytes, 'it overflows uncut (the old code gave failedStep prepare)');
+  const cut = fitEndLine(e);
+  assert.ok(Buffer.byteLength(JSON.stringify(cut)) <= MEASURE_BOUNDS.endLineBytes);
+  const c = cut.metrics!;
+  assert.equal(c.journeys.length, 36);
+  for (const [i, j] of c.journeys.entries()) {
+    assert.equal(j.consoleErrors.length, 10, 'the count of signatures is never trimmed');
+    j.consoleErrors.forEach((x, k) => {
+      assert.ok(m.journeys[i].consoleErrors[k].startsWith(x), 'a prefix of the signature');
+      assert.ok(x.length > 0);
+      const last = x.charCodeAt(x.length - 1);
+      assert.ok(!(last >= 0xd800 && last <= 0xdbff), 'never half a surrogate pair');
+      assert.equal(x, c.journeys[0].consoleErrors[k], 'equal signatures stay equal in every run (rule 3 still matches them)');
+    });
+  }
+  // deterministic and byte-bounded: the same cut for the same text, at most the cap in JSON bytes
+  for (const cap of SIGNATURE_BYTE_STEPS) {
+    for (const k of kinds) {
+      const x = cutToBytes(k, cap);
+      assert.equal(x, cutToBytes(k, cap));
+      assert.ok(Buffer.byteLength(JSON.stringify(x)) - 2 <= cap, `${cap}: ${x}`);
+    }
+  }
+  assert.equal(cutToBytes('abc', 16), 'abc');
+  // through the core: such a candidate is measured (ok:true), not a 'prepare' error
+  const { fx, lines } = fakeFx({ sandbox: async () => ({ facts: { missionsByStatus: {}, agents: 1, openMissions: [], pendingApprovals: 0 }, journeys: m.journeys, chat: null }) });
+  return runMeasure(fx, REQ).then((r) => {
+    assert.equal(r.ok, true, JSON.stringify(r).slice(0, 300));
+    assert.ok(Buffer.byteLength(JSON.stringify(lines.at(-1))) <= MEASURE_BOUNDS.endLineBytes);
+  });
 });
 
 // ---- runMeasure with a fake MeasureEffects ----
@@ -342,8 +385,12 @@ test('runMeasure: start and end lines; the end line carries the metrics; the san
   assert.ok(Number.isInteger(m.seconds) && m.seconds >= 0);
   assert.deepEqual(plans[0], {
     kind: 'ab', cand: { sha: CAND, image: CAND_IMG, migrate: true }, base: { sha: BASE, image: BASE_IMG, migrate: false },
-    dump: `${BACKUPS}/axion-20261201T090000Z.dump`, journeys: true, personas: false, now: REQ.now, deadline: plans[0].deadline,
+    dump: `${BACKUPS}/axion-20261201T090000Z.dump`, journeys: true, personas: false, now: REQ.now, deadline: Date.parse(lines[0].at) + MEASURE_TIMEOUT_MS,
   });
+  // fix round 1 (I2): the deadline is the run's start plus measureTimeoutMs (the CLI passes the configured one)
+  const t = fakeFx();
+  await runMeasure(t.fx, REQ, { timeoutMs: 600_000 });
+  assert.equal(t.plans[0].deadline, Date.parse(t.lines[0].at) + 600_000);
   assert.ok(!lines.some((l) => l.event === 'outcome' || 'outcome' in l), 'never an outcome line');
 });
 

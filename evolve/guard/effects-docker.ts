@@ -171,13 +171,13 @@ export async function waitHealthy(docker: DockerRun, host: Host, cfg: GuardConfi
   }
 }
 
-/** waits until the throw-away postgres `name` accepts connections (90 s) */
-export async function waitPg(docker: DockerRun, host: Host, _cfg: GuardConfig, name: string): Promise<void> {
+/** waits until the throw-away postgres `name` accepts connections (90 s, or `timeoutMs`) */
+export async function waitPg(docker: DockerRun, host: Host, _cfg: GuardConfig, name: string, timeoutMs = 90_000): Promise<void> {
   const start = host.now();
   for (;;) {
     const r = await docker(['exec', name, 'pg_isready', '-U', 'postgres', '-h', '127.0.0.1']);
     if (r.code === 0) return;
-    if (host.now() - start >= 90_000) throw new Error(`throw-away postgres ${name} not ready: ${errTail(r)}`);
+    if (host.now() - start >= timeoutMs) throw new Error(`throw-away postgres ${name} not ready: ${errTail(r)}`);
     await host.sleep(1_000);
   }
 }
