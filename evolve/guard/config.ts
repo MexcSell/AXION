@@ -27,6 +27,8 @@ export type GuardConfig = {
   /** R31: the non-login user (or numeric uid:gid) the checks container and the candidate's web build run as */
   workerUser: string;
   egressUrl: string;
+  /** step 6: the egress container's name, the host of egressUrl (an axion name: measure connects it to its own networks only) */
+  egressName: string;
   liveEnvFile: string;
   backupScript: string;
   /** the Guard's installed evolve/ directory (trusted copy) */
@@ -67,6 +69,11 @@ export type GuardConfig = {
   checksTimeoutMs: number;
   backupTimeoutMs: number;
   migrateTimeoutMs: number;
+  /** step 6 (`axion-guard measure`): the whole run, the journeys container, the personas container, one pg_restore */
+  measureTimeoutMs: number;
+  journeysTimeoutMs: number;
+  personasTimeoutMs: number;
+  restoreTimeoutMs: number;
 };
 
 const NAME_RE = /^[a-z_][a-z0-9_-]*$/;
@@ -104,6 +111,9 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
   };
   const egress = get('AXION_GUARD_EGRESS', 'http://axion-egress:3128');
   if (!EGRESS_RE.test(egress)) throw new Error(`AXION_GUARD_EGRESS must look like http://<host>:<port>, got ${JSON.stringify(egress)}`);
+  // step 6: measure connects and disconnects this container by name (R14: only an axion name)
+  const egressName = egress.slice('http://'.length, egress.lastIndexOf(':'));
+  if (!AXION_NAME_RE.test(egressName)) throw new Error(`AXION_GUARD_EGRESS's host must match ${AXION_NAME_RE.source} (the egress container's name), got ${JSON.stringify(egressName)}`);
   const count = (k: string, d: number) => {
     const v = get(k, String(d));
     if (!/^\d{1,6}$/.test(v)) throw new Error(`${k} must be a whole number, got ${JSON.stringify(v)}`);
@@ -133,6 +143,7 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
       return v;
     })(),
     egressUrl: egress,
+    egressName,
     liveEnvFile: path('AXION_GUARD_LIVE_ENV', join(root, 'secrets', 'live.env')),
     backupScript: path('AXION_GUARD_BACKUP_SCRIPT', join(root, 'guard', 'evolve', 'backup.sh')),
     evolveDir,
@@ -164,6 +175,10 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
     checksTimeoutMs: 30 * 60_000,
     backupTimeoutMs: 30 * 60_000,
     migrateTimeoutMs: 15 * 60_000,
+    measureTimeoutMs: 45 * 60_000,
+    journeysTimeoutMs: 20 * 60_000,
+    personasTimeoutMs: 30 * 60_000,
+    restoreTimeoutMs: 15 * 60_000,
   };
 }
 
@@ -180,5 +195,15 @@ export function names(cfg: GuardConfig) {
     checks: (tag: string) => `${p}-checks:${tag}`,
     /** the cached dependency and browser images (`deps-<key>`, `browsers-<key>`; fast deploy), and old per-build stage tags */
     build: (tag: string) => `${p}-build:${tag}`,
+    /**
+     * step 6: every Docker object of one `axion-guard measure` run, `<p>-measure-<8hex>` plus a suffix (sweepLeftovers knows
+     * them): one network per copy (-nb base, -nc candidate), its postgres and app, the hash, journeys and personas containers
+     */
+    measure: (id: string) => {
+      if (!/^[0-9a-f]{8}$/.test(id)) throw new Error(`not a measure run id: ${JSON.stringify(id)}`);
+      const r = `${p}-measure-${id}`;
+      return { id: r, nb: `${r}-nb`, nc: `${r}-nc`, pgb: `${r}-pgb`, pgc: `${r}-pgc`, appb: `${r}-appb`, appc: `${r}-appc`,
+        hash: `${r}-hash`, jour: `${r}-jour`, pers: `${r}-pers` };
+    },
   };
 }

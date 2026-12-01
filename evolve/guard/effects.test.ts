@@ -5,7 +5,7 @@ import { mkdtempSync, writeFileSync, readFileSync, existsSync, mkdirSync, readdi
 import { spawnSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { loadConfig } from './config.ts';
+import { loadConfig, names } from './config.ts';
 import type { GuardConfig } from './config.ts';
 import { makeEffects, acquireLock, renderFrontConf } from './effects.ts';
 import { browsersCacheKey, browsersCacheKeyOf, depsCacheKey, depsCacheKeyOf, DEPS_INPUTS, isoWeek } from './effects-docker.ts';
@@ -1460,4 +1460,47 @@ test('readLogTail (review minor 5): a swap after the lstat is caught by the inod
   writeFileSync(join(d, 'a', 'g.log'), 'MARKER through a link\n');
   assert.equal(await readLogTail(d, ['a', 'g.log'], 100, { afterLstat: () => { renameSync(join(d, 'a'), join(d, 'b')); symlinkSync(join(d, 'b'), join(d, 'a')); } }), null);
   assert.equal(readFileSync(join(d, 'a', 'g.log'), 'utf8'), 'MARKER through a link\n', 'the file was reachable: only the fd path check refused it');
+});
+
+test('sweep removes measure leftovers and disconnects the egress first', async () => {
+  const cfg = tmpCfg();
+  const f = fakeHost((c) => {
+    const a = c.args.join(' ');
+    if (a === 'ps -a --format {{.Names}}') {
+      return { stdout: ['axion-measure-0a1b2c3d-pgb', 'axion-measure-0a1b2c3d-appc', 'axion-measure-0a1b2c3d-jour', 'axion-measure-0a1b2c3d-pers',
+        'axion-measure-0a1b2c3d-hash', 'axion-measure-0a1b2c3d-pgc', 'axion-measure-0a1b2c3d-appb', 'axion-measure-0a1b2c3d', 'axion-measure-0a1b2c3d-run',
+        'axion-measure-zzzzzzzz-pgb', 'axion-trial-measure-0a1b2c3d-pgb', 'axion-egress', 'axion-blue'].join('\n') + '\n' };
+    }
+    if (a === 'network ls --format {{.Name}}') return { stdout: 'axion-live\naxion-edge\naxion-measure-0a1b2c3d-nb\naxion-measure-0a1b2c3d-nc\naxion-checks-0a1b2c3d\naxion-measure-0a1b2c3d-nx\n' };
+    return undefined;
+  });
+  const removed = await makeEffects(cfg, f.host, { frontPort: 5290, database: 'axion' }).sweepLeftovers();
+  assert.deepEqual(f.lines(), [
+    'docker ps -a --format {{.Names}}',
+    'docker rm -f -v axion-measure-0a1b2c3d-pgb axion-measure-0a1b2c3d-appc axion-measure-0a1b2c3d-jour axion-measure-0a1b2c3d-pers axion-measure-0a1b2c3d-hash axion-measure-0a1b2c3d-pgc axion-measure-0a1b2c3d-appb',
+    'docker network ls --format {{.Name}}',
+    // invariant 8: the shared egress leaves only the measure networks, before they go (a network with an endpoint cannot be removed)
+    'docker network disconnect -f axion-measure-0a1b2c3d-nb axion-egress',
+    'docker network disconnect -f axion-measure-0a1b2c3d-nc axion-egress',
+    'docker network rm axion-measure-0a1b2c3d-nb axion-measure-0a1b2c3d-nc axion-checks-0a1b2c3d',
+    'docker volume ls --format {{.Name}}',
+  ]);
+  assert.equal(removed.length, 10);
+  // the egress name comes from the configured egress URL (an axion name; anything else is refused by loadConfig)
+  assert.equal(cfg.egressName, 'axion-egress');
+  assert.equal(loadConfig({ AXION_GUARD_EGRESS: 'http://axion-trial-egress:3128' }).egressName, 'axion-trial-egress');
+  for (const bad of ['http://egress:3128', 'http://axion-egress.local:3128', 'http://10.0.0.1:3128']) {
+    assert.throws(() => loadConfig({ AXION_GUARD_EGRESS: bad }), /AXION_GUARD_EGRESS/, bad);
+  }
+});
+
+test('config (step 6): measure timeouts and the measure names', () => {
+  const c = loadConfig({});
+  assert.deepEqual([c.measureTimeoutMs, c.journeysTimeoutMs, c.personasTimeoutMs, c.restoreTimeoutMs], [45 * 60_000, 20 * 60_000, 30 * 60_000, 15 * 60_000]);
+  const m = names(c).measure('0a1b2c3d');
+  assert.deepEqual(m, { id: 'axion-measure-0a1b2c3d', nb: 'axion-measure-0a1b2c3d-nb', nc: 'axion-measure-0a1b2c3d-nc', pgb: 'axion-measure-0a1b2c3d-pgb',
+    pgc: 'axion-measure-0a1b2c3d-pgc', appb: 'axion-measure-0a1b2c3d-appb', appc: 'axion-measure-0a1b2c3d-appc', hash: 'axion-measure-0a1b2c3d-hash',
+    jour: 'axion-measure-0a1b2c3d-jour', pers: 'axion-measure-0a1b2c3d-pers' });
+  assert.throws(() => names(c).measure('0A1B2C3D'));
+  assert.throws(() => names(c).measure('../x'));
 });

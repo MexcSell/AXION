@@ -776,16 +776,20 @@ export function dockerOps(cfg: GuardConfig, host: Host, ctx: DeployContext) {
 
     /**
      * Under the lock, before a deploy: removes what a killed Guard left behind: throw-away containers (with their anonymous
-     * volumes), networks and volumes named <prefix>-checks-<id>…, <prefix>-boot-<id>…, <prefix>-migrate-<id>, and the
-     * work dir's contents (build contexts, checks output, derived env files). Returns what it removed.
+     * volumes), networks and volumes named <prefix>-checks-<id>…, <prefix>-boot-<id>…, <prefix>-migrate-<id>, step 6's
+     * <prefix>-measure-<id>-<nb|nc|pgb|pgc|appb|appc|hash|jour|pers>, and the work dir's contents (build contexts, checks output,
+     * derived env files). The shared egress is disconnected from a measure network before it goes (invariant 8: only from
+     * those). Returns what it removed.
      */
     async sweepLeftovers(): Promise<string[]> {
-      const re = new RegExp(`^${cfg.prefix}-(checks|boot|migrate)-[0-9a-f]{8}(-(pg|run|app|sock))?$`);
+      const re = new RegExp(`^${cfg.prefix}-((checks|boot|migrate)-[0-9a-f]{8}(-(pg|run|app|sock))?|measure-[0-9a-f]{8}-(nb|nc|pgb|pgc|appb|appc|hash|jour|pers))$`);
+      const measureNet = new RegExp(`^${cfg.prefix}-measure-[0-9a-f]{8}-n[bc]$`);
       const list = async (args: string[]) => (await must(args)).stdout.split('\n').map((l) => l.trim()).filter((l) => re.test(l));
       const removed: string[] = [];
       const ctrs = await list(['ps', '-a', '--format', '{{.Names}}']);
       if (ctrs.length) { await cleanup([['rm', '-f', '-v', ...ctrs]]); removed.push(...ctrs); }
       const nets = await list(['network', 'ls', '--format', '{{.Name}}']);
+      for (const net of nets.filter((x) => measureNet.test(x))) await cleanup([['network', 'disconnect', '-f', net, cfg.egressName]]);
       if (nets.length) { await cleanup([['network', 'rm', ...nets]]); removed.push(...nets.map((x) => `network ${x}`)); }
       const vols = await list(['volume', 'ls', '--format', '{{.Name}}']);
       if (vols.length) { await cleanup([['volume', 'rm', ...vols]]); removed.push(...vols.map((x) => `volume ${x}`)); }

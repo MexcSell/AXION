@@ -7,7 +7,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { main, parseArgs, UsageError } from './cli.ts';
-import { candidateBuildFailed, failureTail, ImageBuildError, isServerTestPath, resultsFromSummary, runTest, SERVER_TEST_RE, summaryFromStdout, TAIL_MAX_CHARS,
+import { candidateBuildFailed, failureTail, ImageBuildError, redactUntrusted, isServerTestPath, resultsFromSummary, runTest, SERVER_TEST_RE, summaryFromStdout, TAIL_MAX_CHARS,
   TAIL_MAX_FILES, TAIL_PREFIX, tailLogParts, tailSecretForms, TestFailed, testChanges, withTails } from './test-run.ts';
 import type { TestFileResult } from './test-run.ts';
 import type { TestEffects } from './test-run.ts';
@@ -962,4 +962,21 @@ test('run-checks.sh scripts mode with AXION_CHECKS_TAILS=1 (review I1): a script
   assert.deepEqual([t['web/scripts/api-block.mjs'].exit, t['web/scripts/api-forge.mjs'].exit, t['server/test/ok.test.ts'].exit], [0, 3, 0]);
   assert.deepEqual(resultsFromSummary(swept(r.summary), { scripts: ['api-block.mjs', 'api-forge.mjs'], serverTests: ['server/test/ok.test.ts'] }).map((x) => x.pass),
     [true, false, true]);
+});
+
+test('redactUntrusted (step 6): failureTail\'s machinery on the whole text, then at most max characters from its start', () => {
+  const secret = 'Zx9-secret-value-42';
+  assert.equal(redactUntrusted(`a \u001b[31mred\u001b[0m ${secret} b\u0000c`, [secret], 100), 'a red [redacted] bc');
+  // redacted first, then cut: a secret at the cut is never half kept
+  const cut = redactUntrusted(`${'x'.repeat(10)}${secret}`, [secret], 14);
+  assert.equal(cut, `${'x'.repeat(10)}[red`);
+  assert.ok(!cut.includes('Zx9'));
+  // the known shapes, the split-by-control-character case, base64 and reversed forms (the tail's list)
+  assert.equal(redactUntrusted('key sk-ant-api03-ABCDEFGHIJKLMNOP and postgresql://u:pw@h/db', [], 200), 'key [redacted] and postgresql://[redacted]@h/db');
+  assert.equal(redactUntrusted(`Zx9-sec\u0007ret-value-42 ${Buffer.from(secret).toString('base64')} ${[...secret].reverse().join('')}`, [secret], 200), '[redacted] [redacted] [redacted]');
+  // never half a surrogate pair; '' when nothing is left
+  assert.equal(redactUntrusted('ab😀', [], 3), 'ab');
+  assert.equal(redactUntrusted('\u0000\u0001 ', [], 10), '');
+  // failureTail is unchanged by the extraction
+  assert.equal(failureTail(`x ${secret} y`, false, [secret]), `${TAIL_PREFIX}x [redacted] y`);
 });

@@ -39,6 +39,8 @@ import type { ChangeStatus } from './classify.ts';
 import { readState, writeState, STEPS } from './state.ts';
 import type { GuardState, Slot, Step } from './state.ts';
 import type { TestFileResult } from './test-run.ts';
+import type { MeasureMetrics } from './measure-types.ts';
+import type { MeasureFailedStep } from './measure.ts';
 
 export { STEPS };
 export type { Step, Slot, GuardState, ChangeStatus };
@@ -62,14 +64,15 @@ export type Outcome = 'live' | 'rejected' | 'rolled_back' | 'needs_owner';
 export type HistoryEntry = {
   at: string;
   sha: string;
-  step: Step | 'test';
+  /** step 6: `axion-guard measure` writes only `measure` start/end lines (measure.ts) */
+  step: Step | 'test' | 'measure';
   event: 'start' | 'end' | 'outcome';
   ok?: boolean;
   detail?: string;
   /** 'reverted': `axion-guard revert` went back to the previous commit */
   outcome?: Outcome | 'reverted';
   /** 'prepare': only on a `test` end line (S4-R27: the Guard's own preparation of a build failed, not the commit's image) */
-  failedStep?: Step | 'prepare';
+  failedStep?: Step | 'prepare' | MeasureFailedStep;
   reason?: string;
   image?: string;
   hits?: string[];
@@ -82,6 +85,11 @@ export type HistoryEntry = {
   /** `test` end (m4): the owner's approval this run used ({sha, base}) and the protected hits it covered */
   approved?: { sha: string; base: string };
   approvedHits?: string[];
+  /**
+   * step 6: `measure` end (ok:true) only: the run's metrics (measure-types.ts), its untrusted texts already stripped, redacted
+   * and bounded; the line is at most MEASURE_BOUNDS.endLineBytes. The runner's verdict reads them only from here (invariant 6)
+   */
+  metrics?: MeasureMetrics;
 };
 
 export interface Effects {

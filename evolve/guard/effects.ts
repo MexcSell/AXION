@@ -12,6 +12,8 @@ import { gitOps } from './effects-git.ts';
 import { dockerOps } from './effects-docker.ts';
 import type { DeployContext } from './effects-docker.ts';
 import type { TestFileResult, TestFiles } from './test-run.ts';
+import { measureOps } from './effects-measure.ts';
+import type { MeasureEffects } from './measure.ts';
 
 export { renderFrontConf } from './effects-docker.ts';
 export type { DeployContext };
@@ -31,6 +33,8 @@ export type GuardEffects = Effects & {
    * (step 5, `--tails`): failing files may carry a redacted `tail` of their own log
    */
   testChecks(image: string, t: TestFiles, o?: { tails: true }): Promise<{ results: TestFileResult[] }>;
+  /** step 6 (`axion-guard measure`): the sandbox effects of one run (effects-measure.ts); `record` is this Guard's history */
+  measure(): MeasureEffects;
 };
 
 function pidAlive(pid: number): boolean {
@@ -109,6 +113,10 @@ export function makeEffects(cfg: GuardConfig, host: Host, ctx: DeployContext): G
   const d = dockerOps(cfg, host, ctx);
   /** the live commit this run's diff was taken from: the old value of the compare-and-swap in advance */
   let base: string | null = null;
+  async function record(entry: HistoryEntry) {
+    await mkdir(dirname(cfg.historyFile), { recursive: true });
+    await appendFile(cfg.historyFile, `${JSON.stringify(entry)}\n`, { mode: 0o600 });
+  }
   return {
     lock: () => acquireLock(cfg.lockFile, host),
     liveSha: () => git.liveSha(),
@@ -134,10 +142,7 @@ export function makeEffects(cfg: GuardConfig, host: Host, ctx: DeployContext): G
     switchTo: (slot, expectCommit) => d.switchTo(slot, expectCommit),
     stopSlot: (slot) => d.stopSlot(slot),
     watch: (slot, ms) => d.watch(slot, ms),
-    async record(entry: HistoryEntry) {
-      await mkdir(dirname(cfg.historyFile), { recursive: true });
-      await appendFile(cfg.historyFile, `${JSON.stringify(entry)}\n`, { mode: 0o600 });
-    },
+    record,
     async advance(sha) {
       if (base === null) throw new Error('advance: no base known (the diff was not taken in this run); evolve/main not moved');
       await git.updateMain(sha, base);
@@ -147,5 +152,6 @@ export function makeEffects(cfg: GuardConfig, host: Host, ctx: DeployContext): G
     sweepLeftovers: () => d.sweepLeftovers(),
     slotImage: (slot) => d.slotImage(slot),
     moveMain: (sha, old) => git.updateMain(sha, old),
+    measure: () => measureOps(cfg, host, record),
   };
 }

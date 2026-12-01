@@ -689,3 +689,49 @@ test('deploy (G1): the browser scripts come from the Guard\'s installed e2e-scri
   assert.match(bad.err.join('\n'), /e2e-scripts\.txt line 2: "\.\.\/\.\.\/etc\/x\.mjs" is not a script name/);
   rmSync(join(installed, '..'), { recursive: true, force: true });
 });
+
+// ---- step 6: axion-guard measure ----
+
+test('parseArgs measure: <cand> (--base <sha> [--personas] | --chat-only); usage errors otherwise', () => {
+  assert.deepEqual(parseArgs(['measure', SHA, '--base', LIVE]), { cmd: 'measure', cand: SHA, base: LIVE, personas: false, chatOnly: false });
+  assert.deepEqual(parseArgs(['measure', '--base', LIVE, SHA, '--personas']), { cmd: 'measure', cand: SHA, base: LIVE, personas: true, chatOnly: false });
+  assert.deepEqual(parseArgs(['measure', SHA, '--base', SHA]), { cmd: 'measure', cand: SHA, base: SHA, personas: false, chatOnly: false }, 'A/A');
+  assert.deepEqual(parseArgs(['measure', SHA, '--chat-only']), { cmd: 'measure', cand: SHA, base: null, personas: false, chatOnly: true });
+  const bad: string[][] = [
+    ['measure'], ['measure', SHA], ['measure', SHA.slice(0, 12), '--base', LIVE], ['measure', 'evolve/main', '--base', LIVE], ['measure', SHA, '--base', LIVE.slice(0, 39)],
+    ['measure', SHA, '--base'], ['measure', SHA, '--personas'], ['measure', SHA, '--chat-only', '--base', LIVE], ['measure', SHA, '--chat-only', '--personas'],
+    ['measure', SHA, '--base', LIVE, '--base', LIVE], ['measure', SHA, '--base', LIVE, '--personas', '--personas'], ['measure', SHA, '--chat-only', '--chat-only'],
+    ['measure', SHA, SHA, '--base', LIVE], ['measure', SHA, '--base', LIVE, '--tails'], ['measure', SHA.toUpperCase(), '--base', LIVE],
+  ];
+  for (const argv of bad) assert.throws(() => parseArgs(argv), UsageError, argv.join(' '));
+});
+
+test('main measure: usage errors exit 2; a held lock exits 4 with nothing run and no history; help shows measure', async () => {
+  const dir = root(BLUE_LIVE);
+  const f = fakeHost();
+  const c = cli(dir, f);
+  assert.equal(await c.run(['measure', SHA, '--personas']), 2);
+  assert.match(c.err.join('\n'), /usage: axion-guard/);
+  writeFileSync(join(dir, 'guard.lock'), `${process.pid}\n`);
+  assert.equal(await c.run(['measure', SHA, '--base', LIVE]), 4);
+  assert.match(c.err.at(-1)!, /busy|already running/i);
+  assert.equal(f.calls.length, 0);
+  assert.ok(!existsSync(join(dir, 'history.jsonl')));
+  assert.equal(await c.run(['help']), 0);
+  assert.match(c.out.join('\n'), /axion-guard measure <cand> \(--base <sha> \[--personas\] \| --chat-only\)/);
+});
+
+test('main measure: start and end history lines; a base image that is not kept → exit 1, end ok:false failedStep image; stdout {sha, ok, failedStep}', async () => {
+  const dir = root({ ...BLUE_LIVE, activeSha: SHA, activeImage: IMG, previousImage: LIVE_IMG, previousSha: LIVE });
+  writeFileSync(join(dir, 'history.jsonl'), `${JSON.stringify({ at: 'x', sha: SHA, step: 'backup', event: 'end', ok: true, detail: join(dir, 'backups', 'axion-20261201T090000Z.dump') })}\n`);
+  const f = fakeHost();
+  f.sim.images = [`axion-app:${IMG}`];
+  const c = cli(dir, f);
+  assert.equal(await c.run(['measure', SHA, '--base', LIVE]), 1);
+  assert.deepEqual(c.out, [JSON.stringify({ sha: SHA, ok: false, failedStep: 'image' })]);
+  const h = readFileSync(join(dir, 'history.jsonl'), 'utf8').trim().split('\n').map((l) => JSON.parse(l) as HistoryEntry).filter((e) => e.step === 'measure');
+  assert.deepEqual(h.map((e) => [e.sha, e.event, e.ok, e.failedStep]), [[SHA, 'start', undefined, undefined], [SHA, 'end', false, 'image']]);
+  assert.ok(!existsSync(join(dir, 'guard.lock')));
+  // the sweep ran first, under the lock
+  assert.equal(f.lines()[0], 'docker ps -a --format {{.Names}}');
+});

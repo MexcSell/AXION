@@ -32,7 +32,13 @@
 // The checks' test-count floor is the larger of baseline.json and the passed count of the live commit's checks
 // (state.json lastChecksPassed, written when a deploy goes live), so it rises with the suite.
 // Candidate images are pruned after every deploy outcome (active and previous kept; never one a container uses).
-// Exit codes: 0 live / done / test ran, 1 rejected / rolled back / error, 2 usage, 3 needs the owner's approval, 4 busy (lock held).
+// measure (step 6, measure.ts): `measure <cand> (--base <sha> [--personas] | --chat-only)` boots two throw-away copies of the
+// site (the base and the candidate app images, both kept by the Guard) from the candidate's deploy backup on isolated
+// networks, runs the Guard-owned journeys (and with --personas the personas) against them, and writes the metrics into the
+// history `measure` end line only (stdout prints {sha, ok, failedStep?}, display only). --chat-only: one copy of the live
+// image and the personas only. Under the lock, after the leftover sweep; never an outcome line, state.json, a slot, the
+// front or evolve/main. Exit 0 measured, 1 error (the end line's failedStep), 2 usage, 4 busy.
+// Exit codes: 0 live / done / test ran / measured, 1 rejected / rolled back / error, 2 usage, 3 needs the owner's approval, 4 busy (lock held).
 
 import { readFile } from 'node:fs/promises';
 import { realpathSync } from 'node:fs';
@@ -52,6 +58,7 @@ import { acquireLock, makeEffects } from './effects.ts';
 import type { DeployContext, GuardEffects } from './effects.ts';
 import { isPlainRef } from './effects-git.ts';
 import { runTest, testFilesProblems } from './test-run.ts';
+import { runMeasure } from './measure.ts';
 
 export class UsageError extends Error {}
 
@@ -62,6 +69,7 @@ export type Command =
   | { cmd: 'revert' }
   | { cmd: 'history'; n: number }
   | { cmd: 'front-port'; port: number }
+  | { cmd: 'measure'; cand: string; base: string | null; personas: boolean; chatOnly: boolean }
   | { cmd: 'test'; ref: string; scripts: string[]; serverTests: string[]; approve?: string; approveBase?: string; base?: string; tails?: true }
   | {
     cmd: 'deploy'; ref: string; approve?: string; approveBase?: string; watchS: number; frontPort?: number; database?: string;
@@ -85,9 +93,13 @@ export const USAGE = `usage: axion-guard <command>
                            a protected change needs --approve <its sha> --approve-base <the live sha>, else exit 3;
                            --base classifies against that commit, which must be live or an ancestor of live;
                            --tails adds the redacted end of its log to each of the first 3 failing files, as untrusted text)
+  axion-guard measure <cand> (--base <sha> [--personas] | --chat-only)
+                           (step 6: full 40-char shas; boots throw-away copies of the base and the candidate from the candidate's
+                           backup, runs the journeys (and --personas the chat personas) and writes the metrics into the history
+                           end line; --chat-only: the live commit alone, personas only; prints {sha, ok, failedStep?})
 --front-port defaults to state.json's (first time 5290); --database defaults to axion and must be given while the live slot
 uses another database; --approve-base defaults to the live commit now.
-exit codes: 0 live/done/test ran, 1 rejected/rolled back/error, 2 usage, 3 needs the owner's approval (deploy and test), 4 another axion-guard holds the lock`;
+exit codes: 0 live/done/test ran/measured, 1 rejected/rolled back/error, 2 usage, 3 needs the owner's approval (deploy and test), 4 another axion-guard holds the lock`;
 
 const SHA_RE = /^[0-9a-f]{40}$/;
 const DB_RE = /^[a-z_][a-z0-9_]{0,62}$/;
@@ -210,6 +222,39 @@ function parseTest(args: string[]): Command {
     ...(tails ? { tails: true as const } : {}) };
 }
 
+/** `measure <cand> (--base <sha> [--personas] | --chat-only)`: full shas only; each flag once */
+function parseMeasure(args: string[]): Command {
+  let cand: string | undefined;
+  let base: string | undefined;
+  let personas = false;
+  let chatOnly = false;
+  for (let i = 0; i < args.length; i++) {
+    const a = args[i];
+    if (a === '--base') {
+      if (base !== undefined) throw new UsageError('--base given twice');
+      base = sha(args[++i], a);
+    } else if (a === '--personas') {
+      if (personas) throw new UsageError('--personas given twice');
+      personas = true;
+    } else if (a === '--chat-only') {
+      if (chatOnly) throw new UsageError('--chat-only given twice');
+      chatOnly = true;
+    } else if (a.startsWith('-')) {
+      throw new UsageError(`unknown option ${a}`);
+    } else {
+      if (cand !== undefined) throw new UsageError(`measure takes one candidate, got ${cand} and ${a}`);
+      cand = sha(a, 'measure');
+    }
+  }
+  if (cand === undefined) throw new UsageError('measure needs the candidate commit (a full 40-char sha)');
+  if (chatOnly) {
+    if (base !== undefined || personas) throw new UsageError('measure --chat-only takes no --base and no --personas');
+    return { cmd: 'measure', cand, base: null, personas: false, chatOnly: true };
+  }
+  if (base === undefined) throw new UsageError(personas ? '--personas needs --base' : 'measure needs --base <sha> or --chat-only');
+  return { cmd: 'measure', cand, base, personas, chatOnly: false };
+}
+
 export function parseArgs(argv: string[]): Command {
   const [cmd, ...rest] = argv;
   const none = () => { if (rest.length) throw new UsageError(`${cmd} takes no arguments`); };
@@ -226,6 +271,7 @@ export function parseArgs(argv: string[]): Command {
       return { cmd: 'front-port', port: int(rest[0], 'port', 1024, 65_535) };
     case 'deploy': return parseDeploy(rest);
     case 'test': return parseTest(rest);
+    case 'measure': return parseMeasure(rest);
     default: throw new UsageError(`unknown command ${JSON.stringify(cmd)}`);
   }
 }
@@ -528,6 +574,30 @@ export async function main(argv: string[], deps: MainDeps = {}): Promise<number>
           }
           out(JSON.stringify(r));
           return 0;
+        });
+      }
+
+      case 'measure': {
+        const c = cmd;
+        return await locked(cfg, host, async () => {
+          // read-only for the live site: the context's port and database are never used (no slot, no front)
+          const fx = makeEffects(cfg, host, ctxOf(null));
+          try {
+            const swept = await fx.sweepLeftovers();
+            if (swept.length) err(`axion-guard: removed leftovers of an earlier run: ${swept.join(', ')}`);
+          } catch (e) {
+            err(`axion-guard: warning: sweeping leftovers failed: ${msg(e)}`);
+          }
+          let state: GuardState | null = null;
+          try { state = await readState(cfg.stateDir); } catch (e) { err(`axion-guard: ${msg(e)} (no image counts as kept)`); }
+          let historyText = '';
+          try { historyText = await readFile(cfg.historyFile, 'utf8'); } catch (e) { if ((e as NodeJS.ErrnoException).code !== 'ENOENT') throw e; }
+          const r = await runMeasure(fx.measure(), { cand: c.cand, base: c.base, personas: c.personas, chatOnly: c.chatOnly, state, historyText, now: host.now() },
+            { timeoutMs: cfg.measureTimeoutMs });
+          // display only (invariant 6): the metrics are in the history end line, never here
+          out(JSON.stringify({ sha: c.cand, ok: r.ok, ...(r.ok ? {} : { failedStep: r.failedStep }) }));
+          if (!r.ok) err(`axion-guard: measure failed at ${r.failedStep}: ${r.reason}`);
+          return r.ok ? 0 : 1;
         });
       }
 
