@@ -275,8 +275,21 @@ test('facts are read before any app container exists', async () => {
   assert.equal(execSql(c.docker(), FACTS_SQL)[0].args[1], `${I}-pgc`);
 });
 
+/** I4: every address the DockerSim answered for a container (in the order they were read: one per boot) */
+function recordIps(w: ReturnType<typeof world>) {
+  const seen: { app: string; ip: string }[] = [];
+  const handle = w.f.sim.handle.bind(w.f.sim);
+  w.f.sim.handle = (c) => {
+    const r = handle(c);
+    if (r && r.code === 0 && c.cmd === 'docker' && c.args[0] === 'container' && c.args[1] === 'inspect' && /IPAddress/.test(c.args[3] ?? '')) seen.push({ app: c.args.at(-1)!, ip: r.stdout.trim() });
+    return r;
+  };
+  return (app: string) => seen.filter((x) => x.app === app).map((x) => x.ip);
+}
+
 test('journeys get URLs by IP, the plan alternates, the script is mounted read-only from the installed evolve/outcomes', async () => {
   const w = world();
+  const ipsOf = recordIps(w);
   const r = await w.run();
   assert.equal(r.ok, true, JSON.stringify(r));
   const calls = w.docker();
@@ -297,6 +310,8 @@ test('journeys get URLs by IP, the plan alternates, the script is mounted read-o
   assert.match(targets.base, /^http:\/\/10\.89\.0\.\d+:4190$/);
   assert.match(targets.cand, /^http:\/\/10\.89\.0\.\d+:4190$/);
   assert.notEqual(targets.base, targets.cand);
+  // I4 (final review, M3): verdict-critical, base is the base copy (appb) and cand the candidate (appc), by the address Docker gave each
+  assert.deepEqual(targets, { base: `http://${ipsOf(`${I}-appb`)[0]}:4190`, cand: `http://${ipsOf(`${I}-appc`)[0]}:4190` });
   assert.deepEqual(JSON.parse(jour.env!.JOURNEY_PLAN), [['base', 'cand'], ['cand', 'base'], ['base', 'cand']]);
   const acct = JSON.parse(jour.env!.JOURNEY_ACCOUNT) as { name: string; password: string; dev: string };
   assert.deepEqual(Object.keys(acct), ['name', 'password', 'dev']);
@@ -321,6 +336,7 @@ test('journeys get URLs by IP, the plan alternates, the script is mounted read-o
 
 test('a --personas run boots token-less for journeys, then again with the token', async () => {
   const w = world({ personas: true });
+  const ipsOf = recordIps(w);
   const r = await w.run();
   assert.equal(r.ok, true, JSON.stringify(r));
   const calls = w.docker();
@@ -350,6 +366,12 @@ test('a --personas run boots token-less for journeys, then again with the token'
   const targets = JSON.parse(pers.env!.PERSONA_TARGETS) as Record<string, string>;
   assert.deepEqual(Object.keys(targets), ['base', 'cand']);
   assert.deepEqual(Object.values(targets).map((u) => u.slice(7, -5)).sort(), [...ips].sort(), 'the token boots\' addresses, read again');
+  // I4 (final review, M3): base is the base copy's token boot (appb), cand the candidate's (appc): the second address each got
+  const appb = ipsOf(`${I}-appb`); const appc = ipsOf(`${I}-appc`);
+  assert.deepEqual([appb.length, appc.length], [2, 2], 'each copy booted (and was read) twice: plain, then with the token');
+  assert.deepEqual(targets, { base: `http://${appb[1]}:4190`, cand: `http://${appc[1]}:4190` });
+  const jt = JSON.parse(calls.find((c) => c.args[0] === 'create' && c.args.includes(`${I}-jour`))!.env!.JOURNEY_TARGETS) as Record<string, string>;
+  assert.deepEqual(jt, { base: `http://${appb[0]}:4190`, cand: `http://${appc[0]}:4190` });
   const accounts = JSON.parse(pers.env!.PERSONA_ACCOUNTS) as { persona: string; name: string; password: string; dev: string }[];
   assert.deepEqual(accounts.map((a) => Object.keys(a)), ACCOUNTS.map(() => ['persona', 'name', 'password', 'dev']));
   assert.deepEqual(accounts.map((a) => a.persona), PERSONAS);
