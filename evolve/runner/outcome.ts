@@ -24,7 +24,7 @@ import { CHAT_PATHS, OUTCOME_FLOOR, OUTCOME_LIMITS } from './config.ts';
 
 const DAY_MS = 86_400_000;
 /** the contract's sign-in journey (journey-contract.json; journeys.mjs SIGN_IN runs it first and fails the rest of a round without it) */
-const SIGN_IN = 'sign-in';
+export const SIGN_IN = 'sign-in';
 /** float noise only: a ratio or a mean that is 1e-9 short of its threshold still counts as reaching it */
 const EPS = 1e-9;
 /** the design's runs per side: 3 rounds */

@@ -4,7 +4,10 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { CHAT_PATHS, OUTCOME_FLOOR, OUTCOME_LIMITS } from './config.ts';
 import { chatAlert, chatScore, chatSeries, isChatChange, measureSkip, missingJourneyMarkers, outcomeBrake, outcomeCounts, parseMeasureEnd,
-  personaCapLeft, verdict } from './outcome.ts';
+  personaCapLeft, SIGN_IN, verdict } from './outcome.ts';
+import { loadJourneyContract } from './prompts.ts';
+// @ts-expect-error the script is plain JavaScript (it runs in the browsers image without a build)
+import { SIGN_IN as JOURNEYS_SIGN_IN } from '../outcomes/journeys.mjs';
 import type { OutcomeRecord } from './outcome.ts';
 import type { ChatAnswer, ChatSide, JourneyContract, JourneyRun, MeasureMetrics, PersonaTranscript, Side } from '../guard/measure-types.ts';
 
@@ -119,6 +122,11 @@ test('I2: one candidate sign-in flake plus one other flake keeps (the sign-in ro
   assert.equal(verdict(metrics(rounds([['base', 'sign-in', 2], ['cand', 'missions', 1]]))).verdict, 'kept');
   // rule 2 does not apply to a journey with a failed round (fewer than 6 ok runs): no slower verdict from the flake
   assert.notEqual(verdict(metrics(rounds([['cand', 'sign-in', 1]]))).rule, 'slower');
+});
+
+test('I2: the verdict\'s sign-in journey is the one journeys.mjs runs first and the contract names', () => {
+  assert.equal(SIGN_IN, JOURNEYS_SIGN_IN);
+  assert.ok(loadJourneyContract().journeys.some((j) => j.name === SIGN_IN));
 });
 
 test('I2: a real sign-in break (candidate sign-in fails 2 of 3, base 3/3) is still reverted by rule 1 on sign-in', () => {
