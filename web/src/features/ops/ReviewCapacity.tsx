@@ -47,6 +47,9 @@ export function ReviewCapacity() {
   const t = r?.total;
   const floor = r ? `Numbers show from ${r.minItems} items and ${r.minPeople} different people.` : '';
   const pctNote = r ? `needs ${r.minPercentileN} decisions` : '';
+  // the per-person read failed (the aggregate may still be shown): the error goes in the per-person section, not at the top
+  const peopleErr = admin && showPeople && !people && !!live.error;
+  const errRetry = <LiveStatus kind="error" className="dim">{live.error} <button type="button" className="btn sm ghost" onClick={live.retry}>Retry</button></LiveStatus>;
   return (
     <Panel icon={Hourglass} titleSize="lg" title="Review capacity" help="ops.reviewCapacity" delay={.02} className="ops-review-capacity"
       sub="How long people take to decide, and how much waits. A measurement, never a target."
@@ -56,8 +59,9 @@ export function ReviewCapacity() {
         {api_ && <IconButton size="xs" icon={RefreshCw} label="Refresh now" onClick={live.retry} className={live.loading ? 'spin' : undefined} />}
       </>}>
       <div data-review-capacity={r ? 'ready' : live.error ? 'error' : 'loading'} data-window={w}>
-        {!r || !t ? (live.error ? <LiveStatus kind="error" className="dim">{live.error} <button type="button" className="btn sm ghost" onClick={live.retry}>Retry</button></LiveStatus> : <LiveStatus className="dim">Reading the review records…</LiveStatus>) : (
+        {!r || !t ? (live.error ? errRetry : <LiveStatus className="dim">Reading the review records…</LiveStatus>) : (
           <>
+            {live.error && !peopleErr && errRetry}
             <div className="rc-cells" role="list" aria-label="All items together">
               <Cell i={0} testid="arrivals" icon={Inbox} label="Arrivals per day" help="ops.reviewCapacity.arrivals" value={t.arrivalPerDay === null ? '' : perDay(t.arrivalPerDay)} n={t.n} ok={t.shown} />
               <Cell i={1} testid="median" icon={Timer} label="Median time" help="ops.reviewCapacity.median" value={t.p50Ms === null ? '' : fmtDuration(t.p50Ms)} n={t.decided} ok={t.shown && t.p50Ms !== null} note={t.shown ? pctNote : undefined} />
@@ -107,7 +111,7 @@ export function ReviewCapacity() {
                   : <button type="button" className="btn sm ghost" aria-expanded={showPeople} onClick={() => setShowPeople((v) => !v)}>{showPeople ? 'Hide' : 'Show'}</button>}
                 <span className="dim row" style={{ gap: 4, fontSize: 12, marginLeft: 8 }}><Wait size={12} aria-hidden />Utilisation: not measured<HelpTrigger k="ops.reviewCapacity.utilisation" /></span>
               </div>
-              {admin && showPeople && (!people ? <LiveStatus className="dim">Reading people…</LiveStatus> : people.people.length === 0 ? <p className="dim rc-note" data-people="empty">Nobody decided in this window.</p> : (
+              {admin && showPeople && (peopleErr ? <div data-people="error">{errRetry}</div> : !people ? <LiveStatus className="dim">Reading people…</LiveStatus> : people.people.length === 0 ? <p className="dim rc-note" data-people="empty">Nobody decided in this window.</p> : (
                 <div className="rc-scroll"><table className="rc-table" data-table="people">
                   <thead><tr><th scope="col">Person (A to Z)</th><Th k="ops.reviewCapacity.decided">Decided</Th><Th k="ops.reviewCapacity.median">Median</Th><Th k="ops.reviewCapacity.p95">Slowest 5%</Th></tr></thead>
                   <tbody>{people.people.map((p) => <tr key={p.userId} data-person={p.name}><th scope="row">{p.name}</th><td className="r tnum">{p.decided}</td>
