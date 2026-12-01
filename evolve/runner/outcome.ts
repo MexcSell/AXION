@@ -20,7 +20,7 @@
 
 import { contractMarkers } from '../guard/measure-types.ts';
 import type { ChatAnswer, ChatSide, JourneyContract, JourneyRun, MeasureMetrics, PersonaTranscript, Side } from '../guard/measure-types.ts';
-import { CHAT_PATHS, OUTCOME_FLOOR, OUTCOME_LIMITS } from './config.ts';
+import { CHAT_PATHS, JOURNEY_SLOW_MIN_MS, OUTCOME_FLOOR, OUTCOME_LIMITS } from './config.ts';
 
 const DAY_MS = 86_400_000;
 /** the contract's sign-in journey (journey-contract.json; journeys.mjs SIGN_IN runs it first and fails the rest of a round without it) */
@@ -213,7 +213,8 @@ export function verdict(m: MeasureMetrics, lim: OutcomeLimits = OUTCOME_LIMITS):
     }
   }
 
-  // 2. slower: all runs ok, every candidate time above every base time, median at least slowRatio x and slowMinMs above
+  // 2. slower: all runs ok, every candidate time above every base time, median at least slowRatio x and slowMinMs (or the journey's
+  // JOURNEY_SLOW_MIN_MS, if larger) above
   let maxRatio = 0;
   let maxDeltaMs = 0;
   for (const g of groups) {
@@ -224,7 +225,9 @@ export function verdict(m: MeasureMetrics, lim: OutcomeLimits = OUTCOME_LIMITS):
     const ratio = bm > 0 ? cm / bm : 0;
     maxRatio = Math.max(maxRatio, ratio);
     maxDeltaMs = Math.max(maxDeltaMs, cm - bm);
-    if (Math.min(...t.cand) > Math.max(...t.base) && cm >= bm * L.slowRatio - EPS && cm - bm >= L.slowMinMs - EPS) {
+    // S6-R19: a per-journey raise (gm-chat is bimodal); the larger value wins, so it never lowers the effective limit
+    const minMs = Math.max(L.slowMinMs, JOURNEY_SLOW_MIN_MS[g.name] ?? 0);
+    if (Math.min(...t.cand) > Math.max(...t.base) && cm >= bm * L.slowRatio - EPS && cm - bm >= minMs - EPS) {
       return { verdict: 'reverted', rule: 'slower', journey: g.name,
         numbers: { baseMedian: bm, candMedian: cm, ratio: r3(ratio), deltaMs: cm - bm, baseMax: Math.max(...t.base), candMin: Math.min(...t.cand) },
         reason: `journey ${g.name} is slower: every candidate run (min ${Math.min(...t.cand)} ms) is above every base run (max ${Math.max(...t.base)} ms), median ${bm} -> ${cm} ms (${r3(ratio)}x, +${cm - bm} ms)` };

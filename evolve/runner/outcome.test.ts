@@ -2,7 +2,7 @@
 // change, so every threshold is tested on both sides of its boundary and every noise case must keep.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { CHAT_PATHS, OUTCOME_FLOOR, OUTCOME_LIMITS } from './config.ts';
+import { CHAT_PATHS, JOURNEY_SLOW_MIN_MS, OUTCOME_FLOOR, OUTCOME_LIMITS } from './config.ts';
 import { chatAlert, chatScore, chatSeries, isChatChange, measureSkip, missingJourneyMarkers, outcomeBrake, outcomeCounts, parseMeasureEnd,
   personaCapLeft, SIGN_IN, verdict } from './outcome.ts';
 import { loadJourneyContract } from './prompts.ts';
@@ -204,6 +204,35 @@ test('rule 2 ignores runs with a null readyMs (never a number)', () => {
 test('rule 2 holds on a raised limit: 1.4x keeps when slowRatio is 1.5', () => {
   assert.equal(verdict(metrics(journey('overview', [1000, 1000, 1000], [1400, 1400, 1400])), { ...OUTCOME_LIMITS, slowRatio: 1.5 }).verdict, 'kept');
   assert.equal(verdict(metrics(journey('overview', [1000, 1000, 1000], [1500, 1500, 1500])), { ...OUTCOME_LIMITS, slowRatio: 1.5 }).rule, 'slower');
+});
+
+// ---- rule 2: the per-journey raise (S6-R19, A/A calibration 2026-12-01) ----
+
+test('the per-journey slowMinMs raise is only gm-chat at 750 ms, never below the floor', () => {
+  assert.deepEqual({ ...JOURNEY_SLOW_MIN_MS }, { 'gm-chat': 750 });
+  for (const [j, ms] of Object.entries(JOURNEY_SLOW_MIN_MS)) assert.ok(ms >= OUTCOME_FLOOR.slowMinMs, `${j}: ${ms} < floor`);
+});
+
+test('A/A run 1 of the calibration keeps: gm-chat bimodal flip 1324 -> 1749 ms (1.32x, +425 ms, every cand above every base)', () => {
+  // the real numbers of the false revert (base max 1737, cand min 1746)
+  assert.equal(verdict(metrics(journey('gm-chat', [1290, 1324, 1737], [1746, 1749, 1752]))).verdict, 'kept');
+  // the widest flip seen (trial T-4: 1261 vs 1736) keeps too, with jitter on top
+  assert.equal(verdict(metrics(journey('gm-chat', [1261, 1261, 1261], [1749, 1749, 1749]))).verdict, 'kept');
+  // the same numbers on any other journey still revert (the raise is gm-chat only)
+  assert.equal(verdict(metrics(journey('overview', [1290, 1324, 1737], [1746, 1749, 1752]))).rule, 'slower');
+});
+
+test('a real gm-chat slowdown at +750 ms and 1.3x still reverts; +749 ms keeps', () => {
+  const v = verdict(metrics(journey('gm-chat', [1300, 1300, 1300], [2050, 2050, 2050])));
+  assert.equal(v.rule, 'slower');
+  assert.equal(v.journey, 'gm-chat');
+  assert.equal(verdict(metrics(journey('gm-chat', [1300, 1300, 1300], [2049, 2049, 2049]))).verdict, 'kept');
+  // a planted 1.5 s delay on gm-chat reverts
+  assert.equal(verdict(metrics(journey('gm-chat', [1300, 1300, 1300], [2800, 2800, 2800]))).rule, 'slower');
+});
+
+test('the per-journey raise never lowers: a caller slowMinMs above 750 wins for gm-chat too', () => {
+  assert.equal(verdict(metrics(journey('gm-chat', [1300, 1300, 1300], [2100, 2100, 2100])), { ...OUTCOME_LIMITS, slowMinMs: 900 }).verdict, 'kept');
 });
 
 // ---- rule 3: console ----

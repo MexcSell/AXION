@@ -100,6 +100,15 @@ export const OUTCOME_FLOOR = {
   chatDrop: 1.0,
 } as const;
 
+/**
+ * S6-R19 (A/A calibration 2026-12-01, step6-evidence/aa-*.json): rule 2's `slowMinMs` raised for one journey. gm-chat's ready time is
+ * bimodal (about 1260-1350 ms or 1730-1750 ms, a gap up to about 490 ms, cause not found), so with 3 runs a side an A/A run can put
+ * every base run in the fast mode and every candidate run in the slow one: 1324 -> 1749 ms (1.32x, +425 ms) reverted live against
+ * itself. 750 ms sits above the widest gap. The other six journeys peaked at +44 ms and keep the design values. outcome.ts takes the
+ * larger of this and the effective `slowMinMs`, so it can only raise. Cost: a gm-chat send slowdown under 750 ms stays live.
+ */
+export const JOURNEY_SLOW_MIN_MS: Readonly<Record<string, number>> = { 'gm-chat': 750 };
+
 /** S6-R3 (§4.5): a change that touches one of these is a chat change: its measurement runs the personas (a trailing `/**` is a prefix) */
 export const CHAT_PATHS = [
   'server/src/conversations/**',
