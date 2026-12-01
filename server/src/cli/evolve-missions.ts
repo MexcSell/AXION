@@ -82,7 +82,7 @@
  *   chat-alert      stdin {at: ISO, score: 0..5 | null, failed: int} → {ok:true, created, id}   (S6-P10) one admins-only warning notification (route
  *                                    /evolve) per `at`; the same `at` again creates nothing ({created:false, id: the first one's})
  *   sync                            runner.outcomes? {kept, reverted, error, skipped, sinceDays: 7} (the 7-day counts) and runner.chat? {series: [{day, score|null,
- *                                    failed}] (≤ 30), last: {at, score, failed, answers: [{persona, turn 1..3, question, answer, score 1..5|null, failed, why}] (≤ 9)} | null}
+ *                                    failed}] (≤ 30), last: {at, score|null, failed, answers: [{persona, turn 1..3, question, answer, score 1..5|null, failed, why}] (≤ 9)} | null}
  *                                    (texts at most EVOLVE_CHAT_BOUNDS: question 300, answer 600, why 200, persona 40; one over is exit 2, so the runner clips first)
  *   strategy-evidence               each mission gains outcome: kept|reverted|skipped|error|null
  *
@@ -178,7 +178,9 @@ const EVOLVE_SHAPE = {
   // step 6 (S6-P3): the outcome check's record of a live change. Written only by the `outcome` command (progress and finish refuse it: ProgressEvolve)
   outcome: z.object({
     verdict: z.enum(EVOLVE_VERDICTS), reason: cut(EVOLVE_OUTCOME_BOUNDS.reason), rule: z.enum(EVOLVE_OUTCOME_RULES).optional(), journey: str().max(EVOLVE_OUTCOME_BOUNDS.journey).optional(),
-    numbers: z.record(str().max(EVOLVE_OUTCOME_BOUNDS.numberKey), z.number()).refine((o) => Object.keys(o).length <= EVOLVE_OUTCOME_BOUNDS.numbers, 'too many numbers').optional(),
+    // a number that is not finite reaches JSON as null (a ratio over a zero base): it is dropped, not refused, so the record is still written
+    numbers: z.record(str().max(EVOLVE_OUTCOME_BOUNDS.numberKey), z.number().nullable()).refine((o) => Object.keys(o).length <= EVOLVE_OUTCOME_BOUNDS.numbers, 'too many numbers')
+      .transform((o) => Object.fromEntries(Object.entries(o).filter((e): e is [string, number] => e[1] !== null))).optional(),
     personas: z.boolean().optional(), personasSkipped: z.literal('cap').optional(), demo: z.enum(EVOLVE_OUTCOME_DEMOS).optional(),
     revert: z.object({ mission: z.string().regex(/^M-\d{1,9}$/) }).strict().optional(), at: isoTime,
   }).strict(),
@@ -613,7 +615,7 @@ const RunnerIn = z.object({
   chat: z.object({
     series: z.array(z.object({ day: chatDay, score: z.number().min(0).max(5).nullable(), failed: chatCount }).strict()).max(EVOLVE_CHAT_BOUNDS.series),
     last: z.object({
-      at: isoTime, score: z.number().min(0).max(5), failed: chatCount,
+      at: isoTime, score: z.number().min(0).max(5).nullable(), failed: chatCount,
       answers: z.array(z.object({ persona: str().min(1).max(EVOLVE_CHAT_BOUNDS.persona), turn: z.number().int().min(1).max(3), question: str().max(EVOLVE_CHAT_BOUNDS.question),
         answer: str().max(EVOLVE_CHAT_BOUNDS.answer), score: z.number().min(1).max(5).nullable(), failed: z.boolean(), why: str().max(EVOLVE_CHAT_BOUNDS.why) }).strict()).max(EVOLVE_CHAT_BOUNDS.answers),
     }).strict().nullable(),

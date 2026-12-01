@@ -198,7 +198,7 @@ describe('outcome <M-id> (S6-P3)', () => {
       { commit: sha('a') }, { outcome: good }, { commit: 'abc', outcome: good }, { commit: sha('A'), outcome: good }, { commit: sha('a'), outcome: good, extra: 1 },
       { commit: sha('a'), outcome: { ...good, verdict: 'boom' } }, { commit: sha('a'), outcome: { ...good, verdict: undefined } }, { commit: sha('a'), outcome: { ...good, reason: undefined } },
       { commit: sha('a'), outcome: { ...good, rule: 'bad' } }, { commit: sha('a'), outcome: { ...good, extra: 1 } }, { commit: sha('a'), outcome: { ...good, at: 'yesterday' } },
-      { commit: sha('a'), outcome: { ...good, at: undefined } }, { commit: sha('a'), outcome: { ...good, numbers: { a: 'one' } } }, { commit: sha('a'), outcome: { ...good, numbers: { a: null } } },
+      { commit: sha('a'), outcome: { ...good, at: undefined } }, { commit: sha('a'), outcome: { ...good, numbers: { a: 'one' } } }, 
       { commit: sha('a'), outcome: { ...good, numbers: Object.fromEntries(Array.from({ length: 41 }, (_, i) => [`k${i}`, i])) } },
       { commit: sha('a'), outcome: { ...good, personas: 'yes' } }, { commit: sha('a'), outcome: { ...good, personasSkipped: 'budget' } }, { commit: sha('a'), outcome: { ...good, demo: 'other' } },
       { commit: sha('a'), outcome: { ...good, revert: { mission: 'nope' } } }, { commit: sha('a'), outcome: { ...good, revert: {} } }, { commit: sha('a'), outcome: { ...good, journey: 'x'.repeat(61) } },
@@ -209,6 +209,9 @@ describe('outcome <M-id> (S6-P3)', () => {
     expect((await cli(['outcome', 'X-1'], { commit: sha('a'), outcome: good })).code).toBe(2);
     expect((await row(L)).row_version).toBe(v);
     expect((await pres(L)).evolve).not.toHaveProperty('outcome');
+    // a number that is not finite arrives as null (JSON): it is dropped, the rest of the record is written
+    ok(await outcome(L, sha('a'), { ...good, numbers: { ratio: null, deltaMs: 3 } }));
+    expect((await pres(L)).evolve.outcome.numbers).toEqual({ deltaMs: 3 });
     // a long reason is cut, not refused
     ok(await outcome(L, sha('a'), { ...good, reason: 'r'.repeat(900) }));
     expect((await pres(L)).evolve.outcome.reason.length).toBe(300);
@@ -285,6 +288,8 @@ describe('sync: the outcome counts and the chat series in the runner status', ()
     // a score may be null (a failed judge); an old attack-counts payload is still accepted next to the new fields
     ok(await cli(['sync'], { changes: [], runner: runner({ attacks: { survived: 1, defect: 0, invalid: 0, error: 0, sinceDays: 7 }, outcomes,
       chat: { series: [{ day: '2026-12-01', score: null, failed: 2 }], last: { at: '2026-12-01T03:00:00.000Z', score: 3, failed: 1, answers: [answer({ score: null, failed: true })] } } }) }));
+    // nothing scored at all (every judge failed): last.score is null too, the sync still goes through
+    ok(await cli(['sync'], { changes: [], runner: runner({ chat: chat({ score: null, failed: 3 }, [answer({ score: null, failed: true })]) }) }));
   });
 
   it('the bounds: 9 answers, 30 series points, texts within MEASURE_BOUNDS are accepted, one over is exit 2 and nothing is written', async () => {
@@ -300,7 +305,7 @@ describe('sync: the outcome counts and the chat series in the runner status', ()
       ['long why', chat({}, [answer({ why: 'w'.repeat(B.why + 1) })])], ['long persona', chat({}, [answer({ persona: 'p'.repeat(41) })])],
       ['turn 4', chat({}, [answer({ turn: 4 })])], ['turn 0', chat({}, [answer({ turn: 0 })])], ['score 6', chat({}, [answer({ score: 6 })])], ['score 0', chat({}, [answer({ score: 0 })])],
       ['failed not boolean', chat({}, [answer({ failed: 1 })])], ['extra answer key', chat({}, [answer({ ms: 5 })])], ['missing why', chat({}, [{ persona: 'owner', turn: 1, question: 'q', answer: 'a', score: 4, failed: false }])],
-      ['extra last key', chat({ extra: 1 })], ['bad last.at', chat({ at: 'soon' })], ['last.score null', chat({ score: null })], ['negative failed', chat({ failed: -1 })],
+      ['extra last key', chat({ extra: 1 })], ['bad last.at', chat({ at: 'soon' })], ['last.score 6', chat({ score: 6 })], ['negative failed', chat({ failed: -1 })],
       ['bad series day', { ...chat(), series: [{ day: '12-01', score: 4, failed: 0 }] }], ['bad series key', { ...chat(), series: [{ day: '2026-12-01', score: 4, failed: 0, at: 'x' }] }],
       ['series score 5.5', { ...chat(), series: [{ day: '2026-12-01', score: 5.5, failed: 0 }] }], ['no last', { series: [] }], ['no series', { last: null }], ['null chat', null],
       ['lone surrogate', chat({}, [answer({ answer: 'bad \uD83D' })])], ['NUL', chat({}, [answer({ why: 'bad \u0000' })])],

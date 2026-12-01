@@ -138,7 +138,7 @@ export interface EvolveRunnerStatus {
   /** step 6: the daily chat check: the newest score of each of the last 30 UTC days (oldest first) and the last run's judged answers. Optional */
   chat?: {
     series: { day: string; score: number | null; failed: number }[];
-    last: { at: string; score: number; failed: number; answers: EvolveChatAnswer[] } | null;
+    last: { at: string; score: number | null; failed: number; answers: EvolveChatAnswer[] } | null;
   };
 }
 

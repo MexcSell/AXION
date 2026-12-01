@@ -585,7 +585,7 @@ const evolveRunner: V<EvolveRunnerStatus> = obj<EvolveRunnerStatus>({ at: iso, p
   outcomes: opt(obj<NonNullable<EvolveRunnerStatus['outcomes']>>({ kept: int, reverted: int, error: int, skipped: int, sinceDays: lit(7 as const) })),
   chat: opt(obj<NonNullable<EvolveRunnerStatus['chat']>>({
     series: arr(obj<NonNullable<EvolveRunnerStatus['chat']>['series'][number]>({ day: str, score: nullable(num), failed: int })),
-    last: nullable(obj<NonNullable<NonNullable<EvolveRunnerStatus['chat']>['last']>>({ at: iso, score: num, failed: int,
+    last: nullable(obj<NonNullable<NonNullable<EvolveRunnerStatus['chat']>['last']>>({ at: iso, score: nullable(num), failed: int,
       answers: arr(obj<EvolveChatAnswer>({ persona: str, turn: int, question: str, answer: str, score: nullable(num), failed: bool, why: str })) })) })) });
 export const evolveSettingsBody: V<EvolveSettingsDto> = obj<EvolveSettingsDto>({ settings: evolveSettings, limits: evolveLimits, runner: nullable(evolveRunner) });
 const evolveOutcomeRecord: V<EvolveOutcomeRecord> = obj<EvolveOutcomeRecord>({ verdict: oneOf(EVOLVE_VERDICTS), reason: str, rule: opt(oneOf(EVOLVE_OUTCOME_RULES)), journey: opt(str),
