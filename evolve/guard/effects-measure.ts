@@ -26,7 +26,7 @@ import type { HistoryEntry } from './deploy.ts';
 import { browsersCacheKeyOf, CACHE_TAG_RE, DEPS_INPUTS, depsCacheKeyOf, ISOLATED_NET, LOG_OPTS, waitHealthy, waitPg } from './effects-docker.ts';
 import type { DockerRun } from './effects-docker.ts';
 import { envSecretValues, errTail, resolveRunAs } from './effects-util.ts';
-import { redactUntrusted } from './test-run.ts';
+import { failureTail, redactUntrusted, TAIL_PREFIX, TAIL_READ_BYTES } from './test-run.ts';
 import { parseContract, roundOrder } from './measure-types.ts';
 import type { ChatSide, Facts, JourneyRun, Side } from './measure-types.ts';
 import {
@@ -97,6 +97,14 @@ export function measureOps(cfg: GuardConfig, host: Host, record: (e: HistoryEntr
   };
   const secrets: string[] = [];
   const redact = (text: string, max: number) => redactUntrusted(text, secrets, max);
+  /**
+   * invariant 5: the END of a container's output, redacted BEFORE it is cut (failureTail: the last TAIL_READ_BYTES, a secret the
+   * window cut in two dropped with the window's start), then at most `max` characters of that redacted text
+   */
+  const outputTail = (text: string, max: number) => {
+    const t = failureTail(text.slice(-TAIL_READ_BYTES), text.length > TAIL_READ_BYTES, secrets);
+    return t === undefined ? '(no output)' : t.slice(TAIL_PREFIX.length).slice(-max);
+  };
   const cleanup = async (args: string[][]) => {
     for (const a of args) {
       try { await docker(a); } catch (e) { host.log(`measure cleanup docker ${a.join(' ')} failed: ${redact(msg(e), 300)}`); }
@@ -212,11 +220,17 @@ export function measureOps(cfg: GuardConfig, host: Host, record: (e: HistoryEntr
     const healthy = async (c: Copy) => {
       const h = await waitHealthy(docker, host, cfg, c.app);
       if (!h.ok) {
+        // invariant 5: waitHealthy's reason quotes a cut of the app's own health answer (candidate text): never stored or logged;
+        // the reason says only what the Guard saw, the app's last log lines go to the log redacted whole
         const l = await docker(['logs', '--tail', '30', c.app]).catch(() => null);
         if (l) host.log(`measure: ${c.app} (${c.side}) did not boot:\n${redact(`${l.stdout}\n${l.stderr}`.trim(), 3000)}`);
-        throw new MeasureError('boot', `${c.app} (${c.side}, ${n.app(c.image)}) did not become healthy: ${h.reason ?? 'no reason'}`);
+        const why = (h.reason ?? '').endsWith(' is not running') ? 'the container stopped' : `no healthy answer within ${cfg.healthTimeoutMs} ms`;
+        throw new MeasureError('boot', `${c.app} (${c.side}, ${n.app(c.image)}) did not become healthy: ${why}`);
       }
-      if (h.commit !== c.sha) throw new MeasureError('boot', `${c.app} reports commit ${String(h.commit ?? 'none').slice(0, 80)}, expected ${c.sha}`);
+      if (h.commit !== c.sha) {
+        const got = h.commit === null ? 'none' : /^[0-9a-f]{40}$/.test(h.commit) ? h.commit : 'a value that is not a commit sha';
+        throw new MeasureError('boot', `${c.app} reports commit ${got}, expected ${c.sha}`);
+      }
     };
     /** S6-P1: the copy's address on its own network (vite preview refuses a container name as Host) */
     const ipOf = async (c: Copy) => {
@@ -237,7 +251,7 @@ export function measureOps(cfg: GuardConfig, host: Host, record: (e: HistoryEntr
       await must(['create', '--name', name, '--network', copies[0].net, ...create], { env });
       for (const c of copies.slice(1)) await must(['network', 'connect', c.net, name]);
       const r = await docker(['start', '-a', name], { timeoutMs: budget(timeoutMs) });
-      if (r.code !== 0) throw new MeasureError(step, `the ${what} container exited ${r.code} (an infrastructure error, never a result): ${redact(`${r.stderr}\n${r.stdout}`.trim().slice(-4000), 400)}`);
+      if (r.code !== 0) throw new MeasureError(step, `the ${what} container exited ${r.code} (an infrastructure error, never a result): ${outputTail(`${r.stderr}\n${r.stdout}`.trim(), 400)}`);
       return r.stdout;
     };
     const HARDENED = ['--read-only', '--cap-drop', 'ALL', '--security-opt', 'no-new-privileges', '--user'];

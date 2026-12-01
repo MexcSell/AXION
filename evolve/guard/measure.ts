@@ -228,7 +228,8 @@ export function answersAskedSql(sinceMessageId: string): string {
 /** one whole number printed by psql -At */
 export function countFrom(stdout: string, what: string): number {
   const t = stdout.trim();
-  if (!/^(0|[1-9][0-9]{0,17})$/.test(t)) throw new Error(`${what}: psql printed ${JSON.stringify(t.slice(0, 80))}, not a count`);
+  // the output is not quoted: a copy's database is written by candidate code
+  if (!/^(0|[1-9][0-9]{0,17})$/.test(t)) throw new Error(`${what}: psql printed no whole number (${t.length} characters)`);
   return Number(t);
 }
 
@@ -341,7 +342,7 @@ export function journeysFromStdout(stdout: string, o: { plan: Side[][]; journeys
     if (!isObject(r)) return fail(`${at} is not an object`);
     exactKeys(r, ['round', 'side', 'journey', 'ok', 'readyMs', 'failedRequests', 'consoleErrors'], fail, at);
     const key = `${String(r.round)}/${String(r.side)}/${String(r.journey)}`;
-    if (!Number.isInteger(r.round) || (r.side !== 'base' && r.side !== 'cand') || typeof r.journey !== 'string' || !want.has(key)) fail(`${at}: ${key.slice(0, 80)} is not in the plan`);
+    if (!Number.isInteger(r.round) || (r.side !== 'base' && r.side !== 'cand') || typeof r.journey !== 'string' || !want.has(key)) fail(`${at}: ${redactUntrusted(key, o.secrets, 80)} is not in the plan`);
     if (seen.has(key)) fail(`${at}: ${key} twice`);
     seen.add(key);
     if (typeof r.ok !== 'boolean') fail(`${at}: ok`);
@@ -392,7 +393,7 @@ export function personasFromStdout(stdout: string, o: { personas: string[]; side
       if (!isObject(t)) return fail(`side ${side}: a transcript`);
       exactKeys(t, ['persona', 'answers', 'judgeError'], fail, `side ${side} transcript`);
       const p = t.persona;
-      if (typeof p !== 'string' || !o.personas.includes(p) || byPersona.has(p)) return fail(`side ${side}: persona ${JSON.stringify(p).slice(0, 60)}`);
+      if (typeof p !== 'string' || !o.personas.includes(p) || byPersona.has(p)) return fail(`side ${side}: persona ${typeof p === 'string' && byPersona.has(p) ? `${p} twice` : 'not one of the run\'s personas'}`);
       const at = `${side}/${p}`;
       if (t.judgeError !== null && typeof t.judgeError !== 'string') fail(`${at}: judgeError`);
       const judged = t.judgeError === null;

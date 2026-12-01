@@ -547,6 +547,24 @@ test('invariant 5: untrusted text is stripped, redacted and bounded before histo
   assert.equal(!r2.ok && r2.failedStep, 'personas');
   const end = p.history().at(-1)!;
   assert.ok(!JSON.stringify(end).includes(TOKEN) && !end.reason!.includes('\u0000') && end.reason!.length <= 600);
+  // redacted BEFORE any cut: a secret straddling a cut leaves no piece of itself (any 8 characters of it) anywhere
+  const pieces = (secret: string) => Array.from({ length: secret.length - 7 }, (_, i) => secret.slice(i, i + 8));
+  const leaks = (text: string, secret: string) => pieces(secret).filter((x) => text.includes(x));
+  // each input puts the token across the cut the old code made (slice(-4000) then the first 400; slice(0, 200); slice(0, 80))
+  const straddles: [string, World, string][] = [
+    ['container output cut 4000 from its end', { personas: true, personasOut: () => ({ code: 2, stdout: '', stderr: `${'x'.repeat(10)}${TOKEN}${'e'.repeat(3959)} the real error at the end` }) }, 'personas'],
+    ['a health body cut at 200', { personas: true, health: { appc: JSON.stringify({ ok: false, pad: 'p'.repeat(165), t: TOKEN }) } }, 'boot'],
+    ['the token in the commit, cut at 80', { personas: true, health: { appc: health({ commit: `${'x'.repeat(70)}${TOKEN}` }) } }, 'boot'],
+  ];
+  for (const [why, o, step] of straddles) {
+    const x = world(o);
+    const r = await x.run();
+    assert.equal(!r.ok && r.failedStep, step, why);
+    for (const text of [readFileSync(x.cfg.historyFile, 'utf8'), x.f.logs.join('\n'), !r.ok ? r.reason : '']) {
+      assert.deepEqual(leaks(text, TOKEN), [], why);
+    }
+    if (why === 'container output cut 4000 from its end') assert.match(!r.ok ? r.reason : '', /the real error at the end$/, 'the end of the output is what is kept');
+  }
 });
 
 test('invariant 6: the verdict inputs come only from the history end line: stdout is display only, nothing read from a container file', async () => {
