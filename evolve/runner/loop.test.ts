@@ -3162,3 +3162,59 @@ test('answers are redacted before sync', async () => {
   assert.deepEqual(chat.series.map((p) => Object.keys(p).sort()), [['day', 'failed', 'score']], 'the series point has no `at` (the sync is strict)');
   assert.equal(chat.last!.score, 4);
 });
+
+test('S6: an inject tick measures nothing and runs no chat check (the change waits for the next plain tick)', async () => {
+  for (const o of [{ inject: true }, { inject: false, defect: true }, { inject: false, vacuous: true }]) {
+    const f = fake({ ...liveWorld(), outcomes: [SWITCH_ON], config: outCfg({ chatCheckEnabled: true, attackerEnabled: true }), guardState: () => ({ activeSha: LIVE, previousSha: BASE }) });
+    await once(f.fx, o);
+    assert.equal(f.measures.length, 0, JSON.stringify(o));
+    assert.deepEqual(changeRecords(f.outcomes), []);
+    assert.ok(!f.calls.includes('recordOutcome:kept') && !f.calls.includes('chatAlert'));
+  }
+});
+
+test('S6: PAUSED written during a measurement: the records are written, nothing is filed or claimed after it', async () => {
+  let p: string | null = null;
+  const f = fake({ ...liveWorld(), missions: [mission('M-2')], outcomes: [SWITCH_ON], config: () => ({ ...outCfg()(), revertRequests: [{ mission: 'M-1', commit: LIVE, by: 'u-1' }] }), paused: () => p,
+    measure: (o) => { p = 'paused by the owner'; return { kind: 'ok', metrics: abMetrics(o.cand, o.base!) }; } });
+  const r = await once(f.fx, { inject: false });
+  assert.equal(r.kind, 'paused');
+  assert.equal(changeRecords(f.outcomes).length, 1);
+  assert.ok(f.calls.includes('recordOutcome:kept'));
+  assert.ok(!f.calls.includes('next') && !f.calls.includes('fileRevert'), 'neither the thumbs revert nor a claim');
+});
+
+test('S6: outcomes.jsonl or state.json that cannot be read: nothing measured or recorded, the tick still claims new work', async () => {
+  for (const broken of ['readOutcomes', 'guardState'] as const) {
+    const f = fake({ ...liveWorld(), missions: [mission('M-2')], outcomes: [SWITCH_ON], config: outCfg() });
+    (f.fx as unknown as Record<string, unknown>)[broken] = async () => { throw new Error('EIO: i/o error'); };
+    const r = await once(f.fx, { inject: false });
+    assert.equal(r.kind === 'change' && r.outcome.mission, 'M-2', broken);
+    assert.equal(f.measures.length, 0, broken);
+    assert.ok(!f.calls.some((c) => c.startsWith('recordOutcome')), broken);
+    assert.ok(f.logs.some((l) => /outcome check failed \(tried again at the next tick\): EIO/.test(l)), broken);
+  }
+});
+
+test('S6: outcomes.jsonl failed after the history line: the commit is never measured again, and a needed revert is still filed from the history line', async () => {
+  let fail = true;
+  const f = fake({ ...liveWorld({ commit: SLOW_SHA, mark: { injected: true, injectKind: 'outcome', demo: 'slowdown' } }), missions: [], outcomes: [SWITCH_ON], config: outCfg(),
+    measure: (o) => ({ kind: 'ok', metrics: abMetrics(o.cand, o.base!, { slow: 'missions' }) }) });
+  const append = f.fx.appendOutcome.bind(f.fx);
+  f.fx.appendOutcome = async (r) => { if (fail && r.kind === 'change') throw new Error('ENOSPC: no space left'); return append(r); };
+  await once(f.fx, { inject: false });
+  assert.equal(f.measures.length, 1);
+  assert.equal(f.revertsFiled.length, 0, 'the tick stopped at the failed append');
+  fail = false;
+  await once(f.fx, { inject: false });
+  assert.equal(f.measures.length, 1, 'never measured twice');
+  assert.deepEqual(f.revertsFiled, [{ mission: 'M-1', commit: SLOW_SHA, bySystem: 'evolve-outcome', why: 'demo' } as never]);
+  assert.deepEqual([f.outcomeWrites[0].body.outcome.verdict, f.outcomeWrites[0].body.outcome.rule, f.outcomeWrites[0].body.outcome.demo, f.outcomeWrites[0].body.outcome.revert],
+    ['reverted', 'slower', 'slowdown', { mission: 'M-71' }]);
+  // a Guard busy past the wait used no persona slot
+  const chatDiff = () => ({ text: diffOf('server/src/conversations/gm.ts', ['x();']), files: [{ path: 'server/src/conversations/gm.ts', status: 'M' }] as ClassifyInput[], stat: '' });
+  const b = fake({ ...liveWorld(), missions: [], outcomes: [SWITCH_ON], config: outCfg(), diff: chatDiff, measure: () => ({ kind: 'busy', advance: 1000 }) });
+  await once(b.fx, { inject: false });
+  const rec = changeRecords(b.outcomes)[0];
+  assert.deepEqual([rec.verdict, rec.uncounted, rec.personas, rec.personasSkipped], ['error', true, undefined, undefined]);
+});

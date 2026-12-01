@@ -339,8 +339,9 @@ async function tick(fx: RunnerEffects, enabled: boolean, limits: OutcomeLimits, 
     at: at(), kind: 'change', mission: wl.mission, commit: wl.commit, base: base!, verdict: v.verdict, reason: x.red(v.reason),
     ...(v.rule ? { rule: v.rule } : {}), ...(v.journey ? { journey: x.red(v.journey, JOURNEY_MAX) } : {}),
     ...(finiteNumbers(v.numbers) ? { numbers: finiteNumbers(v.numbers) } : {}),
-    // Task 4a carry-over: every run that used a persona A/B slot says so (the cap counts it, an error included)
-    ...(personas ? { personas: true } : chat ? { personasSkipped: 'cap' as const } : {}),
+    // Task 4a carry-over: every run that used a persona A/B slot says so (the cap counts it, an error included); a Guard busy past the
+    // wait ran nothing, so it uses no slot
+    ...(personas && a.kind !== 'busyTimeout' ? { personas: true } : chat && !personas ? { personasSkipped: 'cap' as const } : {}),
     ...(demo ? { injected: true, demo } : {}), ...(uncounted ? { uncounted: true } : {}),
   };
   await fx.appendHistory(outcomeLine(rec));
@@ -352,10 +353,23 @@ async function tick(fx: RunnerEffects, enabled: boolean, limits: OutcomeLimits, 
   if (!demo && !uncounted) await applyOutcomeBrake(x, [...records, rec]);
 }
 
+/**
+ * The record of a commit as runner-history's `outcome` line holds it (written first): used when outcomes.jsonl lacks it (its append
+ * failed after the history line), so a needed revert is never lost
+ */
+function recordFromHistory(h: HistoryEntry[], commit: string): OutcomeRecord | undefined {
+  const e = [...h].reverse().find((x) => x.event === 'outcome' && x.commit === commit && typeof x.outcome === 'string' && VERDICTS.includes(x.outcome));
+  if (!e) return undefined;
+  const rule = (['broken', 'slower', 'console', 'chat'] as const).find((r) => r === e.rule);
+  const demo = e.injectKind === 'outcome' ? OUTCOME_DEMOS.find((d) => d === e.demo) : undefined;
+  return { at: e.at, kind: 'change', ...(e.mission ? { mission: e.mission } : {}), commit, ...(e.base ? { base: e.base } : {}), verdict: e.outcome as OutcomeVerdict,
+    reason: e.reason ?? '', ...(rule ? { rule } : {}), ...(demo ? { injected: true, demo } : e.injected ? { injected: true } : {}) };
+}
+
 /** a needed revert (reverted, or a demo) whose filing failed earlier: filed again while the change is live and the record is fresh */
 async function retryRevert(x: Ctx, records: OutcomeRecord[], h: HistoryEntry[], wl: { mission: string; commit: string }, live: boolean): Promise<void> {
   if (!live) return;
-  const rec = [...records].reverse().find((r) => r.kind === 'change' && r.commit === wl.commit);
+  const rec = [...records].reverse().find((r) => r.kind === 'change' && r.commit === wl.commit) ?? recordFromHistory(h, wl.commit);
   if (!rec || !(rec.verdict === 'reverted' || rec.demo)) return;
   if (h.some((e) => e.event === 'outcome' && e.outcome === 'revert_filed' && e.commit === wl.commit)) return;
   const t = Date.parse(rec.at);
