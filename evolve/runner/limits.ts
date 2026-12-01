@@ -23,6 +23,12 @@ export type DbSettings = {
   lastRollbackAt: string | null;
   /** step 5: the Attacker switch (S5-R7). Absent when an older live image answers `config`: read it as off (and send no step 5 fields, C6) */
   attackerEnabled?: boolean;
+  /**
+   * step 6: the outcome check switch (S6-R7) and the daily chat check switch. Absent when an older live image answers `config`: read them
+   * as off, and send no step 6 field, command or settings key (C6: only when `config` reports `outcomeEnabled` as a boolean)
+   */
+  outcomeEnabled?: boolean;
+  chatCheckEnabled?: boolean;
 };
 
 /**

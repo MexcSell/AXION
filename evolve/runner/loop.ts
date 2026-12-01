@@ -47,6 +47,15 @@
 // quota pause when the change ends (D5). After each attacked attempt the invalid-rate brake may switch the Attacker off (S5-R5).
 // `once --inject-defect` (S5-R10, P7): one attempt; a line of the engineer's product code removed; it ends failed right after the
 // attack (found or missed), or "not reached" before it; never held, never deployed, never requeued, every line injected.
+// Step 6 (Task 4b, outcome-tick.ts; §4.1, S6-R1..R18): after the Settings pause check and before the thumbs revert and `next`, the
+// outcome check measures the newest live change (`axion-guard measure`, journeys, personas for a chat change within the day's cap), records
+// its verdict (runner-history, outcomes.jsonl, then the mission) and on `reverted` files a revert as `evolve-outcome` that `next` claims in
+// the same tick; the brake turns the switch off after too many errors. Never on an inject run, and only when `config` reports the switch
+// (C6). An idle or day-cap tick may run the daily chat check (once per UTC day). The journey gate (S6-R12): after the reserved-names
+// check, a change whose web/src lacks a marker of the installed journey contract goes back to the engineer with the marker named (attempt
+// 3 ⇒ failed). `once --inject-slowdown | --inject-chat-break` (S6-R11, S6-P2): the demo's commit on top of the engineer's; it goes live
+// (completed `live`, never the inject_live alarm, also when settled), every line `injected` with injectKind 'outcome'; the next plain tick
+// measures it and always reverts it; refused while the outcome check is off (chat-break also when today's persona runs are used up).
 
 import { gates, loadRules, redactSecrets } from './gates.ts';
 import type { GateResult } from './gates.ts';
@@ -76,6 +85,11 @@ import type { GuardDeploying, GuardLockInfo } from './reboot.ts';
 import type { CycleScores, SelfImproveCli, SelfImproveEffects } from './selfimprove.ts';
 import { attackerState, attackRecord, attackSkip, brake, BRAKE_OUTCOME, isReservedAttackName, plantCandidates, runAttack, switchNote } from './attack.ts';
 import type { AttackFileLine, AttackRecord, AttackRun } from './attack.ts';
+import { missingJourneyMarkers, personaCapLeft } from './outcome.ts';
+import type { OutcomeRecord } from './outcome.ts';
+import { chatCheckTick, outcomeState, outcomeTick } from './outcome-tick.ts';
+import type { MeasureAnswer, MissionOutcome, OutcomeDemo } from './outcome-tick.ts';
+import { loadJourneyContract } from './prompts.ts';
 
 export type Refusal = { error: string; [k: string]: unknown };
 export type WriteResult = { ok: true } | { ok: false; refusal: Refusal };
@@ -95,6 +109,11 @@ export type EvolvePatch = {
    * `attackerEnabled` (C6: an older image's strict schema refuses it); never in the clear list, overwritten by each attempt (D3).
    */
   attack?: AttackRecord;
+  /**
+   * step 6 (S6-P3): the outcome check's record of a live change. Never sent by `progress` or `finish` (the CLI refuses it there): only
+   * `MissionCli.recordOutcome` (`outcome <M-id>`) writes it, only to a step 6 image (C6). The type is here so the host copy is pinned.
+   */
+  outcome?: MissionOutcome;
 };
 export type FinishEvolve = Omit<EvolvePatch, 'state'> & { state?: 'rejected' | 'rolled_back' | 'failed' };
 /** M4: the change fields of an earlier attempt, removed from the mission at the start of each attempt */
@@ -128,6 +147,14 @@ export type EvolveRunnerStatus = {
   blockedAreas: string[]; lastIdeaAt: string | null;
   /** step 5 (S5-R12, C2): the 7-day attack counts; sent only when `config` reports attackerEnabled (C6) */
   attacks?: { survived: number; defect: number; invalid: number; error: number; sinceDays: 7 };
+  /** step 6: the 7-day outcome counts (outcomes.jsonl, demos and manual runs left out); sent only when `config` reports outcomeEnabled (C6) */
+  outcomes?: { kept: number; reverted: number; error: number; skipped: number; sinceDays: 7 };
+  /** step 6: the daily chat check (the newest score of each of the last 30 UTC days; the last run's answers, redacted and clipped) */
+  chat?: {
+    series: { day: string; score: number | null; failed: number }[];
+    last: { at: string; score: number | null; failed: number;
+      answers: { persona: string; turn: number; question: string; answer: string; score: number | null; failed: boolean; why: string }[] } | null;
+  };
 };
 
 /**
@@ -162,13 +189,20 @@ export interface MissionCli extends BenchCli, SelfImproveCli {
    */
   settingsSet(patch: { ideasEnabled?: boolean; selfImproveEnabled?: boolean;
     /** step 5 (C1): the Attacker switch (`axion-evolve attacker --on|--off`, the brake); sent only to an image whose config reports it (C6) */
-    attackerEnabled?: boolean }): Promise<void>;
+    attackerEnabled?: boolean;
+    /** step 6: the outcome check (`axion-evolve outcomes --on|--off`, the brake) and the daily chat check (`chat-check --on|--off`); C6 */
+    outcomeEnabled?: boolean; chatCheckEnabled?: boolean }): Promise<void>;
   /**
    * step 3 (Task 7): `file --origin revert --of <mission> --commit <sha> --by <user id>` (a thumbs-down request of `config`):
    * the new revert mission, or `exists` (revert_exists: one was filed for that commit before); any other refusal (not_live,
    * staffing_unfinished with the mission's id, …) or failure throws
    */
-  fileRevert(r: { mission: string; commit: string; by: string }): Promise<{ id: string } | { exists: string }>;
+  fileRevert(r: { mission: string; commit: string; by: string }
+    /**
+     * step 6 (S6-R14): the outcome check's revert: `--by-system evolve-outcome [--why <rule>|demo]` (never a person; the CLI's first approved
+     * administrator owns it). Only to a step 6 image (C6).
+     */
+    | { mission: string; commit: string; bySystem: 'evolve-outcome'; why?: 'broken' | 'slower' | 'console' | 'chat' | 'demo' }): Promise<{ id: string } | { exists: string }>;
   /**
    * step 4 (Task 3): `strategy-active`: the active strategy, or null when the DB holds none. Throws on any failure; a CLI that
    * does not know the command (an older live image: exit 2 usage) throws an error with `unsupported: true`.
@@ -179,6 +213,13 @@ export interface MissionCli extends BenchCli, SelfImproveCli {
    * wrote v1 (the CLI's `seeded`), false = a strategy row existed already; throws on failure
    */
   strategySeed(g: { engineerGuidance: string; ideaGuidance: string }): Promise<boolean>;
+  /**
+   * step 6 (S6-P3): `outcome <M-id>`, {commit, outcome} on stdin: the outcome record of a live change (it replaces the mission's summary:
+   * the reason says the change is live). A refusal (no_such_mission, not_improve, not_live) comes back as { ok: false }; anything else throws.
+   */
+  recordOutcome(id: string, body: { commit: string; outcome: MissionOutcome }): Promise<WriteResult>;
+  /** step 6 (S6-P10): `chat-alert`, {at, score, failed} on stdin: one admins-only warning notification, deduplicated by `at`; throws on failure */
+  chatAlert(a: { at: string; score: number | null; failed: number }): Promise<{ created: boolean; id: string | null }>;
 }
 
 /** one line of runner-history.jsonl: outcomes and pointers only, never a diff, a report or a secret */
@@ -209,7 +250,20 @@ export type HistoryEntry = {
      * step 5 (attack.ts): one attempt's attack: outcome survived, defect, invalid, error, skipped (with the reason) or stopped, its
      * per-file results (`attackFiles`), `uncounted` when the brake does not count it (D6); or the brake's own line (outcome `brake`)
      */
-    | 'attack';
+    | 'attack'
+    /**
+     * step 6 (outcome-tick.ts): one outcome check of a live change (outcome kept, reverted, error or skipped, with `rule`, the reason and
+     * `uncounted`), the revert it filed (outcome revert_filed, `revertMission`), the brake (outcome brake) or a daily chat check (outcome chat)
+     */
+    | 'outcome';
+  /**
+   * step 6 (S6-P2): on every line of an outcome demo (`once --inject-slowdown | --inject-chat-break`), next to `injected: true`: the demo
+   * is allowed to go live (never the inject_live alarm) and is always reverted after its measurement
+   */
+  injectKind?: 'outcome';
+  demo?: OutcomeDemo;
+  /** step 6, on an outcome line: the rule that reverted the change, and the revert mission it filed */
+  rule?: string; revertMission?: string;
   /** step 5, on an attack line: each attack file's result (paths, ran/pass, the referee's verdict and short reason; never a tail) */
   attackFiles?: AttackFileLine[];
   /** step 5 (D6, D5): an attack error the brake does not count (an attacker timeout, needs_owner, the usage limit, a Guard busy past its wait) */
@@ -390,6 +444,27 @@ export interface RunnerEffects extends BenchEffects, SelfImproveEffects {
   injectDefect(o: { changeDir: string; parent: string; file: string; line: number; text: string }): Promise<string>;
   /** exit check (M-188): puts a removed candidate line back into the engineer's tree (its planted commit failed the typecheck) */
   restoreLine(o: { changeDir: string; file: string; line: number; text: string }): Promise<void>;
+  // ---- step 6 (Task 4b): the outcome check (outcome-tick.ts) ----
+  /**
+   * `axion-guard measure <cand> (--base <sha> [--personas] | --chat-only)`, started detached like guardTest; argv holds only shas and flags.
+   * ok: exit 0 and the Guard's history `measure` end event (ok:true, well-formed metrics of `cand`, the kind and base asked for), read from
+   * the offset taken before the start (never stdout); failed: exit 1 with an ok:false end event; busy: exit 4; error: anything else.
+   */
+  guardMeasure(o: { cand: string; base?: string; personas?: boolean; chatOnly?: boolean }): Promise<MeasureAnswer>;
+  /** state.json's activeSha and previousSha; null = no state.json; throws when it cannot be read or trusted */
+  guardState(): Promise<{ activeSha: string | null; previousSha: string | null } | null>;
+  /** outcomes.jsonl (S6-P4), oldest first; a torn or unknown line is skipped; no file = []; throws on any other read error */
+  readOutcomes(): Promise<OutcomeRecord[]>;
+  /** appends one record (mode 600; the file keeps the newest OUTCOMES_KEEP lines) */
+  appendOutcome(r: OutcomeRecord): Promise<void>;
+  /** R41's went-live record: its newest line (the change that went live last), or null; throws when it cannot be read */
+  lastWentLive(): Promise<{ at: string; mission: string; commit: string } | null>;
+  /** S6-R12: every data-journey marker in <changeDir>/tree/web/src/**\/*.{ts,tsx} (plain directories and regular files only, bounded) */
+  journeyMarkers(changeDir: string): Promise<Set<string>>;
+  /** S6-R11, `once --inject-slowdown` only: a commit on `parent` delaying GET /api/v1/missions by 1.5 s in lock mode (server/src/app.ts) */
+  injectSlowdown(o: { changeDir: string; parent: string }): Promise<string>;
+  /** S6-R11, `once --inject-chat-break` only: a commit on `parent` cutting the company context out of the GM's answers (company-context.ts) */
+  injectChatBreak(o: { changeDir: string; parent: string }): Promise<string>;
 }
 
 export type ChangeOutcome = {
@@ -673,7 +748,13 @@ export async function runChange(fx: RunnerEffects, m: Mission, opts: { inject: b
    */
   defect?: boolean;
   /** step 5: the Attacker switch as `config` reported it at the claim (absent: unsupported and off) */
-  attacker?: { supported: boolean; enabled: boolean } }): Promise<ChangeOutcome> {
+  attacker?: { supported: boolean; enabled: boolean };
+  /**
+   * step 6 (S6-R11, S6-P2): `once --inject-slowdown | --inject-chat-break`: the demo's commit on top of the engineer's; every line injected
+   * with injectKind 'outcome'. Going live is its expected path (completed `live`, never the inject_live alarm, its went-live record written);
+   * the outcome check measures it at the next tick and always reverts it. Never held, never requeued, no churn.
+   */
+  outcomeDemo?: OutcomeDemo }): Promise<ChangeOutcome> {
   const t0 = fx.now();
   const lim = opts.limits;
   /** M3: the Guard's time (deploys and busy waits) is not the runner's work: excluded from the wall clock */
@@ -692,8 +773,11 @@ export async function runChange(fx: RunnerEffects, m: Mission, opts: { inject: b
   const pushed: string[] = [];
   /** step 3 (Task 7): a thumbs-down revert (one attempt, no engineer, no reviewer; never injected: the tick passes inject false) */
   const isRevert = m.origin === 'revert';
-  /** C12: every injected demo run (--inject-failure, --inject-vacuous, --inject-defect) */
-  const injected = opts.inject || opts.vacuous === true || opts.defect === true;
+  /** C12: every injected demo run (--inject-failure, --inject-vacuous, --inject-defect; step 6: the outcome demos) */
+  const injected = opts.inject || opts.vacuous === true || opts.defect === true || opts.outcomeDemo !== undefined;
+  /** S6-P2: an outcome demo's lines carry the kind and the demo next to `injected: true` */
+  const mark = injected ? { injected: true, ...(opts.outcomeDemo ? { injectKind: 'outcome' as const, demo: opts.outcomeDemo } : {}) } : {};
+  const demoName = opts.vacuous ? 'inject-vacuous' : opts.defect ? 'inject-defect' : opts.outcomeDemo ? `inject-${opts.outcomeDemo}` : 'inject-failure';
   /** P7: an --inject-defect run has one attempt */
   const maxAttempts = isRevert || opts.defect ? 1 : CAPS.attempts;
   /**
@@ -719,7 +803,7 @@ export async function runChange(fx: RunnerEffects, m: Mission, opts: { inject: b
   let quotaAfter: { until: number; reason: string } | null = null;
   const notReached = (text: string) => (opts.defect && !attackReached
     ? `inject-defect run: the attack was not reached, so the planted defect was never tested. ${text}` : text);
-  const hist = (e: Omit<HistoryEntry, 'at'>) => fx.appendHistory({ mission: m.id, ...e, ...(injected ? { injected: true } : {}) });
+  const hist = (e: Omit<HistoryEntry, 'at'>) => fx.appendHistory({ mission: m.id, ...e, ...mark });
   /** the end line (the truth), then the pause rule */
   const done = async (o: ChangeOutcome): Promise<ChangeOutcome> => {
     const reason = red(o.reason).slice(0, 300);
@@ -754,8 +838,8 @@ export async function runChange(fx: RunnerEffects, m: Mission, opts: { inject: b
     const why = `Claude 1's usage limit was reached (${who}, ${m.id} attempt ${attempt})`;
     await fx.writeQuotaPause(until, why);
     fx.log(`${why}; the runner pauses until ${isoOf(until)}`);
-    // P7: an --inject-defect run is never requeued (claimed again it would run unplanted, as a normal change)
-    if (opts.defect) return await end('failed', 'failed', `${why}. Nothing was committed or deployed.`, { state: 'failed' });
+    // P7: an --inject-defect run is never requeued (claimed again it would run unplanted, as a normal change); step 6: nor an outcome demo
+    if (opts.defect || opts.outcomeDemo) return await end('failed', 'failed', `${why}. Nothing was committed or deployed.`, { state: 'failed' });
     // I2: the budget restarts after the mission's newest other end (e.g. a Retry after "reached 4 times"); a settled line is no end
     let n = 1;
     const h = await fx.readHistory();
@@ -780,6 +864,8 @@ export async function runChange(fx: RunnerEffects, m: Mission, opts: { inject: b
     /** S5-R10: the line `--inject-defect` removed (attempt 1, its only attempt) */
     let planted: { file: string; line: number; text: string } | null = null;
     let plantedSha: string | null = null;
+    /** S6-R12: the installed journey contract, read once per change (an unreadable one fails the change: fail closed); never for a revert */
+    const contract = isRevert ? null : loadJourneyContract();
     for (attempt = 1; attempt <= maxAttempts; attempt++) {
       await checkpoint(`attempt ${attempt}`);
       let changeDir: string, base: string, sha: string, d: Diff, g: GateResult, message: string, engDiff: string, patchId: string, areas: string[];
@@ -856,7 +942,9 @@ export async function runChange(fx: RunnerEffects, m: Mission, opts: { inject: b
         }
         sha = opts.inject ? await fx.injectFailure({ changeDir, parent: engSha })
           : opts.vacuous ? await fx.injectVacuous({ changeDir, parent: engSha, mission: m.id })
-            : planted && plantedSha ? plantedSha : engSha;
+            : opts.outcomeDemo === 'slowdown' ? await fx.injectSlowdown({ changeDir, parent: engSha })
+              : opts.outcomeDemo === 'chat-break' ? await fx.injectChatBreak({ changeDir, parent: engSha })
+                : planted && plantedSha ? plantedSha : engSha;
         d = await fx.diff(changeDir, base, sha);
         g = gates({ diff: d.text, files: d.files, secrets, report: eng.report, message });
         if (g.secretHits.length > 0) {
@@ -869,6 +957,17 @@ export async function runChange(fx: RunnerEffects, m: Mission, opts: { inject: b
         if (reserved.length > 0) {
           const text = `The engineer's change of attempt ${attempt} adds ${reserved.slice(0, 3).map((x) => JSON.stringify(x).slice(0, 120)).join(', ')}: the names `
             + 'web/scripts/attack-*.mjs and server/test/attack-*.test.ts are reserved for the attacker; give the test another name.';
+          feedback = text;
+          lastRejected = { text, evolve: { state: 'rejected', base } };
+          if (attempt < maxAttempts) { await w.say(AGENTS.reviewer, `${text} Back to the engineer.`, { state: 'working', attempt }); continue; }
+          break;
+        }
+        // ---- S6-R12 (step 6): every journey marker of the contract stays in web/src; a change that drops one goes back at once ----
+        const missing = missingJourneyMarkers(contract!, await fx.journeyMarkers(changeDir));
+        if (missing.length > 0) {
+          const text = `The engineer's change of attempt ${attempt} removes or renames ${missing.length === 1 ? 'the journey marker' : `${missing.length} journey markers`} `
+            + `${missing.slice(0, 10).map((x) => `data-journey="${x}"`).join(', ')} in web/src. The outcome check's journeys (evolve/outcomes/journey-contract.json) `
+            + 'need every marker: keep each on the element that shows when its page or step is ready.';
           feedback = text;
           lastRejected = { text, evolve: { state: 'rejected', base } };
           if (attempt < maxAttempts) { await w.say(AGENTS.reviewer, `${text} Back to the engineer.`, { state: 'working', attempt }); continue; }
@@ -913,7 +1012,7 @@ export async function runChange(fx: RunnerEffects, m: Mission, opts: { inject: b
       const checker = isRevert ? AGENTS.gm : AGENTS.reviewer;
       const hits = [...g.protectedHits.map((p) => `protected: ${p}`), ...g.flags.map((f) => `flag: ${f}`)];
       if (hits.length > 0 && injected) {
-        return await end('failed', 'failed', `${opts.vacuous ? 'inject-vacuous' : opts.defect ? 'inject-defect' : 'inject-failure'} run: the engineer's change needs the owner (${hits.length}: ${hits.slice(0, 5).join('; ')}). `
+        return await end('failed', 'failed', `${demoName} run: the engineer's change needs the owner (${hits.length}: ${hits.slice(0, 5).join('; ')}). `
           + 'An injected commit is never held for approval, so nothing was kept or deployed.', { ...shown, state: 'failed', hits });
       }
       const n = `${files.length} file${files.length === 1 ? '' : 's'}`;
@@ -982,7 +1081,7 @@ export async function runChange(fx: RunnerEffects, m: Mission, opts: { inject: b
 
       // ---- step 5 (S5-R1): the attack, after the proof and before the R34 hold or the Guard; never blocks a good change (S5-R4) ----
       await attackerNow();
-      const skip = attackSkip({ enabled: atk.enabled, revert: isRevert, demo: opts.inject || opts.vacuous === true, held: hits.length > 0, files: d.files });
+      const skip = attackSkip({ enabled: atk.enabled, revert: isRevert, demo: opts.inject || opts.vacuous === true || opts.outcomeDemo !== undefined, held: hits.length > 0, files: d.files });
       if (skip !== null) {
         // C6: recorded (history and mission) only when the live image's config reports the switch: an older image or no settings row
         // (step 5 not live) leaves no trace at all
@@ -1063,7 +1162,7 @@ export async function runChange(fx: RunnerEffects, m: Mission, opts: { inject: b
       // decisions and the fields they use come from the Guard's history record only
       const r = a.recorded ?? null;
       // step 3: a rejection at a step of the change's own (build, checks, boot, start, smoke) or a rollback is churn
-      await recordChurn(fx, { outcome: kind, failedStep: r?.failedStep, mission: m.id, commit: sha, patchId, areas, injected: opts.inject });
+      await recordChurn(fx, { outcome: kind, failedStep: r?.failedStep, mission: m.id, commit: sha, patchId, areas, injected: opts.inject || opts.outcomeDemo !== undefined });
       // step 3 (C4): a revert that went live counts as `reverted` for that change's areas (before any finish: the truth first)
       if (kind === 'live' && !opts.inject) await recordReverted(fx, revertOf);
       if (w.gone) {
@@ -1081,7 +1180,9 @@ export async function runChange(fx: RunnerEffects, m: Mission, opts: { inject: b
           return o;
         }
         const undone = revertOf ? ` The change ${short(revertOf.commit)} of ${revertOf.mission} is undone (reverted).` : '';
-        return await end('completed', 'live', `Live: ${short(sha)} passed the Guard (build, checks, boot, smoke, switch, watch) and evolve/main is at it.${undone}`, { ...shown, guard: gi }, deployed);
+        // S6-R11: an outcome demo going live is its expected path (no alarm); the outcome check measures it next and always reverts it
+        const demoText = opts.outcomeDemo ? ` This is the ${opts.outcomeDemo} outcome demo (once --inject-${opts.outcomeDemo}): the outcome check measures it at the next tick and then reverts it, whatever it finds.` : '';
+        return await end('completed', 'live', `Live: ${short(sha)} passed the Guard (build, checks, boot, smoke, switch, watch) and evolve/main is at it.${undone}${demoText}`, { ...shown, guard: gi }, deployed);
       }
       if (kind === 'needs_owner') {
         const gh = r?.hits ?? [];
@@ -1304,7 +1405,10 @@ async function settle(fx: RunnerEffects, o: { wait: boolean; recover: boolean; /
     const gi = out ? { outcome: out.outcome, ...(out.failedStep ? { failedStep: out.failedStep } : {}), reason: out.reason ?? '' } : undefined;
     let outcome = 'interrupted';
     let fin: [FinishBody['outcome'], string, FinishEvolve] | null = null;
-    if (out?.outcome === 'live' && d.injected) { outcome = 'inject_live'; fin = ['failed', `${injectAlarmText(d.commit, d.mission)}${note}`, { ...evolve, state: 'failed', guard: gi }]; }
+    // S6-P2: an outcome demo going live is its expected path (live, never the alarm); every other injected live run is the alarm
+    const demoLine = d.injected === true && d.injectKind === 'outcome';
+    const marks = d.injected ? { injected: true, ...(demoLine ? { injectKind: 'outcome' as const, ...(d.demo ? { demo: d.demo } : {}) } : {}) } : {};
+    if (out?.outcome === 'live' && d.injected && !demoLine) { outcome = 'inject_live'; fin = ['failed', `${injectAlarmText(d.commit, d.mission)}${note}`, { ...evolve, state: 'failed', guard: gi }]; }
     else if (out?.outcome === 'live') { outcome = 'live'; fin = ['completed', `Live: ${short(d.commit)}${note}.`, { ...evolve, guard: gi }]; }
     else if (out?.outcome === 'rolled_back') { outcome = 'rolled_back'; fin = ['failed', `Rolled back at ${out.failedStep ?? '?'}: ${out.reason ?? ''}${note}`, { ...evolve, state: 'rolled_back', guard: gi }]; }
     else if (out?.outcome === 'rejected') { outcome = 'rejected'; fin = ['failed', `The Guard rejected it at ${out.failedStep ?? '?'}: ${out.reason ?? ''}${note}`, { ...evolve, state: 'rejected', guard: gi }]; }
@@ -1325,21 +1429,21 @@ async function settle(fx: RunnerEffects, o: { wait: boolean; recover: boolean; /
         }
       }
       await fx.appendHistory({ event: 'end', mission: d.mission, attempt: d.attempt, commit: d.commit, outcome: 'settled',
-        ...(d.injected ? { injected: true } : {}), reason: `reconcile: ${out ? out.outcome : 'no Guard outcome recorded (recover fails it)'}` });
+        ...marks, reason: `reconcile: ${out ? out.outcome : 'no Guard outcome recorded (recover fails it)'}` });
       if (outcome !== 'needs_owner' && d.ref) await fx.deleteRef(d.ref).catch(() => {});
       res.settled++;
       continue;
     }
     // a deploy line: the truth first (the end line closes it), then the mission's finish
     await fx.appendHistory({ event: 'end', mission: d.mission, attempt: d.attempt, commit: d.commit, outcome,
-      ...(d.injected ? { injected: true } : {}), reason: `reconcile: ${out ? out.outcome : 'no Guard outcome recorded (recover fails it)'}` });
+      ...marks, reason: `reconcile: ${out ? out.outcome : 'no Guard outcome recorded (recover fails it)'}` });
     let closed = true;
     if (fin) {
       try {
         await w.finish(fin[0], fin[1], fin[2]);
       } catch (e) {
         fx.log(`${d.mission}: finish during reconcile failed (${w.red(msg(e)).slice(0, 200)}); the next tick tries again`);
-        await fx.appendHistory({ event: 'unsettled', mission: d.mission, attempt: d.attempt, ref: d.ref, commit: d.commit, base: d.base, since: d.since ?? d.at, ...(d.injected ? { injected: true } : {}) });
+        await fx.appendHistory({ event: 'unsettled', mission: d.mission, attempt: d.attempt, ref: d.ref, commit: d.commit, base: d.base, since: d.since ?? d.at, ...marks });
         closed = false;
       }
     }
@@ -1406,7 +1510,9 @@ function lastEnd(h: HistoryEntry[], id: string): HistoryEntry | undefined {
 /** the last successful sync's payload hash and the last limits read, per runner (F10; never a module global) */
 const syncState = new WeakMap<RunnerEffects, { hash?: string; limits?: Limits;
   /** step 5 (C6): the last `config` reported the Attacker switch: only then does the status carry `attacks` */
-  attacks?: boolean }>();
+  attacks?: boolean;
+  /** step 6 (C6): the last `config` reported the outcome switch: only then does the status carry `outcomes` and `chat` */
+  outcomes?: boolean }>();
 
 /**
  * F10: the scorecard rows (the Guard's history) and the runner status, sent with the mission CLI's `sync` only when the payload
@@ -1414,11 +1520,12 @@ const syncState = new WeakMap<RunnerEffects, { hash?: string; limits?: Limits;
  * here: no extra container per tick); PAUSED and the quota pause are read now, so a change that tripped either reports it at
  * once. A sync failure is logged and retried at the next tick; it never changes the tick's result. No secrets: no sync.
  */
-async function syncIfChanged(fx: RunnerEffects, limits: Limits | null, reason: string | null, attacks?: boolean): Promise<void> {
+async function syncIfChanged(fx: RunnerEffects, limits: Limits | null, reason: string | null, attacks?: boolean, outcomes?: boolean): Promise<void> {
   const st = syncState.get(fx) ?? {};
   syncState.set(fx, st);
   if (limits) st.limits = limits;
   if (attacks !== undefined) st.attacks = attacks;
+  if (outcomes !== undefined) st.outcomes = outcomes;
   let secrets: string[] = [];
   try {
     secrets = await fx.secrets().catch(() => [] as string[]);
@@ -1430,9 +1537,12 @@ async function syncIfChanged(fx: RunnerEffects, limits: Limits | null, reason: s
     const hostPause = await fx.paused();
     const paused = reason ?? (hostPause !== null ? `the runner is paused (PAUSED: ${hostPause.trim()})` : null)
       ?? (quotaUntil !== null ? `Claude 1's usage limit was reached: paused until ${isoOf(quotaUntil)}` : null);
+    // step 6 (C6): the outcome records only for an image whose config reports the switch; unreadable → the status leaves them out
+    const records = st.outcomes === true ? await fx.readOutcomes().catch((e: unknown) => { fx.log(`outcomes.jsonl cannot be read for the status: ${msg(e).slice(0, 200)}`); return null; }) : null;
     const payload = {
       changes: scorecardRows(await fx.guardLines(), history, secrets, { strategyVersion: strategySupported(fx) }),
-      runner: runnerStatus({ now, paused, quotaUntil, history, limits: st.limits ?? HOST_LIMITS, churn: await fx.readChurn(), secrets, attacks: st.attacks === true }),
+      runner: runnerStatus({ now, paused, quotaUntil, history, limits: st.limits ?? HOST_LIMITS, churn: await fx.readChurn(), secrets, attacks: st.attacks === true,
+        ...(records !== null ? { outcomes: records } : {}) }),
     };
     const hash = payloadHash(payload);
     if (hash === st.hash) return;
@@ -1456,18 +1566,23 @@ function memo<T>(f: () => Promise<T>): () => Promise<T> {
  * (halted, nothing filed or claimed: F17) → one revert request filed (revert.ts, Task 7) → `next` (reverts first; the run halt,
  * M7) → the change; or, when `next` is idle → one GM idea (ideas.ts, Task 6) → `next` once more → the change or idle; then I3
  * settle. Step 4 (Task 6, S4-R15): the day cap, and an idle tick (ideas off, or an idea round that filed nothing), may run the
- * day's self-improvement cycle (selfimprove.ts) before the tick returns `cap` or `idle`. Every result ends with the scorecard sync (syncIfChanged, Task 5). The caller holds the runner lock. `cadence`: the
+ * day's self-improvement cycle (selfimprove.ts) before the tick returns `cap` or `idle`. Step 6 (Task 4b): right after the Settings pause
+ * check, the outcome check of the newest live change (outcome-tick.ts; never on an inject run; the pauses are read again after a
+ * measurement), so the revert it files is claimed by `next` in the same tick; the day cap and an idle tick run the daily chat check before
+ * the self-improvement cycle; an outcome demo is refused (before the claim) while the outcome check is off. Every result ends with the scorecard sync (syncIfChanged, Task 5). The caller holds the runner lock. `cadence`: the
  * 30-min idea cadence applies (`run`; `once` ignores it, G5).
  */
-async function tickLocked(fx: RunnerEffects, inject: boolean, cadence: boolean, vacuous = false, defect = false): Promise<TickResult> {
-  const t: { limits: Limits | null; attacks?: boolean } = { limits: null };
-  // P11: an inject-vacuous run is an inject run for the tick (no idea round, no revert filed); step 5 (C12): so is --inject-defect
-  const r = await tickBody(fx, inject || vacuous || defect, cadence, t, vacuous, defect);
-  if (!fx.stopping()) await syncIfChanged(fx, t.limits, r.kind === 'paused' || r.kind === 'halted' ? r.reason : null, t.attacks);
+async function tickLocked(fx: RunnerEffects, inject: boolean, cadence: boolean, vacuous = false, defect = false, outcomeDemo?: OutcomeDemo): Promise<TickResult> {
+  const t: { limits: Limits | null; attacks?: boolean; outcomes?: boolean } = { limits: null };
+  // P11: an inject-vacuous run is an inject run for the tick (no idea round, no revert filed); step 5 (C12): so is --inject-defect;
+  // step 6: so are the outcome demos (no outcome check, no chat check, no revert filed: the claimed mission is the demo's)
+  const r = await tickBody(fx, inject || vacuous || defect || outcomeDemo !== undefined, cadence, t, vacuous, defect, outcomeDemo);
+  if (!fx.stopping()) await syncIfChanged(fx, t.limits, r.kind === 'paused' || r.kind === 'halted' ? r.reason : null, t.attacks, t.outcomes);
   return r;
 }
 
-async function tickBody(fx: RunnerEffects, inject: boolean, cadence: boolean, t: { limits: Limits | null; attacks?: boolean }, vacuous = false, defect = false): Promise<TickResult> {
+async function tickBody(fx: RunnerEffects, inject: boolean, cadence: boolean, t: { limits: Limits | null; attacks?: boolean; outcomes?: boolean }, vacuous = false, defect = false,
+  outcomeDemo?: OutcomeDemo): Promise<TickResult> {
   const config = memo(() => fx.missions.config());
   // a rollback settled before the settings were read uses their limit; unreadable → the host ceiling (as at startup)
   const limit = async () => {
@@ -1500,6 +1615,9 @@ async function tickBody(fx: RunnerEffects, inject: boolean, cadence: boolean, t:
   if (streak !== null) return { kind: 'paused', reason: streak };
   const count = claimsToday(h, fx.now());
   if (count >= limits.changesPerDay) {
+    // step 6 (S6-P18): the day cap is an idle tick for the daily chat check too (it checks the switch, the day, the Settings pause and
+    // the run halt itself); never on an inject run
+    if (!inject) await chatCheckTick(fx, { cfg: await config(), now: fx.now() });
     // step 4 (Task 6, S4-R15): the day cap is an idle tick: at most one self-improvement cycle a day (selfImproveTick checks
     // the switch, the day count, the cooling-off and every pause, the Settings pause included; off → no call at all)
     await selfImproveTick(fx, limits, await config(), { inject });
@@ -1523,7 +1641,35 @@ async function tickBody(fx: RunnerEffects, inject: boolean, cadence: boolean, t:
   if (defect && !attacker.enabled) {
     return { kind: 'halted', reason: `--inject-defect needs the Attacker on (${attacker.supported ? 'it is off: axion-evolve attacker --on' : 'the live image has no Attacker switch'}); nothing was claimed` };
   }
+  // step 6 (C6): the status carries the outcome counts only for an image whose config reports the switch
+  const oc = outcomeState(cfg);
+  t.outcomes = oc.supported;
+  // S6-R11: an outcome demo is refused while the outcome check is off or unknown (it would stay live unmeasured), the chat break also when
+  // the day's persona A/B runs are used up (it would be measured without the personas that must find it); before anything is claimed
+  if (outcomeDemo) {
+    if (!oc.enabled) {
+      return { kind: 'halted', reason: `--inject-${outcomeDemo} needs the outcome check on (${oc.supported ? 'it is off: axion-evolve outcomes --on' : 'the live image has no outcome check'}); nothing was claimed` };
+    }
+    if (outcomeDemo === 'chat-break') {
+      let left: number;
+      try { left = personaCapLeft(await fx.readOutcomes(), fx.now()); } catch (e) {
+        return { kind: 'halted', reason: `--inject-chat-break: outcomes.jsonl cannot be read (${msg(e).slice(0, 120)}), so the persona cap is unknown; nothing was claimed` };
+      }
+      if (left <= 0) return { kind: 'halted', reason: '--inject-chat-break: the persona A/B runs of today are used up (S6-R6), so the personas could not measure it; nothing was claimed' };
+    }
+  }
   if (cfg.settings?.paused) return { kind: 'halted', reason: `paused in Settings › Evolution: ${String(cfg.settings.pauseReason ?? 'no reason given').slice(0, 200)}` };
+  // step 6 (§4.1, S6-R1): a change that went live is measured before new work is claimed; a revert it files is claimed by `next` below
+  // in this tick (reverts sort first). Never on an inject run (the claim is the demo's; the change waits for the next plain tick)
+  if (!inject && (await outcomeTick(fx, { cfg })).measured) {
+    // the measurement took minutes: the pauses are read again before anything is filed or claimed (`next` reads the run halt and the
+    // Settings pause itself, M7)
+    if (fx.stopping()) return { kind: 'idle' };
+    const p2 = await fx.paused();
+    if (p2 !== null) return { kind: 'paused', reason: p2.trim() };
+    const q2 = await quotaReason(fx);
+    if (q2 !== null) return { kind: 'paused', reason: q2 };
+  }
   // F16: at most one thumbs-down revert request filed per tick, claimed right below (reverts sort first); never on an inject run
   if (!inject && cfg.revertRequests.length > 0) await fileRevertRequest(fx, cfg);
   // S3-R12 (m5): the went-live record decides at the claim whether a mission's change is live already; one that cannot be read
@@ -1539,6 +1685,8 @@ async function tickBody(fx: RunnerEffects, inject: boolean, cadence: boolean, t:
     // files nothing is an idle tick (F13: TickResult gains no kind; `once` exits 5)
     const idea = await ideaTick(fx, limits, await config(), { inject, cadence });
     if (idea?.outcome !== 'filed') {
+      // step 6 (S6-P18): an idle tick may run the daily chat check (at most once per UTC day; never on an inject run)
+      if (!inject) await chatCheckTick(fx, { cfg: await config(), now: fx.now() });
       // step 4 (Task 6, S4-R15): an idle tick (ideas off, or an idea round that filed nothing) may run the day's self-improvement
       // cycle; with ideas on and no round this tick (the cadence, a queued idea) it waits for a tick that has one
       if (idea !== null || !limits.ideasEnabled) await selfImproveTick(fx, limits, await config(), { inject });
@@ -1565,7 +1713,7 @@ async function tickBody(fx: RunnerEffects, inject: boolean, cadence: boolean, t:
   const strategy = m.origin === 'revert' ? undefined : await activeStrategy(fx);
   // F1 (step 4.1): an inject run's claim line is marked too (a run that dies before its first marked line is still no evidence)
   await fx.appendHistory({ event: 'claim', mission: m.id, origin: m.origin, ...(strategy && strategy.source !== 'seed' ? { strategyVersion: strategy.version } : {}),
-    ...(inject && m.origin !== 'revert' ? { injected: true } : {}) });
+    ...(inject && m.origin !== 'revert' ? { injected: true, ...(outcomeDemo ? { injectKind: 'outcome' as const, demo: outcomeDemo } : {}) } : {}) });
   const prev = lastEnd(h, m.id);
   let liveSha: string | null;
   try {
@@ -1592,8 +1740,9 @@ async function tickBody(fx: RunnerEffects, inject: boolean, cadence: boolean, t:
     // a revert is never injected (its lines are not marked injected: approve refuses an injected held entry, churn skips one)
     if (inject && m.origin === 'revert') fx.log(`${m.id} is a revert: --inject-failure does not apply to it; it runs as a plain revert`);
     // never the failure commit on a vacuous or a defect run (`inject` is the tick's "any demo run")
-    out = await runChange(fx, m, { inject: inject && !vacuous && !defect && m.origin !== 'revert', limits, ...(strategy ? { strategy } : {}),
-      ...(vacuous && m.origin !== 'revert' ? { vacuous: true } : {}), ...(defect && m.origin !== 'revert' ? { defect: true } : {}), attacker });
+    out = await runChange(fx, m, { inject: inject && !vacuous && !defect && !outcomeDemo && m.origin !== 'revert', limits, ...(strategy ? { strategy } : {}),
+      ...(vacuous && m.origin !== 'revert' ? { vacuous: true } : {}), ...(defect && m.origin !== 'revert' ? { defect: true } : {}), attacker,
+      ...(outcomeDemo && m.origin !== 'revert' ? { outcomeDemo } : {}) });
   }
   // I3: a refused write, a finish that threw or a runner error: settle now (reconcile, then recover when nothing is open); N1:
   // also after the "Already live" finish failed
@@ -1641,14 +1790,15 @@ export async function startup(fx: RunnerEffects): Promise<void> {
 
 /** `axion-evolve once`: startup and one tick under one hold of the lock */
 export async function once(fx: RunnerEffects, o: { inject: boolean; /** P11: `--inject-vacuous` */ vacuous?: boolean;
-  /** step 5 (S5-R10): `--inject-defect` */ defect?: boolean }): Promise<TickResult> {
+  /** step 5 (S5-R10): `--inject-defect` */ defect?: boolean;
+  /** step 6 (S6-R11): `--inject-slowdown` / `--inject-chat-break` */ outcomeDemo?: OutcomeDemo }): Promise<TickResult> {
   const release = await fx.lock();
   if (!release) return { kind: 'busy' };
   try {
     await startup(fx);
     if (fx.stopping()) return { kind: 'idle' };
     // G5: `once` ignores the idea cadence (back-to-back watched runs each get an idea)
-    return await tickLocked(fx, o.inject, false, o.vacuous === true, o.defect === true);
+    return await tickLocked(fx, o.inject, false, o.vacuous === true, o.defect === true, o.outcomeDemo);
   } finally {
     await release();
   }

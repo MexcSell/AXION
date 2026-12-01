@@ -12,6 +12,8 @@ import type { Limits } from './limits.ts';
 import { blockedAreas } from './churn.ts';
 import type { ChurnEntry } from './churn.ts';
 import { attackCounts } from './attack.ts';
+import { chatSeries, outcomeCounts } from './outcome.ts';
+import type { OutcomeRecord } from './outcome.ts';
 
 /** the outcomes and origins the CLI accepts (EVOLVE_OUTCOMES / EVOLVE_ORIGINS in shared/contracts/src/evolve-loop.ts) */
 const OUTCOMES = ['live', 'rejected', 'rolled_back', 'needs_owner', 'reverted'];
@@ -114,14 +116,40 @@ export function scorecardRows(guardLines: unknown[], runner: HistoryEntry[], sec
   return rows.slice(-ROWS_MAX);
 }
 
+/** step 6: the sync's chat bounds (EVOLVE_CHAT_BOUNDS in shared/contracts/src/evolve-loop.ts; the CLI refuses a whole sync past them) */
+export const CHAT_SYNC_BOUNDS = { question: 300, answer: 600, why: 200, persona: 40, answers: 9, series: 30, failed: 999 } as const;
+
+const chatNum = (v: unknown, min: number, max: number): number | null => (typeof v === 'number' && Number.isFinite(v) && v >= min && v <= max ? v : null);
+const chatCount = (v: unknown): number => (typeof v === 'number' && Number.isFinite(v) ? Math.min(CHAT_SYNC_BOUNDS.failed, Math.max(0, Math.floor(v))) : 0);
+
+/**
+ * Step 6 (§4.6): the daily chat check for the status, from outcomes.jsonl. The sync is strict (Task 5: one text past its bound, a NUL or
+ * a lone surrogate refuses the whole sync, the change rows too), so every text is redacted again here (with every form of every
+ * secret), then cut to its bound; numbers are clamped; the series point has no `at` (chatSeries keeps it, the CLI's point is strict).
+ */
+export function chatStatus(records: OutcomeRecord[], secrets: string[]): NonNullable<EvolveRunnerStatus['chat']> {
+  const series = chatSeries(records).slice(-CHAT_SYNC_BOUNDS.series).map((p) => ({ day: p.day, score: chatNum(p.score, 0, 5), failed: chatCount(p.failed) }));
+  const lastRec = [...records].reverse().find((r) => r.kind === 'chat');
+  const at = lastRec ? iso(lastRec.at) : null;
+  const answers = (Array.isArray(lastRec?.answers) ? lastRec.answers : [])
+    .filter((a) => a && typeof a === 'object' && Number.isInteger(a.turn) && a.turn >= 1 && a.turn <= 3)
+    .slice(0, CHAT_SYNC_BOUNDS.answers)
+    .map((a) => ({ persona: clean(String(a.persona ?? ''), secrets, CHAT_SYNC_BOUNDS.persona) || '?', turn: a.turn,
+      question: clean(String(a.question ?? ''), secrets, CHAT_SYNC_BOUNDS.question), answer: clean(String(a.answer ?? ''), secrets, CHAT_SYNC_BOUNDS.answer),
+      score: chatNum(a.score, 1, 5), failed: a.failed === true, why: clean(String(a.why ?? ''), secrets, CHAT_SYNC_BOUNDS.why) }));
+  return { series, last: lastRec && at ? { at, score: chatNum(lastRec.score, 0, 5), failed: chatCount(lastRec.failed), answers } : null };
+}
+
 /**
  * The runner's status for the Evolution page. `paused` is redacted and cut to 200 (the one pause-reason cap, D9). Step 5 (S5-R12,
  * C6): `attacks` (the 7-day attack counts from recent runner history, injected runs left out) only with `o.attacks`: the live
- * image's `config` reports the Attacker switch (an older image's strict sync schema refuses the field).
+ * image's `config` reports the Attacker switch (an older image's strict sync schema refuses the field). Step 6 (C6): `outcomes` (the
+ * 7-day counts) and `chat` (chatStatus) only when `o.outcomes` is given: the records, passed only for an image whose `config` reports
+ * `outcomeEnabled`.
  */
 export function runnerStatus(o: {
   now: number; paused: string | null; quotaUntil: number | null; history: HistoryEntry[]; limits: Limits; churn: ChurnEntry[]; secrets: string[];
-  attacks?: boolean;
+  attacks?: boolean; outcomes?: OutcomeRecord[];
 }): EvolveRunnerStatus {
   const at = iso(o.now) ?? new Date(0).toISOString();
   const lastIdea = [...o.history].reverse().find((e) => e.event === 'idea');
@@ -141,6 +169,7 @@ export function runnerStatus(o: {
     blockedAreas: blockedAreas(o.churn).map((a) => a.slice(0, 400)).slice(0, ROWS_MAX),
     lastIdeaAt: lastIdea ? iso(lastIdea.at) : null,
     ...(o.attacks === true ? { attacks: attackCounts(o.history, o.now) } : {}),
+    ...(Array.isArray(o.outcomes) ? { outcomes: outcomeCounts(o.outcomes, o.now), chat: chatStatus(o.outcomes, o.secrets) } : {}),
   };
 }
 

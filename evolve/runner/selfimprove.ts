@@ -62,7 +62,16 @@ export function proposerDrops(path: string): boolean {
 export type EvidenceMission = {
   id: string; title: string; origin: string; status: string; state: string | null; attempts: number; failedStep: string | null;
   guardReason: string | null; earlier: string[]; feedback: { by: string; text: string }[]; createdAt: string;
+  /**
+   * step 6 (Task 5): the outcome check's verdict of the mission's live change (absent from an older image). cleanEvidence turns a live
+   * change the outcome check reverted into state `reverted (outcome check)`: the proposer counts it as failed (§4.5); the field itself
+   * is not passed on
+   */
+  outcome?: string | null;
 };
+
+/** step 6 (§4.5): the evidence state of a live change the outcome check reverted (it counts as failed, never as live) */
+export const REVERTED_BY_OUTCOME = 'reverted (outcome check)';
 export type Evidence = { missions: EvidenceMission[] };
 /** a strategy decision as the proposer sees it: aggregate scores only (C10) */
 export type Decision = { version: number; state: string; trainSolved: number | null; holdoutSolved: number | null; reason: string };
@@ -190,7 +199,8 @@ export function cleanEvidence(raw: EvidenceMission[], o: { secrets: string[]; fo
     const created = Date.parse(String(m.createdAt));
     if (!Number.isFinite(created) || created <= o.since) continue;
     missions.push({
-      id: m.id, title: red(m.title, 120), origin: red(m.origin, 20), status: red(m.status, 20), state: m.state === null ? null : red(m.state, 40),
+      id: m.id, title: red(m.title, 120), origin: red(m.origin, 20), status: red(m.status, 20),
+      state: m.state === 'live' && m.outcome === 'reverted' ? REVERTED_BY_OUTCOME : m.state === null ? null : red(m.state, 40),
       attempts: Number.isInteger(m.attempts) ? m.attempts : 0, failedStep: m.failedStep === null ? null : red(m.failedStep, 80),
       guardReason: m.guardReason === null ? null : red(m.guardReason, 300),
       earlier: Array.isArray(m.earlier) ? m.earlier.slice(0, 10).map((x) => red(x, 40)) : [],

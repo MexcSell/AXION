@@ -11,7 +11,7 @@
 
 import { spawn } from 'node:child_process';
 import { appendFile, chmod, copyFile, lstat, mkdir, open, readdir, readFile, rename, rm, stat, unlink, writeFile } from 'node:fs/promises';
-import { closeSync, existsSync, openSync } from 'node:fs';
+import { closeSync, constants as fsConstants, existsSync, openSync } from 'node:fs';
 import { join } from 'node:path';
 import { randomBytes } from 'node:crypto';
 import { acquireLock, currentBootId } from '../guard/effects.ts';
@@ -34,7 +34,7 @@ import type { ChurnEntry } from './churn.ts';
 import { IDEAS, QUOTA } from './config.ts';
 import { SIGNAL_BOUNDS } from './signals.ts';
 import { validRequest } from './revert.ts';
-import { CAPS, CLI_ENV_DIR, CONTAINER_PREFIXES, DB_USER, WORKER_USER, GUARD_BIN, GUARD_LOG_DIR, WORKER_PREFIXES, HISTORY_KEEP, MAX_DIFF_BYTES, REF_PREFIX, SOCKET_DIR, TIMING } from './config.ts';
+import { CAPS, CLI_ENV_DIR, CONTAINER_PREFIXES, DB_USER, WORKER_USER, GUARD_BIN, GUARD_LOG_DIR, WORKER_PREFIXES, HISTORY_KEEP, MAX_DIFF_BYTES, OUTCOMES_KEEP, REF_PREFIX, SOCKET_DIR, TIMING } from './config.ts';
 import type { RunnerPaths } from './config.ts';
 import { parseTestEnd, PROOF_REF_PREFIX, VACUOUS_SCRIPT, vacuousPath } from './proof.ts';
 import type { GuardTestAnswer } from './proof.ts';
@@ -43,6 +43,9 @@ import { isScriptTestName, isServerTestPath, isTestPath } from '../guard/test-ru
 import type { BenchCli, BenchRunRow, CliStrategyRow } from './bench.ts';
 import { proposerDrops, scrubber } from './selfimprove.ts';
 import type { EvidenceMission, SelfImproveCli } from './selfimprove.ts';
+import { parseMeasureEnd } from './outcome.ts';
+import type { OutcomeRecord } from './outcome.ts';
+import type { MeasureAnswer } from './outcome-tick.ts';
 
 export type ProcResult = { code: number; stdout: string; stderr: string; truncated: boolean };
 export type ProcOpts = {
@@ -200,6 +203,8 @@ export function evidenceOf(out: Record<string, unknown>): EvidenceMission[] {
       && typeof m.attempts === 'number' && Number.isInteger(m.attempts) && sn(m.failedStep) && sn(m.guardReason) && isStr(m.createdAt)
       && Array.isArray(m.earlier) && Array.isArray(m.feedback))
     .map((m) => ({
+      // step 6: the mission's outcome verdict (cleanEvidence maps a live change the outcome check reverted); unknown values are dropped
+      ...(['kept', 'reverted', 'skipped', 'error'].includes(m.outcome as string) ? { outcome: m.outcome as string } : {}),
       id: m.id as string, title: m.title as string, origin: m.origin as string, status: m.status as string, state: m.state as string | null,
       attempts: m.attempts as number, failedStep: m.failedStep as string | null, guardReason: m.guardReason as string | null,
       earlier: (m.earlier as unknown[]).filter(isStr), createdAt: m.createdAt as string,
@@ -316,6 +321,89 @@ export function injectFailurePatch(src: string): string {
   const n = src.split(INJECT_ANCHOR).length - 1;
   if (n !== 1) throw new Error(`inject-failure: the anchor ${JSON.stringify(INJECT_ANCHOR.trim())} appears ${n} times in server/src/app.ts (needs exactly 1)`);
   return src.replace(INJECT_ANCHOR, INJECT_ANCHOR + INJECT_HOOK);
+}
+
+// ---- step 6 (S6-R11): the outcome demos (once --inject-slowdown | --inject-chat-break only); both go live and are always reverted ----
+
+const SLOWDOWN_MARK = 'axion-evolve once --inject-slowdown';
+/**
+ * The slowdown hook, inserted after INJECT_ANCHOR in server/src/app.ts: GET /api/v1/missions (the missions journey's `open` step needs its
+ * data, M12) waits 1.5 s, only in lock mode (AXION_LEADER=lock: the Guard's slots and the measure copies; never the checks' test apps), so
+ * the tests still pass, it goes live and the journeys see it. Never /health or /auth/hello (the Guard's smoke and watch stay green).
+ * server/src/app.ts is not protected; no flagged construct.
+ */
+export const SLOWDOWN_HOOK = [
+  `  // ${SLOWDOWN_MARK} (evolution step 6 outcome demo): a fixed delay the outcome check must find; it is always reverted.`,
+  "  app.addHook('onRequest', async (req) => {",
+  "    if ((cfg.leaderMode ?? 'always') === 'lock' && req.method === 'GET' && req.url.split('?')[0] === '/api/v1/missions') {",
+  '      await new Promise((resolve) => setTimeout(resolve, 1500));',
+  '    }',
+  '  });',
+  '',
+].join('\n');
+
+export function injectSlowdownPatch(src: string): string {
+  if (src.includes(SLOWDOWN_MARK)) throw new Error('inject-slowdown: server/src/app.ts already carries the slowdown hook');
+  const n = src.split(INJECT_ANCHOR).length - 1;
+  if (n !== 1) throw new Error(`inject-slowdown: the anchor ${JSON.stringify(INJECT_ANCHOR.trim())} appears ${n} times in server/src/app.ts (needs exactly 1)`);
+  return src.replace(INJECT_ANCHOR, INJECT_ANCHOR + SLOWDOWN_HOOK);
+}
+
+/** the line of server/src/conversations/company-context.ts (companyContext) the chat break replaces; it must appear exactly once */
+export const CHAT_BREAK_ANCHOR = "  const text = out.join('\\n\\n');\n";
+const CHAT_BREAK_MARK = 'axion-evolve once --inject-chat-break';
+/** the GM gets no company data: the personas' grounded answers fail, so the chat score must drop (S6-R11); always reverted */
+export const CHAT_BREAK_LINE = `  const text = 'No company data is available right now.'; // ${CHAT_BREAK_MARK} (evolution step 6 outcome demo): always reverted\n`;
+
+export function injectChatBreakPatch(src: string): string {
+  if (src.includes(CHAT_BREAK_MARK)) throw new Error('inject-chat-break: company-context.ts already carries the chat break');
+  const n = src.split(CHAT_BREAK_ANCHOR).length - 1;
+  if (n !== 1) throw new Error(`inject-chat-break: the anchor ${JSON.stringify(CHAT_BREAK_ANCHOR.trim())} appears ${n} times in server/src/conversations/company-context.ts (needs exactly 1)`);
+  return src.replace(CHAT_BREAK_ANCHOR, CHAT_BREAK_LINE);
+}
+
+// ---- step 6 (S6-R12): the journey markers of a tree ----
+
+/** the scan's bounds: a bigger file is skipped (its markers then count as missing: the gate fails closed), too many files is an error */
+export const JOURNEY_SCAN = { maxFiles: 20_000, maxFileBytes: 2 * 1024 * 1024, maxDepth: 40 } as const;
+/** a `data-journey` attribute (JSX `data-journey="x"`, `data-journey={cond ? 'x' : undefined}`, or a props key `'data-journey': 'x'`) */
+const MARKER_ATTR_RE = /data-journey['"]?\s*[=:]\s*(\{[^}]{0,400}\}|"[^"\n]{0,100}"|'[^'\n]{0,100}')/g;
+/** a marker literal inside the attribute's value (the contract's marker rule) */
+const MARKER_LIT_RE = /['"`]([a-z][a-z0-9-]{1,40})['"`]/g;
+
+/** every marker name a source text puts in a data-journey attribute (an expression counts each quoted literal in it) */
+export function markersIn(text: string): string[] {
+  const out: string[] = [];
+  for (const m of text.matchAll(MARKER_ATTR_RE)) for (const l of m[1].matchAll(MARKER_LIT_RE)) out.push(l[1]);
+  return out;
+}
+
+/**
+ * Every data-journey marker in the *.ts / *.tsx files under `dir` (web/src of a tree): plain directories only (a symlink, file or
+ * directory, is never followed), regular files opened with O_NOFOLLOW, at most JOURNEY_SCAN.maxFileBytes each (a bigger one is skipped),
+ * at most maxFiles files and maxDepth levels (more throws: fail closed).
+ */
+export async function scanJourneyMarkers(dir: string): Promise<Set<string>> {
+  const found = new Set<string>();
+  let files = 0;
+  const walk = async (d: string, depth: number): Promise<void> => {
+    if (depth > JOURNEY_SCAN.maxDepth) throw new Error(`the journey marker scan: web/src is deeper than ${JOURNEY_SCAN.maxDepth} levels`);
+    for (const e of await readdir(d, { withFileTypes: true })) {
+      const p = join(d, e.name);
+      if (e.isDirectory()) { await walk(p, depth + 1); continue; }
+      if (!e.isFile() || !/\.tsx?$/.test(e.name)) continue;
+      if (++files > JOURNEY_SCAN.maxFiles) throw new Error(`the journey marker scan: web/src holds more than ${JOURNEY_SCAN.maxFiles} source files`);
+      let fh;
+      try { fh = await open(p, fsConstants.O_RDONLY | fsConstants.O_NOFOLLOW); } catch { continue; }
+      try {
+        const st = await fh.stat();
+        if (!st.isFile() || st.size > JOURNEY_SCAN.maxFileBytes) continue;
+        for (const m of markersIn(await fh.readFile('utf8'))) found.add(m);
+      } finally { await fh.close(); }
+    }
+  };
+  await walk(dir, 0);
+  return found;
 }
 
 // ---- small parsers ----
@@ -764,11 +852,22 @@ export function makeEffects(o: EffectsOptions): RunnerEffects {
       throw Object.assign(new Error(`evolve-missions file --origin idea: ${what}${JSON.stringify(out).slice(0, 300)}`), left ? { mission: left } : {});
     },
     async fileRevert(r) {
-      // M10: checked again here (argv values: never an option, never a revision expression)
-      if (!validRequest(r)) {
-        throw new Error(`evolve-missions file --origin revert: not a valid revert request ${JSON.stringify(r).slice(0, 160)}`);
+      let argv: string[];
+      if ('bySystem' in r) {
+        // step 6 (S6-R14): the outcome check's revert; checked here too (argv values: never an option, never a revision expression)
+        if (r.bySystem !== 'evolve-outcome' || !/^M-\d{1,9}$/.test(r.mission) || !/^[0-9a-f]{40}$/.test(r.commit)
+          || (r.why !== undefined && !['broken', 'slower', 'console', 'chat', 'demo'].includes(r.why))) {
+          throw new Error(`evolve-missions file --origin revert --by-system: not a valid revert request ${JSON.stringify(r).slice(0, 160)}`);
+        }
+        argv = ['--origin', 'revert', '--of', r.mission, '--commit', r.commit, '--by-system', r.bySystem, ...(r.why !== undefined ? ['--why', r.why] : [])];
+      } else {
+        // M10: checked again here (argv values: never an option, never a revision expression)
+        if (!validRequest(r)) {
+          throw new Error(`evolve-missions file --origin revert: not a valid revert request ${JSON.stringify(r).slice(0, 160)}`);
+        }
+        argv = ['--origin', 'revert', '--of', r.mission, '--commit', r.commit, '--by', r.by];
       }
-      const { code, out } = await cli('file', ['--origin', 'revert', '--of', r.mission, '--commit', r.commit, '--by', r.by]);
+      const { code, out } = await cli('file', argv);
       if (code === 0 && typeof out.id === 'string' && ID_RE.test(out.id)) return { id: out.id };
       if (code === 1 && out.error === 'revert_exists' && typeof out.id === 'string' && ID_RE.test(out.id)) return { exists: out.id };
       // staffing_unfinished (the mission exists, its staffing did not finish: `next` never claims it), not_live, …
@@ -779,9 +878,12 @@ export function makeEffects(o: EffectsOptions): RunnerEffects {
       // the patch on stdin; no --by: the CLI acts as the first approved administrator (audited "set from the host by Claude Code")
       // step 4 (Task 6): selfImproveEnabled too (`axion-evolve self-improve --on|--off`); nothing else ever reaches the patch
       // step 5 (C1): attackerEnabled too (`axion-evolve attacker --on|--off`, the brake)
+      // step 6: outcomeEnabled (`axion-evolve outcomes --on|--off`, the brake) and chatCheckEnabled (`chat-check --on|--off`)
       const body = { ...(typeof patch.ideasEnabled === 'boolean' ? { ideasEnabled: patch.ideasEnabled } : {}),
         ...(typeof patch.selfImproveEnabled === 'boolean' ? { selfImproveEnabled: patch.selfImproveEnabled } : {}),
-        ...(typeof patch.attackerEnabled === 'boolean' ? { attackerEnabled: patch.attackerEnabled } : {}) };
+        ...(typeof patch.attackerEnabled === 'boolean' ? { attackerEnabled: patch.attackerEnabled } : {}),
+        ...(typeof patch.outcomeEnabled === 'boolean' ? { outcomeEnabled: patch.outcomeEnabled } : {}),
+        ...(typeof patch.chatCheckEnabled === 'boolean' ? { chatCheckEnabled: patch.chatCheckEnabled } : {}) };
       if (Object.keys(body).length === 0) throw new Error('evolve-missions settings-set: an empty patch (nothing to set)');
       const { code, out } = await cli('settings-set', [], JSON.stringify(body));
       if (code !== 0 || out.ok !== true) throw new Error(`evolve-missions settings-set: exit ${code} ${JSON.stringify(out).slice(0, 300)}`);
@@ -798,6 +900,19 @@ export function makeEffects(o: EffectsOptions): RunnerEffects {
       const { code, out } = await cli('strategy-seed', [], JSON.stringify(body));
       if (code !== 0 || out.ok !== true || typeof out.seeded !== 'boolean') throw new Error(`evolve-missions strategy-seed: exit ${code} ${JSON.stringify(out).slice(0, 200)}`);
       return out.seeded;
+    },
+    // ---- step 6 (Task 5's contract): the outcome record of a live change and the chat alert (bodies on stdin only) ----
+    async recordOutcome(id, body) {
+      if (!ID_RE.test(id)) throw new Error(`invalid mission id ${JSON.stringify(id)}`);
+      const { code, out } = await cli('outcome', [id], JSON.stringify({ commit: body.commit, outcome: body.outcome }));
+      if (code === 0 && out.ok === true) return { ok: true };
+      if (code === 1 && typeof out.error === 'string' && out.error !== 'failed') return { ok: false, refusal: out as { error: string } };
+      throw new Error(`evolve-missions outcome ${id}: exit ${code} ${JSON.stringify(out).slice(0, 300)}`);
+    },
+    async chatAlert(a) {
+      const { code, out } = await cli('chat-alert', [], JSON.stringify({ at: a.at, score: a.score, failed: a.failed }));
+      if (code !== 0 || out.ok !== true || typeof out.created !== 'boolean') throw new Error(`evolve-missions chat-alert: exit ${code} ${JSON.stringify(out).slice(0, 300)}`);
+      return { created: out.created, id: typeof out.id === 'string' ? out.id : null };
     },
     ...benchCli,
     ...selfImproveCli,
@@ -920,6 +1035,50 @@ export function makeEffects(o: EffectsOptions): RunnerEffects {
     return { kind: 'ok', results: end.results, ...(opt.tails === true && end.tails ? { tails: end.tails } : {}) };
   }
 
+  /**
+   * step 6 (Task 1's usage, S6-P1..P13): `axion-guard measure <cand> (--base <sha> [--personas] | --chat-only)`, started like guardTest
+   * (detached, its output into files that are removed unread: stdout never decides, invariant 6). The answer is the exit code AND the
+   * Guard's history `measure` end event of `cand` written during this run (from the offset taken before the start; parseMeasureEnd). Both
+   * must agree: exit 0 with an ok end line whose metrics are the kind and base asked for → ok; exit 1 with an ok:false end line → failed;
+   * exit 4 → busy; anything else (a usage error, a missing or contradicting end line, a history that shrank) → error.
+   */
+  async function guardMeasure(o: { cand: string; base?: string; personas?: boolean; chatOnly?: boolean }): Promise<MeasureAnswer> {
+    try {
+      assertSha(o.cand, 'measure candidate');
+      if (o.base !== undefined) assertSha(o.base, 'measure base');
+    } catch (e) { return { kind: 'error', text: msg(e) }; }
+    if (o.chatOnly === true ? o.base !== undefined || o.personas === true : o.base === undefined) {
+      return { kind: 'error', text: 'axion-guard measure takes --base <sha> [--personas] or --chat-only' };
+    }
+    const args = ['measure', o.cand, ...(o.chatOnly === true ? ['--chat-only'] : ['--base', o.base!, ...(o.personas === true ? ['--personas'] : [])])];
+    const offset = await sizeOf(P.guardHistory);
+    await mkdir(guardLogDir, { recursive: true, mode: 0o700 });
+    await chmod(guardLogDir, 0o700);
+    const stem = join(guardLogDir, `measure-${o.cand.slice(0, 12)}-${hex(4)}`);
+    let code: number;
+    let startErr = '';
+    try { code = await spawnGuard(guardBin, args, `${stem}.out`, `${stem}.err`); } catch (e) { code = 1; startErr = `axion-guard could not be started: ${msg(e)}`; }
+    const stderr = tail(`${await readPart(`${stem}.err`, 'tail', GUARD_READ_MAX)}\n${startErr}`.trim(), 1000);
+    await rm(`${stem}.out`, { force: true });
+    await rm(`${stem}.err`, { force: true });
+    if (code === 4) return { kind: 'busy' };
+    const h = await readFrom(P.guardHistory, offset);
+    if (h.size < offset) return { kind: 'error', text: `the Guard's history shrank during axion-guard measure (exit ${code}): its end event for ${o.cand.slice(0, 12)} cannot be read` };
+    const end = parseMeasureEnd(h.text, o.cand);
+    if (code === 0) {
+      if (!end) return { kind: 'error', text: `axion-guard measure exited 0 but its history has no measure end event for ${o.cand.slice(0, 12)}` };
+      if (!end.ok) return { kind: 'error', text: `axion-guard measure exited 0 but its end event says it failed: ${end.reason}` };
+      const m = end.metrics;
+      if (o.chatOnly === true ? m.kind !== 'chat' : m.kind !== 'ab' || m.base !== o.base) {
+        return { kind: 'error', text: `axion-guard measure recorded a ${m.kind} measurement against ${m.base === null ? 'no base' : m.base.slice(0, 12)}, not the one asked for` };
+      }
+      if (o.chatOnly !== true && o.personas !== true && m.chat !== null) return { kind: 'error', text: 'axion-guard measure recorded a chat result that was not asked for' };
+      return { kind: 'ok', metrics: m, ...(end.detail ? { detail: end.detail } : {}) };
+    }
+    if (code === 1 && end && !end.ok) return { kind: 'failed', ...(end.failedStep ? { failedStep: end.failedStep } : {}), reason: end.reason };
+    return { kind: 'error', text: `axion-guard measure exited ${code}: ${end && !end.ok ? end.reason : stderr || 'no detail'}` };
+  }
+
   /** `git archive <sha>` into <dir>/tree (after an rm of <dir>), owned by axion-ws (R31); returns dir */
   async function exportInto(dir: string, base: string): Promise<string> {
     assertSha(base, 'export base');
@@ -987,6 +1146,60 @@ export function makeEffects(o: EffectsOptions): RunnerEffects {
         await rename(tmp, P.history);
       }
     },
+
+    async lastWentLive() {
+      let text: string;
+      // as wentLive: no file is no record; any other read error throws (the outcome check then skips the tick)
+      try { text = await readFile(P.wentLive, 'utf8'); } catch (e) {
+        if ((e as NodeJS.ErrnoException)?.code === 'ENOENT') return null;
+        throw e;
+      }
+      const lines = text.split('\n');
+      for (let i = lines.length - 1; i >= 0; i--) {
+        if (!lines[i].trim()) continue;
+        try {
+          const v = JSON.parse(lines[i]) as Record<string, unknown>;
+          if (isStr(v.at) && isStr(v.mission) && /^M-\d{1,9}$/.test(v.mission) && isStr(v.commit) && /^[0-9a-f]{40}$/.test(v.commit)) return { at: v.at, mission: v.mission, commit: v.commit };
+        } catch { /* a torn line */ }
+      }
+      return null;
+    },
+
+    // ---- step 6 (S6-P4): outcomes.jsonl (append-only, mode 600, the newest OUTCOMES_KEEP lines) and state.json's two shas ----
+    async readOutcomes() {
+      let text: string;
+      try { text = await readFile(P.outcomes, 'utf8'); } catch (e) {
+        if ((e as NodeJS.ErrnoException)?.code === 'ENOENT') return [];
+        throw e;
+      }
+      const out: OutcomeRecord[] = [];
+      for (const l of text.split('\n')) {
+        if (!l.trim()) continue;
+        try {
+          const v = JSON.parse(l) as OutcomeRecord;
+          if (isRec(v) && isStr(v.at) && ['change', 'chat', 'manual', 'brake', 'switch'].includes(v.kind)) out.push(v);
+        } catch { /* a torn line */ }
+      }
+      return out;
+    },
+    async appendOutcome(r) {
+      await mkdir(P.root, { recursive: true });
+      await appendFile(P.outcomes, `${JSON.stringify(r)}\n`, { mode: 0o600 });
+      await chmod(P.outcomes, 0o600);
+      const lines = (await readFile(P.outcomes, 'utf8')).split('\n').filter((l) => l.trim());
+      if (lines.length > OUTCOMES_KEEP + OUTCOMES_KEEP / 4) {
+        const tmp = `${P.outcomes}.${process.pid}.tmp`;
+        await writeFile(tmp, `${lines.slice(-OUTCOMES_KEEP).join('\n')}\n`, { mode: 0o600 });
+        await rename(tmp, P.outcomes);
+      }
+    },
+    async guardState() {
+      const st = await readState(P.root);
+      if (!st) return null;
+      const sha = (v: unknown) => (typeof v === 'string' && /^[0-9a-f]{40}$/.test(v) ? v : null);
+      return { activeSha: sha(st.activeSha), previousSha: sha(st.previousSha) };
+    },
+    guardMeasure: (o) => guardMeasure(o),
 
     async wentLive(mission) {
       let text: string;
@@ -1157,6 +1370,30 @@ export function makeEffects(o: EffectsOptions): RunnerEffects {
       const sha = await commitTree(changeDir, parent, `evolve: injected failure (${INJECT_MARK})\n\nThe Guard's watch must roll this back.\n`, INJECTOR);
       if (!sha) throw new Error('inject-failure: the patch produced no change');
       return sha;
+    },
+
+    // ---- step 6 (S6-R11): the outcome demos' commits on the engineer's (never through a symlink the engineer could have left) ----
+    async injectSlowdown({ changeDir, parent }) {
+      const file = await plainTreeFile(changeDir, 'server/src/app.ts', 'inject-slowdown');
+      await writeFile(file, injectSlowdownPatch(await readFile(file, 'utf8')));
+      const sha = await commitTree(changeDir, parent, `evolve: injected slowdown (${SLOWDOWN_MARK})\n\nGET /api/v1/missions waits 1.5 s in lock mode; the outcome check must find it. Always reverted.\n`, INJECTOR);
+      if (!sha) throw new Error('inject-slowdown: the patch produced no change');
+      return sha;
+    },
+    async injectChatBreak({ changeDir, parent }) {
+      const file = await plainTreeFile(changeDir, 'server/src/conversations/company-context.ts', 'inject-chat-break');
+      await writeFile(file, injectChatBreakPatch(await readFile(file, 'utf8')));
+      const sha = await commitTree(changeDir, parent, `evolve: injected chat break (${CHAT_BREAK_MARK})\n\nThe GM answers without the company context; the personas must find it. Always reverted.\n`, INJECTOR);
+      if (!sha) throw new Error('inject-chat-break: the patch produced no change');
+      return sha;
+    },
+    async journeyMarkers(changeDir) {
+      // S6-R12: the engineer's tree (the Workshop container is gone): web/src reached through plain directories only
+      if (!changeDir.startsWith(`${P.changes}/`)) throw new Error(`journeyMarkers: not a change directory: ${JSON.stringify(changeDir).slice(0, 200)}`);
+      for (const rel of ['tree', 'tree/web', 'tree/web/src']) {
+        if (!(await lstat(join(changeDir, rel))).isDirectory()) throw new Error(`journeyMarkers: ${rel} is not a plain directory in the change`);
+      }
+      return scanJourneyMarkers(join(changeDir, 'tree', 'web', 'src'));
     },
 
     async diff(changeDir, base, sha) {

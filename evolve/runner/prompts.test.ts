@@ -2,7 +2,11 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { existsSync } from 'node:fs';
 import { createHash } from 'node:crypto';
-import { E2E_CONTRACT, engineerPrompt, reviewerPrompt, parseReport, parseReview } from './prompts.ts';
+import { E2E_CONTRACT, engineerPrompt, JOURNEY_CONTRACT_HEAD, journeyContractLines, loadJourneyContract, reviewerPrompt, parseReport, parseReview } from './prompts.ts';
+import { mkdtempSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { contractMarkers } from '../guard/measure-types.ts';
 import { loadRules } from './gates.ts';
 import { SEED_STRATEGY, STRATEGY_HEADER } from './strategy.ts';
 
@@ -166,7 +170,10 @@ function minusMoved(lines: string[], moved: string[], heading: string): string[]
 
 test('step 4: the fixed part of the engineer prompt (guidance empty) is the step 3 prompt minus the moved line, renumbered (pinned)', () => {
   assert.ok(STEP3_ENGINEER.includes(MOVED_ENGINEER));
-  const want = minusMoved(STEP3_ENGINEER, [MOVED_ENGINEER], 'House rules:');
+  const step4 = minusMoved(STEP3_ENGINEER, [MOVED_ENGINEER], 'House rules:');
+  // step 6 (S6-R12): the only addition since: JOURNEY_CONTRACT, after a blank line right after E2E_CONTRACT
+  const at = step4.indexOf(E2E_CONTRACT.at(-1)!) + 1;
+  const want = [...step4.slice(0, at), '', ...journeyContractLines(loadJourneyContract()), ...step4.slice(at)];
   for (const g of [undefined, '', '  \n ']) {
     assert.deepEqual(engineerPrompt({ mission: smallMission, attempt: 1, protectedPatterns: RULES3, ...(g === undefined ? {} : { guidance: g }) }).split('\n'), want);
   }
@@ -197,4 +204,32 @@ test('step 4: reviewerPrompt is unchanged (pinned against step 3) and never carr
   assert.ok(!p.includes('STRATEGY GUIDANCE'));
   assert.ok(!p.includes(SEED_STRATEGY.engineerGuidance));
   assert.equal(reviewerPrompt.length, 1, 'reviewerPrompt takes no guidance (its options and the nonce only)');
+});
+
+test('JOURNEY_CONTRACT is in the engineer prompt next to E2E_CONTRACT', () => {
+  const c = loadJourneyContract();
+  const lines = engineerPrompt({ mission: smallMission, attempt: 1, protectedPatterns: RULES3 }).split('\n');
+  const e2eEnd = lines.indexOf(E2E_CONTRACT.at(-1)!);
+  assert.ok(e2eEnd > 0);
+  assert.equal(lines[e2eEnd + 1], '');
+  assert.equal(lines[e2eEnd + 2], JOURNEY_CONTRACT_HEAD);
+  // one line per journey of the installed contract, naming its route and every marker (contractMarkers includes the sign-in inputs)
+  const block = lines.slice(e2eEnd + 3, e2eEnd + 3 + c.journeys.length);
+  assert.equal(block.length, 7);
+  for (const [i, j] of c.journeys.entries()) assert.ok(block[i].startsWith(`- ${j.name}: ${j.route} `), block[i]);
+  for (const m of contractMarkers(c)) assert.ok(block.join('\n').includes(`"${m}"`), m);
+  // the attacker never gets it (it writes tests, not UI); a later attempt keeps it before the feedback
+  const p2 = engineerPrompt({ mission: smallMission, attempt: 2, feedback: 'missing marker', protectedPatterns: RULES3 });
+  assert.ok(p2.indexOf(JOURNEY_CONTRACT_HEAD) < p2.indexOf('<feedback_untrusted>'));
+});
+
+test('an unreadable or malformed journey contract fails the change (the prompt and the gate throw; fail closed)', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'axion-t6-contract-'));
+  assert.throws(() => loadJourneyContract(join(dir, 'missing.json')), /journey contract .* cannot be read/);
+  writeFileSync(join(dir, 'bad.json'), '{"version": 2, "journeys": []}');
+  assert.throws(() => loadJourneyContract(join(dir, 'bad.json')), /version must be 1/);
+  // the default is the installed copy next to the runner (evolve/outcomes/journey-contract.json), never a tree's
+  assert.equal(loadJourneyContract().journeys.length, 7);
+  const c = { version: 1 as const, journeys: [{ name: 'only', route: '/x', ready: 'x-ready' }] };
+  assert.match(engineerPrompt({ mission: smallMission, attempt: 1, protectedPatterns: RULES3, contract: c }), /- only: \/x ready "x-ready"/);
 });

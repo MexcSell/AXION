@@ -16,14 +16,22 @@ import { HOST_LIMITS } from '../../evolve/runner/limits.ts';
 import { closeLeftoverBenchRuns, runBench } from '../../evolve/runner/bench.ts';
 import type { BenchTask, GuardTestAnswer } from '../../evolve/runner/bench.ts';
 import type { ChangeRow } from '../src/evolve-loop/store.ts';
-import type { EvolveRunnerStatus, EvolveSettings } from '../../shared/contracts/src/evolve-loop.ts';
+import type { EvolveOutcomeRecord, EvolveRunnerStatus, EvolveSettings } from '../../shared/contracts/src/evolve-loop.ts';
+import type { MeasureAnswer, MissionOutcome } from '../../evolve/runner/outcome-tick.ts';
+import type { OutcomeRecord } from '../../evolve/runner/outcome.ts';
+import { loadJourneyContract } from '../../evolve/runner/prompts.ts';
+import { contractMarkers } from '../../evolve/guard/measure-types.ts';
+import type { JourneyRun, MeasureMetrics } from '../../evolve/guard/measure-types.ts';
 
 // D7 (step 3): the runner's host copies of the CLI's shapes are the same types (tsc fails here when one side drifts)
 type Same<A, B> = [A] extends [B] ? ([B] extends [A] ? true : never) : never;
 // step 5 (Minor 5): the host copy reads attackerEnabled as optional (absent from an older image's `config`); every other field is the same.
-// step 6: the two outcome switches are not in the host copy yet (Task 4b adds them as optional, and then this view lists them optional too)
-type HostSettingsView = Omit<EvolveSettings, 'attackerEnabled' | 'outcomeEnabled' | 'chatCheckEnabled'> & { attackerEnabled?: boolean };
-const _pins: [Same<HostChangeRow, ChangeRow>, Same<HostRunnerStatus, EvolveRunnerStatus>, Same<DbSettings, HostSettingsView>, Same<HostIdeaInfo, IdeaInfo>] = [true, true, true, true];
+// step 6 (Task 4b): the two outcome switches are optional in the host copy too (absent from an older image's `config`: C6)
+type HostSettingsView = Omit<EvolveSettings, 'attackerEnabled' | 'outcomeEnabled' | 'chatCheckEnabled'> & { attackerEnabled?: boolean; outcomeEnabled?: boolean; chatCheckEnabled?: boolean };
+// step 6: the mission's outcome record the runner sends (`outcome <M-id>`) is the contract's EvolveOutcomeRecord
+const _pins: [Same<HostChangeRow, ChangeRow>, Same<HostRunnerStatus, EvolveRunnerStatus>, Same<DbSettings, HostSettingsView>, Same<HostIdeaInfo, IdeaInfo>,
+  Same<MissionOutcome, EvolveOutcomeRecord>, Same<NonNullable<HostRunnerStatus['chat']>, NonNullable<EvolveRunnerStatus['chat']>>,
+  Same<NonNullable<HostRunnerStatus['outcomes']>, NonNullable<EvolveRunnerStatus['outcomes']>>] = [true, true, true, true, true, true, true];
 void _pins;
 
 // Evolution step 2 fix wave, M12: the runner's real loop (evolve/runner/loop.ts) writes every progress and finish body it
@@ -109,10 +117,19 @@ function realMissions(bodies: { cmd: string; body: unknown; code: number; out: u
       if (r.code !== 0) throw new Error(`evolve-missions settings-set: exit ${r.code} ${JSON.stringify(r.out)}`);
     },
     async fileRevert(q) {
-      const r = await call(['file', '--origin', 'revert', '--of', q.mission, '--commit', q.commit, '--by', q.by]);
+      // step 6: the outcome check's revert (`--by-system evolve-outcome --why <rule>|demo`), as effects.ts builds its argv
+      const r = await call(['file', '--origin', 'revert', '--of', q.mission, '--commit', q.commit,
+        ...('bySystem' in q ? ['--by-system', q.bySystem, ...(q.why !== undefined ? ['--why', q.why] : [])] : ['--by', q.by])]);
       if (r.code === 0 && typeof r.out.id === 'string') return { id: r.out.id };
       if (r.code === 1 && r.out.error === 'revert_exists' && typeof r.out.id === 'string') return { exists: r.out.id };
       throw new Error(`evolve-missions file --origin revert: exit ${r.code} ${JSON.stringify(r.out)}`);
+    },
+    // step 6 (Task 4b): the outcome record of a live change and the chat alert, with the bodies effects.ts sends
+    recordOutcome: (id, body) => write(['outcome', id], { commit: body.commit, outcome: body.outcome }),
+    async chatAlert(a) {
+      const r = await call(['chat-alert'], { at: a.at, score: a.score, failed: a.failed });
+      if (r.code !== 0 || typeof r.out.created !== 'boolean') throw new Error(`evolve-missions chat-alert: exit ${r.code} ${JSON.stringify(r.out)}`);
+      return { created: r.out.created, id: typeof r.out.id === 'string' ? r.out.id : null };
     },
     // step 4 (Task 3): the real CLI's strategy commands, as effects.ts calls them; every body is checked
     async strategyActive() {
@@ -209,6 +226,11 @@ type Plan = {
     /** the referee's answer (default: invalid) */
     referee?: (attempt: number) => WorkshopRun;
   };
+  // ---- step 6 (Task 4b): the outcome check (the Guard is a fake; every mission body goes through the real CLI) ----
+  /** `axion-guard measure` (default: never asked) */
+  measure?: (o: { cand: string; base?: string; personas?: boolean; chatOnly?: boolean }) => MeasureAnswer;
+  /** state.json's two shas (default: the newest went-live commit is active, BASE the previous one) */
+  guardState?: () => { activeSha: string | null; previousSha: string | null };
 };
 
 function fakeRunner(plan: Plan = {}) {
@@ -229,7 +251,9 @@ function fakeRunner(plan: Plan = {}) {
   let quota: { until: number; reason: string } | null = null;
   const churn: ChurnEntry[] = [];
   /** R41: the went-live record (appendHistory adds every `end` live) */
-  const wentLive: { mission: string; commit: string }[] = [];
+  const wentLive: { mission: string; commit: string; at: string }[] = [];
+  /** step 6: outcomes.jsonl */
+  const outcomes: OutcomeRecord[] = [];
   /** the Guard's history.jsonl: each deploy adds its checks and outcome lines */
   const guard: unknown[] = [];
   let pid = 0;
@@ -241,9 +265,18 @@ function fakeRunner(plan: Plan = {}) {
     async clearPaused() { const was = paused !== null; paused = null; return was; },
     async readHistory() { return history.map((e) => ({ ...e })); },
     async appendHistory(e) {
-      if (e.event === 'end' && e.outcome === 'live' && e.mission && e.commit) wentLive.push({ mission: e.mission, commit: e.commit });
+      if (e.event === 'end' && e.outcome === 'live' && e.mission && e.commit) wentLive.push({ mission: e.mission, commit: e.commit, at: new Date(now).toISOString() });
       history.push({ at: new Date(now).toISOString(), ...e });
     },
+    // ---- step 6 (Task 4b) ----
+    async lastWentLive() { return wentLive.at(-1) ?? null; },
+    async guardState() { return plan.guardState?.() ?? { activeSha: wentLive.at(-1)?.commit ?? BASE, previousSha: BASE }; },
+    async guardMeasure(o) { if (!plan.measure) throw new Error('not in this test'); now += 300_000; return plan.measure(o); },
+    async readOutcomes() { return outcomes.map((r) => JSON.parse(JSON.stringify(r)) as OutcomeRecord); },
+    async appendOutcome(r) { outcomes.push(JSON.parse(JSON.stringify(r)) as OutcomeRecord); },
+    async journeyMarkers() { return new Set(contractMarkers(loadJourneyContract())); },
+    async injectSlowdown() { return 'd'.repeat(40); },
+    async injectChatBreak() { return 'd'.repeat(40); },
     async lock() { return async () => {}; },
     async sweep() { return []; },
     async killWorkers() { return []; },
@@ -332,7 +365,7 @@ function fakeRunner(plan: Plan = {}) {
     async proposerTree(o) { return { changeDir: `/changes/${o.id}/a1`, removed: ['evolve/', 'server/test/', 'web/docs/', 'web/scripts/'], scrubbedFiles: 0 }; },
     async propose() { return plan.propose?.() ?? { ok: true, text: '{"engineerGuidance": "Read the callers of what you change first; keep the diff to the fewest files.", "rationale": "typecheck failures"}', timedOut: false }; },
   };
-  return { fx, bodies, history, refs, churn, wentLive, advance: (ms: number) => { now += ms; }, quota: () => quota };
+  return { fx, bodies, history, refs, churn, wentLive, outcomes, advance: (ms: number) => { now += ms; }, quota: () => quota };
 }
 
 const pres = async (id: string) => (await t.pool.query('select status, presentation from missions where id=$1', [id])).rows[0] as { status: string; presentation: Record<string, any> };
@@ -705,6 +738,74 @@ describe('the runner loop through the real mission CLI (M12: bodies and schemas 
     expect(rd.kind === 'change' && rd.outcome).toMatchObject({ mission: idD, outcome: 'live', commit: C4 });
     expect((await pres(idD)).presentation.evolve).toMatchObject({ state: 'live', commit: C4 });
     expect(f.bodies.filter((b) => b.code !== 0)).toEqual([]);
+  });
+
+  // ---- step 6 (Task 4b): the outcome check through the real CLI ----
+  const abSlow = (cand: string, base: string): MeasureMetrics => {
+    const journeys: JourneyRun[] = [];
+    for (const j of loadJourneyContract().journeys) for (const round of [1, 2, 3]) for (const side of ['base', 'cand'] as const) {
+      journeys.push({ round, side, journey: j.name, ok: true, readyMs: (side === 'cand' && j.name === 'missions' ? 2600 : 1000) + round, failedRequests: 0, consoleErrors: [] });
+    }
+    return { v: 1, kind: 'ab', cand, base, order: [['base', 'cand'], ['cand', 'base'], ['base', 'cand']], journeys, chat: null, facts: null, seconds: 300 };
+  };
+  /** the worst chat check the sync must still accept: long texts, a secret, a NUL, an empty persona name, 12 answers, a huge ratio */
+  const chatWorst = (cand: string): MeasureMetrics => ({ v: 1, kind: 'chat', cand, base: null, order: [], journeys: [], facts: null, seconds: 200, chat: { base: null, cand: {
+    answersAsked: 12, answersCaused: 12,
+    personas: ['', 'member-'.repeat(20), 'newcomer', 'owner'].map((persona, k) => ({ persona, judgeError: null, answers: ([1, 2, 3] as const).map((turn) => ({
+      turn, question: `${'Which mission? '.repeat(40)}`, answer: `${SECRET} \u0000 ${'x'.repeat(900)}`, ms: 1000, failed: k === 0, score: k === 0 ? null : 1, why: `${'w'.repeat(400)}` })) })) } } });
+
+  it('step 6: a reverted verdict writes evolve.outcome on the live mission and files the revert as evolve-outcome (claimed in the same tick); a revert is never measured on its mission; a worst-case chat check syncs and alerts once', async () => {
+    let live = BASE;
+    const f = fakeRunner({
+      commit: () => C1,
+      liveSha: () => live,
+      guardState: () => ({ activeSha: live, previousSha: live === C1 ? BASE : C1 }),
+      measure: (o) => ({ kind: 'ok', metrics: o.chatOnly ? chatWorst(o.cand) : abSlow(o.cand, o.base!) }),
+      revertCommit: (o) => ({ kind: 'ok', sha: revertSha(o.target), changeDir: `/changes/${o.id}/a1`, parent: PARENT }),
+      isAncestor: () => true,
+    });
+    await realMissions([]).settingsSet({ outcomeEnabled: true, chatCheckEnabled: false });
+    const idA = await fileOne('Make the missions list denser.');
+    expect((await once(f.fx, { inject: false })).kind).toBe('change');
+    live = C1;
+    const r = await once(f.fx, { inject: false });
+    expect(f.bodies.filter((b) => b.code !== 0), JSON.stringify(f.bodies.filter((b) => b.code !== 0))).toEqual([]);
+    expect(r.kind === 'change' && r.outcome.outcome).toBe('live');
+    const rid = r.kind === 'change' ? r.outcome.mission : '';
+    expect(rid).not.toBe(idA);
+    const pA = await pres(idA);
+    expect(pA.status).toBe('completed');
+    expect(pA.presentation.evolve).toMatchObject({ state: 'live', commit: C1, outcome: { verdict: 'reverted', rule: 'slower', journey: 'missions', revert: { mission: rid } } });
+    expect(pA.presentation.summary).toMatch(/^Outcome check: reverted \(slower\)\. Live as 111111111111; a revert is filed \(M-\d+\): journey missions is slower/);
+    const pR = await pres(rid);
+    expect(pR.status).toBe('completed');
+    expect(pR.presentation).toMatchObject({ origin: 'revert', revertOf: { mission: idA, commit: C1 }, filedBy: 'evolve-outcome', evolve: { state: 'live', commit: revertSha(C1) } });
+    expect((await t.pool.query('select requested_by from evolve_reverts where commit = $1', [C1])).rows).toEqual([{ requested_by: 'evolve-outcome' }]);
+    expect(f.bodies.find((b) => b.cmd === 'file')?.body).toBeUndefined();
+    // the next tick: the revert went live; it is recorded skipped, never on its mission (T5-M3); the daily chat check runs
+    live = revertSha(C1);
+    await realMissions([]).settingsSet({ chatCheckEnabled: true });
+    const n0 = f.bodies.length;
+    expect((await once(f.fx, { inject: false })).kind).toBe('idle');
+    const later = f.bodies.slice(n0);
+    expect(later.filter((b) => b.code !== 0)).toEqual([]);
+    expect(later.some((b) => b.cmd === 'outcome')).toBe(false);
+    expect((await pres(rid)).presentation.evolve.outcome).toBeUndefined();
+    expect(f.outcomes.filter((x) => x.kind === 'change').map((x) => [x.mission, x.verdict])).toEqual([[idA, 'reverted'], [rid, 'skipped']]);
+    // the chat alert (score 1.x, 3 failed) is one notification; the sync with the worst-case chat status is accepted
+    expect(later.filter((b) => b.cmd === 'chat-alert').map((b) => (b.out as { created: boolean }).created)).toEqual([true]);
+    const sync = later.filter((b) => b.cmd === 'sync').at(-1)!;
+    expect(sync.out).toMatchObject({ ok: true });
+    const runner = (sync.body as { runner: EvolveRunnerStatus }).runner;
+    expect(runner.outcomes).toEqual({ kept: 0, reverted: 1, error: 0, skipped: 1, sinceDays: 7 });
+    expect(runner.chat?.last?.answers).toHaveLength(9);
+    expect(JSON.stringify(runner)).not.toContain(SECRET);
+    const notes = (await t.pool.query(`select title from notifications where category = 'evolution' and title = 'Chat quality needs a look'`)).rows;
+    expect(notes).toHaveLength(1);
+    // the same UTC day: no second chat check, no second alert
+    const n1 = f.bodies.length;
+    await once(f.fx, { inject: false });
+    expect(f.bodies.slice(n1).some((b) => b.cmd === 'chat-alert')).toBe(false);
   });
 
   it('a body the CLI would refuse (an unknown evolve key) is exit 2, so drift is loud', async () => {

@@ -2,7 +2,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { randomBytes } from 'node:crypto';
-import { payloadHash, runnerStatus, scorecardRows } from './scorecard.ts';
+import { chatStatus, payloadHash, runnerStatus, scorecardRows } from './scorecard.ts';
+import type { OutcomeRecord } from './outcome.ts';
 import type { HistoryEntry } from './loop.ts';
 import { HOST_LIMITS } from './limits.ts';
 import { secretForms } from './gates.ts';
@@ -159,4 +160,42 @@ test('step 4 (P4): strategyVersion from the newest claim line of the mission bef
   assert.ok(!('strategyVersion' in rows[2]));
   // without the flag (an older mission CLI's strict sync would skip such rows): never carried
   assert.ok(scorecardRows(guard, runner, [SECRET]).every((r) => !('strategyVersion' in r)));
+});
+
+test('step 6 (C6): runnerStatus carries outcomes and chat only when the records are given (an image whose config reports outcomeEnabled)', () => {
+  const now = Date.parse('2026-11-27T12:00:00Z');
+  const base = { now, paused: null, quotaUntil: null, history: [], limits: HOST_LIMITS, churn: [], secrets: [SECRET] };
+  const without = runnerStatus(base);
+  assert.ok(!('outcomes' in without) && !('chat' in without));
+  const recs: OutcomeRecord[] = [
+    { at: '2026-11-27T09:00:00.000Z', kind: 'change', commit: A, verdict: 'kept' },
+    { at: '2026-11-27T10:00:00.000Z', kind: 'change', commit: B, verdict: 'reverted', rule: 'slower' },
+    { at: '2026-11-27T10:30:00.000Z', kind: 'change', commit: B, verdict: 'kept', injected: true, demo: 'slowdown' },
+    { at: '2026-11-27T11:00:00.000Z', kind: 'manual', commit: A, verdict: 'error' },
+  ];
+  const s = runnerStatus({ ...base, outcomes: recs });
+  assert.deepEqual(s.outcomes, { kept: 1, reverted: 1, error: 0, skipped: 0, sinceDays: 7 }, 'demos and manual runs left out');
+  assert.deepEqual(s.chat, { series: [], last: null });
+});
+
+test('step 6: chatStatus clips every text after redaction, clamps the numbers, drops the series `at` (the sync is strict)', () => {
+  const day = (d: number, score: number, failed: number): OutcomeRecord => ({ at: `2026-11-${String(d).padStart(2, '0')}T06:00:00.000Z`, kind: 'chat', commit: A, score, failed });
+  const answers = Array.from({ length: 12 }, (_, i) => ({ persona: i === 0 ? '' : `persona-${'p'.repeat(60)}`, turn: (i % 3) + 1, question: `q ${SECRET} ${'q'.repeat(400)}`,
+    answer: `a ${SECRET}\u0000 ${'a'.repeat(900)}`, score: i === 1 ? 9 : 4, failed: false, why: `w ${'w'.repeat(300)}` }));
+  const recs: OutcomeRecord[] = [day(25, 4, 0), day(26, 2.5, 5000), { ...day(27, 3.5, 1), answers: [...answers, { ...answers[0], turn: 7 }] }];
+  const c = chatStatus(recs, [SECRET]);
+  assert.deepEqual(c.series, [{ day: '2026-11-25', score: 4, failed: 0 }, { day: '2026-11-26', score: 2.5, failed: 999 }, { day: '2026-11-27', score: 3.5, failed: 1 }]);
+  assert.equal(c.last!.at, '2026-11-27T06:00:00.000Z');
+  assert.equal(c.last!.answers.length, 9);
+  for (const a of c.last!.answers) {
+    assert.ok(a.persona.length >= 1 && a.persona.length <= 40 && a.question.length <= 300 && a.answer.length <= 600 && a.why.length <= 200);
+    assert.ok(!a.answer.includes('\u0000'));
+    assert.ok(a.turn >= 1 && a.turn <= 3);
+    for (const f of secretForms(SECRET)) assert.ok(!JSON.stringify(a).includes(f));
+  }
+  assert.equal(c.last!.answers[0].persona, '?', 'an empty persona name is never sent (min 1)');
+  assert.equal(c.last!.answers[1].score, null, 'a score outside 1..5 is null');
+  // a failed check (no score) still syncs, as last only
+  const e = chatStatus([{ at: '2026-11-28T06:00:00.000Z', kind: 'chat', commit: A, verdict: 'error', failed: 0, reason: 'x' }], [SECRET]);
+  assert.deepEqual(e, { series: [], last: { at: '2026-11-28T06:00:00.000Z', score: null, failed: 0, answers: [] } });
 });

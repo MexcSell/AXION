@@ -2,7 +2,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { main, onceCode, parseArgs, UsageError } from './cli.ts';
+import { main, onceCode, parseArgs, UsageError, USAGE } from './cli.ts';
+import type { OutcomeRecord } from './outcome.ts';
 import type { HistoryEntry, RunnerEffects } from './loop.ts';
 import { SEED_STRATEGY } from './strategy.ts';
 import { HOST_LIMITS } from './limits.ts';
@@ -390,4 +391,113 @@ test('step 5 (P7): once --inject-defect is refused while the Attacker is off (or
     assert.match(out.join('\n'), /refused/);
     assert.equal(locked, 0);
   }
+});
+
+// ---- step 6 (Task 4b): outcomes, chat-check, measure, the outcome demos ----
+
+test('step 6: parseArgs once --inject-slowdown | --inject-chat-break, outcomes --on|--off, chat-check --on|--off|--now, measure <cand> [--base <sha>] [--personas]', () => {
+  const C = 'c'.repeat(40);
+  const B = 'b'.repeat(40);
+  assert.deepEqual(parseArgs(['once', '--inject-slowdown']), { cmd: 'once', inject: false, outcomeDemo: 'slowdown' });
+  assert.deepEqual(parseArgs(['once', '--inject-chat-break']), { cmd: 'once', inject: false, outcomeDemo: 'chat-break' });
+  assert.deepEqual(parseArgs(['outcomes', '--on']), { cmd: 'outcomes', on: true });
+  assert.deepEqual(parseArgs(['outcomes', '--off']), { cmd: 'outcomes', on: false });
+  assert.deepEqual(parseArgs(['chat-check', '--on']), { cmd: 'chat-check', mode: 'on' });
+  assert.deepEqual(parseArgs(['chat-check', '--now']), { cmd: 'chat-check', mode: 'now' });
+  assert.deepEqual(parseArgs(['measure', C]), { cmd: 'measure', cand: C, personas: false });
+  assert.deepEqual(parseArgs(['measure', C, '--base', B, '--personas']), { cmd: 'measure', cand: C, base: B, personas: true });
+  assert.deepEqual(parseArgs(['measure', C, '--personas', '--base', C]), { cmd: 'measure', cand: C, base: C, personas: true });
+  for (const bad of [['once', '--inject-slowdown', '--inject-chat-break'], ['run', '--inject-slowdown'], ['outcomes'], ['outcomes', 'on'], ['chat-check'], ['chat-check', '--now', '--on'],
+    ['measure'], ['measure', 'HEAD'], ['measure', C.toUpperCase()], ['measure', C, '--base'], ['measure', C, '--base', 'main'], ['measure', C, '--chat-only'], ['measure', C, '--personas', '--personas'], ['measure', C, B]]) {
+    assert.throws(() => parseArgs(bad), UsageError, bad.join(' '));
+  }
+  assert.match(USAGE, /axion-evolve outcomes --on \| --off/);
+  assert.match(USAGE, /axion-evolve chat-check --on \| --off \| --now/);
+  assert.match(USAGE, /axion-evolve measure <cand> \[--base <sha>\] \[--personas\]/);
+  assert.match(USAGE, /once --inject-slowdown/);
+  assert.match(USAGE, /once --inject-chat-break/);
+  const head = readFileSync(new URL('./cli.ts', import.meta.url), 'utf8').split('\nimport ')[0];
+  for (const c of ['axion-evolve outcomes --on | --off', 'axion-evolve chat-check --on | --off | --now', 'axion-evolve measure <cand>', 'once --inject-slowdown']) assert.ok(head.includes(c), c);
+});
+
+test('step 6: outcomes --on|--off sets the switch and records it (a switch-on restarts the brake); chat-check --on|--off; an older image is refused (C6)', async () => {
+  let s: Record<string, unknown> = { outcomeEnabled: false, chatCheckEnabled: false };
+  const f = fakeFx({ config: () => ({ settings: s, revertRequests: [], queuedIdeas: 0 }) });
+  const sets: unknown[] = [];
+  const recs: unknown[] = [];
+  (f.fx.missions as { settingsSet: unknown }).settingsSet = async (p: Record<string, unknown>) => { sets.push(p); s = { ...s, ...p }; };
+  (f.fx as { appendOutcome: unknown }).appendOutcome = async (r: unknown) => { recs.push(r); };
+  const out: string[] = [];
+  const deps = { env: { AXION_GUARD_ROOT: '/nonexistent-root' }, out: (x: string) => out.push(x), err: (x: string) => out.push(x), effects: () => f.fx, noSignals: true };
+  assert.equal(await main(['outcomes', '--on'], deps), 0);
+  assert.equal(await main(['outcomes', '--off'], deps), 0);
+  assert.equal(await main(['chat-check', '--on'], deps), 0);
+  assert.deepEqual(sets, [{ outcomeEnabled: true }, { outcomeEnabled: false }, { chatCheckEnabled: true }]);
+  assert.deepEqual(recs.map((r) => [(r as OutcomeRecord).kind, (r as OutcomeRecord).on]), [['switch', true], ['switch', false]]);
+  assert.match(out.join('\n'), /the outcome check on in Settings › Evolution/);
+  assert.match(out.join('\n'), /the daily chat check on in Settings › Evolution/);
+  // an older image (its settings have no outcomeEnabled): nothing sent, nothing recorded
+  s = { ideasEnabled: true };
+  for (const a of [['outcomes', '--on'], ['chat-check', '--off'], ['chat-check', '--now']]) {
+    assert.equal(await main(a, deps), 1, a.join(' '));
+    assert.match(out.at(-1) ?? '', /older than step 6/);
+  }
+  assert.equal(sets.length, 3);
+  assert.equal(recs.length, 2);
+});
+
+test('step 6 (S6-R11): once --inject-slowdown | --inject-chat-break are refused while the outcome check is off or unknown (chat-break also when the persona cap is used); no lock taken', async () => {
+  const today = new Date(Date.parse('2026-11-27T12:00:00Z') - 60_000).toISOString();
+  const used: OutcomeRecord[] = [1, 2, 3, 4].map((k) => ({ at: today, kind: 'change', commit: String(k).repeat(40), verdict: 'kept', personas: true }));
+  for (const [settings, flag, records, why] of [
+    [{ outcomeEnabled: false }, '--inject-slowdown', [], /the outcome check is off \(axion-evolve outcomes --on\)/],
+    [null, '--inject-chat-break', [], /the live image has no outcome check/],
+    [{ ideasEnabled: true }, '--inject-slowdown', [], /the live image has no outcome check/],
+    [{ outcomeEnabled: true }, '--inject-chat-break', used, /persona A\/B runs of today are used up/],
+  ] as [Record<string, unknown> | null, string, OutcomeRecord[], RegExp][]) {
+    const f = fakeFx({ config: () => ({ settings, revertRequests: [], queuedIdeas: 0 }) });
+    (f.fx as { readOutcomes: unknown }).readOutcomes = async () => records;
+    (f.fx as { lockFree: boolean }).lockFree = true;
+    let locked = 0;
+    const lock = f.fx.lock.bind(f.fx);
+    (f.fx as { lock: unknown }).lock = async () => { locked++; return lock(); };
+    const out: string[] = [];
+    const code = await main(['once', flag], { env: { AXION_GUARD_ROOT: '/nonexistent-root' }, out: (x: string) => out.push(x), err: (x: string) => out.push(x), effects: () => f.fx, noSignals: true });
+    assert.equal(code, 1, `${flag} ${JSON.stringify(settings)}`);
+    assert.match(out.join('\n'), why);
+    assert.equal(locked, 0);
+  }
+});
+
+test('step 6 (S6-P14): measure runs under runner.lock, prints the verdict JSON, records kind manual; never a revert or a mission write; busy lock → 4', async () => {
+  const C = 'c'.repeat(40);
+  const B = 'b'.repeat(40);
+  const f = fakeFx();
+  (f.fx as { lockFree: boolean }).lockFree = true;
+  const recs: OutcomeRecord[] = [];
+  const asked: unknown[] = [];
+  const journeys = (['base', 'cand'] as const).flatMap((side) => [1, 2, 3].map((round) => ({ round, side, journey: 'overview', ok: true, readyMs: 1000 + round, failedRequests: 0, consoleErrors: [] })));
+  Object.assign(f.fx, {
+    async secrets() { return ['a-secret-value-of-24-chars']; },
+    async guardState() { return { activeSha: C, previousSha: B }; },
+    async readOutcomes() { return recs; },
+    async appendOutcome(r: OutcomeRecord) { recs.push(r); },
+    async guardMeasure(o: { base: string }) { asked.push(o); return { kind: 'ok', metrics: { v: 1, kind: 'ab', cand: C, base: o.base, order: [], journeys, chat: null, facts: null, seconds: 222 } }; },
+  });
+  const out: string[] = [];
+  const deps = { env: { AXION_GUARD_ROOT: '/nonexistent-root' }, out: (x: string) => out.push(x), err: (x: string) => out.push(x), effects: () => f.fx, noSignals: true };
+  assert.equal(await main(['measure', C], deps), 0);
+  assert.deepEqual(asked, [{ cand: C, base: B }], 'the base defaults to the previous live commit');
+  const line = JSON.parse(out.at(-1)!);
+  assert.deepEqual([line.cand, line.base, line.verdict, line.personas, line.seconds], [C, B, 'kept', false, 222]);
+  assert.deepEqual(recs.map((r) => [r.kind, r.commit, r.base, r.verdict]), [['manual', C, B, 'kept']]);
+  // the A/A of S6-R13: --base <live> = <live>; --personas counts toward the cap and is refused once it is used up
+  assert.equal(await main(['measure', C, '--base', C], deps), 0);
+  assert.deepEqual(asked.at(-1), { cand: C, base: C });
+  for (let k = 0; k < 4; k++) recs.push({ at: '2026-11-27T11:00:00.000Z', kind: 'manual', commit: C, verdict: 'kept', personas: true });
+  assert.equal(await main(['measure', C, '--personas'], deps), 1);
+  assert.match(out.at(-1) ?? '', /persona A\/B runs of today/);
+  // the lock held (a change runs): busy
+  (f.fx as { lockFree: boolean }).lockFree = false;
+  assert.equal(await main(['measure', C], deps), 4);
 });

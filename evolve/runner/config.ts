@@ -131,6 +131,8 @@ export const FEEDBACK_LINES = 80;
 export const MAX_DIFF_BYTES = 8 * 1024 * 1024;
 /** runner-history.jsonl keeps the newest this many lines */
 export const HISTORY_KEEP = 1000;
+/** step 6 (S6-P4): outcomes.jsonl keeps the newest this many lines (the brake, the persona cap, the 7-day counts, the 30-day series) */
+export const OUTCOMES_KEEP = 3000;
 
 /** progress `by` ids (the AXION agents that act on an improve mission) */
 export const AGENTS = { gm: 'gm', engineer: 'web-dev-01', reviewer: 'tester-01', release: 'release-01' } as const;
@@ -178,6 +180,8 @@ export type RunnerPaths = {
   churn: string;
   /** step 3: <root>/scorecard.json: the last scorecard payload the runner synced (host evidence), mode 600 */
   scorecard: string;
+  /** step 6 (S6-P4): <root>/outcomes.jsonl: the outcome check's records (OutcomeRecord); append-only, the newest OUTCOMES_KEEP lines, mode 600 */
+  outcomes: string;
 };
 
 export function runnerPaths(env: Record<string, string | undefined> = process.env): RunnerPaths {
@@ -200,5 +204,6 @@ export function runnerPaths(env: Record<string, string | undefined> = process.en
     quota: join(root, 'QUOTA-PAUSE.json'),
     churn: join(root, 'churn.jsonl'),
     scorecard: join(root, 'scorecard.json'),
+    outcomes: join(root, 'outcomes.jsonl'),
   };
 }

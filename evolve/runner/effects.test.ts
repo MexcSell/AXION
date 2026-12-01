@@ -2,12 +2,17 @@
 // built from an exported tree), a fake `docker` (a recording Proc), a fake axion-guard script. No real Docker, no /srv.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, statSync, existsSync, chmodSync, readdirSync, symlinkSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, statSync, existsSync, chmodSync, readdirSync, symlinkSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
-import { injectFailurePatch, makeEffects, parseGuardResult, parseEnvValues, realProc, trimHistory, TYPECHECK_SCRIPT } from './effects.ts';
+import { CHAT_BREAK_ANCHOR, evidenceOf, injectChatBreakPatch, injectFailurePatch, injectSlowdownPatch, JOURNEY_SCAN, makeEffects, markersIn, parseGuardResult, parseEnvValues, realProc, scanJourneyMarkers, trimHistory, TYPECHECK_SCRIPT } from './effects.ts';
+import { loadJourneyContract } from './prompts.ts';
+import { missingJourneyMarkers } from './outcome.ts';
+import type { OutcomeRecord } from './outcome.ts';
+import { OUTCOMES_KEEP } from './config.ts';
+import type { MeasureMetrics } from '../guard/measure-types.ts';
 import type { EffectsOptions, Proc } from './effects.ts';
 import type { Exec } from './workshop.ts';
 import { runnerPaths, CAPS, HISTORY_KEEP } from './config.ts';
@@ -1288,4 +1293,195 @@ test('step 5 (S5-R10): plantDefect over the real git diff composes with injectDe
   await w.fx.importObjects(eng, w.base, sha);
   assert.equal(fileAt(w, sha, 'web/src/a.ts').stdout, 'export const a = 1;\nexport function ok(t: string) {\n  if (t === "") return false;\n}\n');
   assert.equal(fileAt(w, sha, 'web/scripts/ok-check.mjs').stdout, 'process.exit(0);\n', 'the test file untouched');
+});
+
+
+// ---- step 6 (Task 4b): the outcome check's effects ----
+
+const OUT_CAND = 'c'.repeat(40);
+const OUT_BASE = 'b'.repeat(40);
+const measureMetrics = (o: Partial<MeasureMetrics> = {}): MeasureMetrics => ({ v: 1, kind: 'ab', cand: OUT_CAND, base: OUT_BASE, order: [['base', 'cand']],
+  journeys: [{ round: 1, side: 'base', journey: 'overview', ok: true, readyMs: 900, failedRequests: 0, consoleErrors: [] }, { round: 1, side: 'cand', journey: 'overview', ok: true, readyMs: 950, failedRequests: 0, consoleErrors: [] }],
+  chat: null, facts: null, seconds: 240, ...o });
+
+test('guardMeasure argv holds only shas and flags; metrics come from the history end line only', async () => {
+  const w = world();
+  // an older end line of the same candidate (before this run) never counts
+  writeFileSync(join(w.root, 'history.jsonl'), `${JSON.stringify({ at: '2026-11-27T00:00:00Z', sha: OUT_CAND, step: 'measure', event: 'end', ok: true, metrics: measureMetrics({ seconds: 1 }) })}\n`);
+  const lie = measureMetrics({ seconds: 999, journeys: [] });
+  const ok = fakeGuard(w, { code: 0, stdout: JSON.stringify({ ok: true, metrics: lie }),
+    lines: [{ sha: OUT_CAND, step: 'measure', event: 'start' }, { sha: OUT_CAND, step: 'measure', event: 'end', ok: true, detail: 'measured', metrics: measureMetrics() }] });
+  const a = await ok.guardMeasure({ cand: OUT_CAND, base: OUT_BASE });
+  assert.equal(a.kind, 'ok');
+  assert.equal(a.kind === 'ok' ? a.metrics.seconds : 0, 240, 'the history end line decides, never stdout');
+  assert.deepEqual(JSON.parse(readFileSync(join(w.root, 'guard-argv.json'), 'utf8')), ['measure', OUT_CAND, '--base', OUT_BASE]);
+  assert.deepEqual(readdirSync(join(w.root, 'runner-guard')), [], 'its output files go, unread');
+  // --personas and --chat-only: only flags and shas
+  const p = fakeGuard(w, { code: 0, lines: [{ sha: OUT_CAND, step: 'measure', event: 'end', ok: true, metrics: measureMetrics({ chat: { base: { personas: [], answersAsked: 0, answersCaused: 0 }, cand: { personas: [], answersAsked: 0, answersCaused: 0 } } }) }] });
+  assert.equal((await p.guardMeasure({ cand: OUT_CAND, base: OUT_BASE, personas: true })).kind, 'ok');
+  assert.deepEqual(JSON.parse(readFileSync(join(w.root, 'guard-argv.json'), 'utf8')), ['measure', OUT_CAND, '--base', OUT_BASE, '--personas']);
+  const c = fakeGuard(w, { code: 0, lines: [{ sha: OUT_CAND, step: 'measure', event: 'end', ok: true, metrics: measureMetrics({ kind: 'chat', base: null, journeys: [], chat: { base: null, cand: { personas: [], answersAsked: 0, answersCaused: 0 } } }) }] });
+  assert.equal((await c.guardMeasure({ cand: OUT_CAND, chatOnly: true })).kind, 'ok');
+  assert.deepEqual(JSON.parse(readFileSync(join(w.root, 'guard-argv.json'), 'utf8')), ['measure', OUT_CAND, '--chat-only']);
+  // busy; a failed run (exit 1, ok:false end line); errors fail closed
+  assert.deepEqual(await fakeGuard(w, { code: 4 }).guardMeasure({ cand: OUT_CAND, base: OUT_BASE }), { kind: 'busy' });
+  assert.deepEqual(await fakeGuard(w, { code: 1, lines: [{ sha: OUT_CAND, step: 'measure', event: 'end', ok: false, failedStep: 'boot', reason: 'the candidate did not boot' }] }).guardMeasure({ cand: OUT_CAND, base: OUT_BASE }),
+    { kind: 'failed', failedStep: 'boot', reason: 'the candidate did not boot' });
+  const errs: [object, object | undefined, RegExp][] = [
+    [{ code: 0, stdout: JSON.stringify({ ok: true, metrics: measureMetrics() }) }, undefined, /no measure end event/],
+    [{ code: 0, lines: [{ sha: OUT_CAND, step: 'measure', event: 'end', ok: false, reason: 'x' }] }, undefined, /says it failed/],
+    [{ code: 0, lines: [{ sha: OUT_CAND, step: 'measure', event: 'end', ok: true, metrics: measureMetrics({ base: 'a'.repeat(40) }) }] }, undefined, /not the one asked for/],
+    [{ code: 0, lines: [{ sha: OUT_CAND, step: 'measure', event: 'end', ok: true, metrics: { ...measureMetrics(), cand: 'd'.repeat(40) } }] }, undefined, /says it failed: malformed measure metrics/],
+    [{ code: 0, lines: [{ sha: OUT_CAND, step: 'measure', event: 'end', ok: true, metrics: measureMetrics({ chat: { base: null, cand: { personas: [], answersAsked: 0, answersCaused: 0 } } }) }] }, undefined, /not asked for/],
+    [{ code: 1 }, undefined, /exited 1: axion-guard: test log/],
+    [{ code: 2 }, undefined, /exited 2/],
+    [{ code: 0, lines: [{ sha: OUT_CAND, step: 'measure', event: 'end', ok: true, metrics: measureMetrics() }] }, { chatOnly: true }, /not the one asked for/],
+  ];
+  for (const [g, ask, re] of errs) {
+    const r = await fakeGuard(w, g as { code: number }).guardMeasure({ cand: OUT_CAND, ...(ask ?? { base: OUT_BASE }) });
+    assert.equal(r.kind, 'error', JSON.stringify(g));
+    assert.match(r.kind === 'error' ? r.text : '', re);
+  }
+  // refused before the Guard runs: not a sha, a ref, both modes, no mode
+  const none = fakeGuard(w, { code: 0 });
+  rmSync(join(w.root, 'guard-argv.json'), { force: true });
+  for (const o of [{ cand: 'HEAD', base: OUT_BASE }, { cand: OUT_CAND, base: '--chat-only' }, { cand: OUT_CAND, base: OUT_BASE, chatOnly: true }, { cand: OUT_CAND }, { cand: OUT_CAND, chatOnly: true, personas: true }]) {
+    assert.equal((await none.guardMeasure(o)).kind, 'error', JSON.stringify(o));
+  }
+  assert.ok(!existsSync(join(w.root, 'guard-argv.json')), 'the Guard never ran');
+});
+
+test('outcomes.jsonl: mode 600, read back oldest first (torn and unknown lines skipped), trimmed to the newest OUTCOMES_KEEP; guardState; lastWentLive', async () => {
+  const w = world();
+  assert.deepEqual(await w.fx.readOutcomes(), []);
+  const rec = (k: number): OutcomeRecord => ({ at: new Date(Date.UTC(2026, 10, 27, 0, 0, k)).toISOString(), kind: 'change', commit: 'c'.repeat(40), verdict: 'kept', reason: `r${k}` });
+  await w.fx.appendOutcome(rec(0));
+  await w.fx.appendOutcome({ at: rec(1).at, kind: 'switch', on: true });
+  assert.equal(statSync(join(w.root, 'outcomes.jsonl')).mode & 0o777, 0o600);
+  writeFileSync(join(w.root, 'outcomes.jsonl'), `${readFileSync(join(w.root, 'outcomes.jsonl'), 'utf8')}{"torn\n{"at":"x","kind":"other"}\n`);
+  assert.deepEqual((await w.fx.readOutcomes()).map((r) => r.kind), ['change', 'switch']);
+  const many = Array.from({ length: OUTCOMES_KEEP + OUTCOMES_KEEP / 4 }, (_, k) => JSON.stringify(rec(k))).join('\n');
+  writeFileSync(join(w.root, 'outcomes.jsonl'), `${many}\n`, { mode: 0o600 });
+  await w.fx.appendOutcome(rec(99_999));
+  const after = await w.fx.readOutcomes();
+  assert.equal(after.length, OUTCOMES_KEEP);
+  assert.equal(after.at(-1)!.reason, 'r99999');
+  // state.json's two shas (a non-sha is null); no state.json → null
+  writeFileSync(join(w.root, 'state.json'), JSON.stringify({ active: 'green', activeImage: 'x', activeSha: 'a'.repeat(40), previousImage: 'y', previousSha: 'b'.repeat(40) }));
+  assert.deepEqual(await w.fx.guardState(), { activeSha: 'a'.repeat(40), previousSha: 'b'.repeat(40) });
+  rmSync(join(w.root, 'state.json'));
+  assert.equal(await w.fx.guardState(), null);
+  // the went-live record's newest valid line
+  assert.equal(await w.fx.lastWentLive(), null);
+  await w.fx.appendHistory({ event: 'end', mission: 'M-4', commit: 'd'.repeat(40), outcome: 'live' });
+  await w.fx.appendHistory({ event: 'end', mission: 'M-5', commit: 'e'.repeat(40), outcome: 'live' });
+  writeFileSync(join(w.root, 'went-live.jsonl'), `${readFileSync(join(w.root, 'went-live.jsonl'), 'utf8')}{"torn`);
+  const last = await w.fx.lastWentLive();
+  assert.deepEqual([last?.mission, last?.commit], ['M-5', 'e'.repeat(40)]);
+});
+
+test('journeyMarkers: today\'s web/src carries every marker of the installed contract (literals and JSX expressions); symlinks and big files are never read', async () => {
+  // the real app: the gate passes on evolve/main as it is (a literal-only scan would refuse every change)
+  const found = await scanJourneyMarkers(new URL('../../web/src', import.meta.url).pathname);
+  assert.deepEqual(missingJourneyMarkers(loadJourneyContract(), found), []);
+  assert.deepEqual(markersIn(`<div data-journey="a-one" /><p data-journey={x ? 'b-two' : undefined} />{...{ 'data-journey': 'c-three' }}<i data-journey={y && "d-four"}/> data-journeyX="no"`), ['a-one', 'b-two', 'c-three', 'd-four']);
+  // a change tree: web/src with a symlinked file, a symlinked directory and an oversized file; only plain files count
+  const w = world();
+  const dir = join(w.paths.changes, 'M-6', 'a1');
+  mkdirSync(join(dir, 'tree', 'web', 'src', 'pages'), { recursive: true });
+  writeFileSync(join(dir, 'tree', 'web', 'src', 'pages', 'A.tsx'), '<div data-journey="overview-ready" />');
+  const outside = mkdtempSync(join(tmpdir(), 'axion-t6-outside-'));
+  writeFileSync(join(outside, 'B.tsx'), '<div data-journey="missions-ready" />');
+  symlinkSync(join(outside, 'B.tsx'), join(dir, 'tree', 'web', 'src', 'B.tsx'));
+  symlinkSync(outside, join(dir, 'tree', 'web', 'src', 'linked'));
+  writeFileSync(join(dir, 'tree', 'web', 'src', 'Big.tsx'), `<div data-journey="settings-ready" />${' '.repeat(JOURNEY_SCAN.maxFileBytes)}`);
+  writeFileSync(join(dir, 'tree', 'web', 'src', 'note.md'), '<div data-journey="agents-ready" />');
+  assert.deepEqual([...await w.fx.journeyMarkers(dir)], ['overview-ready']);
+  // web/src itself a symlink, or a directory outside the changes: refused
+  const d2 = join(w.paths.changes, 'M-7', 'a1');
+  mkdirSync(join(d2, 'tree', 'web'), { recursive: true });
+  symlinkSync(join(dir, 'tree', 'web', 'src'), join(d2, 'tree', 'web', 'src'));
+  await assert.rejects(w.fx.journeyMarkers(d2), /not a plain directory/);
+  await assert.rejects(w.fx.journeyMarkers(outside), /not a change directory/);
+});
+
+test('the outcome demos: each anchor is in today\'s file exactly once; the patch touches no protected path and raises no flag; the slowdown is lock mode on GET /api/v1/missions only', () => {
+  const app = readFileSync(new URL('../../server/src/app.ts', import.meta.url), 'utf8');
+  const ctx = readFileSync(new URL('../../server/src/conversations/company-context.ts', import.meta.url), 'utf8');
+  const cases: [string, string, string, (s: string) => string][] = [['server/src/app.ts', app, 'app', injectSlowdownPatch], ['server/src/conversations/company-context.ts', ctx, 'ctx', injectChatBreakPatch]];
+  for (const [path, src, , patch] of cases) {
+    const patched = patch(src);
+    assert.notEqual(patched, src);
+    assert.throws(() => patch(patched), /already carries/);
+    assert.throws(() => patch('const x = 1;\n'), /anchor/);
+    assert.throws(() => patch(src + src), /anchor/);
+    assert.deepEqual(classify([{ path, status: 'M' }], loadRules()).hits, [], path);
+    const added = patched.split('\n').filter((l) => !src.split('\n').includes(l));
+    const diff = [`diff --git a/${path} b/${path}`, `--- a/${path}`, `+++ b/${path}`, `@@ -1,1 +1,${added.length} @@`, ...added.map((l) => `+${l}`), ''].join('\n');
+    assert.deepEqual(gates({ diff, files: [{ path, status: 'M' }], secrets: [SECRET], report: '', message: 'evolve: injected demo' }), { protectedHits: [], secretHits: [], flags: [] }, path);
+  }
+  const slow = injectSlowdownPatch(app);
+  assert.match(slow, /leaderMode \?\? 'always'\) === 'lock' && req\.method === 'GET' && req\.url\.split\('\?'\)\[0\] === '\/api\/v1\/missions'/);
+  assert.match(slow, /setTimeout\(resolve, 1500\)/);
+  assert.ok(!/health|auth\/hello|process\.env/.test(slow.split('\n').filter((l) => !app.includes(l)).join('\n')), 'never the health or hello routes; never the environment');
+  assert.equal(ctx.split(CHAT_BREAK_ANCHOR).length, 2);
+  assert.match(injectChatBreakPatch(ctx), /const text = 'No company data is available right now\.';/);
+});
+
+test('injectSlowdown / injectChatBreak: a commit on the engineer\'s commit changing only the demo\'s file; a symlinked file is refused', { skip: !isRoot && 'needs root (chown)' }, async () => {
+  const w = world();
+  for (const [file, inject] of [['server/src/app.ts', 'injectSlowdown'], ['server/src/conversations/company-context.ts', 'injectChatBreak']] as const) {
+    const dir = await w.fx.exportTree('M-8', 1, w.base);
+    mkdirSync(join(dir, 'tree', ...file.split('/').slice(0, -1)), { recursive: true });
+    writeFileSync(join(dir, 'tree', ...file.split('/')), readFileSync(new URL(`../../${file}`, import.meta.url), 'utf8'));
+    const eng = (await w.fx.commit({ changeDir: dir, parent: w.base, message: 'eng' }))!;
+    const sha = await w.fx[inject]({ changeDir: dir, parent: eng });
+    assert.deepEqual((await w.fx.diff(dir, eng, sha)).files, [{ path: file, status: 'M' }]);
+    // a symlink in place of the file: refused, nothing written through it
+    const d2 = await w.fx.exportTree('M-9', 1, w.base);
+    mkdirSync(join(d2, 'tree', ...file.split('/').slice(0, -1)), { recursive: true });
+    const target = join(mkdtempSync(join(tmpdir(), 'axion-t6-target-')), 'x.ts');
+    writeFileSync(target, 'keep');
+    symlinkSync(target, join(d2, 'tree', ...file.split('/')));
+    await assert.rejects(w.fx[inject]({ changeDir: d2, parent: w.base }), /not a regular file/);
+    assert.equal(readFileSync(target, 'utf8'), 'keep');
+  }
+});
+
+test('mission CLI step 6: outcome <id> and chat-alert (stdin only), file --origin revert --by-system evolve-outcome --why (argv), settings-set outcome keys', async () => {
+  const answers: Record<string, { code: number; stdout: string }> = {
+    outcome: { code: 0, stdout: '{"ok":true,"id":"M-3"}\n' }, 'chat-alert': { code: 0, stdout: '{"ok":true,"created":true,"id":"n-4"}\n' },
+    file: { code: 0, stdout: '{"id":"M-21"}\n' }, 'settings-set': { code: 0, stdout: '{"ok":true,"settings":{}}\n' },
+  };
+  const f = dockerFake((args) => answers[args[args.indexOf('src/cli/evolve-missions.ts') + 1]] ?? { code: 1, stdout: '' });
+  const w = world({ proc: f.proc });
+  const argv = () => { const c = f.calls.at(-1)!; return c.args.slice(c.args.indexOf('src/cli/evolve-missions.ts') + 1); };
+  const outcome = { verdict: 'kept' as const, reason: 'Live as cccccccccccc: no journey got worse', numbers: { maxRatio: 1.01 }, at: '2026-11-27T10:00:00.000Z' };
+  assert.deepEqual(await w.fx.missions.recordOutcome('M-3', { commit: 'c'.repeat(40), outcome }), { ok: true });
+  assert.deepEqual(argv(), ['outcome', 'M-3']);
+  assert.deepEqual(JSON.parse(f.calls.at(-1)!.input), { commit: 'c'.repeat(40), outcome });
+  answers.outcome = { code: 1, stdout: '{"error":"not_live"}\n' };
+  assert.deepEqual(await w.fx.missions.recordOutcome('M-3', { commit: 'c'.repeat(40), outcome }), { ok: false, refusal: { error: 'not_live' } });
+  answers.outcome = { code: 2, stdout: '{"error":"bad_input"}\n' };
+  await assert.rejects(w.fx.missions.recordOutcome('M-3', { commit: 'c'.repeat(40), outcome }), /exit 2/);
+  assert.deepEqual(await w.fx.missions.chatAlert({ at: '2026-11-27T10:00:00.000Z', score: 2.5, failed: 1 }), { created: true, id: 'n-4' });
+  assert.deepEqual(argv(), ['chat-alert']);
+  assert.deepEqual(JSON.parse(f.calls.at(-1)!.input), { at: '2026-11-27T10:00:00.000Z', score: 2.5, failed: 1 });
+  assert.deepEqual(await w.fx.missions.fileRevert({ mission: 'M-3', commit: 'c'.repeat(40), bySystem: 'evolve-outcome', why: 'slower' }), { id: 'M-21' });
+  assert.deepEqual(argv(), ['file', '--origin', 'revert', '--of', 'M-3', '--commit', 'c'.repeat(40), '--by-system', 'evolve-outcome', '--why', 'slower']);
+  assert.equal(f.calls.at(-1)!.input, '', 'no stdin');
+  const n = f.calls.length;
+  for (const bad of [{ mission: 'M-3', commit: 'c'.repeat(40), bySystem: 'someone', why: 'slower' }, { mission: 'M-3', commit: 'c'.repeat(40), bySystem: 'evolve-outcome', why: 'boring' },
+    { mission: '--of', commit: 'c'.repeat(40), bySystem: 'evolve-outcome' }]) {
+    await assert.rejects(w.fx.missions.fileRevert(bad as never), /not a valid revert request/);
+  }
+  assert.equal(f.calls.length, n, 'a malformed request never reaches the CLI');
+  await w.fx.missions.settingsSet({ outcomeEnabled: false });
+  assert.deepEqual(JSON.parse(f.calls.at(-1)!.input), { outcomeEnabled: false }, 'the brake\'s patch is sent (never dropped as an empty patch)');
+  await w.fx.missions.settingsSet({ chatCheckEnabled: true });
+  assert.deepEqual(JSON.parse(f.calls.at(-1)!.input), { chatCheckEnabled: true });
+  // strategy-evidence: the outcome reaches cleanEvidence (an unknown value is dropped)
+  const ev = evidenceOf({ missions: [{ id: 'M-5', title: 't', origin: 'owner', status: 'completed', state: 'live', attempts: 1, failedStep: null, guardReason: null, earlier: [], feedback: [], createdAt: '2026-11-27T00:00:00.000Z', outcome: 'reverted' },
+    { id: 'M-6', title: 't', origin: 'owner', status: 'completed', state: 'live', attempts: 1, failedStep: null, guardReason: null, earlier: [], feedback: [], createdAt: '2026-11-27T00:00:00.000Z', outcome: 'weird' }] });
+  assert.deepEqual(ev.map((m) => m.outcome), ['reverted', undefined]);
 });

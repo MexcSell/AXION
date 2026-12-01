@@ -8,7 +8,7 @@ import { mkdirSync, mkdtempSync, existsSync, symlinkSync, writeFileSync } from '
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
-  cleanEvidence, coolingOff, KNOWN_INJECTED_MISSIONS, cyclesToday, decide, decisionsOf, EVIDENCE_CLOSE, evidenceOpenTag, forbiddenOf, namesTask, overrideHit, parseProposal, parseScreen,
+  cleanEvidence, coolingOff, injectedMissions, KNOWN_INJECTED_MISSIONS, cyclesToday, decide, decisionsOf, EVIDENCE_CLOSE, evidenceOpenTag, forbiddenOf, namesTask, overrideHit, parseProposal, parseScreen,
   preScreen, proposeDryRun, proposerDrops, proposerPrompt, regressions, screenPrompt, scrubber, selfImproveTick, trainCheck,
 } from './selfimprove.ts';
 import type { EvidenceMission, StrategyBench } from './selfimprove.ts';
@@ -764,4 +764,29 @@ test('S4-R38: the known older injected demo missions (M-141, M-145, M-146, M-173
   const prompt = f.proposeInputs[0].prompt;
   for (const id of KNOWN_INJECTED_MISSIONS) assert.ok(!prompt.includes(id) && !prompt.includes(`OLD-DEMO-${id}`), id);
   assert.ok(prompt.includes('A real change'));
+});
+
+test('self-improvement evidence counts a reverted-by-outcome change as failed, and demos stay excluded', async () => {
+  // the outcome check reverted M-180's live change: its state is no longer `live` in the evidence; kept, skipped and error stay live
+  const raw = [
+    evid('M-180', '2026-11-29T08:00:00.000Z', { title: 'Slower list', outcome: 'reverted' }),
+    evid('M-181', '2026-11-29T08:00:00.000Z', { title: 'Kept change', outcome: 'kept' }),
+    evid('M-182', '2026-11-29T08:00:00.000Z', { title: 'Unmeasured', outcome: null }),
+    evid('M-183', '2026-11-29T08:00:00.000Z', { title: 'Failed anyway', state: 'failed', outcome: 'reverted' }),
+  ];
+  const e = cleanEvidence(raw, { secrets: [SECRET], forbidden: forbiddenOf(SET()), since: Date.parse(BUILT) });
+  assert.deepEqual(e.missions.map((m) => [m.id, m.state]), [['M-180', 'reverted (outcome check)'], ['M-181', 'live'], ['M-182', 'live'], ['M-183', 'failed']]);
+  for (const m of e.missions) assert.ok(!('outcome' in m), 'the field itself is not passed on to the proposer');
+  // an outcome demo (every line injected, injectKind outcome) is no evidence, whatever its verdict
+  const history: HistoryEntry[] = [
+    { at: '2026-11-29T08:10:00.000Z', event: 'claim', mission: 'M-184', origin: 'owner', injected: true, injectKind: 'outcome', demo: 'slowdown' },
+    { at: '2026-11-29T08:20:00.000Z', event: 'end', mission: 'M-184', attempt: 1, outcome: 'live', commit: 'a'.repeat(40), reason: 'Live', injected: true, injectKind: 'outcome', demo: 'slowdown' },
+    { at: '2026-11-29T08:30:00.000Z', event: 'outcome', mission: 'M-184', commit: 'a'.repeat(40), outcome: 'reverted', rule: 'slower', reason: 'x', injected: true, injectKind: 'outcome', demo: 'slowdown' },
+  ];
+  assert.deepEqual(injectedMissions(history), ['M-184']);
+  const f = fake({ history, evidence: [evid('M-184', '2026-11-29T08:00:00.000Z', { title: 'SLOWDOWN-DEMO', outcome: 'reverted' }), evid('M-185', '2026-11-29T08:30:00.000Z', { title: 'A real change', outcome: 'reverted' })] });
+  assert.equal((await tick(f))?.outcome, 'promoted');
+  const prompt = f.proposeInputs[0].prompt;
+  assert.ok(!prompt.includes('SLOWDOWN-DEMO') && !prompt.includes('M-184'));
+  assert.ok(prompt.includes('reverted (outcome check)'));
 });

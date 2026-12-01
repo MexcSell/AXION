@@ -21,6 +21,11 @@ import { SEED_STRATEGY } from './strategy.ts';
 import type { GuardTestAnswer } from './proof.ts';
 import type { GuardDeploying, GuardLockInfo } from './reboot.ts';
 import { rebootVerdict } from './reboot.ts';
+import type { OutcomeRecord } from './outcome.ts';
+import type { MeasureAnswer, MissionOutcome } from './outcome-tick.ts';
+import { loadJourneyContract } from './prompts.ts';
+import { contractMarkers } from '../guard/measure-types.ts';
+import type { ChatSide, JourneyRun, MeasureMetrics, Side } from '../guard/measure-types.ts';
 
 const SECRET = ['sk', 'ant', 'oat01', randomBytes(24).toString('base64url')].join('-');
 const BASE = 'b'.repeat(40);
@@ -30,6 +35,56 @@ const T0 = Date.parse('2026-11-27T10:00:00Z');
 const TARGET = 'a'.repeat(40);
 const TARGET_PARENT = 'c'.repeat(40);
 const REVERT_SHA = 'e'.repeat(40);
+
+// ---- step 6 (Task 4b): the outcome check's fixtures ----
+/** the live change the outcome check measures; the two outcome demos' planted commits */
+const LIVE = '4e'.repeat(20);
+const SLOW_SHA = '5d'.repeat(20);
+const BREAK_SHA = '8c'.repeat(20);
+const CONTRACT = loadJourneyContract();
+const ROUNDS: Side[][] = [['base', 'cand'], ['cand', 'base'], ['base', 'cand']];
+/** an A/B measurement over every contract journey: all runs ok at ~1 s; `slow`: that journey's candidate runs take ~2.6 s */
+function abMetrics(cand: string, base: string, o: { slow?: string; chat?: MeasureMetrics['chat'] } = {}): MeasureMetrics {
+  const journeys: JourneyRun[] = [];
+  for (const j of CONTRACT.journeys) {
+    for (let round = 1; round <= 3; round++) {
+      for (const side of ['base', 'cand'] as Side[]) {
+        journeys.push({ round, side, journey: j.name, ok: true, readyMs: (side === 'cand' && j.name === o.slow ? 2600 : 1000) + round, failedRequests: 0, consoleErrors: [] });
+      }
+    }
+  }
+  return { v: 1, kind: 'ab', cand, base, order: ROUNDS, journeys, chat: o.chat ?? null, facts: null, seconds: 300 };
+}
+/** one side of a persona run: 3 personas × 3 answers scored `score`; the first `failed` answers failed */
+function chatSide(score: number, o: { answer?: string; failed?: number } = {}): ChatSide {
+  let n = 0;
+  return {
+    personas: ['owner', 'member', 'newcomer'].map((persona) => ({ persona, judgeError: null, answers: ([1, 2, 3] as const).map((turn) => {
+      const failed = n++ < (o.failed ?? 0);
+      return { turn, question: `question ${turn} of the ${persona}`, answer: failed ? '' : (o.answer ?? 'The company has 3 open missions.'), ms: failed ? null : 1200, failed, score: failed ? null : score, why: 'grounded in the facts' };
+    }) })),
+    answersAsked: 9, answersCaused: 9,
+  };
+}
+const chatPair = (base: number, cand: number) => ({ base: chatSide(base), cand: chatSide(cand) });
+/** the daily chat check's measurement of the live commit */
+const chatMetrics = (cand: string, score: number, o: { answer?: string; failed?: number } = {}): MeasureMetrics =>
+  ({ v: 1, kind: 'chat', cand, base: null, order: [], journeys: [], chat: { base: null, cand: chatSide(score, o) }, facts: null, seconds: 200 });
+/** a change of `mission` that went live 10 min before T0 (claim, deploy and end lines; its went-live record) */
+function liveWorld(o: { mission?: string; commit?: string; origin?: string; base?: string; at?: string; mark?: Partial<HistoryEntry> } = {}) {
+  const mission = o.mission ?? 'M-1';
+  const commit = o.commit ?? LIVE;
+  const at = o.at ?? new Date(T0 - 600_000).toISOString();
+  const origin = o.origin ?? 'owner';
+  const history: HistoryEntry[] = [
+    { at, event: 'claim', mission, origin, ...(o.mark ?? {}) },
+    { at, event: 'deploy', mission, attempt: 1, ref: `incoming/evolve-${mission}-a1`, commit, base: o.base ?? BASE, since: at, origin, ...(o.mark ?? {}) },
+    { at, event: 'end', mission, attempt: 1, commit, outcome: 'live', reason: 'Live', ...(o.mark ?? {}) },
+  ];
+  return { history, wentLive: [{ mission, commit, at }] };
+}
+/** the switch was seen on two days ago (the brake's window starts there) */
+const SWITCH_ON: OutcomeRecord = { at: new Date(T0 - 2 * 86_400_000).toISOString(), kind: 'switch', on: true };
 
 const diffOf = (file: string, added: string[]) =>
   [`diff --git a/${file} b/${file}`, 'index 1111111..2222222 100644', `--- a/${file}`, `+++ b/${file}`,
@@ -72,7 +127,7 @@ type Script = {
   /** evolve/main after n deploys (M3) */
   liveShaFn: (deploys: number) => string;
   recovered: () => string[];
-  wentLive: { mission: string; commit: string }[];
+  wentLive: { mission: string; commit: string; at?: string }[];
   // ---- step 3 ----
   /** the mission CLI's `config` (throw = unreadable); default: no settings row */
   config: () => CliConfig;
@@ -124,6 +179,17 @@ type Script = {
   attacker: (attempt: number) => WorkshopRun & { advance?: number };
   /** the attack commit's diff (default: one new browser attack file web/scripts/attack-<id>-1.mjs); null = nothing written */
   attackCommit: (attempt: number, drop?: string[]) => { text: string; files: ClassifyInput[]; stat: string } | null;
+  // ---- step 6 (Task 4b): the outcome check ----
+  /** outcomes.jsonl before the run */
+  outcomes: OutcomeRecord[];
+  /** state.json's activeSha/previousSha (default: the newest went-live commit is active, BASE the previous one) */
+  guardState: () => { activeSha: string | null; previousSha: string | null } | null;
+  /** `axion-guard measure` (default: a measurement where nothing changed); `advance` ms pass during it */
+  measure: (o: { cand: string; base?: string; personas?: boolean; chatOnly?: boolean }, n: number) => MeasureAnswer & { advance?: number };
+  /** the data-journey markers in the attempt's tree (default: every marker of the installed contract) */
+  markers: (attempt: number) => Set<string>;
+  /** missions.recordOutcome (default ok) */
+  recordOutcome: (id: string, body: { commit: string; outcome: MissionOutcome }) => WriteResult;
 };
 
 const IDEA: IdeaInfo = { title: 'Collapse the files list after 20 files', goal: 'Long file lists push the change report off the screen; collapse them.',
@@ -143,7 +209,7 @@ function fake(s: Partial<Script> = {}) {
   const claimed: Record<string, Mission> = {};
   const deploys = [...(s.deploys ?? [live()])];
   const refs: Record<string, string> = { ...(s.refs ?? {}) };
-  const wentLive: { mission: string; commit: string }[] = [...(s.wentLive ?? [])];
+  const wentLive: { mission: string; commit: string; at?: string }[] = [...(s.wentLive ?? [])];
   const recorded: Record<string, DeployAnswer['result']> = {};
   const churn: ChurnEntry[] = [...(s.churn ?? [])];
   const guard: unknown[] = [...(s.guardLines ?? [])];
@@ -178,6 +244,11 @@ function fake(s: Partial<Script> = {}) {
   const attackerInputs: { changeDir: string; attempt: number; diff: string; ownTests: string[] }[] = [];
   const planted: { parent: string; file: string; line: number; text: string }[] = [];
   let missionNow = 'M-1';
+  /** step 6: outcomes.jsonl, the measurements asked for, the mission outcome writes and the chat alerts (`calls` gets one entry each) */
+  const outcomes: OutcomeRecord[] = [...(s.outcomes ?? []).map((r) => ({ ...r }))];
+  const measures: { cand: string; base?: string; personas?: boolean; chatOnly?: boolean }[] = [];
+  const outcomeWrites: { id: string; body: { commit: string; outcome: MissionOutcome } }[] = [];
+  const chatAlerts: { at: string; score: number | null; failed: number }[] = [];
   const fx: RunnerEffects = {
     missions: {
       async halted() { calls.push('halted'); return s.halted?.() ?? { halted: false }; },
@@ -220,8 +291,8 @@ function fake(s: Partial<Script> = {}) {
       async settingsSet(p) { calls.push(`settingsSet:${JSON.stringify(p)}`); },
       async fileRevert(r) {
         calls.push('fileRevert');
-        revertsFiled.push(r);
-        const res = s.fileRevert ? s.fileRevert(r) : { id: `M-${70 + revertsFiled.length}` };
+        revertsFiled.push(r as { mission: string; commit: string; by: string });
+        const res = s.fileRevert ? s.fileRevert(r as { mission: string; commit: string; by: string }) : { id: `M-${70 + revertsFiled.length}` };
         if ('id' in res) queue.unshift({ id: res.id, title: `Revert: change of ${r.mission}`, text: 'Undo it.', criteria: [], owner: 'Luca', origin: 'revert', revertOf: { mission: r.mission, commit: r.commit } });
         return res;
       },
@@ -230,6 +301,13 @@ function fake(s: Partial<Script> = {}) {
         return s.strategy ? s.strategy() : { version: 1, engineerGuidance: 'Make one small, focused change.', ideaGuidance: 'One small idea.' };
       },
       async strategySeed(g) { strategyCalls.push(`strategySeed:${JSON.stringify(g)}`); return true; },
+      // ---- step 6 (Task 4b) ----
+      async recordOutcome(id, body) {
+        calls.push(`recordOutcome:${body.outcome.verdict}`);
+        outcomeWrites.push({ id, body: JSON.parse(JSON.stringify(body)) });
+        return s.recordOutcome?.(id, body) ?? { ok: true };
+      },
+      async chatAlert(a) { calls.push('chatAlert'); chatAlerts.push({ ...a }); return { created: true, id: `n-${chatAlerts.length}` }; },
       // ---- step 4 (Tasks 5 and 6): the bench and the self-improvement cycle (kept out of `calls`, as the strategy reads) ----
       async claimable() { siCalls.push('claimable'); return { claimable: s.claimable?.() ?? false }; },
       async strategyList() { siCalls.push('strategyList'); return [{ version: 1, engineerGuidance: 'Make one small, focused change.', ideaGuidance: 'One small idea.', state: 'active' }]; },
@@ -249,10 +327,28 @@ function fake(s: Partial<Script> = {}) {
     async clearPaused() { const was = paused !== null; paused = null; return was; },
     async readHistory() { return history.map((e) => ({ ...e })); },
     async appendHistory(e) {
-      if (e.event === 'end' && e.outcome === 'live' && e.mission && e.commit) wentLive.push({ mission: e.mission, commit: e.commit });
+      if (e.event === 'end' && e.outcome === 'live' && e.mission && e.commit) wentLive.push({ mission: e.mission, commit: e.commit, at: new Date(now).toISOString() });
       history.push({ at: new Date(now).toISOString(), ...e });
     },
     async wentLive(id) { return [...wentLive].reverse().find((x) => x.mission === id)?.commit ?? null; },
+    // ---- step 6 (Task 4b): the outcome check (kept out of `calls` but the measurements) ----
+    async lastWentLive() {
+      const x = wentLive.at(-1);
+      return x ? { at: x.at ?? new Date(now).toISOString(), mission: x.mission, commit: x.commit } : null;
+    },
+    async guardState() { return s.guardState ? s.guardState() : { activeSha: wentLive.at(-1)?.commit ?? BASE, previousSha: BASE }; },
+    async guardMeasure(o) {
+      calls.push(`measure:${o.chatOnly ? 'chat' : o.personas ? 'personas' : 'journeys'}`);
+      measures.push({ ...o });
+      const { advance, ...a } = s.measure?.(o, measures.length) ?? { kind: 'ok' as const, metrics: abMetrics(o.cand, o.base ?? BASE, o.personas ? { chat: chatPair(4, 4) } : {}) };
+      now += advance ?? 300_000;
+      return a;
+    },
+    async readOutcomes() { return outcomes.map((r) => JSON.parse(JSON.stringify(r)) as OutcomeRecord); },
+    async appendOutcome(r) { outcomes.push(JSON.parse(JSON.stringify(r)) as OutcomeRecord); },
+    async journeyMarkers() { return s.markers?.(attemptNow) ?? new Set(contractMarkers(loadJourneyContract())); },
+    async injectSlowdown(o) { calls.push('injectSlowdown'); assert.equal(o.parent, shaOf(attemptNow)); return SLOW_SHA; },
+    async injectChatBreak(o) { calls.push('injectChatBreak'); assert.equal(o.parent, shaOf(attemptNow)); return BREAK_SHA; },
     async lock() {
       calls.push('lock');
       if (s.lockFree === false) return null;
@@ -389,7 +485,7 @@ function fake(s: Partial<Script> = {}) {
   const finish = () => writes.filter((w) => w.kind === 'finish');
   return { fx, calls, writes, history, refs, engineerInputs, reviewerDiffs, deployInputs, finish, isPaused: () => paused, ideaInputs, judgeInputs, filed, reviewerMissions,
     churn, syncs, logs, guard, quota: () => quota, revertInputs, revertsFiled, strategyCalls, guardTests, siCalls, guardRollbacks, advance: (ms: number) => { now += ms; }, now: () => now,
-    attackerInputs, planted,
+    attackerInputs, planted, outcomes, measures, outcomeWrites, chatAlerts,
     /** the owner's Retry (or any re-queue): the mission is claimable again */
     requeue: (m: Mission) => { queue.push(m); } };
 }
@@ -2715,4 +2811,354 @@ test('M4: an engineer file at an attack-file name goes back to the engineer (the
     assert.match(f.engineerInputs[1].feedback ?? '', /reserved for the attacker; give the test another name/);
     assert.ok(!f.calls.includes('typecheck') || f.calls.indexOf('typecheck') > f.calls.indexOf('engineer:a2'), 'attempt 1 never reached the typecheck');
   }
+});
+
+// ---- step 6 (Task 4b): the outcome check in the loop, the daily chat check, the journey gate and the outcome demos ----
+
+const outCfg = (o: Partial<DbSettings> = {}) => () => cfgOf({ outcomeEnabled: true, chatCheckEnabled: false, ...o });
+const changeRecords = (rs: OutcomeRecord[]) => rs.filter((r) => r.kind === 'change');
+const outcomeLines = (h: HistoryEntry[]) => h.filter((e) => e.event === 'outcome');
+
+test('S6 order: a live change is measured on the next tick before `next`; kept → runner-history, outcomes.jsonl, then the mission (live and the verdict)', async () => {
+  const f = fake({ ...liveWorld(), missions: [mission('M-2')], outcomes: [SWITCH_ON], config: outCfg() });
+  const r = await once(f.fx, { inject: false });
+  inOrder(f.calls, ['measure:journeys', 'recordOutcome:kept', 'next', 'export:a1']);
+  assert.equal(r.kind === 'change' && r.outcome.mission, 'M-2');
+  assert.deepEqual(f.measures, [{ cand: LIVE, base: BASE }], 'journeys only: not a chat change; never --personas');
+  const [rec] = changeRecords(f.outcomes);
+  assert.equal(rec.verdict, 'kept');
+  assert.deepEqual([rec.mission, rec.commit, rec.base, rec.personas, rec.injected], ['M-1', LIVE, BASE, undefined, undefined]);
+  // the truth first: the history line comes before the M-2 claim, the record before the mission write
+  const line = outcomeLines(f.history)[0];
+  assert.deepEqual([line.mission, line.commit, line.outcome], ['M-1', LIVE, 'kept']);
+  assert.ok(f.history.indexOf(line) < f.history.findIndex((e) => e.event === 'claim' && e.mission === 'M-2'));
+  const w = f.outcomeWrites[0];
+  assert.equal(w.id, 'M-1');
+  assert.equal(w.body.commit, LIVE);
+  assert.equal(w.body.outcome.verdict, 'kept');
+  assert.match(w.body.outcome.reason, new RegExp(`^Live as ${LIVE.slice(0, 12)}: no journey got worse`), 'the mission summary still says the change is live');
+  assert.match(w.body.outcome.at, /^2026-11-27T\d\d:\d\d:\d\d\.\d{3}Z$/);
+  assert.deepEqual(Object.keys(w.body.outcome).sort(), ['at', 'numbers', 'reason', 'verdict']);
+  // the next tick measures the change that went live since (M-2's), never M-1's again (one record per change)
+  await once(f.fx, { inject: false });
+  assert.deepEqual(f.measures.map((m) => m.cand), [LIVE, shaOf(1)]);
+  assert.deepEqual(changeRecords(f.outcomes).map((x) => x.mission), ['M-1', 'M-2']);
+  // and with nothing new live, nothing is measured
+  await once(f.fx, { inject: false });
+  assert.equal(f.measures.length, 2);
+});
+
+test('S6 order: a `reverted` verdict files a revert as evolve-outcome (why = the rule) that `next` claims in the same tick', async () => {
+  const f = fake({ ...liveWorld(), missions: [mission('M-2')], outcomes: [SWITCH_ON], config: outCfg(),
+    measure: (o) => ({ kind: 'ok', metrics: abMetrics(o.cand, o.base!, { slow: 'missions' }) }) });
+  const r = await once(f.fx, { inject: false });
+  inOrder(f.calls, ['measure:journeys', 'fileRevert', 'recordOutcome:reverted', 'next', 'revertCommit', 'deploy']);
+  assert.deepEqual(f.revertsFiled, [{ mission: 'M-1', commit: LIVE, bySystem: 'evolve-outcome', why: 'slower' } as never]);
+  assert.equal(r.kind === 'change' && r.outcome.mission, 'M-71', 'the revert, not M-2, is claimed first');
+  const [rec] = changeRecords(f.outcomes);
+  assert.deepEqual([rec.verdict, rec.rule, rec.journey], ['reverted', 'slower', 'missions']);
+  const w = f.outcomeWrites[0].body.outcome;
+  assert.deepEqual([w.verdict, w.rule, w.journey, w.revert], ['reverted', 'slower', 'missions', { mission: 'M-71' }]);
+  assert.match(w.reason, /^Live as 4e4e4e4e4e4e; a revert is filed \(M-71\): journey missions is slower/);
+  assert.ok(outcomeLines(f.history).some((e) => e.outcome === 'revert_filed' && e.commit === LIVE));
+});
+
+test('S6 order: no measure while Settings › Evolution is paused, PAUSED or the quota pause holds', async () => {
+  const settingsPaused = fake({ ...liveWorld(), outcomes: [SWITCH_ON], config: outCfg({ paused: true, pauseReason: 'owner looks' }) });
+  const hostPaused = fake({ ...liveWorld(), outcomes: [SWITCH_ON], config: outCfg(), paused: () => 'paused by the owner' });
+  const quota = fake({ ...liveWorld(), outcomes: [SWITCH_ON], config: outCfg(), quota: { until: T0 + 3_600_000, reason: 'limit' } });
+  for (const f of [settingsPaused, hostPaused, quota]) {
+    const r = await once(f.fx, { inject: false });
+    assert.ok(r.kind === 'halted' || r.kind === 'paused', r.kind);
+    assert.equal(f.measures.length, 0);
+    assert.equal(f.outcomes.length, 1);
+    assert.ok(!f.calls.some((c) => c.startsWith('recordOutcome')));
+  }
+});
+
+test('S6 skip rules: a revert, the switch off, not live any more, the base not kept and a stale change each record `skipped` (a revert never on its mission, T5-M3)', async () => {
+  const cases: { name: string; s: Partial<Script>; reason: RegExp; mission: boolean }[] = [
+    { name: 'revert', s: { ...liveWorld({ origin: 'revert' }), config: outCfg() }, reason: /a revert is not measured/, mission: false },
+    { name: 'off', s: { ...liveWorld(), config: outCfg({ outcomeEnabled: false }) }, reason: /the outcome check is off/, mission: true },
+    { name: 'not live', s: { ...liveWorld(), config: outCfg(), guardState: () => ({ activeSha: BASE, previousSha: 'a'.repeat(40) }) }, reason: /not live any more/, mission: true },
+    { name: 'base not kept', s: { ...liveWorld(), config: outCfg(), guardState: () => ({ activeSha: LIVE, previousSha: 'a'.repeat(40) }) }, reason: /base image of the change is no longer kept/, mission: true },
+    { name: 'stale', s: { ...liveWorld({ at: new Date(T0 - 25 * 3_600_000).toISOString() }), config: outCfg() }, reason: /stale/, mission: true },
+  ];
+  for (const c of cases) {
+    const f = fake({ missions: [], outcomes: [SWITCH_ON], ...c.s });
+    await once(f.fx, { inject: false });
+    assert.equal(f.measures.length, 0, c.name);
+    const recs = changeRecords(f.outcomes);
+    assert.equal(recs.length, 1, c.name);
+    assert.equal(recs[0].verdict, 'skipped', c.name);
+    assert.match(recs[0].reason ?? '', c.reason, c.name);
+    assert.equal(outcomeLines(f.history).filter((e) => e.outcome === 'skipped').length, 1, c.name);
+    assert.deepEqual(f.outcomeWrites.map((w) => w.body.outcome.verdict), c.mission ? ['skipped'] : [], c.name);
+    if (c.mission) assert.match(f.outcomeWrites[0].body.outcome.reason, /^Live as 4e4e4e4e4e4e; not measured: /, c.name);
+    assert.ok(!f.calls.includes('fileRevert'), c.name);
+    // recorded once
+    await once(f.fx, { inject: false });
+    assert.equal(changeRecords(f.outcomes).length, 1, `${c.name}: never recorded twice`);
+  }
+});
+
+test('the cap: the 5th chat change is measured journeys-only with personasSkipped cap', async () => {
+  const today = (k: number): OutcomeRecord => ({ at: new Date(T0 - 3_600_000 + k).toISOString(), kind: 'change', commit: shaOf(k), verdict: 'kept', personas: true });
+  const chatDiff = () => ({ text: diffOf('server/src/conversations/gm.ts', ['x();']), files: [{ path: 'server/src/conversations/gm.ts', status: 'M' }] as ClassifyInput[], stat: '' });
+  // 3 used today: this one runs the personas and is recorded personas: true
+  const three = fake({ ...liveWorld(), missions: [], outcomes: [SWITCH_ON, today(1), today(2), today(3)], config: outCfg(), diff: chatDiff });
+  await once(three.fx, { inject: false });
+  assert.deepEqual(three.measures, [{ cand: LIVE, base: BASE, personas: true }]);
+  const rec3 = changeRecords(three.outcomes).at(-1)!;
+  assert.deepEqual([rec3.commit, rec3.verdict, rec3.personas, rec3.personasSkipped], [LIVE, 'kept', true, undefined]);
+  assert.equal(three.outcomeWrites[0].body.outcome.personas, true);
+  // 4 used today: journeys only, personasSkipped cap
+  const four = fake({ ...liveWorld(), missions: [], outcomes: [SWITCH_ON, today(1), today(2), today(3), today(4)], config: outCfg(), diff: chatDiff });
+  await once(four.fx, { inject: false });
+  assert.deepEqual(four.measures, [{ cand: LIVE, base: BASE }]);
+  const rec4 = changeRecords(four.outcomes).at(-1)!;
+  assert.deepEqual([rec4.verdict, rec4.personas, rec4.personasSkipped], ['kept', undefined, 'cap']);
+  assert.equal(four.outcomeWrites[0].body.outcome.personasSkipped, 'cap');
+  // M4: --personas asked, but the end line has no chat: an (uncounted) error, never kept; the slot is still used
+  const m4 = fake({ ...liveWorld(), missions: [], outcomes: [SWITCH_ON], config: outCfg(), diff: chatDiff, measure: (o) => ({ kind: 'ok', metrics: abMetrics(o.cand, o.base!) }) });
+  await once(m4.fx, { inject: false });
+  const e = changeRecords(m4.outcomes).at(-1)!;
+  assert.deepEqual([e.verdict, e.uncounted, e.personas], ['error', true, true]);
+  assert.match(e.reason ?? '', /no chat/);
+});
+
+test('error keeps the change and files nothing', async () => {
+  const f = fake({ ...liveWorld(), missions: [mission('M-2')], outcomes: [SWITCH_ON], config: outCfg(),
+    measure: () => ({ kind: 'failed', failedStep: 'boot', reason: `the candidate copy did not boot ${SECRET}` }) });
+  const r = await once(f.fx, { inject: false });
+  assert.equal(r.kind === 'change' && r.outcome.mission, 'M-2', 'the tick goes on to claim new work');
+  assert.ok(!f.calls.includes('fileRevert'));
+  const [rec] = changeRecords(f.outcomes);
+  assert.deepEqual([rec.verdict, rec.uncounted], ['error', undefined]);
+  assert.match(rec.reason ?? '', /boot: the candidate copy did not boot \[redacted\]/);
+  assert.equal(f.outcomeWrites[0].body.outcome.verdict, 'error');
+  noSecret(f.outcomes);
+  noSecret(f.history);
+  noSecret(f.outcomeWrites);
+});
+
+test('busy past 30 min is an uncounted error', async () => {
+  const f = fake({ ...liveWorld(), missions: [], outcomes: [SWITCH_ON], config: outCfg(), measure: () => ({ kind: 'busy', advance: 1000 }) });
+  await once(f.fx, { inject: false });
+  assert.ok(f.measures.length >= 25 && f.measures.length <= 31, String(f.measures.length));
+  assert.ok(f.calls.filter((c) => c === `sleep:${TIMING.busyWaitMs}`).length >= 25);
+  const [rec] = changeRecords(f.outcomes);
+  assert.deepEqual([rec.verdict, rec.uncounted], ['error', true]);
+  assert.match(rec.reason ?? '', /busy/);
+  assert.ok(!f.calls.includes('fileRevert'));
+  // a stop while waiting records nothing (the next tick measures it)
+  let n = 0;
+  const g = fake({ ...liveWorld(), missions: [], outcomes: [SWITCH_ON], config: outCfg(), measure: () => ({ kind: 'busy', advance: 1000 }), paused: () => (++n > 2 ? 'paused by the owner' : null) });
+  await once(g.fx, { inject: false });
+  assert.equal(changeRecords(g.outcomes).length, 0);
+});
+
+test('the brake turns the switch off', async () => {
+  const err = (k: number): OutcomeRecord => ({ at: new Date(T0 - 3_600_000 + k).toISOString(), kind: 'change', commit: shaOf(k), verdict: 'error', reason: 'boot' });
+  const f = fake({ ...liveWorld(), missions: [mission('M-2')], outcomes: [SWITCH_ON, err(1), err(2), err(3), err(4)], config: outCfg(),
+    measure: () => ({ kind: 'failed', failedStep: 'restore', reason: 'pg_restore failed' }) });
+  await once(f.fx, { inject: false });
+  assert.ok(f.calls.includes('settingsSet:{"outcomeEnabled":false}'));
+  inOrder(f.calls, ['measure:journeys', 'recordOutcome:error', 'settingsSet:{"outcomeEnabled":false}', 'next']);
+  const brake = f.outcomes.find((r) => r.kind === 'brake')!;
+  assert.match(brake.reason ?? '', /5 of the last 5 measurements ended in error/);
+  assert.ok(outcomeLines(f.history).some((e) => e.outcome === 'brake'));
+  // 4 errors only (or an uncounted 5th): no brake
+  const g = fake({ ...liveWorld(), missions: [], outcomes: [SWITCH_ON, err(1), err(2), err(3)], config: outCfg(), measure: () => ({ kind: 'failed', reason: 'x' }) });
+  await once(g.fx, { inject: false });
+  assert.ok(!g.calls.some((c) => c.startsWith('settingsSet')));
+  // a switch-on after earlier errors restarts the window: the tick records the switch it sees (none recorded yet → on)
+  const h = fake({ ...liveWorld(), missions: [], outcomes: [err(1), err(2), err(3), err(4)], config: outCfg(), measure: () => ({ kind: 'failed', reason: 'x' }) });
+  await once(h.fx, { inject: false });
+  assert.ok(!h.calls.some((c) => c.startsWith('settingsSet')));
+  assert.deepEqual(h.outcomes.filter((r) => r.kind === 'switch').map((r) => r.on), [true]);
+});
+
+test('the demo is recorded live with its went-live record, never the inject_live alarm, and always reverted (rule verdict kept)', async () => {
+  const f = fake({ config: outCfg(), outcomes: [SWITCH_ON], missions: [mission('M-1')] });
+  const r = await once(f.fx, { inject: false, outcomeDemo: 'slowdown' });
+  assert.equal(r.kind === 'change' && r.outcome.outcome, 'live', JSON.stringify(r));
+  assert.equal(r.kind === 'change' && r.outcome.commit, SLOW_SHA);
+  inOrder(f.calls, ['engineer:a1', 'commit', 'injectSlowdown', 'diff:5', 'typecheck', 'reviewer', 'deploy', 'finish:completed']);
+  assert.ok(!f.calls.includes('writePaused'), 'no alarm');
+  assert.equal(f.isPaused(), null);
+  assert.ok(f.history.filter((e) => e.mission === 'M-1').every((e) => e.injected === true && e.injectKind === 'outcome' && e.demo === 'slowdown'), 'every line injected (S6-P2)');
+  assert.equal(await f.fx.wentLive('M-1'), SLOW_SHA, 'the went-live record the revert path needs');
+  assert.equal(f.writes.find((w) => w.kind === 'progress')!.body.evolve.injected, true);
+  assert.match(f.finish()[0].body.text, /outcome demo/i);
+  assert.ok(!f.churn.length, 'a demo writes no churn');
+  // the next (plain) tick measures it: the rule's verdict is kept on the record, and the demo is reverted whatever it was
+  f.requeue(mission('M-2'));
+  const r2 = await once(f.fx, { inject: false });
+  const [rec] = changeRecords(f.outcomes);
+  assert.deepEqual([rec.verdict, rec.demo, rec.injected, rec.commit], ['kept', 'slowdown', true, SLOW_SHA]);
+  assert.deepEqual(f.revertsFiled.at(-1), { mission: 'M-1', commit: SLOW_SHA, bySystem: 'evolve-outcome', why: 'demo' } as never);
+  assert.equal(r2.kind === 'change' && r2.outcome.mission, 'M-71', 'the cleanup revert is claimed first');
+  assert.deepEqual([f.outcomeWrites[0].body.outcome.verdict, f.outcomeWrites[0].body.outcome.demo], ['kept', 'slowdown']);
+  // reverted by the rule: still why demo, the record keeps `reverted` (slower)
+  const g = fake({ ...liveWorld({ commit: SLOW_SHA, mark: { injected: true, injectKind: 'outcome', demo: 'slowdown' } }), missions: [], outcomes: [SWITCH_ON], config: outCfg(),
+    measure: (o) => ({ kind: 'ok', metrics: abMetrics(o.cand, o.base!, { slow: 'missions' }) }) });
+  await once(g.fx, { inject: false });
+  const [grec] = changeRecords(g.outcomes);
+  assert.deepEqual([grec.verdict, grec.rule, grec.demo], ['reverted', 'slower', 'slowdown']);
+  assert.deepEqual(g.revertsFiled, [{ mission: 'M-1', commit: SLOW_SHA, bySystem: 'evolve-outcome', why: 'demo' } as never]);
+  // a demo the brake never counts, and a skipped demo (the switch turned off meanwhile) is still cleaned up
+  const h = fake({ ...liveWorld({ commit: SLOW_SHA, mark: { injected: true, injectKind: 'outcome', demo: 'chat-break' } }), missions: [], outcomes: [SWITCH_ON], config: outCfg({ outcomeEnabled: false }) });
+  await once(h.fx, { inject: false });
+  assert.equal(changeRecords(h.outcomes)[0].verdict, 'skipped');
+  assert.deepEqual(h.revertsFiled, [{ mission: 'M-1', commit: SLOW_SHA, bySystem: 'evolve-outcome', why: 'demo' } as never]);
+});
+
+test('the chat-break demo plants the company-context break; a failed filing of a needed revert is tried again at the next tick', async () => {
+  const f = fake({ config: outCfg(), outcomes: [SWITCH_ON] });
+  const r = await once(f.fx, { inject: false, outcomeDemo: 'chat-break' });
+  assert.equal(r.kind === 'change' && r.outcome.commit, BREAK_SHA);
+  assert.ok(f.calls.includes('injectChatBreak') && !f.calls.includes('injectSlowdown'));
+  assert.ok(f.history.filter((e) => e.mission === 'M-1').every((e) => e.demo === 'chat-break'));
+  let tries = 0;
+  const g = fake({ ...liveWorld({ commit: BREAK_SHA, mark: { injected: true, injectKind: 'outcome', demo: 'chat-break' } }), missions: [], outcomes: [SWITCH_ON], config: outCfg(),
+    fileRevert: () => { if (++tries === 1) throw new Error('evolve-missions file --origin revert: exit 1 {"error":"no_admin"}'); return { id: 'M-77' }; } });
+  await once(g.fx, { inject: false });
+  assert.equal(g.revertsFiled.length, 1);
+  assert.ok(!outcomeLines(g.history).some((e) => e.outcome === 'revert_filed'));
+  await once(g.fx, { inject: false });
+  assert.equal(g.revertsFiled.length, 2, 'tried again');
+  assert.equal(changeRecords(g.outcomes).length, 1, 'never measured twice');
+  assert.ok(outcomeLines(g.history).some((e) => e.outcome === 'revert_filed' && e.commit === BREAK_SHA));
+});
+
+test('settle of an outcome demo is live, not an alarm', async () => {
+  const at = new Date(T0 - 60_000).toISOString();
+  const mark = { injected: true, injectKind: 'outcome' as const, demo: 'slowdown' as const };
+  const f = fake({ missions: [], config: outCfg(), outcomes: [SWITCH_ON],
+    history: [{ at, event: 'claim', mission: 'M-5', ...mark }, { at, event: 'deploy', mission: 'M-5', attempt: 1, ref: 'incoming/evolve-M-5-a1', commit: SLOW_SHA, base: BASE, since: at, ...mark }],
+    guardOutcome: () => ({ outcome: 'live' }) });
+  await startup(f.fx);
+  assert.ok(!f.calls.includes('writePaused'));
+  assert.equal(f.isPaused(), null);
+  assert.equal(f.finish()[0].body.outcome, 'completed');
+  const end = f.history.find((e) => e.event === 'end')!;
+  assert.deepEqual([end.outcome, end.injected, end.injectKind, end.demo], ['live', true, 'outcome', 'slowdown']);
+  // an --inject-failure deploy is still the alarm
+  const g = fake({ missions: [], history: [{ at, event: 'deploy', mission: 'M-6', attempt: 1, ref: 'incoming/evolve-M-6-a1', commit: 'f'.repeat(40), base: BASE, since: at, injected: true }],
+    guardOutcome: () => ({ outcome: 'live' }) });
+  await startup(g.fx);
+  assert.ok(g.calls.includes('writePaused'));
+});
+
+test('the demo refusals (switch off, cap used)', async () => {
+  for (const [cfg, demo, outcomes, why] of [
+    [outCfg({ outcomeEnabled: false }), 'slowdown', [SWITCH_ON], /needs the outcome check on/],
+    [() => cfgOf({ ideasEnabled: false }), 'chat-break', [], /the live image has no outcome check/],
+    [outCfg(), 'chat-break', [SWITCH_ON, 1, 2, 3, 4].map((k) => (typeof k === 'number' ? { at: new Date(T0 - 60_000 + k).toISOString(), kind: 'manual', commit: shaOf(k), verdict: 'kept', personas: true } : k)), /persona A\/B runs of today are used up/],
+  ] as [() => CliConfig, 'slowdown' | 'chat-break', OutcomeRecord[], RegExp][]) {
+    const f = fake({ config: cfg, outcomes });
+    const r = await once(f.fx, { inject: false, outcomeDemo: demo });
+    assert.equal(r.kind, 'halted', demo);
+    assert.match(r.kind === 'halted' ? r.reason : '', why);
+    assert.ok(!f.calls.includes('next'), 'nothing claimed');
+  }
+});
+
+test('the journey gate sends a change that removes a marker back with the marker named; attempt 3 fails', async () => {
+  const all = new Set(contractMarkers(CONTRACT));
+  const without = new Set([...all].filter((m) => m !== 'mission-row'));
+  const f = fake({ markers: (a) => (a === 1 ? without : all) });
+  const r = await once(f.fx, { inject: false });
+  assert.equal(r.kind === 'change' && r.outcome.outcome, 'live');
+  assert.equal(f.engineerInputs.length, 2);
+  assert.match(f.engineerInputs[1].feedback ?? '', /data-journey="mission-row"/);
+  assert.ok(f.calls.indexOf('typecheck') > f.calls.indexOf('engineer:a2'), 'attempt 1 never reached the typecheck');
+  const g = fake({ markers: () => without });
+  const rg = await once(g.fx, { inject: false });
+  assert.equal(rg.kind === 'change' && rg.outcome.outcome, 'rejected');
+  assert.equal(g.engineerInputs.length, CAPS.attempts);
+  assert.match(g.finish()[0].body.text, /^Failed after 3 attempts\. The last one: .*data-journey="mission-row"/s);
+  assert.ok(!g.calls.includes('deploy'));
+});
+
+test('no outcome field, CLI command or settings key reaches an older image (C6)', async () => {
+  // an older image's settings have no outcomeEnabled; no settings row at all cannot tell either
+  for (const cfg of [() => cfgOf({ ideasEnabled: false }), () => cfgOf()]) {
+    const f = fake({ ...liveWorld(), missions: [mission('M-2')], config: cfg, outcomes: [] });
+    await once(f.fx, { inject: false });
+    assert.equal(f.measures.length, 0);
+    assert.deepEqual(f.outcomes, []);
+    assert.ok(!f.calls.some((c) => c.startsWith('recordOutcome') || c === 'chatAlert' || /outcomeEnabled|chatCheckEnabled/.test(c)));
+    assert.ok(!outcomeLines(f.history).length);
+    for (const p of f.syncs) assert.ok(!('outcomes' in p.runner) && !('chat' in p.runner), 'the status carries no step 6 field');
+  }
+  // a step 6 image: the status carries the 7-day counts
+  const g = fake({ ...liveWorld(), missions: [], config: outCfg(), outcomes: [SWITCH_ON] });
+  await once(g.fx, { inject: false });
+  assert.deepEqual(g.syncs.at(-1)!.runner.outcomes, { kept: 1, reverted: 0, error: 0, skipped: 0, sinceDays: 7 });
+  assert.deepEqual(g.syncs.at(-1)!.runner.chat, { series: [], last: null });
+});
+
+test('the daily chat check runs once per UTC day; a bad score files one chat-alert', async () => {
+  const f = fake({ missions: [], config: outCfg({ chatCheckEnabled: true }), outcomes: [SWITCH_ON], guardState: () => ({ activeSha: LIVE, previousSha: BASE }),
+    measure: (o) => ({ kind: 'ok', metrics: chatMetrics(o.cand, 2, { failed: 1 }) }) });
+  const r = await once(f.fx, { inject: false });
+  assert.equal(r.kind, 'idle');
+  assert.deepEqual(f.measures, [{ cand: LIVE, chatOnly: true }]);
+  const chat = f.outcomes.filter((x) => x.kind === 'chat');
+  assert.equal(chat.length, 1);
+  // a failed answer counts as 1: (1 + 8 × 2) / 9
+  assert.deepEqual([chat[0].commit, chat[0].score, chat[0].failed, chat[0].answers?.length], [LIVE, 1.889, 1, 9]);
+  assert.deepEqual(f.chatAlerts, [{ at: chat[0].at, score: 1.889, failed: 1 }]);
+  assert.ok(outcomeLines(f.history).some((e) => e.outcome === 'chat'));
+  // the same UTC day: not again
+  await once(f.fx, { inject: false });
+  assert.equal(f.measures.length, 1);
+  assert.equal(f.chatAlerts.length, 1);
+  // the next day: again; a good score files no alert
+  f.advance(24 * 3_600_000);
+  const good = fake({ missions: [], config: outCfg({ chatCheckEnabled: true }), outcomes: [...f.outcomes], guardState: () => ({ activeSha: LIVE, previousSha: BASE }),
+    measure: (o) => ({ kind: 'ok', metrics: chatMetrics(o.cand, 4.5) }) });
+  good.advance(24 * 3_600_000);
+  await once(good.fx, { inject: false });
+  assert.equal(good.measures.length, 1);
+  assert.equal(good.chatAlerts.length, 0);
+  // the switch off, an older image, the cap tick with the Settings pause: no chat check
+  for (const cfg of [outCfg({ chatCheckEnabled: false }), () => cfgOf({ ideasEnabled: false }), outCfg({ chatCheckEnabled: true, changesPerDay: 0, paused: true, pauseReason: 'x' })]) {
+    const g = fake({ missions: [], config: cfg, outcomes: [SWITCH_ON], guardState: () => ({ activeSha: LIVE, previousSha: BASE }) });
+    await once(g.fx, { inject: false });
+    assert.equal(g.measures.length, 0);
+  }
+  // the day cap is an idle tick for the chat check too
+  const cap = fake({ missions: [], config: outCfg({ chatCheckEnabled: true, changesPerDay: 0 }), outcomes: [SWITCH_ON], guardState: () => ({ activeSha: LIVE, previousSha: BASE }),
+    measure: (o) => ({ kind: 'ok', metrics: chatMetrics(o.cand, 4) }) });
+  const rc = await once(cap.fx, { inject: false });
+  assert.equal(rc.kind, 'cap');
+  assert.equal(cap.measures.length, 1);
+  // a failed chat check is recorded too (no rerun every tick), and alerts nothing
+  const bad = fake({ missions: [], config: outCfg({ chatCheckEnabled: true }), outcomes: [SWITCH_ON], guardState: () => ({ activeSha: LIVE, previousSha: BASE }),
+    measure: () => ({ kind: 'failed', failedStep: 'personas', reason: 'the personas script exited 1' }) });
+  await once(bad.fx, { inject: false });
+  await once(bad.fx, { inject: false });
+  assert.equal(bad.measures.length, 1);
+  assert.equal(bad.outcomes.filter((x) => x.kind === 'chat' && x.verdict === 'error').length, 1);
+  assert.equal(bad.chatAlerts.length, 0);
+});
+
+test('answers are redacted before sync', async () => {
+  const long = `${'An answer. '.repeat(80)}`;
+  const f = fake({ missions: [], config: outCfg({ chatCheckEnabled: true }), outcomes: [SWITCH_ON], guardState: () => ({ activeSha: LIVE, previousSha: BASE }),
+    measure: (o) => ({ kind: 'ok', metrics: chatMetrics(o.cand, 4, { answer: `The token is ${SECRET}. ${long}` }) }) });
+  await once(f.fx, { inject: false });
+  noSecret(f.outcomes);
+  const chat = f.syncs.at(-1)!.runner.chat!;
+  noSecret(chat);
+  assert.equal(chat.last!.answers.length, 9);
+  for (const a of chat.last!.answers) {
+    assert.ok(a.answer.length <= 600 && a.question.length <= 300 && a.why.length <= 200 && a.persona.length >= 1 && a.persona.length <= 40);
+    assert.match(a.answer, /^The token is \[redacted\]\./);
+  }
+  assert.deepEqual(chat.series.map((p) => Object.keys(p).sort()), [['day', 'failed', 'score']], 'the series point has no `at` (the sync is strict)');
+  assert.equal(chat.last!.score, 4);
 });

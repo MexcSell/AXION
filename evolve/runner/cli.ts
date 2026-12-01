@@ -41,6 +41,20 @@
 //   axion-evolve attacker --on | --off    step 5: Settings › Evolution's Attacker on/off from the host (the mission CLI's settings-set,
 //                                         as the first approved administrator; only when the live image knows the switch, C6); --on
 //                                         also starts the brake's window afresh (D4); prints the stored settings
+//   axion-evolve once --inject-slowdown   step 6 (S6-R11): adds a 1.5 s delay to GET /api/v1/missions (lock mode) on top of the engineer's
+//   axion-evolve once --inject-chat-break  change, or cuts the company context out of the GM's answers. Both are allowed to go live (no
+//                                         alarm); the next plain tick's outcome check measures them and always reverts them. Refused while
+//                                         the outcome check is off (chat-break also when today's persona A/B runs are used up). Never from `run`.
+//   axion-evolve outcomes --on | --off    step 6: Settings › Evolution's outcome check on/off from the host (settings-set, as the first
+//                                         approved administrator; only when the live image knows the switch, C6); --on also starts the
+//                                         brake's window afresh; prints the stored settings
+//   axion-evolve chat-check --on | --off | --now   step 6: the daily chat check on/off (as above); --now runs it at once under runner.lock
+//                                         (whatever the switch and the day), prints its record as one JSON line
+//   axion-evolve measure <cand> [--base <sha>] [--personas]   step 6 (S6-P14): one `axion-guard measure` under runner.lock; prints the
+//                                         verdict as one JSON line, records it `manual` in outcomes.jsonl (it counts toward the persona cap,
+//                                         never the brake), never files a revert or writes a mission. The base defaults to the previous live
+//                                         commit when <cand> is live; the A/A of S6-R13 is --base <live> = <live>. Exit 0 measured, 1 error
+//                                         or refused, 4 busy
 //   axion-evolve bench --strategy <v> [--split train|holdout]   step 4 (Task 5): one manual replay-benchmark run of strategy
 //                                         version v on one split (default train) under runner.lock (at most 2 per UTC day); it
 //                                         stops between tasks when a mission is claimable or a pause is set. Prints one JSON line
@@ -69,12 +83,18 @@ import { closeLeftoverBenchRuns, runBench } from './bench.ts';
 import { proposeDryRun } from './selfimprove.ts';
 import { ATTACKER_OFF, ATTACKER_ON, attackerState } from './attack.ts';
 import type { BenchOutcome, BenchSplit } from './bench.ts';
+import { personaCapLeft } from './outcome.ts';
+import { chatCheckTick, manualMeasure, outcomeState } from './outcome-tick.ts';
+import type { OutcomeDemo } from './outcome-tick.ts';
+import { OUTCOME_LIMITS } from './config.ts';
 
 export const USAGE = `usage: axion-evolve <command>
   axion-evolve run                      (the service: loop forever, poll 30 s)
   axion-evolve once [--inject-failure]  (one change, then exit; --inject-failure: Claude Code's exit demo only)
   axion-evolve once --inject-vacuous    (one change with a vacuous test the proof check must refuse; a demo only)
   axion-evolve once --inject-defect     (one change with a planted defect the attacker must find; a demo only; needs the Attacker on)
+  axion-evolve once --inject-slowdown   (one change with a 1.5 s delay the outcome check must find; goes live, always reverted; needs the outcome check on)
+  axion-evolve once --inject-chat-break (one change without the GM's company context; goes live, always reverted; needs the outcome check on and a persona run left today)
   axion-evolve approve <mission>        (deploy the change held for the owner's approval)
   axion-evolve status
   axion-evolve pause [reason…]
@@ -90,16 +110,21 @@ export const USAGE = `usage: axion-evolve <command>
   axion-evolve strategy rollback <v>    (make an earlier active version active again; 24 h without promotion)
   axion-evolve self-improve --on | --off   (Settings › Evolution: the self-improvement cycle on or off)
   axion-evolve attacker --on | --off    (Settings › Evolution: the Attacker on or off)
+  axion-evolve outcomes --on | --off    (Settings › Evolution: the outcome check on or off)
+  axion-evolve chat-check --on | --off | --now   (Settings › Evolution: the daily chat check on or off; --now runs it at once)
+  axion-evolve measure <cand> [--base <sha>] [--personas]   (one outcome measurement; prints the verdict; never reverts)
   axion-evolve bench --strategy <v> [--split train|holdout]   (one manual replay-benchmark run; at most 2 per UTC day)
 exit codes: 0 live/noop/done, 1 failed/refused/error, 2 usage, 3 needs the owner's approval, 4 busy, 5 nothing claimed (bench: stopped)`;
 
 export type Command =
-  | { cmd: 'help' } | { cmd: 'run' } | { cmd: 'once'; inject: boolean; vacuous?: true; defect?: true } | { cmd: 'approve'; mission: string }
+  | { cmd: 'help' } | { cmd: 'run' } | { cmd: 'once'; inject: boolean; vacuous?: true; defect?: true; outcomeDemo?: OutcomeDemo } | { cmd: 'approve'; mission: string }
   | { cmd: 'status' } | { cmd: 'pause'; reason: string; settings?: true } | { cmd: 'resume'; settings?: true } | { cmd: 'sweep' }
   | { cmd: 'file'; owner: string; text: string } | { cmd: 'ideas'; mode: 'dry-run' | 'on' | 'off' }
   | { cmd: 'strategy'; action: 'status' } | { cmd: 'strategy'; action: 'propose' } | { cmd: 'strategy'; action: 'rollback'; version: number }
   | { cmd: 'self-improve'; on: boolean }
   | { cmd: 'attacker'; on: boolean }
+  | { cmd: 'outcomes'; on: boolean } | { cmd: 'chat-check'; mode: 'on' | 'off' | 'now' }
+  | { cmd: 'measure'; cand: string; base?: string; personas: boolean }
   | { cmd: 'bench'; strategy: number; split: BenchSplit };
 
 /** D9: the one pause-reason cap (EVOLVE_PAUSE_REASON_MAX) */
@@ -118,11 +143,13 @@ export function parseArgs(argv: string[]): Command {
     // the service never injects: `run --inject-failure` is a usage error like any other argument
     case 'run': none(); return { cmd: 'run' };
     case 'once':
-      if (rest.length > 1 || (rest.length === 1 && !['--inject-failure', '--inject-vacuous', '--inject-defect'].includes(rest[0]))) {
-        throw new UsageError('once takes only --inject-failure, --inject-vacuous or --inject-defect');
+      if (rest.length > 1 || (rest.length === 1 && !['--inject-failure', '--inject-vacuous', '--inject-defect', '--inject-slowdown', '--inject-chat-break'].includes(rest[0]))) {
+        throw new UsageError('once takes only --inject-failure, --inject-vacuous, --inject-defect, --inject-slowdown or --inject-chat-break');
       }
       if (rest[0] === '--inject-vacuous') return { cmd: 'once', inject: false, vacuous: true };
       if (rest[0] === '--inject-defect') return { cmd: 'once', inject: false, defect: true };
+      if (rest[0] === '--inject-slowdown') return { cmd: 'once', inject: false, outcomeDemo: 'slowdown' };
+      if (rest[0] === '--inject-chat-break') return { cmd: 'once', inject: false, outcomeDemo: 'chat-break' };
       return { cmd: 'once', inject: rest[0] === '--inject-failure' };
     case 'approve':
       if (rest.length !== 1) throw new UsageError('approve takes one mission id');
@@ -170,6 +197,28 @@ export function parseArgs(argv: string[]): Command {
     case 'attacker':
       if (rest.length !== 1 || (rest[0] !== '--on' && rest[0] !== '--off')) throw new UsageError('attacker takes exactly one of --on, --off');
       return { cmd: 'attacker', on: rest[0] === '--on' };
+    case 'outcomes':
+      if (rest.length !== 1 || (rest[0] !== '--on' && rest[0] !== '--off')) throw new UsageError('outcomes takes exactly one of --on, --off');
+      return { cmd: 'outcomes', on: rest[0] === '--on' };
+    case 'chat-check': {
+      const modes = { '--on': 'on', '--off': 'off', '--now': 'now' } as const;
+      if (rest.length !== 1 || !Object.hasOwn(modes, rest[0])) throw new UsageError('chat-check takes exactly one of --on, --off, --now');
+      return { cmd: 'chat-check', mode: modes[rest[0] as keyof typeof modes] };
+    }
+    case 'measure': {
+      // S6-P14: only full lower-case shas reach the Guard's argv (never a ref, an option or a revision expression)
+      const SHA = /^[0-9a-f]{40}$/;
+      const [cand, ...flags] = rest;
+      if (cand === undefined || !SHA.test(cand)) throw new UsageError('measure takes the candidate commit (40 lower-case hex) first');
+      let base: string | undefined;
+      let personas = false;
+      for (let i = 0; i < flags.length; i++) {
+        if (flags[i] === '--personas' && !personas) { personas = true; continue; }
+        if (flags[i] === '--base' && base === undefined && flags[i + 1] !== undefined && SHA.test(flags[i + 1])) { base = flags[++i]; continue; }
+        throw new UsageError('measure <cand> [--base <40-hex>] [--personas], each once');
+      }
+      return { cmd: 'measure', cand, ...(base !== undefined ? { base } : {}), personas };
+    }
     case 'bench': {
       const o: Record<string, string> = {};
       for (let i = 0; i < rest.length; i += 2) {
@@ -321,8 +370,30 @@ export async function main(argv: string[], deps: MainDeps = {}): Promise<number>
           return 1;
         }
       }
-      const r = await once(fx, { inject: c.inject, ...(c.vacuous ? { vacuous: true } : {}), ...(c.defect ? { defect: true } : {}) });
-      out(JSON.stringify(r.kind === 'change' ? { kind: 'change', ...r.outcome, ...(c.inject || c.vacuous || c.defect ? { injected: true } : {}) } : r));
+      if (c.outcomeDemo) {
+        // S6-R11: refused while the outcome check is off or unknown (the demo would stay live unmeasured), the chat break also when the
+        // day's persona A/B runs are used up; nothing is claimed (the tick checks again under the lock)
+        const flag = `--inject-${c.outcomeDemo}`;
+        let st: ReturnType<typeof outcomeState>;
+        try { st = outcomeState(await fx.missions.config()); } catch (e) {
+          err(`axion-evolve once ${flag}: the Evolution settings cannot be read (${e instanceof Error ? e.message.slice(0, 200) : String(e)}); refused`);
+          return 1;
+        }
+        if (!st.enabled) {
+          err(`axion-evolve once ${flag}: refused: ${st.supported ? 'the outcome check is off (axion-evolve outcomes --on)' : 'the live image has no outcome check'}; nothing was claimed`);
+          return 1;
+        }
+        if (c.outcomeDemo === 'chat-break') {
+          let left = 0;
+          try { left = personaCapLeft(await fx.readOutcomes(), fx.now()); } catch { left = 0; }
+          if (left <= 0) {
+            err(`axion-evolve once ${flag}: refused: the ${OUTCOME_LIMITS.personaAbPerDay} persona A/B runs of today are used up (or outcomes.jsonl cannot be read), so the personas could not measure it; nothing was claimed`);
+            return 1;
+          }
+        }
+      }
+      const r = await once(fx, { inject: c.inject, ...(c.vacuous ? { vacuous: true } : {}), ...(c.defect ? { defect: true } : {}), ...(c.outcomeDemo ? { outcomeDemo: c.outcomeDemo } : {}) });
+      out(JSON.stringify(r.kind === 'change' ? { kind: 'change', ...r.outcome, ...(c.inject || c.vacuous || c.defect || c.outcomeDemo ? { injected: true } : {}) } : r));
       return onceCode(r);
     }
     case 'approve': {
@@ -461,6 +532,52 @@ export async function main(argv: string[], deps: MainDeps = {}): Promise<number>
       const st = (await fx.missions.config()).settings;
       out(`axion-evolve: the Attacker ${c.on ? 'on' : 'off'} in Settings › Evolution; stored settings: ${JSON.stringify(st)}`);
       return 0;
+    }
+    case 'outcomes':
+    case 'chat-check': {
+      const what = c.cmd === 'outcomes' ? 'the outcome check' : 'the daily chat check';
+      // C6: only a step 6 image (its config reports outcomeEnabled) ever gets a step 6 settings key or command. No settings row: the write
+      // is the probe (as attacker, M5): a step 6 image creates the row, an older strict schema refuses it and nothing changes
+      const cfg = await fx.missions.config();
+      const st = outcomeState(cfg);
+      if ((cfg.settings !== null || (c.cmd === 'chat-check' && c.mode === 'now')) && !st.supported) {
+        err(`axion-evolve ${c.cmd}: the live image is older than step 6 (its config does not report outcomeEnabled); nothing changed`);
+        return 1;
+      }
+      if (c.cmd === 'chat-check' && c.mode === 'now') {
+        const release = await fx.lock();
+        if (!release) { err('axion-evolve chat-check --now: the runner lock is held (a change or an approve is running); try again later'); return 4; }
+        try {
+          const rec = await chatCheckTick(fx, { cfg, now: fx.now(), force: true });
+          if (!rec) { err('axion-evolve chat-check --now: nothing ran (the Guard is busy, the live commit is unknown or the secrets cannot be read; see the log)'); return 1; }
+          out(JSON.stringify({ at: rec.at, commit: rec.commit, score: rec.score ?? null, failed: rec.failed ?? 0, answers: rec.answers?.length ?? 0,
+            ...(rec.verdict ? { verdict: rec.verdict } : {}), ...(rec.reason ? { reason: rec.reason } : {}) }));
+          return rec.verdict === 'error' ? 1 : 0;
+        } finally { await release(); }
+      }
+      const on = c.cmd === 'outcomes' ? c.on : c.mode === 'on';
+      const patch = c.cmd === 'outcomes' ? { outcomeEnabled: on } : { chatCheckEnabled: on };
+      try {
+        await fx.missions.settingsSet(patch);
+      } catch (e) {
+        if (cfg.settings !== null) throw e;
+        err(`axion-evolve ${c.cmd}: settings-set refused the switch (no settings row yet, and the live image may be older than step 6): ${e instanceof Error ? e.message.slice(0, 200) : String(e)}`);
+        return 1;
+      }
+      // the outcome switch as recorded (outcomes.jsonl): a switch-on starts the brake's window afresh (S6-R6)
+      if (c.cmd === 'outcomes') await fx.appendOutcome({ at: new Date(fx.now()).toISOString(), kind: 'switch', on });
+      const stored = (await fx.missions.config()).settings;
+      out(`axion-evolve: ${what} ${on ? 'on' : 'off'} in Settings › Evolution; stored settings: ${JSON.stringify(stored)}`);
+      return 0;
+    }
+    case 'measure': {
+      const release = await fx.lock();
+      if (!release) { err('axion-evolve measure: the runner lock is held (a change or an approve is running); try again later'); return 4; }
+      try {
+        const r = await manualMeasure(fx, { cand: c.cand, ...(c.base !== undefined ? { base: c.base } : {}), personas: c.personas });
+        (r.code === 0 ? out : err)(JSON.stringify(r.line));
+        return r.code;
+      } finally { await release(); }
     }
     case 'resume': {
       if (c.settings) {

@@ -3,7 +3,10 @@
 // (JSON with `<` escaped, so it cannot close its block; the diff inside a nonce fence) and labelled as such.
 
 import { randomBytes } from 'node:crypto';
+import { readFileSync } from 'node:fs';
 import { STRATEGY_HEADER } from './strategy.ts';
+import { parseContract } from '../guard/measure-types.ts';
+import type { JourneyContract } from '../guard/measure-types.ts';
 
 /** step 3: the GM's idea behind an `origin: 'idea'` mission (a host copy of IdeaInfo in web/src/data/types.ts; host code imports no server or web code) */
 export type IdeaInfo = { title: string; goal: string; check: string; area: string[]; why: string };
@@ -42,12 +45,51 @@ export const E2E_CONTRACT = [
   '- exit non-zero when any check fails (process.exit(bad ? 1 : 0)).',
 ];
 
+/** step 6 (S6-R12): the installed journey contract (the runner's own evolve/ copy, never a candidate's tree) */
+export const JOURNEY_CONTRACT_FILE = new URL('../outcomes/journey-contract.json', import.meta.url);
+
+/**
+ * Step 6 (S6-R12): the journey contract, read and parsed strictly now (never at module load: `pause` and `status` must work without
+ * it). Throws when it cannot be read or parsed: the change that needs it fails (fail closed).
+ */
+export function loadJourneyContract(file: string | URL = JOURNEY_CONTRACT_FILE): JourneyContract {
+  let text: string;
+  try {
+    text = readFileSync(file, 'utf8');
+  } catch (e) {
+    throw new Error(`the journey contract (evolve/outcomes/journey-contract.json) cannot be read: ${e instanceof Error ? e.message.slice(0, 200) : String(e)}`);
+  }
+  return parseContract(text);
+}
+
+/** the first line of JOURNEY_CONTRACT in the engineer's prompt (prompts.test.ts pins its place: right after E2E_CONTRACT) */
+export const JOURNEY_CONTRACT_HEAD = 'Journey markers (evolve/outcomes/journey-contract.json, protected): after a change goes live, the outcome check opens these '
+  + 'routes in a browser and waits for these data-journey="<marker>" attributes in web/src. A change that removes or renames one is sent back '
+  + 'before it is deployed. Keep every marker on the element that shows when that page or step is ready (move it with the element if you must), '
+  + 'keep the sign-in markers on the name input, the password input and the submit button:';
+
+/**
+ * Step 6 (S6-R12): JOURNEY_CONTRACT, the engineer's lines about the journey contract (next to E2E_CONTRACT): one line per journey with
+ * its route and markers, built from the contract the runner gives (the installed copy).
+ */
+export function journeyContractLines(c: JourneyContract): string[] {
+  const m = (x: string) => `"${x}"`;
+  return [
+    JOURNEY_CONTRACT_HEAD,
+    ...c.journeys.map((j) => `- ${j.name}: ${j.route} ready ${m(j.ready)}${j.inputs ? `, inputs ${j.inputs.map(m).join(', ')}` : ''}${j.open ? `, click ${m(j.open)}` : ''}`
+      + `${j.then ? ` then ${m(j.then)}` : ''}${j.post ? ', send one message' : ''}${j.sent ? ` then ${m(j.sent)}` : ''}`),
+  ];
+}
+
 /**
  * Step 4 (Task 3, §6.2): everything here is fixed. `guidance` (the active strategy's engineer slot, capGuidance'd by the caller)
  * comes last, after the report-format block (and after the feedback block on later attempts), under STRATEGY_HEADER; it is
  * omitted when empty. House rule 1 of step 3 ("one small, focused change …") moved into the seed (SEED_STRATEGY).
  */
-export function engineerPrompt(o: { mission: Mission; attempt: number; feedback?: string; protectedPatterns: string[]; guidance?: string }): string {
+export function engineerPrompt(o: { mission: Mission; attempt: number; feedback?: string; protectedPatterns: string[]; guidance?: string;
+  /** step 6: the journey contract (default: the installed copy, read now; an unreadable one throws: the change fails, S6-R12) */
+  contract?: JourneyContract }): string {
+  const contract = o.contract ?? loadJourneyContract();
   const m = o.mission;
   const plain = o.protectedPatterns.filter((r) => !r.startsWith('modify:'));
   const modify = o.protectedPatterns.filter((r) => r.startsWith('modify:')).map((r) => r.slice('modify:'.length));
@@ -78,6 +120,8 @@ export function engineerPrompt(o: { mission: Mission; attempt: number; feedback?
     '5. Never read or write outside /work. Never put secrets, tokens or environment values in files or in your report.',
     '',
     ...E2E_CONTRACT,
+    '',
+    ...journeyContractLines(contract),
   ];
   if (o.attempt > 1 && o.feedback) {
     parts.push(
