@@ -243,6 +243,35 @@ export function tailSecretForms(v: string): TailSecretForm[] {
   return [...forms.values()];
 }
 
+/** every form of every secret, longest first (shared by failureTail and redactUntrusted) */
+function secretForms(secrets: string[]): TailSecretForm[] {
+  return [...new Set(secrets)].flatMap(tailSecretForms).sort((a, b) => b.form.length - a.form.length);
+}
+
+/**
+ * control characters stripped (ANSI CSI sequences whole, first, so a secret split by one is joined again), then every form of
+ * every secret and the known secret shapes (a URL's user:password@, an Anthropic key) replaced by [redacted]
+ */
+function stripAndRedact(raw: string, forms: TailSecretForm[]): string {
+  let t = raw.replace(ANSI_CSI_RE, '').replace(TAIL_STRIP_RE, '');
+  for (const f of forms) t = t.replace(new RegExp(formPattern(f), f.ci ? 'gi' : 'g'), REDACTED);
+  return t.replace(URL_USERINFO_RE, `$1${REDACTED}@`).replace(ANTHROPIC_KEY_RE, REDACTED);
+}
+
+/**
+ * Step 6 (S6 invariant 5): untrusted text (a console signature, a GM answer, a judge's reason, an error from a sandbox) made
+ * safe to store: failureTail's machinery (control characters stripped, every form of every secret and the known secret shapes
+ * redacted) on the WHOLE text first, then at most `max` UTF-16 units from its start (never half a surrogate pair), trimmed.
+ * Returns '' when nothing is left. Whatever it says, it stays text.
+ */
+export function redactUntrusted(raw: string, secrets: string[], max: number): string {
+  const t = stripAndRedact(String(raw), secretForms(secrets));
+  let keep = t.slice(0, Math.max(0, max));
+  const last = keep.charCodeAt(keep.length - 1);
+  if (last >= 0xd800 && last <= 0xdbff) keep = keep.slice(0, -1);
+  return keep.trim();
+}
+
 /**
  * S5-R8: a failing file's tail from the end of its log (`raw`, read from the end; `cut`: the read did not start at the file's
  * first byte). In this order: control characters stripped (a secret split by one is joined again first); every form of every
@@ -251,10 +280,8 @@ export function tailSecretForms(v: string): TailSecretForm[] {
  * TAIL_MAX_CHARS with the TAIL_PREFIX label. undefined when nothing is left. Untrusted text, whatever it says.
  */
 export function failureTail(raw: string, cut: boolean, secrets: string[]): string | undefined {
-  const forms = [...new Set(secrets)].flatMap(tailSecretForms).sort((a, b) => b.form.length - a.form.length);
-  let t = raw.replace(ANSI_CSI_RE, '').replace(TAIL_STRIP_RE, '');
-  for (const f of forms) t = t.replace(new RegExp(formPattern(f), f.ci ? 'gi' : 'g'), REDACTED);
-  t = t.replace(URL_USERINFO_RE, `$1${REDACTED}@`).replace(ANTHROPIC_KEY_RE, REDACTED);
+  const forms = secretForms(secrets);
+  let t = stripAndRedact(raw, forms);
   // positions before a replacement never move: a remainder the window cut lies wholly in the first (longest form) characters
   if (cut) t = t.slice(Math.max(256, ...forms.map((f) => f.form.length + (f.b64 ? B64_EXTRA : 0))));
   // at most TAIL_MAX_CHARS UTF-16 units in all (what .length and the stored JSON measure), never half a surrogate pair

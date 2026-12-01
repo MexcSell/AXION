@@ -140,6 +140,48 @@ const BUILD_ENV = { DOCKER_BUILDKIT: '0' };
 const other = (s: Slot): Slot => (s === 'blue' ? 'green' : 'blue');
 const msg = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
+/** a `docker <args…>` runner with the Guard's default timeout (dockerOps' and measureOps' `docker`) */
+export type DockerRun = (args: string[], opts?: RunOpts) => Promise<RunResult>;
+
+/** running / stopped / missing of a container; any other inspect failure throws */
+export async function containerState(docker: DockerRun, name: string): Promise<State> {
+  const r = await docker(['container', 'inspect', '--format', '{{.State.Running}}', name]);
+  if (r.code === 0) return r.stdout.trim() === 'true' ? 'running' : 'stopped';
+  if (/no such (container|object)/i.test(r.stderr)) return 'missing';
+  throw new Error(`docker container inspect ${name}: ${errTail(r)}`);
+}
+
+/** polls `docker exec <name> curl …/api/v1/health` until ok:true; gives up when the container stops or on timeout */
+export async function waitHealthy(docker: DockerRun, host: Host, cfg: GuardConfig, name: string, timeoutMs = cfg.healthTimeoutMs): Promise<{ ok: boolean; commit: string | null; reason?: string }> {
+  const start = host.now();
+  let last = 'no answer';
+  for (;;) {
+    const r = await docker(['exec', name, 'curl', '-sf', '--max-time', '5', SLOT_HEALTH]);
+    if (r.code === 0) {
+      const h = parseHealth(r.stdout);
+      const commit = typeof h?.commit === 'string' ? h.commit : null;
+      if (h?.ok === true) return { ok: true, commit };
+      last = `health answered ${r.stdout.trim().slice(0, 200)}`;
+    } else {
+      last = `curl exit ${r.code}`;
+      if ((await containerState(docker, name)) !== 'running') return { ok: false, commit: null, reason: `${name} is not running` };
+    }
+    if (host.now() - start >= timeoutMs) return { ok: false, commit: null, reason: `${name} not healthy after ${timeoutMs} ms (${last})` };
+    await host.sleep(cfg.healthIntervalMs);
+  }
+}
+
+/** waits until the throw-away postgres `name` accepts connections (90 s) */
+export async function waitPg(docker: DockerRun, host: Host, _cfg: GuardConfig, name: string): Promise<void> {
+  const start = host.now();
+  for (;;) {
+    const r = await docker(['exec', name, 'pg_isready', '-U', 'postgres', '-h', '127.0.0.1']);
+    if (r.code === 0) return;
+    if (host.now() - start >= 90_000) throw new Error(`throw-away postgres ${name} not ready: ${errTail(r)}`);
+    await host.sleep(1_000);
+  }
+}
+
 export function dockerOps(cfg: GuardConfig, host: Host, ctx: DeployContext) {
   const n = names(cfg);
   let userCache: string | null = null;
@@ -153,12 +195,7 @@ export function dockerOps(cfg: GuardConfig, host: Host, ctx: DeployContext) {
     return r;
   };
 
-  async function state(name: string): Promise<State> {
-    const r = await docker(['container', 'inspect', '--format', '{{.State.Running}}', name]);
-    if (r.code === 0) return r.stdout.trim() === 'true' ? 'running' : 'stopped';
-    if (/no such (container|object)/i.test(r.stderr)) return 'missing';
-    throw new Error(`docker container inspect ${name}: ${errTail(r)}`);
-  }
+  const state = (name: string): Promise<State> => containerState(docker, name);
 
   /** `<uid>:<gid>` of the OS user the slots run as, looked up once (R31: never uid 0 or a login account) */
   async function user(): Promise<string> {
@@ -238,36 +275,6 @@ export function dockerOps(cfg: GuardConfig, host: Host, ctx: DeployContext) {
   async function retire(name: string): Promise<void> {
     await must(['update', '--restart', 'no', name]);
     await must(['stop', '-t', String(cfg.stopTimeoutS), name]);
-  }
-
-  /** polls `docker exec <name> curl …/api/v1/health` until ok:true; gives up when the container stops or on timeout */
-  async function waitHealthy(name: string, timeoutMs = cfg.healthTimeoutMs): Promise<{ ok: boolean; commit: string | null; reason?: string }> {
-    const start = host.now();
-    let last = 'no answer';
-    for (;;) {
-      const r = await docker(['exec', name, 'curl', '-sf', '--max-time', '5', SLOT_HEALTH]);
-      if (r.code === 0) {
-        const h = parseHealth(r.stdout);
-        const commit = typeof h?.commit === 'string' ? h.commit : null;
-        if (h?.ok === true) return { ok: true, commit };
-        last = `health answered ${r.stdout.trim().slice(0, 200)}`;
-      } else {
-        last = `curl exit ${r.code}`;
-        if ((await state(name)) !== 'running') return { ok: false, commit: null, reason: `${name} is not running` };
-      }
-      if (host.now() - start >= timeoutMs) return { ok: false, commit: null, reason: `${name} not healthy after ${timeoutMs} ms (${last})` };
-      await host.sleep(cfg.healthIntervalMs);
-    }
-  }
-
-  async function waitPg(name: string): Promise<void> {
-    const start = host.now();
-    for (;;) {
-      const r = await docker(['exec', name, 'pg_isready', '-U', 'postgres', '-h', '127.0.0.1']);
-      if (r.code === 0) return;
-      if (host.now() - start >= 90_000) throw new Error(`throw-away postgres ${name} not ready: ${errTail(r)}`);
-      await host.sleep(1_000);
-    }
   }
 
   async function cleanup(args: string[][]): Promise<void> {
@@ -530,7 +537,7 @@ export function dockerOps(cfg: GuardConfig, host: Host, ctx: DeployContext) {
         await must(['volume', 'create', vol]);
         await must(['run', '-d', '--name', pg, '--network', net, ...LOG_OPTS, '-e', 'POSTGRES_PASSWORD', '-v', `${vol}:/var/run/postgresql`,
           cfg.postgresImage, '-c', 'max_connections=300'], { env: { POSTGRES_PASSWORD: pw } });
-        await waitPg(pg);
+        await waitPg(docker, host, cfg, pg);
         await must(['exec', pg, 'createdb', '-U', 'postgres', 'axion_test']);
         await must(['exec', pg, 'createdb', '-U', 'postgres', 'axion_e2e']);
         // fast deploy: a deploy's checks run cfg.e2eLanes browser scripts at once, lane i > 0 on axion_e2e<i> (run-checks.sh);
@@ -600,13 +607,13 @@ export function dockerOps(cfg: GuardConfig, host: Host, ctx: DeployContext) {
         await must(['network', 'create', ...ISOLATED_NET, net]);
         await must(['run', '-d', '--name', pg, '--network', net, ...LOG_OPTS, '-e', 'POSTGRES_PASSWORD', '-e', 'POSTGRES_DB=axion', cfg.postgresImage],
           { env: { POSTGRES_PASSWORD: pw } });
-        await waitPg(pg);
+        await waitPg(docker, host, cfg, pg);
         await must(['run', '-d', '--init', '--name', app, '--network', net, ...LOG_OPTS, '--user', await user(),
           '-e', 'DATABASE_URL', '-e', 'AXION_MIGRATE_ON_START=1', '-e', 'AXION_LEADER=lock',
           '-e', 'UPLOAD_DIR=/tmp/uploads', '-e', 'AUDIT_ANCHOR_FILE=/tmp/audit-anchors.jsonl', '-e', 'CLOUD_MODEL_HOME=/tmp/cloud-home',
           '-e', 'BACKUP_DIR=/tmp/backups', n.app(tag), 'node', 'evolve/slot/entry.mjs'],
         { env: { DATABASE_URL: `postgresql://postgres:${pw}@${pg}:5432/axion` } });
-        const h = await waitHealthy(app);
+        const h = await waitHealthy(docker, host, cfg, app);
         if (!h.ok) {
           const l = await docker(['logs', '--tail', '30', app]);
           host.log(`offline boot of ${n.app(tag)} failed: ${h.reason ?? ''}\n${`${l.stdout}\n${l.stderr}`.trim().slice(-3000)}`);
@@ -673,7 +680,7 @@ export function dockerOps(cfg: GuardConfig, host: Host, ctx: DeployContext) {
 
     async smoke(slot: Slot): Promise<{ ok: boolean; commit: string | null }> {
       const name = n.slot(slot);
-      const h = await waitHealthy(name);
+      const h = await waitHealthy(docker, host, cfg, name);
       if (!h.ok) {
         host.log(`smoke ${name}: ${h.reason ?? 'not healthy'}`);
         return { ok: false, commit: h.commit };
@@ -703,7 +710,7 @@ export function dockerOps(cfg: GuardConfig, host: Host, ctx: DeployContext) {
       if (st === 'missing') throw new Error(`cannot switch to ${target}: the container is missing`);
       await must(['update', '--restart', 'unless-stopped', target]);
       if (st === 'stopped') await must(['start', target]);
-      const h = await waitHealthy(target);
+      const h = await waitHealthy(docker, host, cfg, target);
       if (!h.ok) throw new Error(`cannot switch to ${target}: ${h.reason ?? 'not healthy'}`);
       if (expectCommit !== undefined && h.commit !== expectCommit) {
         throw new Error(`cannot switch to ${target}: it reports commit ${h.commit ?? 'none'}, expected ${expectCommit}`);
