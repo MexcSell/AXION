@@ -6,7 +6,8 @@
 //   A false `reverted` costs a good change (the design's main anti-goal), so a change is reverted only on clear separation, and every
 //   doubt (a missing or odd measurement, a judge error, an answer count that does not add up) is `error`, which keeps the change (S6-R3).
 //   Rules, checked in order, the first hit decides; anything else is `kept`:
-//     1. broken:  the journey is ok in all 3 base runs and fails in at least 2 candidate runs.
+//     1. broken:  the journey is ok in all 3 base runs and fails in at least 2 candidate runs (a journey other than sign-in leaves out
+//                 the rounds in which that side's sign-in failed, I2).
 //     2. slower:  all 6 runs of the journey are ok, every candidate readyMs is above every base one, the candidate median is at
 //                 least 1.3 x the base median and at least 300 ms above it.
 //     3. console: a signature is in at least 2 candidate runs and in no base run, and the candidate's total console errors on the
@@ -18,10 +19,12 @@
 //   is given up to the floor, so a mistaken edit cannot lower them.
 
 import { contractMarkers } from '../guard/measure-types.ts';
-import type { ChatAnswer, ChatSide, JourneyContract, JourneyRun, MeasureMetrics, PersonaTranscript } from '../guard/measure-types.ts';
+import type { ChatAnswer, ChatSide, JourneyContract, JourneyRun, MeasureMetrics, PersonaTranscript, Side } from '../guard/measure-types.ts';
 import { CHAT_PATHS, OUTCOME_FLOOR, OUTCOME_LIMITS } from './config.ts';
 
 const DAY_MS = 86_400_000;
+/** the contract's sign-in journey (journey-contract.json; journeys.mjs SIGN_IN runs it first and fails the rest of a round without it) */
+const SIGN_IN = 'sign-in';
 /** float noise only: a ratio or a mean that is 1e-9 short of its threshold still counts as reaching it */
 const EPS = 1e-9;
 /** the design's runs per side: 3 rounds */
@@ -190,15 +193,23 @@ export function verdict(m: MeasureMetrics, lim: OutcomeLimits = OUTCOME_LIMITS):
   if (m.journeys.length === 0) return err('the measurement has no journey runs');
   const groups = groupByJourney(m.journeys);
 
-  // 1. broken: base ok 3 of 3, candidate failed at least brokenCandFails runs
+  // 1. broken: base ok 3 of 3, candidate failed at least brokenCandFails runs. I2 (final review, M14): journeys.mjs fails every other
+  // journey of a round whose sign-in failed, so for the journeys other than sign-in the rounds in which that side's sign-in failed are
+  // left out (on the base side the journey then has fewer than 3 runs and the rule does not apply). Rule 1 on sign-in itself still
+  // catches a real sign-in break.
+  const signInFailed = (side: Side) => new Set(m.journeys.filter((r) => r.journey === SIGN_IN && r.side === side && !r.ok).map((r) => r.round));
+  const lost = { base: signInFailed('base'), cand: signInFailed('cand') };
+  const counted = (g: PerJourney, side: Side) => (g.name === SIGN_IN ? g[side] : g[side].filter((r) => !lost[side].has(r.round)));
   let maxCandFails = 0;
   for (const g of groups) {
-    if (g.base.length < RUNS || !g.base.every((r) => r.ok)) continue;
-    const candFails = g.cand.filter((r) => !r.ok).length;
+    const base = counted(g, 'base');
+    const cand = counted(g, 'cand');
+    if (base.length < RUNS || !base.every((r) => r.ok)) continue;
+    const candFails = cand.filter((r) => !r.ok).length;
     maxCandFails = Math.max(maxCandFails, candFails);
     if (candFails >= L.brokenCandFails) {
-      return { verdict: 'reverted', rule: 'broken', journey: g.name, numbers: { baseOk: g.base.length, candFails, candRuns: g.cand.length },
-        reason: `journey ${g.name} passed all ${g.base.length} base runs and failed ${candFails} of ${g.cand.length} candidate runs` };
+      return { verdict: 'reverted', rule: 'broken', journey: g.name, numbers: { baseOk: base.length, candFails, candRuns: cand.length },
+        reason: `journey ${g.name} passed all ${base.length} base runs and failed ${candFails} of ${cand.length} candidate runs` };
     }
   }
 
@@ -260,13 +271,16 @@ export function isChatChange(files: FileLike[]): boolean {
 
 // ---- skip rules (spec §4.1) ----
 
+/** the skip reason of the switch off (FW-a: that skip is recorded in runner-history and outcomes.jsonl only, never on the mission) */
+export const SKIP_SWITCH_OFF = 'the outcome check is off (Settings › Evolution)';
+
 /** why a live change is not measured, or null (checked in this order) */
 export function measureSkip(o: { enabled: boolean; supported: boolean; origin: string; injected: boolean; injectKind?: string | undefined; live: boolean; baseKept: boolean; stale: boolean }): string | null {
   if (o.origin === 'revert') return 'a revert is not measured';
   // S6-R11: the outcome demos (--inject-slowdown, --inject-chat-break) are the only injected runs that are measured
   if (o.injected && o.injectKind !== 'outcome') return 'an injected demo run is not measured (only the outcome demos are)';
   if (!o.supported) return 'the outcome check is not supported by this server image';
-  if (!o.enabled) return 'the outcome check is off (Settings › Evolution)';
+  if (!o.enabled) return SKIP_SWITCH_OFF;
   if (!o.live) return 'the change is not live any more';
   if (!o.baseKept) return 'the base image of the change is no longer kept';
   if (o.stale) return 'the change went live too long ago (stale): its measurement would not be fair';

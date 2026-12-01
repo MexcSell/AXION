@@ -93,6 +93,43 @@ test('rule 1: the journey that broke is named when others are fine', () => {
   assert.equal(v.journey, 'settings');
 });
 
+// I2 (final review, M14): journeys.mjs fails every other journey of a round whose sign-in failed, so one sign-in flake must not turn one
+// other flake into a "broken" revert
+/** every contract journey ok on both sides; `fail` lists [side, journey, round] runs that failed */
+function rounds(fail: [Side, string, number][]): JourneyRun[] {
+  const names = ['sign-in', 'overview', 'missions', 'agents', 'evolution', 'settings', 'gm-chat'];
+  const out: JourneyRun[] = [];
+  for (let round = 1; round <= 3; round++) {
+    for (const s of ['base', 'cand'] as Side[]) {
+      const signInFailed = fail.some(([fs, fj, fr]) => fs === s && fj === 'sign-in' && fr === round);
+      for (const j of names) {
+        const ok = !(signInFailed || fail.some(([fs, fj, fr]) => fs === s && fj === j && fr === round));
+        out.push({ round, side: s, journey: j, ok, readyMs: ok ? 1000 + round : null, failedRequests: 0, consoleErrors: [] });
+      }
+    }
+  }
+  return out;
+}
+
+test('I2: one candidate sign-in flake plus one other flake keeps (the sign-in round is left out for the other journeys)', () => {
+  const v = verdict(metrics(rounds([['cand', 'sign-in', 1], ['cand', 'missions', 3]])));
+  assert.equal(v.verdict, 'kept', JSON.stringify(v));
+  assert.equal(v.numbers.maxCandFails, 1, 'the closest approach counts the rounds the rule looked at');
+  // the same with the base's sign-in flaking: the base is not 3/3 ok on those journeys, so rule 1 never applies to them
+  assert.equal(verdict(metrics(rounds([['base', 'sign-in', 2], ['cand', 'missions', 1]]))).verdict, 'kept');
+  // rule 2 does not apply to a journey with a failed round (fewer than 6 ok runs): no slower verdict from the flake
+  assert.notEqual(verdict(metrics(rounds([['cand', 'sign-in', 1]]))).rule, 'slower');
+});
+
+test('I2: a real sign-in break (candidate sign-in fails 2 of 3, base 3/3) is still reverted by rule 1 on sign-in', () => {
+  const v = verdict(metrics(rounds([['cand', 'sign-in', 1], ['cand', 'sign-in', 3]])));
+  assert.deepEqual([v.verdict, v.rule, v.journey], ['reverted', 'broken', 'sign-in']);
+  assert.equal(v.numbers.candFails, 2);
+  // a journey that fails in 2 rounds whose sign-in worked is still broken next to a sign-in flake in the third
+  const w = verdict(metrics(rounds([['cand', 'sign-in', 2], ['cand', 'agents', 1], ['cand', 'agents', 3]])));
+  assert.deepEqual([w.verdict, w.rule, w.journey, w.numbers.candFails, w.numbers.candRuns], ['reverted', 'broken', 'agents', 2, 2]);
+});
+
 // ---- rule 2: slower ----
 
 test('rule 2: exactly 1.3x and +300 ms reverts', () => {
