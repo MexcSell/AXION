@@ -33,7 +33,7 @@
 
 import { redactSecrets } from './gates.ts';
 import { OUTCOME_LIMITS, TIMING } from './config.ts';
-import { chatAlert, chatScore, isChatChange, measureSkip, outcomeBrake, personaCapLeft, verdict } from './outcome.ts';
+import { chatAlert, chatScore, isChatChange, measureSkip, outcomeBrake, verdict } from './outcome.ts';
 import type { OutcomeAnswer, OutcomeLimits, OutcomeRecord, OutcomeVerdict, Rule } from './outcome.ts';
 import { MEASURE_BOUNDS } from '../guard/measure-types.ts';
 import type { MeasureMetrics } from '../guard/measure-types.ts';
@@ -77,6 +77,34 @@ const PERSONA_MAX = 40;
 const VERDICTS: readonly string[] = ['kept', 'reverted', 'error', 'skipped'];
 const SHA_RE = /^[0-9a-f]{40}$/;
 const MISSION_RE = /^M-\d{1,9}$/;
+
+/**
+ * Task 4b review I1: the persona A/B runs of today (UTC) still left. The durable record of a run is runner-history's `outcome` line
+ * (written first: a change's verdict line, or a manual run's `manual` line, each with `personas: true`); outcomes.jsonl is written second
+ * and outlives the history trim. A run counts when either source has it: per run kind and commit the larger of the two counts is used,
+ * so a run in both counts once (a failed append or a crash after the history line never frees a slot; a trimmed history never does either).
+ */
+export function personaRunsLeft(records: OutcomeRecord[], history: HistoryEntry[], now: number): number {
+  const today = dayOf(now);
+  const isToday = (at: unknown) => typeof at === 'string' && Number.isFinite(Date.parse(at)) && dayOf(Date.parse(at)) === today;
+  // per run kind and commit: the larger count of the two sources (both hold the same runs, either may miss some)
+  const per = new Map<string, { r: number; h: number }>();
+  const add = (key: string, src: 'r' | 'h') => { const c = per.get(key) ?? { r: 0, h: 0 }; c[src]++; per.set(key, c); };
+  for (const r of records) if ((r.kind === 'change' || r.kind === 'manual') && r.personas === true && isToday(r.at)) add(`${r.kind}:${r.commit ?? ''}`, 'r');
+  for (const e of history) {
+    if (e.event === 'outcome' && e.personas === true && isToday(e.at) && typeof e.outcome === 'string' && (VERDICTS.includes(e.outcome) || e.outcome === 'manual')) add(`${e.outcome === 'manual' ? 'manual' : 'change'}:${e.commit ?? ''}`, 'h');
+  }
+  let used = 0;
+  for (const c of per.values()) used += Math.max(c.r, c.h);
+  return Math.max(0, OUTCOME_LIMITS.personaAbPerDay - used);
+}
+
+/** I1: the daily chat check ran today (UTC): a `chat` record in outcomes.jsonl or its runner-history line (written first) */
+export function chatCheckedToday(records: OutcomeRecord[], history: HistoryEntry[], now: number): boolean {
+  const today = dayOf(now);
+  return records.some((r) => r.kind === 'chat' && typeof r.at === 'string' && r.at.slice(0, 10) === today)
+    || history.some((e) => e.event === 'outcome' && e.outcome === 'chat' && typeof e.at === 'string' && e.at.slice(0, 10) === today);
+}
 
 /** controller ruling C5: after a run halt was seen, no Guard measure starts and the halt is not read again for this long (no container per tick) */
 export const HALT_RECHECK_MS = 10 * 60_000;
@@ -266,6 +294,8 @@ async function seeSwitch(fx: RunnerEffects, records: OutcomeRecord[], enabled: b
 function outcomeLine(rec: OutcomeRecord): Omit<HistoryEntry, 'at'> {
   return { event: 'outcome', mission: rec.mission, commit: rec.commit, ...(rec.base ? { base: rec.base } : {}), outcome: rec.verdict, reason: rec.reason,
     ...(rec.rule ? { rule: rec.rule } : {}), ...(rec.uncounted ? { uncounted: true as const } : {}),
+    // I1: the persona slot is counted from this line (written before outcomes.jsonl)
+    ...(rec.personas === true ? { personas: true } : {}),
     ...(rec.demo ? { injected: true, injectKind: 'outcome' as const, demo: rec.demo } : {}) };
 }
 
@@ -340,7 +370,7 @@ async function tick(fx: RunnerEffects, enabled: boolean, limits: OutcomeLimits, 
     fx.log(`outcome check: the files of ${short(wl.commit)} cannot be listed (${x.red(msg(e), 200)}); it is measured as a change outside the chat paths`);
   }
   const chat = isChatChange(files);
-  const personas = chat && personaCapLeft(records, fx.now()) > 0;
+  const personas = chat && personaRunsLeft(records, h, fx.now()) > 0;
   // C5: never a Guard measure under a run halt (quietly: nothing recorded, the next ticks try again)
   if (await runHalted(fx)) return;
   res.measured = true;
@@ -390,7 +420,8 @@ function recordFromHistory(h: HistoryEntry[], commit: string): OutcomeRecord | u
   const rule = (['broken', 'slower', 'console', 'chat'] as const).find((r) => r === e.rule);
   const demo = e.injectKind === 'outcome' ? OUTCOME_DEMOS.find((d) => d === e.demo) : undefined;
   return { at: e.at, kind: 'change', ...(e.mission ? { mission: e.mission } : {}), commit, ...(e.base ? { base: e.base } : {}), verdict: e.outcome as OutcomeVerdict,
-    reason: e.reason ?? '', ...(rule ? { rule } : {}), ...(demo ? { injected: true, demo } : e.injected ? { injected: true } : {}) };
+    reason: e.reason ?? '', ...(rule ? { rule } : {}), ...(demo ? { injected: true, demo } : e.injected ? { injected: true } : {}),
+    ...(e.personas === true ? { personas: true } : {}) };
 }
 
 /** a needed revert (reverted, or a demo) whose filing failed earlier: filed again while the change is live and the record is fresh */
@@ -421,17 +452,17 @@ export async function chatCheckTick(fx: RunnerEffects, o: { cfg: CliConfig; now:
   if (fx.stopping()) return null;
   let secrets: string[] = [];
   try {
-    const records = await fx.readOutcomes();
-    if (!o.force && records.some((r) => r.kind === 'chat' && typeof r.at === 'string' && r.at.slice(0, 10) === dayOf(o.now))) return null;
+    // I1: done today by outcomes.jsonl or by the runner-history line (written first: a failed append never reruns the check)
+    if (!o.force && chatCheckedToday(await fx.readOutcomes(), await fx.readHistory(), o.now)) return null;
     secrets = await fx.secrets().catch(() => [] as string[]);
     if (secrets.length === 0) { fx.log('chat check skipped: the secrets cannot be read, so nothing could be redacted'); return null; }
     const red = (s: string, n = REASON_MAX) => cleanText(s, secrets, n);
-    // C5: never a Guard measure under a run halt (the day-cap tick comes before `next`'s own halt check); a halt seen is not read again
-    // for HALT_RECHECK_MS (no container per tick)
-    if (!o.force && await runHalted(fx)) return null;
     const gs = await fx.guardState();
     if (!gs?.activeSha || !SHA_RE.test(gs.activeSha)) { fx.log('chat check skipped: state.json names no live commit'); return null; }
     if (await fx.guardBusy()) { fx.log('chat check: the Guard is busy; tried again at a later idle tick'); return null; }
+    // C5 (review M30: after the cheap file checks): never a Guard measure under a run halt (the day-cap tick comes before `next`'s own
+    // halt check); a halt seen is not read again for HALT_RECHECK_MS (no container per tick)
+    if (!o.force && await runHalted(fx)) return null;
     const cand = gs.activeSha;
     const a = await fx.guardMeasure({ cand, chatOnly: true });
     if (a.kind === 'busy') { fx.log('chat check: the Guard is busy; tried again at a later idle tick'); return null; }
@@ -488,7 +519,7 @@ export async function manualMeasure(fx: RunnerEffects, o: { cand: string; base?:
     else return { code: 1, line: { error: `no base: ${short(o.cand)} is not the live commit with a kept previous one; give --base <sha>` } };
   }
   const records = await fx.readOutcomes();
-  if (o.personas && personaCapLeft(records, fx.now()) <= 0) {
+  if (o.personas && personaRunsLeft(records, await fx.readHistory(), fx.now()) <= 0) {
     return { code: 1, line: { error: `the ${OUTCOME_LIMITS.personaAbPerDay} persona A/B runs of today (UTC) are used up (S6-R6); measure without --personas or tomorrow` } };
   }
   const a = await fx.guardMeasure({ cand: o.cand, base, ...(o.personas ? { personas: true } : {}) });
@@ -500,6 +531,8 @@ export async function manualMeasure(fx: RunnerEffects, o: { cand: string; base?:
   const rec: OutcomeRecord = { at: new Date(fx.now()).toISOString(), kind: 'manual', commit: o.cand, base, verdict: v.verdict, reason: red(v.reason),
     ...(v.rule ? { rule: v.rule } : {}), ...(v.journey ? { journey: red(v.journey, JOURNEY_MAX) } : {}),
     ...(finiteNumbers(v.numbers) ? { numbers: finiteNumbers(v.numbers) } : {}), ...(o.personas ? { personas: true } : {}) };
+  // I1: the durable line first (it carries the persona slot; outcome `manual` is never a change's verdict, so the tick still measures cand)
+  await fx.appendHistory({ event: 'outcome', outcome: 'manual', commit: o.cand, base, reason: rec.reason, by: 'manual', ...(o.personas ? { personas: true } : {}) });
   await fx.appendOutcome(rec);
   return { code: v.verdict === 'error' ? 1 : 0, line: { cand: o.cand, base, verdict: rec.verdict, reason: rec.reason, ...(rec.rule ? { rule: rec.rule } : {}),
     ...(rec.journey ? { journey: rec.journey } : {}), numbers: rec.numbers ?? {}, personas: o.personas, ...(a.kind === 'ok' ? { seconds: a.metrics.seconds } : {}) } };

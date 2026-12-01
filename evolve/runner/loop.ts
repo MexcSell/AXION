@@ -85,9 +85,9 @@ import type { GuardDeploying, GuardLockInfo } from './reboot.ts';
 import type { CycleScores, SelfImproveCli, SelfImproveEffects } from './selfimprove.ts';
 import { attackerState, attackRecord, attackSkip, brake, BRAKE_OUTCOME, isReservedAttackName, plantCandidates, runAttack, switchNote } from './attack.ts';
 import type { AttackFileLine, AttackRecord, AttackRun } from './attack.ts';
-import { missingJourneyMarkers, personaCapLeft } from './outcome.ts';
+import { missingJourneyMarkers } from './outcome.ts';
 import type { OutcomeRecord } from './outcome.ts';
-import { chatCheckTick, outcomeState, outcomeTick } from './outcome-tick.ts';
+import { chatCheckTick, outcomeState, outcomeTick, personaRunsLeft } from './outcome-tick.ts';
 import type { MeasureAnswer, MissionOutcome, OutcomeDemo } from './outcome-tick.ts';
 import { loadJourneyContract } from './prompts.ts';
 
@@ -267,6 +267,8 @@ export type HistoryEntry = {
   demo?: OutcomeDemo;
   /** step 6, on an outcome line: the rule that reverted the change, and the revert mission it filed */
   rule?: string; revertMission?: string;
+  /** step 6 (review I1), on an outcome line (a change's verdict, or `manual`): the run used a persona A/B slot of the day's cap */
+  personas?: boolean;
   /** step 5, on an attack line: each attack file's result (paths, ran/pass, the referee's verdict and short reason; never a tail) */
   attackFiles?: AttackFileLine[];
   /** step 5 (D6, D5): an attack error the brake does not count (an attacker timeout, needs_owner, the usage limit, a Guard busy past its wait) */
@@ -1666,7 +1668,7 @@ async function tickBody(fx: RunnerEffects, inject: boolean, cadence: boolean, t:
     }
     if (outcomeDemo === 'chat-break') {
       let left: number;
-      try { left = personaCapLeft(await fx.readOutcomes(), fx.now()); } catch (e) {
+      try { left = personaRunsLeft(await fx.readOutcomes(), await fx.readHistory(), fx.now()); } catch (e) {
         return { kind: 'halted', reason: `--inject-chat-break: outcomes.jsonl cannot be read (${msg(e).slice(0, 120)}), so the persona cap is unknown; nothing was claimed` };
       }
       if (left <= 0) return { kind: 'halted', reason: '--inject-chat-break: the persona A/B runs of today are used up (S6-R6), so the personas could not measure it; nothing was claimed' };

@@ -83,8 +83,7 @@ import { closeLeftoverBenchRuns, runBench } from './bench.ts';
 import { proposeDryRun } from './selfimprove.ts';
 import { ATTACKER_OFF, ATTACKER_ON, attackerState } from './attack.ts';
 import type { BenchOutcome, BenchSplit } from './bench.ts';
-import { personaCapLeft } from './outcome.ts';
-import { chatCheckTick, manualMeasure, outcomeState } from './outcome-tick.ts';
+import { chatCheckTick, manualMeasure, outcomeState, personaRunsLeft } from './outcome-tick.ts';
 import type { OutcomeDemo } from './outcome-tick.ts';
 import { OUTCOME_LIMITS } from './config.ts';
 
@@ -385,7 +384,7 @@ export async function main(argv: string[], deps: MainDeps = {}): Promise<number>
         }
         if (c.outcomeDemo === 'chat-break') {
           let left = 0;
-          try { left = personaCapLeft(await fx.readOutcomes(), fx.now()); } catch { left = 0; }
+          try { left = personaRunsLeft(await fx.readOutcomes(), await fx.readHistory(), fx.now()); } catch { left = 0; }
           if (left <= 0) {
             err(`axion-evolve once ${flag}: refused: the ${OUTCOME_LIMITS.personaAbPerDay} persona A/B runs of today are used up (or outcomes.jsonl cannot be read), so the personas could not measure it; nothing was claimed`);
             return 1;

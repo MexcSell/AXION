@@ -7,7 +7,7 @@ import { approve, claimsToday, once, rollbackStreak, runForever, startup, StillD
 import type { ChangeRow, CliConfig, CliSignals, CliStrategy, DeployAnswer, EvolveRunnerStatus, GuardStep, HistoryEntry, RevertResult, RunnerEffects, WriteResult } from './loop.ts';
 import type { ChurnEntry } from './churn.ts';
 import { areaBlocked } from './churn.ts';
-import { HALT_RECHECK_MS } from './outcome-tick.ts';
+import { HALT_RECHECK_MS, manualMeasure, personaRunsLeft } from './outcome-tick.ts';
 import type { DbSettings } from './limits.ts';
 import { createHash } from 'node:crypto';
 import type { IdeaInfo, Mission } from './prompts.ts';
@@ -3376,4 +3376,84 @@ test('T4b-C7: a thumbs revert on a day-cap tick is claimed too', async () => {
   assert.deepEqual(r.kind === 'change' && [r.outcome.mission, r.outcome.outcome], ['M-71', 'live']);
   assert.deepEqual(f.nextOpts, [true]);
   assert.ok(!f.history.some((e) => e.event === 'claim' && e.mission === 'M-2'), 'no new work at the cap');
+});
+
+// ---- Task 4b review, fix round 1: I1 (the day rule and the persona cap count the runner-history line) and M30 ----
+
+test('I1: appendOutcome throws on the chat check, and the next tick does not measure again (the history line is the day rule)', async () => {
+  const f = fake({ missions: [], config: outCfg({ chatCheckEnabled: true }), outcomes: [SWITCH_ON], guardState: () => ({ activeSha: LIVE, previousSha: BASE }),
+    measure: (o) => ({ kind: 'ok', metrics: chatMetrics(o.cand, 4) }) });
+  const append = f.fx.appendOutcome.bind(f.fx);
+  f.fx.appendOutcome = async (r) => { if (r.kind === 'chat') throw new Error('ENOSPC: no space left'); return append(r); };
+  for (let i = 0; i < 3; i++) await once(f.fx, { inject: false });
+  assert.deepEqual(f.measures, [{ cand: LIVE, chatOnly: true }], 'one nine-answer run a day, not one per tick');
+  assert.equal(outcomeLines(f.history).filter((e) => e.outcome === 'chat').length, 1);
+  // the next UTC day: it runs again
+  f.advance(24 * 3_600_000);
+  await once(f.fx, { inject: false });
+  assert.equal(f.measures.length, 2);
+});
+
+test('I1: appendOutcome throws on a persona A/B run, and the cap still counts it (its history outcome line carries personas)', async () => {
+  const today = (k: number): OutcomeRecord => ({ at: new Date(T0 - 3_600_000 + k).toISOString(), kind: 'change', commit: shaOf(k), verdict: 'kept', personas: true });
+  const chatDiff = () => ({ text: diffOf('server/src/conversations/gm.ts', ['x();']), files: [{ path: 'server/src/conversations/gm.ts', status: 'M' }] as ClassifyInput[], stat: '' });
+  // 3 slots used: this run takes the 4th, but its record is never written
+  const f = fake({ ...liveWorld(), missions: [], outcomes: [SWITCH_ON, today(1), today(2), today(3)], config: outCfg(), diff: chatDiff });
+  const append = f.fx.appendOutcome.bind(f.fx);
+  f.fx.appendOutcome = async (r) => { if (r.kind === 'change') throw new Error('ENOSPC: no space left'); return append(r); };
+  await once(f.fx, { inject: false });
+  assert.deepEqual(f.measures, [{ cand: LIVE, base: BASE, personas: true }]);
+  const line = outcomeLines(f.history).find((e) => e.commit === LIVE)!;
+  assert.equal(line.personas, true);
+  assert.equal(personaRunsLeft(f.outcomes, f.history, f.now()), 0, 'the 4th slot is used though outcomes.jsonl lacks the record');
+  // the next chat change of the day is measured journeys-only (personasSkipped cap)
+  const NEXT = '6f'.repeat(20);
+  await f.fx.appendHistory({ event: 'claim', mission: 'M-2', origin: 'owner' });
+  await f.fx.appendHistory({ event: 'deploy', mission: 'M-2', attempt: 1, ref: 'incoming/evolve-M-2-a1', commit: NEXT, base: LIVE, since: new Date(f.now()).toISOString(), origin: 'owner' });
+  await f.fx.appendHistory({ event: 'end', mission: 'M-2', attempt: 1, commit: NEXT, outcome: 'live', reason: 'Live' });
+  const g = f.fx as unknown as { guardState: () => Promise<unknown> };
+  g.guardState = async () => ({ activeSha: NEXT, previousSha: LIVE });
+  f.fx.diff = async () => chatDiff();
+  await once(f.fx, { inject: false });
+  assert.deepEqual(f.measures.at(-1), { cand: NEXT, base: LIVE }, 'no --personas: the cap is used up');
+  // the tick's chat-break refusal counts it too
+  const r = await once(f.fx, { inject: false, outcomeDemo: 'chat-break' });
+  assert.match(r.kind === 'halted' ? r.reason : '', /persona A\/B runs of today are used up/);
+});
+
+test('I1: the same for manualMeasure: a failed append still uses the slot (its `manual` history line), and that line never counts as the change\'s verdict', async () => {
+  const f = fake({ missions: [], outcomes: [], guardState: () => ({ activeSha: LIVE, previousSha: BASE }),
+    measure: (o) => ({ kind: 'ok', metrics: abMetrics(o.cand, o.base!, { chat: chatPair(4, 4) }) }) });
+  f.fx.appendOutcome = async () => { throw new Error('ENOSPC: no space left'); };
+  for (let k = 0; k < 4; k++) await assert.rejects(manualMeasure(f.fx, { cand: LIVE, personas: true }), /ENOSPC/);
+  assert.equal(f.measures.length, 4);
+  assert.equal(f.history.filter((e) => e.event === 'outcome' && e.outcome === 'manual' && e.personas === true).length, 4);
+  const r = await manualMeasure(f.fx, { cand: LIVE, personas: true });
+  assert.equal(r.code, 1);
+  assert.match(String(r.line.error), /persona A\/B runs of today .* are used up/);
+  assert.equal(f.measures.length, 4, 'the 5th is refused before the Guard runs');
+});
+
+test('M30: with no live commit, or a busy Guard, an idle tick reads no run halt (the chat check\'s cheap checks come first)', async () => {
+  for (const s of [{ guardState: () => ({ activeSha: null, previousSha: null }) }, { guardState: () => ({ activeSha: LIVE, previousSha: BASE }), guardBusy: () => true }] as Partial<Script>[]) {
+    const f = fake({ missions: [], config: outCfg({ chatCheckEnabled: true }), outcomes: [SWITCH_ON], ...s });
+    for (let i = 0; i < 3; i++) assert.equal((await once(f.fx, { inject: false })).kind, 'idle');
+    assert.equal(f.calls.filter((c) => c === 'halted').length, 0, JSON.stringify(Object.keys(s)));
+    assert.equal(f.measures.length, 0);
+  }
+  // nothing pending for the outcome check either: no run halt read (it is read only right before a measure)
+  const g = fake({ ...liveWorld(), missions: [], config: outCfg(), outcomes: [SWITCH_ON, { at: new Date(T0).toISOString(), kind: 'change', mission: 'M-1', commit: LIVE, verdict: 'kept' }] });
+  for (let i = 0; i < 3; i++) await once(g.fx, { inject: false });
+  assert.equal(g.calls.filter((c) => c === 'halted').length, 0);
+});
+
+test('I1: personaRunsLeft counts a run once whether outcomes.jsonl, runner-history or both hold it (per run kind and commit)', () => {
+  const at = new Date(T0).toISOString();
+  const rec = (kind: 'change' | 'manual', c: string): OutcomeRecord => ({ at, kind, commit: c, verdict: 'kept', personas: true });
+  const line = (outcome: string, c: string): HistoryEntry => ({ at, event: 'outcome', outcome, commit: c, personas: true });
+  assert.equal(personaRunsLeft([rec('change', shaOf(1))], [line('kept', shaOf(1))], T0), 3, 'in both: once');
+  assert.equal(personaRunsLeft([rec('change', shaOf(1))], [line('kept', shaOf(2))], T0), 2, 'one in each: twice');
+  assert.equal(personaRunsLeft([rec('manual', LIVE), rec('manual', LIVE)], [line('manual', LIVE), line('manual', LIVE), line('manual', LIVE)], T0), 1, 'three A/A runs of one commit, one append lost');
+  assert.equal(personaRunsLeft([], [line('chat', LIVE), { ...line('kept', shaOf(3)), personas: undefined }], T0), 4, 'a chat check and a journeys-only run use no slot');
+  assert.equal(personaRunsLeft([], [{ ...line('kept', shaOf(1)), at: new Date(T0 - 86_400_000).toISOString() }], T0), 4, 'yesterday does not count');
 });
