@@ -88,7 +88,7 @@ export function CompanyScorecard() {
   const nav = useNavigate();
   const [win, setWin] = useState<ScorecardWindow>('30d');
   const { data, error } = useScorecard(win, false);
-  const tput = useThroughput(8, false).data;
+  const { data: tput, error: tputError } = useThroughput(8, false);
   const mg = useMetricGuard();
   const shown = data && data.window === win && !data.includeDemo ? data : null;
   return (
@@ -122,12 +122,20 @@ export function CompanyScorecard() {
             </Tip>
           );
         })}
+        {/* a failed metric-guard read says so (instead of every gameable mark silently missing) */}
+        {mg.error && (
+          <LiveStatus kind="error" className="dim sc-empty" data-guard-error="1">Gameable marks hidden: metric guard not loaded: {mg.error} <button type="button" className="btn sm ghost" data-guard-retry onClick={mg.retry}>Retry</button></LiveStatus>
+        )}
         {tput && (
           <div className="sc-tput" data-tput-ready="1" aria-label="Weekly throughput">
             <span className="dim sc-tput-l"><span>weekly</span><span>8 wk</span></span>
             <ThroughputChart weeks={tput.weeks} />
             <span className="row" style={{ gap: 2 }} onClick={(e) => e.stopPropagation()}><GuardTrigger compact g={mg.byId('scorecard.throughput')} /><HelpTrigger k="scorecard.throughput" /></span>
           </div>
+        )}
+        {/* a failed throughput read says so (instead of the chart silently missing); it shares the scorecard refresh tick */}
+        {!tput && tputError && (
+          <LiveStatus kind="error" className="dim sc-empty" data-tput-error="1">Weekly throughput not loaded: {tputError} <button type="button" className="btn sm ghost" data-tput-retry onClick={bumpScorecard}>Retry</button></LiveStatus>
         )}
         {!shown && (error ? <LiveStatus key="err" kind="error" className="dim sc-empty">{error} <button type="button" className="btn sm ghost" data-scorecard-retry onClick={bumpScorecard}>Retry</button></LiveStatus> : <LiveStatus key="load" className="dim sc-empty">Reading the scorecard…</LiveStatus>)}
       </div>

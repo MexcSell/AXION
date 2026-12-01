@@ -15,7 +15,7 @@ import { Menu } from '@/components/ui/Menu';
 import { MissionStatusChip, Chip, Dot } from '@/components/ui/Chips';
 import { EmptyState } from '@/components/ui/EmptyState';
 import { CountUp } from '@/components/ui/CountUp';
-import { useData, allApprovals, useVisibleMissions } from '@/store/data';
+import { useData, allApprovals, useVisibleMissions, loadSnapshot } from '@/store/data';
 import { useAuth, useMe, isAdmin } from '@/store/auth';
 import { UserAvatar } from '@/components/ui/UserAvatar';
 import { executorOf } from '@/features/mission/staffing';
@@ -39,6 +39,7 @@ import { MissionAgents } from '@/features/mission/MissionAgents';
 import { TaskFlow } from '@/features/mission/TaskFlow';
 import { LedgerTab } from '@/features/mission/LedgerTab';
 import { OverviewTab, ResultsTab, ApprovalsTab, ReportsTab, TimelineTab } from '@/features/mission/WorkspaceTabs';
+import '@/theme/pages/overview-org-agent.css';
 import '@/theme/pages/missions.css';
 import '@/theme/pages/mission-control.css';
 
@@ -237,6 +238,8 @@ function MissionList({ missions, list, selected, onSelect, filter, setFilter, q,
   const rows = pinned ? [pinned, ...list] : list;
   const counts = Object.fromEntries(MISSION_FILTERS.map((f) => [f, missions.filter(FILTER_META[f].test).length]));
   const me = useMe();
+  // no snapshot has loaded and the last load failed: say so, so a server failure does not look like "no missions"
+  const loadError = useData((s) => (s.loaded ? '' : s.loadError));
 
   // keep the selected mission (and its unfolded team) in view
   useEffect(() => {
@@ -335,7 +338,9 @@ function MissionList({ missions, list, selected, onSelect, filter, setFilter, q,
             ))}
           </AnimatePresence>
         </LayoutGroup>
-        {list.length === 0 && (
+        {loadError ? (
+          <div className="oa-banner" role="alert" data-missions-error><AlertTriangle size={15} /><span>Missions not loaded: {loadError}</span><button className="btn sm" onClick={() => void loadSnapshot().catch(() => undefined)}>Retry</button></div>
+        ) : list.length === 0 && (
           <EmptyState icon={Inbox} title={q ? 'No missions match' : `No ${filter.toLowerCase()} missions`}
             body={filter === 'Archived' ? 'Archived missions appear here with their retention date.' : scope === 'shared' ? 'Nobody has shared a mission in this filter yet.' : 'Write what you want done and attach files. The General Manager staffs it.'}
             action={<button className="btn primary" onClick={() => openDialog('mission-create')}><Plus size={15} />Add Mission</button>} />
