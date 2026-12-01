@@ -8,7 +8,7 @@ import { foreignWrites, writeRoutesWithIds, WRITE_CASES, WRITE_EXCEPTIONS, SELF_
 /**
  * Improvement cycle 79 (R4-4): tenant isolation on the real code. Two tenants in one schema (t-1 = A, t-b = B), the same features used in both,
  * a unique marker in every free-text field. The relations (MR1 invariance, MR3 marker absence, W write refusal) are this cycle's own
- * construction. Run in both directions, so each tenant is the viewer once. The mutants that prove these tests can fail are in mutants.test.ts.
+ * construction. Run in both directions, so each tenant is the viewer once. The mutants that prove these tests can fail are in mutants-suite.ts (run by mutants-1..4.test.ts).
  */
 let w: World;
 beforeAll(async () => { w = await buildWorld(); await seedTenant(w, w.A); await seedTenant(w, w.B); }, 120000);

@@ -1,7 +1,7 @@
 // axion-guard: the Guard's command line (evolve step 1). Installed as /usr/local/bin/axion-guard (evolve/bin/axion-guard),
 // running the Guard's own copy under <root>/guard; agents never write there.
 //
-//   axion-guard deploy <ref> [--approve <sha> [--approve-base <sha>]] [--watch <s>=600] [--front-port <port>] [--database <name>]
+//   axion-guard deploy <ref> [--approve <sha> [--approve-base <sha>]] [--watch <s>=180] [--front-port <port>] [--database <name>]
 //                            [--no-expect-leader] [--drain <s>=5]
 //   axion-guard status | rollback | revert | history [n=20] | front-port <port>
 //   axion-guard test <ref> [--scripts a.mjs,b.mjs] [--server-tests server/test/x.test.ts,...] [--approve <sha> --approve-base <sha>]
@@ -68,8 +68,11 @@ export type Command =
     expectLeader: boolean; drainS: number;
   };
 
+/** the post-switch watch by default (was 600 until the fast-deploy change; --watch 600 gives the old window) */
+export const WATCH_DEFAULT_S = 180;
+
 export const USAGE = `usage: axion-guard <command>
-  axion-guard deploy <ref> [--approve <sha> [--approve-base <sha>]] [--watch <seconds>=600] [--front-port <port>]
+  axion-guard deploy <ref> [--approve <sha> [--approve-base <sha>]] [--watch <seconds>=180] [--front-port <port>]
                            [--database <name>] [--no-expect-leader] [--drain <seconds>=5]
   axion-guard status
   axion-guard rollback
@@ -145,7 +148,8 @@ function parseDeploy(args: string[]): Command {
     cmd: 'deploy', ref,
     ...(o.approve !== undefined ? { approve: o.approve as string } : {}),
     ...(o.approveBase !== undefined ? { approveBase: o.approveBase as string } : {}),
-    watchS: (o.watchS as number | undefined) ?? 600,
+    // fast deploy: the site is live from the switch on; every watch failure on record came 80 s after it (WATCH_DEFAULT_S)
+    watchS: (o.watchS as number | undefined) ?? WATCH_DEFAULT_S,
     ...(o.frontPort !== undefined ? { frontPort: o.frontPort as number } : {}),
     ...(o.database !== undefined ? { database: o.database as string } : {}),
     expectLeader,

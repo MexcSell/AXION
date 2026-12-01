@@ -8,6 +8,7 @@ import { join } from 'node:path';
 import { loadConfig } from './config.ts';
 import type { GuardConfig } from './config.ts';
 import { makeEffects, acquireLock, renderFrontConf } from './effects.ts';
+import { browsersCacheKey, browsersCacheKeyOf, depsCacheKey, depsCacheKeyOf, DEPS_INPUTS, isoWeek } from './effects-docker.ts';
 import { parseNameStatusZ } from './effects-git.ts';
 import { Busy } from './deploy.ts';
 import { fakeHost, DockerSim, health, T0 } from './testing.ts';
@@ -71,6 +72,12 @@ test('config defaults name the real host objects', () => {
   assert.equal(c.frontImage, 'nginx:1.27-alpine');
   assert.equal(c.egressUrl, 'http://axion-egress:3128');
   assert.equal(c.osUser, 'axion');
+  // fast deploy: browser lanes and server-test workers of a deploy's checks (full mode)
+  assert.deepEqual([c.e2eLanes, c.testWorkers], [6, 12]);
+  assert.deepEqual((({ e2eLanes, testWorkers }) => [e2eLanes, testWorkers])(loadConfig({ AXION_GUARD_E2E_LANES: '1', AXION_GUARD_TEST_WORKERS: '32' })), [1, 32]);
+  for (const [k, v] of [['AXION_GUARD_E2E_LANES', '0'], ['AXION_GUARD_E2E_LANES', '9'], ['AXION_GUARD_E2E_LANES', 'x'], ['AXION_GUARD_TEST_WORKERS', '0'], ['AXION_GUARD_TEST_WORKERS', '33']]) {
+    assert.throws(() => loadConfig({ [k]: v }), new RegExp(k), `${k}=${v}`);
+  }
   const t = loadConfig({ AXION_GUARD_ROOT: '/srv/trial', AXION_GUARD_PREFIX: 'axion-trial', AXION_GUARD_LIVE_NETWORK: 'axion-trial-live' });
   assert.equal(t.repo, '/srv/trial/repo.git');
   assert.equal(t.lockFile, '/srv/trial/guard.lock');
@@ -547,8 +554,10 @@ test('pruneImages (I7) keeps only the active and the previous app image; removes
   const tags = ['aaaaaaaaaaaa-20261120T100000Z', 'bbbbbbbbbbbb-20261121T100000Z', 'cccccccccccc-20261122T100000Z',
     'dddddddddddd-20261123T100000Z', 'eeeeeeeeeeee-20261124T100000Z'];
   const f = fakeHost((c) => (c.args.join(' ') === `image rm axion-app:${tags[1]}` ? { code: 1, stderr: 'image is in use by container x' } : undefined));
+  // fast deploy: cached dependency/browser images, newest first (as docker image ls lists them): the 2 newest of each kind stay
+  const [d1, d2, d3, b1] = ['1', '2', '3', '4'].map((c) => c.repeat(16));
   f.sim.images = [...tags.map((t) => `axion-app:${t}`), 'axion-app:dev', `axion-checks:${tags[3]}`, 'axion-checks:dev',
-    `axion-build:${tags[4]}-deps`, 'axion-build:other'];
+    `axion-build:${tags[4]}-deps`, `axion-build:deps-${d1}`, `axion-build:browsers-${b1}`, `axion-build:deps-${d2}`, `axion-build:deps-${d3}`, 'axion-build:other'];
   // the retired slot (stopped) still holds a rejected candidate's image: it stays until that container is replaced
   f.sim.add('axion-green', { running: false, image: `axion-app:${tags[0]}` });
   const fx = makeEffects(srvCfg(), f.host, { frontPort: 5290, database: 'axion' });
@@ -566,9 +575,12 @@ test('pruneImages (I7) keeps only the active and the previous app image; removes
     `docker image rm axion-checks:${tags[3]}`,
     `docker ps -a -q --filter ancestor=axion-build:${tags[4]}-deps`,
     `docker image rm axion-build:${tags[4]}-deps`,
+    // an old cached image: untagged without the ancestor check (every slot is built on a dependency image), never -f
+    `docker image rm axion-build:deps-${d3}`,
   ]);
   assert.deepEqual(r.kept, [tags[4], tags[2], tags[0]]);
-  assert.deepEqual(r.removed, [`axion-app:${tags[3]}`, `axion-checks:${tags[3]}`, `axion-build:${tags[4]}-deps`]);
+  assert.deepEqual(r.removed, [`axion-app:${tags[3]}`, `axion-checks:${tags[3]}`, `axion-build:${tags[4]}-deps`, `axion-build:deps-${d3}`]);
+  assert.ok([d1, d2].every((d) => f.sim.images.includes(`axion-build:deps-${d}`)) && f.sim.images.includes(`axion-build:browsers-${b1}`), 'the newest cached images stay');
   assert.equal(r.warnings.length, 2);
   assert.match(r.warnings[0], new RegExp(`axion-app:${tags[0]}: kept, a container still uses it \\(axion-green\\)`));
   assert.match(r.warnings[1], /in use/);
@@ -605,6 +617,8 @@ test('checks: internal network, throw-away postgres (300 connections) with the s
     assert.ok(l.includes(`docker exec ${id}-pg pg_isready -U postgres -h 127.0.0.1`));
     assert.ok(l.includes(`docker exec ${id}-pg createdb -U postgres axion_test`));
     assert.ok(l.includes(`docker exec ${id}-pg createdb -U postgres axion_e2e`));
+    // fast deploy: one e2e database per browser lane (cfg.e2eLanes = 6: axion_e2e, then axion_e2e1..5)
+    assert.deepEqual(l.filter((x) => x.includes(' createdb ')).map((x) => x.split(' ').at(-1)), ['axion_test', 'axion_e2e', 'axion_e2e1', 'axion_e2e2', 'axion_e2e3', 'axion_e2e4', 'axion_e2e5']);
     const run = f.calls.find((c) => c.args.includes(`axion-checks:${TAG}`))!;
     const out = run.args[run.args.indexOf(`${id}-sock:/var/run/postgresql`) + 2].split(':')[0];
     // I1: read-only root (all of /app), writable only /tmp (tmpfs), /out and /dev/shm; the Guard's run-checks.sh from outside /app
@@ -613,7 +627,7 @@ test('checks: internal network, throw-away postgres (300 connections) with the s
       '--read-only', '--tmpfs', '/tmp:rw,exec,nosuid,nodev,size=4g', '--cap-drop', 'ALL', '--security-opt', 'no-new-privileges', '--user', '998:997',
       '-v', `${join(cfg.evolveDir, 'slot', 'run-checks.sh')}:/guard/run-checks.sh:ro`,
       '-e', 'TEST_DATABASE_URL', '-e', 'E2E_DATABASE_URL', '-e', 'PGUSER=postgres', '-e', 'AXION_REQUIRE_SOCKET_TEST=1',
-      '-e', 'AXION_E2E_SCRIPTS',
+      '-e', 'AXION_E2E_SCRIPTS', '-e', 'AXION_E2E_LANES', '-e', 'VITEST_MAX_WORKERS',
       '-v', `${cfg.repo}:/repo.git:ro`, '-e', 'GIT_DIR=/repo.git', '-e', 'GIT_WORK_TREE=/app',
       '-v', `${id}-sock:/var/run/postgresql`, '-v', `${out}:/out`, `axion-checks:${TAG}`, 'bash', '/guard/run-checks.sh',
     ]);
@@ -625,6 +639,8 @@ test('checks: internal network, throw-away postgres (300 connections) with the s
       E2E_DATABASE_URL: `postgresql://postgres:${pw}@${id}-pg:5432/axion_e2e`,
       // G1: the browser scripts reach the container in its environment, space-separated, in the Guard's order
       AXION_E2E_SCRIPTS: 'api-auth-flow.mjs api-c05.mjs',
+      // fast deploy: the lanes and the server-test workers (config), as numbers in the environment
+      AXION_E2E_LANES: '6', VITEST_MAX_WORKERS: '12',
     });
     assert.ok(!l.some((x) => x.includes(pw)), 'the password never appears in an argv');
     // I7: the checks image goes right after the run, passed or not
@@ -676,6 +692,8 @@ test('checks scripts mode (step 4, P2): -e AXION_CHECKS_MODE/AXION_E2E_SCRIPTS/A
   const id = 'axion-checks-00000001';
   const run = f.calls.find((c) => c.args.includes(`axion-checks:${TAG}`))!;
   const out = run.args[run.args.indexOf(`${id}-sock:/var/run/postgresql`) + 2].split(':')[0];
+  // fast deploy: scripts mode runs its files one at a time: no lane databases
+  assert.deepEqual(f.lines().filter((x) => x.includes(' createdb ')).map((x) => x.split(' ').at(-1)), ['axion_test', 'axion_e2e']);
   // the same argv as a deploy's checks, with the two scripts-mode names added next to AXION_E2E_SCRIPTS
   assert.deepEqual(run.args, [
     'run', '--name', `${id}-run`, '--network', id, ...LOG, '--shm-size=1g',
@@ -764,6 +782,9 @@ function installedGuard(cfgRoot: string) {
   const guard = tmp('guard-installed-');
   mkdirSync(join(guard, 'evolve', 'docker'), { recursive: true });
   writeFileSync(join(guard, 'evolve', 'docker', 'app.Dockerfile'), 'FROM trusted\n');
+  writeFileSync(join(guard, 'evolve', 'docker', 'deps.Dockerfile'), 'FROM trusted-deps\n');
+  writeFileSync(join(guard, 'evolve', 'docker', 'browsers.Dockerfile'), 'FROM trusted-browsers\n');
+  writeFileSync(join(guard, 'evolve', 'docker', 'checks.Dockerfile'), 'FROM trusted-checks\n');
   writeFileSync(join(guard, '.dockerignore'), 'trusted-ignore\n');
   mkdirSync(join(cfgRoot, 'repo.git', 'info'), { recursive: true });
   writeFileSync(join(cfgRoot, 'repo.git', 'info', 'attributes'), ATTRS);
@@ -800,18 +821,23 @@ test('build: tree checked for .gitattributes, git archive, evolve/ and .dockerig
   const l = f.lines();
   const work = f.calls[1].args[f.calls[1].args.indexOf('-o') + 1];
   const ctx = f.calls[2].args.at(-1)!;
+  // fast deploy: the cache keys of the installed deps.Dockerfile (+ the lockfiles, none in this tree) and browsers.Dockerfile
+  const dk = depsCacheKeyOf({ 'evolve/docker/deps.Dockerfile': 'FROM trusted-deps\n' }, T0);
+  const bk = browsersCacheKeyOf(dk, 'FROM trusted-browsers\n');
   assert.deepEqual(l, [
     `git --git-dir ${c2.repo} ls-tree -r -z --name-only ${SHA}`,
     `git --git-dir ${c2.repo} archive --format=tar -o ${work} ${SHA}`,
     `tar -xf ${work} -C ${ctx}`,
     // R31: the worker user the candidate's web build runs as (never the image's node = uid 1000)
     'id -u axion-ws', 'id -g axion-ws', 'getent passwd 998',
-    // I2: network only for the lockfile stages; every stage with the candidate tree is built with --network none
-    `docker build --force-rm -f ${ctx}/evolve/docker/app.Dockerfile --target deps -t axion-build:${tag}-deps ${ctx}`,
-    `docker build --force-rm --network none -f ${ctx}/evolve/docker/app.Dockerfile --build-arg AXION_COMMIT=${SHA} --build-arg AXION_BUILD_UID=998 --build-arg AXION_BUILD_GID=997 -t axion-app:${tag} ${ctx}`,
-    `docker build --force-rm -f ${ctx}/evolve/docker/checks.Dockerfile --target browsers --build-arg DEPS_IMAGE=axion-build:${tag}-deps -t axion-build:${tag}-browsers ${ctx}`,
-    `docker build --force-rm --network none -f ${ctx}/evolve/docker/checks.Dockerfile --build-arg DEPS_IMAGE=axion-build:${tag}-deps --build-arg APP_IMAGE=axion-app:${tag} --build-arg AXION_COMMIT=${SHA} --build-arg AXION_BUILD_UID=998 --build-arg AXION_BUILD_GID=997 -t axion-checks:${tag} ${ctx}`,
-    `docker image rm axion-build:${tag}-deps axion-build:${tag}-browsers`,
+    // I2: network only for the dependency and browser images (no candidate file but the lockfiles); every image with the
+    // candidate tree is built with --network none. Fast deploy: each of the two is built only when its cached tag is missing
+    `docker image inspect --format {{.Id}} axion-build:deps-${dk}`,
+    `docker build --force-rm -f ${ctx}/evolve/docker/deps.Dockerfile -t axion-build:deps-${dk} ${ctx}`,
+    `docker build --force-rm --network none -f ${ctx}/evolve/docker/app.Dockerfile --build-arg DEPS_IMAGE=axion-build:deps-${dk} --build-arg AXION_COMMIT=${SHA} --build-arg AXION_BUILD_UID=998 --build-arg AXION_BUILD_GID=997 -t axion-app:${tag} ${ctx}`,
+    `docker image inspect --format {{.Id}} axion-build:browsers-${bk}`,
+    `docker build --force-rm -f ${ctx}/evolve/docker/browsers.Dockerfile --build-arg DEPS_IMAGE=axion-build:deps-${dk} -t axion-build:browsers-${bk} ${ctx}`,
+    `docker build --force-rm --network none -f ${ctx}/evolve/docker/checks.Dockerfile --build-arg BROWSERS_IMAGE=axion-build:browsers-${bk} --build-arg APP_IMAGE=axion-app:${tag} --build-arg AXION_COMMIT=${SHA} --build-arg AXION_BUILD_UID=998 --build-arg AXION_BUILD_GID=997 -t axion-checks:${tag} ${ctx}`,
   ]);
   assert.deepEqual(builds, [{ DOCKER_BUILDKIT: '0' }, { DOCKER_BUILDKIT: '0' }, { DOCKER_BUILDKIT: '0' }, { DOCKER_BUILDKIT: '0' }], 'the legacy builder, always');
   assert.ok(!existsSync(ctx) && !existsSync(work), 'build context and archive removed');
@@ -821,6 +847,66 @@ test('build: tree checked for .gitattributes, git archive, evolve/ and .dockerig
   const f2 = fakeHost();
   await assert.rejects(makeEffects(loadConfig({ AXION_GUARD_ROOT: c2.root }, join(bare, 'evolve')), f2.host, { frontPort: 5290, database: 'axion' }).build(SHA), /dockerignore/);
   assert.equal(f2.find('docker build').length, 0);
+});
+
+test('build (fast deploy): cached dependency and browser images are reused, only the two --network none builds run', async () => {
+  const c2 = installedGuard(tmpCfg().root);
+  const dk = depsCacheKeyOf({ 'evolve/docker/deps.Dockerfile': 'FROM trusted-deps\n' }, T0);
+  const bk = browsersCacheKeyOf(dk, 'FROM trusted-browsers\n');
+  const f = fakeHost(lsTree('server/src/a.ts\0'));
+  f.sim.images = [`axion-build:deps-${dk}`, `axion-build:browsers-${bk}`];
+  const tag = await makeEffects(c2, f.host, { frontPort: 5290, database: 'axion' }).build(SHA);
+  const d = f.lines().filter((x) => x.startsWith('docker '));
+  assert.deepEqual(d.map((x) => x.replace(/ \/\S+/g, ' <p>')), [
+    `docker image inspect --format {{.Id}} axion-build:deps-${dk}`,
+    `docker build --force-rm --network none -f <p> --build-arg DEPS_IMAGE=axion-build:deps-${dk} --build-arg AXION_COMMIT=${SHA} --build-arg AXION_BUILD_UID=998 --build-arg AXION_BUILD_GID=997 -t axion-app:${tag} <p>`,
+    `docker image inspect --format {{.Id}} axion-build:browsers-${bk}`,
+    `docker build --force-rm --network none -f <p> --build-arg BROWSERS_IMAGE=axion-build:browsers-${bk} --build-arg APP_IMAGE=axion-app:${tag} --build-arg AXION_COMMIT=${SHA} --build-arg AXION_BUILD_UID=998 --build-arg AXION_BUILD_GID=997 -t axion-checks:${tag} <p>`,
+  ]);
+  assert.ok(f.sim.images.includes(`axion-build:deps-${dk}`) && f.sim.images.includes(`axion-build:browsers-${bk}`), 'the cached images stay after the build');
+  // a checks image that does not build: the app image goes, the cached images stay
+  const g = fakeHost((c) => (c.cmd === 'docker' && c.args[0] === 'build' && c.args.includes(`APP_IMAGE=axion-app:${TAG}`) ? { code: 1, stderr: 'Step 9/12 : RUN x\nThe command returned a non-zero code: 1' } : lsTree('server/src/a.ts\0')(c)));
+  g.sim.images = [`axion-build:deps-${dk}`, `axion-build:browsers-${bk}`];
+  await assert.rejects(makeEffects(c2, g.host, { frontPort: 5290, database: 'axion' }).build(SHA));
+  assert.deepEqual(g.lines().filter((x) => x.startsWith('docker image rm')), [`docker image rm axion-app:${TAG}`]);
+});
+
+test('cache keys (fast deploy): the lockfiles, deps.Dockerfile and the UTC ISO week decide the dependency key; links and FIFOs are never followed', async () => {
+  const ctx = tmp('guard-key-');
+  mkdirSync(join(ctx, 'evolve', 'docker'), { recursive: true });
+  mkdirSync(join(ctx, 'server'));
+  mkdirSync(join(ctx, 'web'));
+  writeFileSync(join(ctx, 'evolve', 'docker', 'deps.Dockerfile'), 'FROM x\n');
+  writeFileSync(join(ctx, 'evolve', 'docker', 'browsers.Dockerfile'), 'FROM y\n');
+  for (const p of DEPS_INPUTS) writeFileSync(join(ctx, p), `{"v":"${p}"}`);
+  const k1 = await depsCacheKey(ctx, T0);
+  assert.match(k1, /^[0-9a-f]{16}$/);
+  assert.equal(k1, depsCacheKeyOf({ 'evolve/docker/deps.Dockerfile': 'FROM x\n', ...Object.fromEntries(DEPS_INPUTS.map((p) => [p, `{"v":"${p}"}`])) }, T0));
+  assert.equal(await depsCacheKey(ctx, T0 + 2 * 86_400_000), k1, 'the same ISO week (Thu 26 → Sat 28 Nov)');
+  assert.notEqual(await depsCacheKey(ctx, T0 + 5 * 86_400_000), k1, 'the next ISO week (Mon 1 Dec) rebuilds');
+  assert.deepEqual([isoWeek(Date.parse('2026-11-30T00:00:00Z')), isoWeek(Date.parse('2026-11-29T23:59:59Z')), isoWeek(Date.parse('2027-01-01T12:00:00Z')), isoWeek(Date.parse('2026-01-01T00:00:00Z'))],
+    ['2026-W49', '2026-W48', '2026-W53', '2026-W01']);
+  writeFileSync(join(ctx, 'web', 'package-lock.json'), '{"v":"changed"}');
+  const k2 = await depsCacheKey(ctx, T0);
+  assert.notEqual(k2, k1, 'a lockfile change rebuilds');
+  writeFileSync(join(ctx, 'evolve', 'docker', 'deps.Dockerfile'), 'FROM x2\n');
+  assert.notEqual(await depsCacheKey(ctx, T0), k2, 'a deps.Dockerfile change rebuilds');
+  assert.notEqual(await browsersCacheKey(ctx, k1), await browsersCacheKey(ctx, k2), 'the browser key follows the dependency key');
+  // a missing input is part of the key ("missing"); a link (to a host file), a FIFO or a directory refuses the build as the
+  // commit's fault, never read through, never blocking
+  rmSync(join(ctx, 'web', 'package.json'));
+  assert.match(await depsCacheKey(ctx, T0), /^[0-9a-f]{16}$/);
+  const secret = join(tmp('guard-key-secret-'), 'shadow');
+  writeFileSync(secret, 'host secret');
+  rmSync(join(ctx, 'server', 'package-lock.json'));
+  symlinkSync(secret, join(ctx, 'server', 'package-lock.json'));
+  await assert.rejects(depsCacheKey(ctx, T0), (e: Error & { image?: string }) => e.constructor.name === 'ImageBuildError' && e.image === 'app' && /server\/package-lock\.json is a symbolic link/.test(e.message));
+  rmSync(join(ctx, 'server', 'package-lock.json'));
+  assert.equal(spawnSync('mkfifo', [join(ctx, 'server', 'package-lock.json')]).status, 0);
+  await assert.rejects(depsCacheKey(ctx, T0), /server\/package-lock\.json is not a regular file/);
+  rmSync(join(ctx, 'server', 'package-lock.json'));
+  mkdirSync(join(ctx, 'server', 'package-lock.json'));
+  await assert.rejects(depsCacheKey(ctx, T0), /is not a regular file/);
 });
 
 test('build refuses a candidate tree with a .gitattributes at any depth, before git archive', async () => {
@@ -1110,26 +1196,37 @@ test('Dockerfiles (I2): no stage that holds candidate files is built with a netw
     }
     return out;
   };
-  const app = stages(read('app.Dockerfile'));
-  assert.deepEqual(app.map((s) => s.name), ['deps', '']);
-  // the stage built with a network (--target deps) copies only the lockfiles
-  for (const l of app[0].lines.filter((x) => /^COPY/i.test(x))) assert.match(l, /^COPY (server|web)\/package\.json \1\/package-lock\.json \1\/$/);
+  // fast deploy: the image built with a network (deps.Dockerfile) copies only the lockfiles; the app image is FROM it and is one
+  // stage, so no stage of the --network none build needs a network (nothing is rebuilt from a cache)
+  const deps = stages(read('deps.Dockerfile'));
+  assert.deepEqual(deps.map((s) => [s.from, s.name]), [['node:24-bookworm-slim', '']]);
+  const depsCopies = deps[0].lines.filter((x) => /^(COPY|ADD)/i.test(x));
+  assert.equal(depsCopies.length, 2);
+  for (const l of depsCopies) assert.match(l, /^COPY (server|web)\/package\.json \1\/package-lock\.json \1\/$/);
+  // the key inputs are exactly what it copies
+  assert.deepEqual(depsCopies.flatMap((l) => l.split(' ').slice(1, 3)), [...DEPS_INPUTS]);
+  const appStages = stages(read('app.Dockerfile'));
+  assert.deepEqual(appStages.map((s) => [s.from, s.name]), [['${DEPS_IMAGE}', '']]);
+  const app = [deps[0], appStages[0]];
+  const browsers = stages(read('browsers.Dockerfile'));
+  assert.deepEqual(browsers.map((s) => [s.from, s.name]), [['${DEPS_IMAGE}', '']]);
+  assert.ok(!browsers[0].lines.some((l) => /^(COPY|ADD)/i.test(l)), 'the browser image (built with a network) has no candidate file');
+  const checksStages = stages(read('checks.Dockerfile'));
+  assert.deepEqual(checksStages.map((s) => [s.from, s.name]), [['${APP_IMAGE}', 'app'], ['${BROWSERS_IMAGE}', '']]);
   // S4-R33 I2: the web build names the protected config (vite would pick a sibling vite.config.js first); no npm
   const webBuild = 'RUN cd web && HOME=/tmp node node_modules/typescript/bin/tsc --noEmit -p . && HOME=/tmp node node_modules/vite/bin/vite.js build --config vite.config.ts';
   assert.ok(app[1].lines.includes('COPY . .') && app[1].lines.includes(webBuild));
   assert.ok(!app[1].lines.some((l) => /\bnpm run\b/.test(l)));
   assert.ok(!app[1].lines.some((l) => /^COPY --chown/.test(l)), '/app stays root-owned');
   // R31: the candidate's web build runs as the build-arg uid (the Guard's worker user), never as node (uid 1000)
-  const userLines = [...app, ...stages(read('checks.Dockerfile'))].flatMap((s) => s.lines).filter((l) => /^USER /i.test(l));
+  const userLines = [...app, ...browsers, ...checksStages].flatMap((s) => s.lines).filter((l) => /^USER /i.test(l));
   assert.ok(!userLines.some((l) => /\bnode\b|\b1000\b/.test(l)), userLines.join(' | '));
   const build = app[1].lines.indexOf(webBuild);
   assert.equal(app[1].lines.slice(0, build).filter((l) => /^USER /.test(l)).at(-1), 'USER ${AXION_BUILD_UID}:${AXION_BUILD_GID}');
   assert.ok(app[1].lines.includes('ARG AXION_BUILD_UID=65534') && !app[0].lines.some((l) => l.includes('AXION_BUILD')), 'declared after the deps stage only');
   const ws = stages(read('workshop.Dockerfile'));
   assert.deepEqual(ws.flatMap((s) => s.lines).filter((l) => /^USER /.test(l)), ['USER 65534:65534'], 'the Workshop image bakes no uid but nobody');
-  const checks = stages(read('checks.Dockerfile'));
-  assert.deepEqual(checks.map((s) => s.name), ['browsers', 'app', '']);
-  assert.ok(!checks[0].lines.some((l) => /^COPY/i.test(l)), 'the browsers stage (built with a network) has no candidate file');
+  const checks = [browsers[0], ...checksStages];
   assert.ok(checks[2].lines.includes('COPY . .'));
   assert.ok(checks[2].lines.some((l) => l.includes('ln -s /tmp/axion-checks/test.env server/.env')));
   assert.ok(checks[2].lines.includes('CMD ["bash", "/guard/run-checks.sh"]'));

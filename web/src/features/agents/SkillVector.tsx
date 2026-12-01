@@ -92,7 +92,7 @@ export function SkillVector({ agentId, agentName }: { agentId: string; agentName
         </label>
         <span className="demo-tag measured" title="Counted on the server from finished tasks">measured</span>
       </div>}>
-      {!data ? (srv.error ? <LiveStatus kind="error" className="dim" style={{ fontSize: 13 }}>{srv.error}</LiveStatus> : <LiveStatus className="dim" style={{ fontSize: 13 }}>Loading the skill ratings…</LiveStatus>) : (
+      {!data ? (srv.error ? <LiveStatus kind="error" className="dim" style={{ fontSize: 13 }}>{srv.error} <button type="button" className="btn sm ghost" data-skills-retry onClick={srv.reload} disabled={srv.loading}>Retry</button></LiveStatus> : <LiveStatus className="dim" style={{ fontSize: 13 }}>Loading the skill ratings…</LiveStatus>) : (
         <>
           <div className="sk-head dim" aria-hidden><span>Task class</span><span>Tasks</span><span>Levels it has</span><span>On the levels it has (nominal 95% range)</span><span />{cmp && <span>vs {others.find((o) => o.id === withId)?.name ?? withId}</span>}</div>
           <ul className={cx('sk-rows', cmp && 'cmp')} aria-label={`Skills of ${agentName}, one row per task class`}>

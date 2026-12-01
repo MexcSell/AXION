@@ -116,6 +116,11 @@ export class DockerSim {
         return ok([...this.ctrs].filter(([, c]) => c.image === img).map(([n]) => n).join('\n') + ([...this.ctrs].some(([, c]) => c.image === img) ? '\n' : ''));
       }
     }
+    // fast deploy: the Guard asks whether a cached dependency/browser image exists (exit 0 = yes)
+    if (a[0] === 'image' && a[1] === 'inspect') {
+      const ref = a[a.length - 1];
+      return this.images.includes(ref) ? ok(`sha256:${'0'.repeat(64)}\n`) : { code: 1, stdout: '', stderr: `Error response from daemon: No such image: ${ref}` };
+    }
     if (a[0] === 'image' && a[1] === 'ls') {
       const repo = a[a.length - 1];
       return ok(this.images.filter((i) => i.startsWith(`${repo}:`)).map((i) => i.slice(repo.length + 1)).join('\n') + '\n');
