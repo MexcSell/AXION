@@ -6,6 +6,8 @@ import { randomBytes } from 'node:crypto';
 import { approve, claimsToday, once, rollbackStreak, runForever, startup, StillDeploying } from './loop.ts';
 import type { ChangeRow, CliConfig, CliSignals, CliStrategy, DeployAnswer, EvolveRunnerStatus, GuardStep, HistoryEntry, RevertResult, RunnerEffects, WriteResult } from './loop.ts';
 import type { ChurnEntry } from './churn.ts';
+import { areaBlocked } from './churn.ts';
+import { HALT_RECHECK_MS } from './outcome-tick.ts';
 import type { DbSettings } from './limits.ts';
 import { createHash } from 'node:crypto';
 import type { IdeaInfo, Mission } from './prompts.ts';
@@ -3217,4 +3219,92 @@ test('S6: outcomes.jsonl failed after the history line: the commit is never meas
   await once(b.fx, { inject: false });
   const rec = changeRecords(b.outcomes)[0];
   assert.deepEqual([rec.verdict, rec.uncounted, rec.personas, rec.personasSkipped], ['error', true, undefined, undefined]);
+});
+
+// ---- controller rulings on Task 4b (C1, C3, C5) ----
+
+test('C1: an outcome demo\'s revert writes no `reverted` churn entry (two demo reverts leave server/src open for ideas); a normal outcome revert still does', async () => {
+  const T2 = '2b'.repeat(20);
+  const at = new Date(T0 - 3_600_000).toISOString();
+  const APP = { text: diffOf('server/src/app.ts', ['slow();']), files: [{ path: 'server/src/app.ts', status: 'M' }] as ClassifyInput[], stat: '' };
+  const APP_BACK = { text: diffOf('server/src/app.ts', ['fast();']), files: [{ path: 'server/src/app.ts', status: 'M' }] as ClassifyInput[], stat: ' app.ts | 1 +' };
+  const mark = { injected: true, injectKind: 'outcome' as const, demo: 'slowdown' as const };
+  const run = async (how: 'history' | 'record' | 'none') => {
+    const lines = (m: string, c: string): HistoryEntry[] => (how === 'history'
+      ? [{ at, event: 'claim', mission: m, origin: 'owner', ...mark }, { at, event: 'end', mission: m, attempt: 1, commit: c, outcome: 'live', reason: 'Live', ...mark }] : []);
+    const rec = (c: string): OutcomeRecord => ({ at, kind: 'change', commit: c, verdict: 'kept', injected: true, demo: 'slowdown' });
+    const f = fake({ missions: [revertMission('M-30', { mission: 'M-1', commit: TARGET }), revertMission('M-31', { mission: 'M-2', commit: T2 })],
+      history: [...lines('M-1', TARGET), ...lines('M-2', T2)], outcomes: how === 'record' ? [rec(TARGET), rec(T2)] : [],
+      wentLive: [{ mission: 'M-1', commit: TARGET }, { mission: 'M-2', commit: T2 }], diff: (_a, sha) => (sha === TARGET || sha === T2 ? APP : APP_BACK) });
+    for (const id of ['M-30', 'M-31']) {
+      const r = await once(f.fx, { inject: false });
+      assert.deepEqual(r.kind === 'change' && [r.outcome.mission, r.outcome.outcome], [id, 'live'], `${how} ${id}`);
+    }
+    return f;
+  };
+  for (const how of ['history', 'record'] as const) {
+    const f = await run(how);
+    assert.deepEqual(f.churn.filter((e) => e.kind === 'reverted'), [], how);
+    assert.ok(!f.calls.includes('churn:reverted'), how);
+    assert.equal(areaBlocked(f.churn, ['server/src/missions']), null, `${how}: server/src stays open for ideas`);
+  }
+  // the same two reverts of ordinary changes: two reverted entries, server/src blocked (anti-churn as before)
+  const n = await run('none');
+  assert.deepEqual(n.churn.filter((e) => e.kind === 'reverted').map((e) => [e.commit, e.areas]), [[TARGET, ['server/src']], [T2, ['server/src']]]);
+  assert.equal(areaBlocked(n.churn, ['server/src/missions']), 'server/src');
+});
+
+test('C3: a change that goes live and then hits the day cap is measured on the next tick; the Settings pause, PAUSED and a run halt still stop it', async () => {
+  const f = fake({ missions: [mission('M-1'), mission('M-2')], outcomes: [SWITCH_ON], config: outCfg({ changesPerDay: 1 }) });
+  const r1 = await once(f.fx, { inject: false });
+  assert.equal(r1.kind === 'change' && r1.outcome.outcome, 'live');
+  const r2 = await once(f.fx, { inject: false });
+  assert.equal(r2.kind, 'cap');
+  assert.deepEqual(f.measures.map((m) => m.cand), [shaOf(1)], 'measured on the next tick, not the next day');
+  assert.deepEqual(changeRecords(f.outcomes).map((x) => [x.mission, x.verdict]), [['M-1', 'kept']]);
+  assert.ok(f.calls.includes('recordOutcome:kept'));
+  // a reverted verdict on the cap tick: the revert is filed (claimed at the next claim the cap allows)
+  const g = fake({ ...liveWorld(), missions: [], outcomes: [SWITCH_ON], config: outCfg({ changesPerDay: 1 }), measure: (o) => ({ kind: 'ok', metrics: abMetrics(o.cand, o.base!, { slow: 'missions' }) }) });
+  assert.equal((await once(g.fx, { inject: false })).kind, 'cap');
+  assert.deepEqual(g.revertsFiled, [{ mission: 'M-1', commit: LIVE, bySystem: 'evolve-outcome', why: 'slower' } as never]);
+  // liveWorld's claim is today's: the day cap of 1 is reached; each stop keeps the measure off
+  for (const s of [{ config: outCfg({ changesPerDay: 1, paused: true, pauseReason: 'owner looks' }) }, { config: outCfg({ changesPerDay: 1 }), paused: () => 'paused by the owner' },
+    { config: outCfg({ changesPerDay: 1 }), quota: { until: T0 + 3_600_000, reason: 'limit' } }, { config: outCfg({ changesPerDay: 1 }), halted: () => ({ halted: true, reason: 'run halt' }) }] as Partial<Script>[]) {
+    const h = fake({ ...liveWorld(), missions: [], outcomes: [SWITCH_ON], ...s });
+    await once(h.fx, { inject: false });
+    assert.equal(h.measures.length, 0, JSON.stringify(Object.keys(s)));
+    assert.deepEqual(changeRecords(h.outcomes), []);
+  }
+});
+
+test('C5: no Guard measure starts under a run halt (outcome check and chat check); the halt is read once, not every tick; measured once it is lifted', async () => {
+  let halt = true;
+  const halted = () => (halt ? { halted: true, reason: 'run halt: owner' } : { halted: false });
+  // the day cap (no `next`): the outcome check and the chat check would both measure; one `halted` read for both and every later tick
+  const f = fake({ ...liveWorld(), missions: [], outcomes: [SWITCH_ON], config: outCfg({ changesPerDay: 1, chatCheckEnabled: true }), halted,
+    guardState: () => ({ activeSha: LIVE, previousSha: BASE }), measure: (o) => ({ kind: 'ok', metrics: o.chatOnly ? chatMetrics(o.cand, 4) : abMetrics(o.cand, o.base!) }) });
+  for (let i = 0; i < 4; i++) {
+    assert.equal((await once(f.fx, { inject: false })).kind, 'cap');
+    f.advance(60_000);
+  }
+  assert.equal(f.measures.length, 0);
+  assert.deepEqual(f.outcomes.filter((x) => x.kind !== 'switch'), [], 'skipped quietly: nothing recorded');
+  assert.equal(f.calls.filter((c) => c === 'halted').length, 1, 'no halted container per tick');
+  // lifted: read again after HALT_RECHECK_MS, then both measures run
+  halt = false;
+  f.advance(HALT_RECHECK_MS);
+  await once(f.fx, { inject: false });
+  assert.deepEqual(f.measures.map((m) => (m.chatOnly ? 'chat' : m.cand)), [LIVE, 'chat']);
+  assert.equal(changeRecords(f.outcomes)[0].verdict, 'kept');
+  // a plain tick: the outcome check reads the halt before its measure (next would only see it after)
+  let h2 = true;
+  const g = fake({ ...liveWorld(), missions: [mission('M-2')], outcomes: [SWITCH_ON], config: outCfg(), halted: () => (h2 ? { halted: true, reason: 'run halt' } : { halted: false }) });
+  const r = await once(g.fx, { inject: false });
+  assert.equal(r.kind, 'halted');
+  assert.equal(g.measures.length, 0);
+  h2 = false;
+  g.advance(HALT_RECHECK_MS);
+  const r2 = await once(g.fx, { inject: false });
+  assert.equal(g.measures.length, 1);
+  assert.equal(r2.kind === 'change' && r2.outcome.mission, 'M-2');
 });

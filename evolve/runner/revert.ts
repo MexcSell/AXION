@@ -120,10 +120,29 @@ export async function fileRevertRequest(fx: RunnerEffects, cfg: CliConfig): Prom
   return null;
 }
 
-/** the `reverted` churn entry of a revert that went live (runChange, approve, settle): once per commit; a failure is logged */
+/**
+ * Step 6 (S6-R10, F1; controller ruling C1): is the reverted commit an outcome demo (`once --inject-slowdown | --inject-chat-break`)? Its
+ * runner-history lines carry injectKind 'outcome' (the claim line has no commit), or outcomes.jsonl's record of the commit carries `demo`
+ * (it outlives the history trim). A source that cannot be read is skipped: at worst a demo's churn entry is written, never a real one lost.
+ */
+export async function isOutcomeDemo(fx: RunnerEffects, mission: string, commit: string): Promise<boolean> {
+  try {
+    if ((await fx.readHistory()).some((e) => e.mission === mission && e.injectKind === 'outcome' && (e.commit === undefined || e.commit === commit))) return true;
+  } catch { /* the outcome records below */ }
+  try {
+    if ((await fx.readOutcomes()).some((x) => x.kind === 'change' && x.commit === commit && x.demo !== undefined)) return true;
+  } catch { /* neither can be read: not known as a demo */ }
+  return false;
+}
+
+/**
+ * the `reverted` churn entry of a revert that went live (runChange, approve, settle): once per commit; a failure is logged. Never for an
+ * outcome demo's revert: a demo is injected and stays out of every evidence and limit (S6-R10), so two demo reverts never block an area
+ */
 export async function recordReverted(fx: RunnerEffects, r: RevertOf | undefined): Promise<void> {
   if (!r || typeof r !== 'object' || typeof r.mission !== 'string' || !MISSION_RE.test(r.mission) || typeof r.commit !== 'string' || !SHA_RE.test(r.commit)) return;
   try {
+    if (await isOutcomeDemo(fx, r.mission, r.commit)) { fx.log(`the revert of ${short(r.commit)} (${r.mission}) undid an outcome demo: no churn entry (S6-R10)`); return; }
     if ((await fx.readChurn()).some((x) => x.kind === 'reverted' && x.commit === r.commit)) return;
     // an empty patch id is kept (patch-id failed): the area count and the "already reverted" check need the entry anyway
     const areas = Array.isArray(r.areas) ? r.areas.filter((a) => typeof a === 'string') : [];

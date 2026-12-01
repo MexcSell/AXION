@@ -2,7 +2,9 @@
 // S6-P2, P4, P11, P14, P18). The pure rule and helpers are in outcome.ts; this file is the tick that uses them, the daily chat check and
 // `axion-evolve measure`. Every effect comes in through RunnerEffects (effects.ts).
 //
-// outcomeTick (loop.ts: after the Settings pause check, before the thumbs revert and `next`, never on an inject run):
+// outcomeTick (loop.ts: after the Settings pause check, before the thumbs revert and `next`, and on the day cap (controller ruling C3:
+// measuring is not new work); never on an inject run, never while Settings › Evolution is paused; no Guard measure starts while a run
+// halt is active (C5: runHalted, read once and then not again for 10 min, so a halt costs no container per tick)):
 //   C6: nothing at all unless `config` reports `outcomeEnabled` as a boolean (an older image never sees a step 6 field or command).
 //   The switch as `config` reports it is recorded in outcomes.jsonl when it differs from the last record (a switch-on restarts the brake).
 //   1. the pending change: the newest went-live record (R41), when neither outcomes.jsonl nor runner-history has an outcome for it.
@@ -75,6 +77,9 @@ const PERSONA_MAX = 40;
 const VERDICTS: readonly string[] = ['kept', 'reverted', 'error', 'skipped'];
 const SHA_RE = /^[0-9a-f]{40}$/;
 const MISSION_RE = /^M-\d{1,9}$/;
+
+/** controller ruling C5: after a run halt was seen, no Guard measure starts and the halt is not read again for this long (no container per tick) */
+export const HALT_RECHECK_MS = 10 * 60_000;
 
 const msg = (e: unknown) => (e instanceof Error ? e.message : String(e));
 const short = (sha: string) => sha.slice(0, 12);
@@ -178,6 +183,24 @@ async function writeMission(x: Ctx, mission: string, commit: string, rec: Outcom
   }
 }
 
+/** per process: until when a run halt seen keeps the Guard measures off (C5) */
+const haltSeen = new WeakMap<RunnerEffects, number>();
+
+/**
+ * Controller ruling C5: no Guard measure (outcome check, daily chat check) starts while a run halt (run_halts) is active. Read with the
+ * mission CLI's `halted` only right before a measure would start; a halt seen (or a failed check: fail closed) keeps the measures off for
+ * HALT_RECHECK_MS without reading it again, so a halt costs no container per tick. The caller skips quietly and retries at a later tick.
+ */
+export async function runHalted(fx: RunnerEffects): Promise<boolean> {
+  const until = haltSeen.get(fx);
+  if (until !== undefined && fx.now() < until) return true;
+  const h = await fx.missions.halted();
+  if (!h.halted) { haltSeen.delete(fx); return false; }
+  haltSeen.set(fx, fx.now() + HALT_RECHECK_MS);
+  fx.log(`outcome check and chat check: a run halt is active (${(h.reason ?? 'halted').slice(0, 120)}); no Guard measure starts, read again in ${HALT_RECHECK_MS / 60_000} min`);
+  return true;
+}
+
 /** per process: the failed filings of a needed revert, by commit */
 const revertTries = new WeakMap<RunnerEffects, Map<string, number>>();
 
@@ -253,6 +276,8 @@ function outcomeLine(rec: OutcomeRecord): Omit<HistoryEntry, 'at'> {
 export async function outcomeTick(fx: RunnerEffects, o: { cfg: CliConfig; limits?: OutcomeLimits }): Promise<{ measured: boolean }> {
   const st = outcomeState(o.cfg);
   if (!st.supported) return { measured: false };
+  // C3: the tick also calls it on the day cap, before its own Settings pause check: measuring stops while Settings › Evolution is paused
+  if (o.cfg.settings?.paused === true) return { measured: false };
   const res = { measured: false };
   let secrets: string[] = [];
   try {
@@ -316,6 +341,8 @@ async function tick(fx: RunnerEffects, enabled: boolean, limits: OutcomeLimits, 
   }
   const chat = isChatChange(files);
   const personas = chat && personaCapLeft(records, fx.now()) > 0;
+  // C5: never a Guard measure under a run halt (quietly: nothing recorded, the next ticks try again)
+  if (await runHalted(fx)) return;
   res.measured = true;
   fx.log(`outcome check: measuring ${wl.mission} (${short(wl.commit)} against ${short(base!)}${personas ? ', with the personas' : chat ? ', journeys only: the persona cap of today is used up' : ''})`);
   const a = await measureWaiting(fx, { cand: wl.commit, base: base!, ...(personas ? { personas: true } : {}) });
@@ -399,11 +426,9 @@ export async function chatCheckTick(fx: RunnerEffects, o: { cfg: CliConfig; now:
     secrets = await fx.secrets().catch(() => [] as string[]);
     if (secrets.length === 0) { fx.log('chat check skipped: the secrets cannot be read, so nothing could be redacted'); return null; }
     const red = (s: string, n = REASON_MAX) => cleanText(s, secrets, n);
-    if (!o.force) {
-      // the day-cap tick comes before the tick's own halt and Settings pause checks: read the run halt here (once a day at most)
-      const hl = await fx.missions.halted();
-      if (hl.halted) return null;
-    }
+    // C5: never a Guard measure under a run halt (the day-cap tick comes before `next`'s own halt check); a halt seen is not read again
+    // for HALT_RECHECK_MS (no container per tick)
+    if (!o.force && await runHalted(fx)) return null;
     const gs = await fx.guardState();
     if (!gs?.activeSha || !SHA_RE.test(gs.activeSha)) { fx.log('chat check skipped: state.json names no live commit'); return null; }
     if (await fx.guardBusy()) { fx.log('chat check: the Guard is busy; tried again at a later idle tick'); return null; }

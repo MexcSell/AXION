@@ -1615,6 +1615,16 @@ async function tickBody(fx: RunnerEffects, inject: boolean, cadence: boolean, t:
   if (streak !== null) return { kind: 'paused', reason: streak };
   const count = claimsToday(h, fx.now());
   if (count >= limits.changesPerDay) {
+    // step 6 (controller ruling C3): measuring is not new work: the change that went live last is measured on the day cap too (outcomeTick
+    // checks the Settings pause and, before a measure, the run halt itself; PAUSED and the quota pause were read above). A revert it files
+    // waits for a claim like any mission. Never on an inject run; the pauses are read again after a measurement
+    if (!inject && (await outcomeTick(fx, { cfg: await config() })).measured) {
+      if (fx.stopping()) return { kind: 'idle' };
+      const pc = await fx.paused();
+      if (pc !== null) return { kind: 'paused', reason: pc.trim() };
+      const qc = await quotaReason(fx);
+      if (qc !== null) return { kind: 'paused', reason: qc };
+    }
     // step 6 (S6-P18): the day cap is an idle tick for the daily chat check too (it checks the switch, the day, the Settings pause and
     // the run halt itself); never on an inject run
     if (!inject) await chatCheckTick(fx, { cfg: await config(), now: fx.now() });
