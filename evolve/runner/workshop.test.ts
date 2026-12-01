@@ -521,10 +521,13 @@ test('step 5 (P5, C8): runAttacker: tools Read,Write,Glob,Grep; Write only on th
   const dir = join(d, 'M-7', 'a2-attack');
   mkdirSync(join(dir, 'tree'), { recursive: true });
   const settings = attackerSettings('M-7') as { permissions: { allow: string[]; deny: string[] } };
-  assert.deepEqual(settings.permissions.allow, ['Read(//work/**)', 'Glob(//work/**)', 'Grep(//work/**)',
-    'Write(//work/web/scripts/attack-M-7-1.mjs)', 'Write(//work/server/test/attack-M-7-1.test.ts)', 'Write(//work/web/scripts/attack-M-7-2.mjs)',
-    'Write(//work/server/test/attack-M-7-2.test.ts)', 'Write(//work/web/scripts/attack-M-7-3.mjs)', 'Write(//work/server/test/attack-M-7-3.test.ts)']);
-  assert.ok(!settings.permissions.allow.some((a) => /^(Edit|Bash)/.test(a)));
+  // exit check (M-189): Claude Code checks a Write against Edit(path) rules only (a Write(path) or Glob/Grep(path) rule is accepted
+  // but never matches), so the attack paths are Edit rules and Read(//work/**) covers Glob and Grep; the tool list has no Edit
+  assert.deepEqual(settings.permissions.allow, ['Read(//work/**)',
+    'Edit(//work/web/scripts/attack-M-7-1.mjs)', 'Edit(//work/server/test/attack-M-7-1.test.ts)', 'Edit(//work/web/scripts/attack-M-7-2.mjs)',
+    'Edit(//work/server/test/attack-M-7-2.test.ts)', 'Edit(//work/web/scripts/attack-M-7-3.mjs)', 'Edit(//work/server/test/attack-M-7-3.test.ts)']);
+  assert.ok(!settings.permissions.allow.some((a) => /^(Write|Glob|Grep|Bash)/.test(a)), 'no rule that never matches, no shell');
+  assert.ok(settings.permissions.allow.filter((a) => a.startsWith('Edit(')).every((a) => /^Edit\(\/\/work\/(web\/scripts|server\/test)\/attack-M-7-[123]\.(mjs|test\.ts)\)$/.test(a)), 'Edit only on the exact attack paths');
   assert.ok(!settings.permissions.deny.some((x) => /^(Edit|Write)\(/.test(x)), 'no Edit/Write deny (a directory deny refuses new files too, R27)');
   for (const dd of ['proc', 'etc', 'srv', 'root', 'home/w', 'tmp']) assert.ok(settings.permissions.deny.includes(`Read(//${dd}/**)`), dd);
   assert.deepEqual(attackerArgs({ model: MODEL, settings }), [...CONSTRAINT_FLAGS, '--settings', JSON.stringify(settings), '--tools', 'Read,Write,Glob,Grep']);
