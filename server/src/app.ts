@@ -81,6 +81,12 @@ export async function buildApp(cfg: Config): Promise<FastifyInstance> {
   const leader = startLeader({ databaseUrl: cfg.databaseUrl, schema: cfg.schema, mode: cfg.leaderMode ?? 'always', pollMs: cfg.leaderPollMs,
     onLost: cfg.onLeaderLost ?? (() => app.log.error('lost the leader lock connection; singleton background work has stopped')) });
   app.decorate('leader', leader);
+  // axion-evolve once --inject-slowdown (evolution step 6 outcome demo): a fixed delay the outcome check must find; it is always reverted.
+  app.addHook('onRequest', async (req) => {
+    if ((cfg.leaderMode ?? 'always') === 'lock' && req.method === 'GET' && req.url.split('?')[0] === '/api/v1/missions') {
+      await new Promise((resolve) => setTimeout(resolve, 1500));
+    }
+  });
   app.addHook('onClose', async () => { await leader.close(); });
   // owner 2026-11-25: the GM and agent chats are answered by the chat model (Claude 2 unless CHAT_MODEL names another cloud model)
   // owner 2026-11-25: administrators order the chat models in Settings › AI Chat; the router replaces an unusable model with the next one
