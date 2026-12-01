@@ -20,7 +20,12 @@ export function useApprovalQuality(windowDays: number, admin: boolean): QualityS
       api<{ quality: ApprovalQualityDto }>('GET', `/approvals/quality${q}`),
       admin ? api<ApproverQualityBody>('GET', `/approvals/quality/approvers${q}`) : Promise.resolve(null),
     ]).then(([a, p]) => { if (live) setSt({ agg: a.quality, approvers: p, error: null, for: key }); })
-      .catch((e) => { if (live) setSt((x) => ({ ...x, error: e instanceof ApiFailure ? e.message : 'Something went wrong.', for: key })); });
+      .catch((e) => {
+        if (!live) return;
+        const error = e instanceof ApiFailure ? e.message : 'Something went wrong.';
+        // Keep the numbers only when they belong to this same window (a failed retry); another window's numbers must not show here.
+        setSt((x) => (x.for === key ? { ...x, error } : { agg: null, approvers: null, error, for: key }));
+      });
     return () => { live = false; };
   }, [windowDays, admin, tick, key]);
   const retry = useCallback(() => setTick((n) => n + 1), []);
