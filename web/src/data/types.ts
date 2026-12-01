@@ -1,4 +1,4 @@
-import type { EvolveAttack } from '../../../shared/contracts/src/evolve-loop';
+import type { EvolveAttack, EvolveOutcomeRecord } from '../../../shared/contracts/src/evolve-loop';
 
 export type RoleKey =
   | 'manager' | 'research' | 'analytics' | 'dev' | 'ops' | 'security' | 'comms' | 'planning'
@@ -83,6 +83,11 @@ export interface EvolveInfo {
    * written, defects found and invalid files. Overwritten by each attempt, never cleared
    */
   attack?: EvolveAttack;
+  /**
+   * step 6 (S6-P3): the outcome check's record of this change once it is live (EvolveOutcomeRecord in shared/contracts/src/evolve-loop.ts): the verdict,
+   * its reason and the deciding numbers. Written only by the host runner's `outcome` command; absent while the check has not run
+   */
+  outcome?: EvolveOutcomeRecord;
   /** step 4.1 (F1): an injected demo run of the runner (`once --inject-failure`, `--inject-vacuous`): never evidence for self-improvement; not rendered */
   injected?: true;
   /** earlier changes of this mission (a re-claim after one ended without going live), oldest first, at most 5; not rendered */

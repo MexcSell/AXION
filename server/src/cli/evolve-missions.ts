@@ -24,6 +24,10 @@
  *   file --origin idea   stdin IdeaInfo → {id}   the GM's idea (IDEA_LIMITS) as an improve mission of the first approved admin, staffed to the end
  *   file --origin revert --of <M-id> --commit <40-hex> --by <user id> → {id} | exit 1 {error:'not_live'} | {error:'revert_exists', id}
  *                                    a thumbs-down revert of a live change, owned by the voter (an approved admin), staffed to the end
+ *   file --origin revert --of <M-id> --commit <40-hex> --by-system evolve-outcome [--why broken|slower|console|chat|demo]   (step 6, S6-R14)
+ *                                    the same, filed by the outcome check: owned by the first approved admin, requested_by 'evolve-outcome', the text
+ *                                    names the outcome check and never a person; audited as evolve.revert.outcome by axion-evolve. Exactly one of
+ *                                    --by and --by-system (both, or another system name, is exit 2); --why only with --by-system
  *   config                         → {settings: EvolveSettings|null (null: no row), revertRequests: [{mission, commit, by}] (≤5), queuedIdeas}
  *   signals                        → {halts: [{scope, target, halted, reason, at}] (newest 5), missions: [{id, title, origin, state, status, updatedAt,
  *                                    revertOf?}] (newest 30 improve missions)}   no mission text, no member data
@@ -32,7 +36,8 @@
  *   settings-pause [--by <admin username>]  stdin {reason}  → {ok:true, settings}   the Settings › Evolution pause, as that admin (default: the
  *   settings-resume [--by <admin username>]                 → {ok:true, settings}   first approved admin); audited "set from the host by Claude Code"
  *   settings-set [--by <admin username>]    stdin {ideasEnabled?, changesPerDay?, wallMinutes?, engineerMinutes?, rollbacksToPause?,
- *                                                  selfImproveEnabled?, benchCyclesPerDay? (0..2), attackerEnabled? (step 5)} → {ok:true, settings}
+ *                                                  selfImproveEnabled?, benchCyclesPerDay? (0..2), attackerEnabled? (step 5),
+ *                                                  outcomeEnabled?, chatCheckEnabled? (step 6)} → {ok:true, settings}
  *
  * Step 4 (strategy as data, the replay benchmark; migration 0067). Every stdin is one JSON object; unknown keys are exit 2.
  *   claimable                      → {claimable: boolean} | {claimable:false, halted:true, reason}   whether `next` would claim now; reads only
@@ -68,6 +73,19 @@
  *                                    never in `clear` (each attempt overwrites it)
  *   sync                            runner.attacks? {survived, defect, invalid, error, sinceDays: 7} (the 7-day counts)
  *
+ * Step 6 (the outcome check; migration 0069). Every new field is optional on input, so an older runner keeps working against this image (C6):
+ *   config / settings-set           settings.outcomeEnabled, settings.chatCheckEnabled (both off by default, S6-R7; the brake S6-R6 sets outcomeEnabled false)
+ *   outcome <M-id>  stdin {commit, outcome: EvolveOutcomeRecord} → {ok:true, id} | exit 1 {error:'no_such_mission'|'not_improve'|'not_live'}   (S6-P3)
+ *                                    writes evolve.outcome {verdict, reason, rule?, journey?, numbers?, personas?, personasSkipped?, demo?, revert?, at} only
+ *                                    on a mission whose evolve.state is live and whose evolve.commit equals `commit`; written again, it replaces the record
+ *                                    (e.g. to add the revert mission once it is filed). progress and finish never take an outcome
+ *   chat-alert      stdin {at: ISO, score: 0..5 | null, failed: int} → {ok:true, created, id}   (S6-P10) one admins-only warning notification (route
+ *                                    /evolve) per `at`; the same `at` again creates nothing ({created:false, id: the first one's})
+ *   sync                            runner.outcomes? {kept, reverted, error, skipped, sinceDays: 7} (the 7-day counts) and runner.chat? {series: [{day, score|null,
+ *                                    failed}] (≤ 30), last: {at, score, failed, answers: [{persona, turn 1..3, question, answer, score 1..5|null, failed, why}] (≤ 9)} | null}
+ *                                    (texts at most EVOLVE_CHAT_BOUNDS: question 300, answer 600, why 200, persona 40; one over is exit 2, so the runner clips first)
+ *   strategy-evidence               each mission gains outcome: kept|reverted|skipped|error|null
+ *
  * Texts from the runner and the agents are stored verbatim (never interpreted), cut to fixed lengths (see CAPS). Every write takes the
  * mission row lock first (`select … for update`) and merges into the row it read; state changes use system actions only.
  * Strings are cut on a code-point boundary (never between the halves of a surrogate pair); NUL and lone surrogates are refused (exit 2),
@@ -81,6 +99,7 @@ import { pathToFileURL } from 'node:url';
 import { z } from 'zod';
 import { makePool, tx, type Db, type Tx } from '../db.ts';
 import { advisoryXactLock } from '../locks.ts';
+import { createNotification } from '../notifications/routes.ts';
 import { emit } from '../events/hooks.ts';
 import { audit } from '../audit.ts';
 import { transition, type MissionAction, type MissionStatus } from '../missions/machine.ts';
@@ -92,8 +111,8 @@ import { readSettings, writeSettings, setPause, upsertChanges, writeRunnerStatus
   activeStrategy, listStrategies, seedStrategy, insertCandidate, decideStrategy, activateStrategy, startBenchRun, recordBenchResult, endBenchRun, cachedBenchRun,
   benchRunsToday, strategyEvidence } from '../evolve-loop/store.ts';
 import { SettingsIn, PauseReason } from '../evolve-loop/schemas.ts';
-import { EVOLVE_OUTCOMES, EVOLVE_ORIGINS, EVOLVE_ATTACK_OUTCOMES, EVOLVE_PAUSE_REASON_MAX, STRATEGY_SLOT_MAX, BENCH_SPLITS, BENCH_PURPOSES, type EvolveRunnerStatus, type EvolveSettings,
-  type StrategyBench } from '../../../shared/contracts/src/evolve-loop.ts';
+import { EVOLVE_OUTCOMES, EVOLVE_ORIGINS, EVOLVE_ATTACK_OUTCOMES, EVOLVE_PAUSE_REASON_MAX, STRATEGY_SLOT_MAX, BENCH_SPLITS, BENCH_PURPOSES, EVOLVE_VERDICTS, EVOLVE_OUTCOME_RULES,
+  EVOLVE_OUTCOME_DEMOS, EVOLVE_REVERT_WHY, EVOLVE_CHAT_BOUNDS, EVOLVE_OUTCOME_BOUNDS, type EvolveRunnerStatus, type EvolveSettings, type EvolveRevertWhy, type StrategyBench } from '../../../shared/contracts/src/evolve-loop.ts';
 import type { EvolveInfo, EvolveState, IdeaInfo } from '../../../web/src/data/types.ts';
 
 const TENANT = 't-1';
@@ -132,6 +151,13 @@ const str = () => z.string().refine(storable, 'contains NUL or a lone surrogate 
 const cut = (n: number) => str().transform((s) => clip(s, n));
 const list = z.array(cut(CAPS.path)).transform((a) => a.slice(0, CAPS.list));
 const sha = z.string().regex(/^[0-9a-f]{7,64}$/, 'a lowercase hex commit id');
+/**
+ * An ISO time exactly as toISOString writes it, in the years 1970..9999. Postgres timestamptz refuses some 4-digit years toISOString
+ * writes (year 0 → 22008), and one such row would fail the whole sync batch, so the bound is checked here (the round trip refuses
+ * impossible dates such as 02-30).
+ */
+const isoTime = z.string().regex(/^(?:19[7-9]\d|[2-9]\d{3})-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z$/)
+  .refine((s) => Date.parse(s) >= 0 && new Date(s).toISOString() === s, 'an ISO time in the years 1970..9999');
 const attackCount = z.number().int().min(0).max(999);
 /** Partial<EvolveInfo>, field for field (`satisfies` fails tsc when a key is missing or extra); unknown keys are refused. */
 const EVOLVE_SHAPE = {
@@ -149,16 +175,25 @@ const EVOLVE_SHAPE = {
   // S5-R13: `attempt`, optional, is the attempt the attack belongs to)
   attack: z.object({ outcome: z.enum(EVOLVE_ATTACK_OUTCOMES), files: attackCount, found: attackCount, invalid: attackCount,
     attempt: z.number().int().min(1).max(3).optional() }).strict(),
+  // step 6 (S6-P3): the outcome check's record of a live change. Written only by the `outcome` command (progress and finish refuse it: ProgressEvolve)
+  outcome: z.object({
+    verdict: z.enum(EVOLVE_VERDICTS), reason: cut(EVOLVE_OUTCOME_BOUNDS.reason), rule: z.enum(EVOLVE_OUTCOME_RULES).optional(), journey: str().max(EVOLVE_OUTCOME_BOUNDS.journey).optional(),
+    numbers: z.record(str().max(EVOLVE_OUTCOME_BOUNDS.numberKey), z.number()).refine((o) => Object.keys(o).length <= EVOLVE_OUTCOME_BOUNDS.numbers, 'too many numbers').optional(),
+    personas: z.boolean().optional(), personasSkipped: z.literal('cap').optional(), demo: z.enum(EVOLVE_OUTCOME_DEMOS).optional(),
+    revert: z.object({ mission: z.string().regex(/^M-\d{1,9}$/) }).strict().optional(), at: isoTime,
+  }).strict(),
 } satisfies Record<Exclude<keyof EvolveInfo, 'history'>, z.ZodType>; // history is the CLI's own (a re-claim), never input
 const EvolvePatch = z.object(EVOLVE_SHAPE).partial().strict();
+/** what `progress` and `finish` take: no outcome (the `outcome` command alone writes it, and only on a live change) */
+const ProgressEvolve = EvolvePatch.omit({ outcome: true }).strict();
 // `finish` sets the end state itself (the outcome decides); a given rejected/rolled_back state of a failed change is kept
-const FinishEvolve = EvolvePatch.extend({ state: z.enum(['claimed', 'working', 'checking', 'deploying', 'rejected', 'rolled_back', 'failed', 'live', 'needs_owner']).optional() }).strict();
-type _Fits = [z.infer<typeof EvolvePatch>, z.infer<typeof FinishEvolve>] extends [Partial<EvolveInfo>, Partial<EvolveInfo>] ? true : never;
+const FinishEvolve = ProgressEvolve.extend({ state: z.enum(['claimed', 'working', 'checking', 'deploying', 'rejected', 'rolled_back', 'failed', 'live', 'needs_owner']).optional() }).strict();
+type _Fits = [z.infer<typeof EvolvePatch>, z.infer<typeof ProgressEvolve>, z.infer<typeof FinishEvolve>] extends [Partial<EvolveInfo>, Partial<EvolveInfo>, Partial<EvolveInfo>] ? true : never;
 const _fits: _Fits = true; void _fits;
 const line = (n: number) => str().min(1).transform((s) => clip(s, n));
 /** the change fields of one attempt; `progress` may remove them (`clear`) when the next attempt starts */
 const ATTEMPT_FIELDS = ['commit', 'filesChanged', 'diffStat', 'report', 'checks', 'guard', 'hits'] as const satisfies readonly (keyof EvolveInfo)[];
-const ProgressIn = z.object({ by: line(CAPS.by), text: line(CAPS.text), evolve: EvolvePatch, clear: z.array(z.enum(ATTEMPT_FIELDS)).max(ATTEMPT_FIELDS.length).optional() }).strict();
+const ProgressIn = z.object({ by: line(CAPS.by), text: line(CAPS.text), evolve: ProgressEvolve, clear: z.array(z.enum(ATTEMPT_FIELDS)).max(ATTEMPT_FIELDS.length).optional() }).strict();
 const FinishIn = z.object({ outcome: z.enum(['completed', 'failed', 'needs_owner', 'requeue', 'noop']), text: line(CAPS.text), evolve: FinishEvolve }).strict();
 type Patch = Partial<EvolveInfo>;
 
@@ -378,7 +413,7 @@ async function file(argv: string[], io: CliIo) {
     const origin = flag(argv, '--origin');
     if (origin === 'idea') return fileIdea(io);
     if (origin === 'revert') return fileRevert(argv, io);
-    throw usage('file --origin idea | file --origin revert --of <mission id> --commit <40-hex> --by <user id>');
+    throw usage('file --origin idea | file --origin revert --of <mission id> --commit <40-hex> (--by <user id> | --by-system evolve-outcome [--why broken|slower|console|chat|demo])');
   }
   const owner = flag(argv, '--owner'), text = flag(argv, '--text');
   if (!owner || text === undefined) throw usage('file --owner <user name> --text <mission text>');
@@ -436,27 +471,54 @@ async function fileIdea(io: CliIo) {
 }
 
 class RevertExists extends Error {}
+/** S6-R14: the one system requester the CLI accepts for a revert (`--by-system`) */
+const SYSTEM_REQUESTER = 'evolve-outcome';
+/** what the outcome check found, in the words of the revert mission's text (never a person) */
+const WHY_TEXT: Record<EvolveRevertWhy, string> = {
+  broken: 'a page that worked before no longer works',
+  slower: 'a page that loaded fast before is now clearly slower',
+  console: 'new browser errors appeared on a page',
+  chat: 'the answers in the chat got clearly worse',
+  demo: 'it is the planted change of an outcome demo, which exists to be reverted',
+};
 async function fileRevert(argv: string[], io: CliIo) {
   const of = flag(argv, '--of'), commit = flag(argv, '--commit'), by = flag(argv, '--by');
-  if (!of || !commit || !by) throw usage('file --origin revert --of <mission id> --commit <40-hex> --by <user id>');
+  const USAGE = 'file --origin revert --of <mission id> --commit <40-hex> (--by <user id> | --by-system evolve-outcome [--why broken|slower|console|chat|demo])';
+  const system = argv.includes('--by-system');
+  if (!of || !commit || (!by && !system)) throw usage(USAGE);
+  if (system && (argv.includes('--by') || flag(argv, '--by-system') !== SYSTEM_REQUESTER)) throw usage(`--by-system takes only ${SYSTEM_REQUESTER}, and never together with --by`);
+  let why: EvolveRevertWhy | undefined;
+  if (argv.includes('--why')) {
+    const w = flag(argv, '--why');
+    if (!system || !EVOLVE_REVERT_WHY.includes(w as EvolveRevertWhy)) throw usage(`--why takes ${EVOLVE_REVERT_WHY.join('|')} and only with --by-system`);
+    why = w as EvolveRevertWhy;
+  }
   if (!/^M-\d{1,9}$/.test(of)) throw usage(`not a mission id: ${of.slice(0, 40)}`);
   if (!/^[0-9a-f]{40}$/.test(commit)) throw usage('--commit must be a full 40-hex commit id');
-  if (by.length > 120 || !storable(by)) throw usage('--by must be a user id');
-  const u = (await io.pool.query('select id, name, role, status from users where tenant_id=$1 and id=$2', [TENANT, by])).rows[0];
-  if (!u) throw refuse({ error: 'no_such_owner' });
-  if (u.role !== 'admin' || u.status !== 'approved') throw refuse({ error: 'owner_not_admin' });
+  let u: { id: string; name: string };
+  if (system) u = await firstAdmin(io.pool);
+  else {
+    if (by!.length > 120 || !storable(by!)) throw usage('--by must be a user id');
+    const v = (await io.pool.query('select id, name, role, status from users where tenant_id=$1 and id=$2', [TENANT, by])).rows[0];
+    if (!v) throw refuse({ error: 'no_such_owner' });
+    if (v.role !== 'admin' || v.status !== 'approved') throw refuse({ error: 'owner_not_admin' });
+    u = v;
+  }
   let id: string;
   try {
     id = await tx(io.pool, async (c) => {
       const r = await lockMission(c, of);
       const e = r?.presentation?.evolve as EvolveInfo | undefined;
       if (!r || r.kind !== 'improve' || e?.state !== 'live' || e.commit !== commit || r.presentation?.origin === 'revert') throw refuse({ error: 'not_live' });
-      const text = `Undo change ${commit.slice(0, 12)} of ${of} ("${r.title}"): ${u.name} gave it a thumbs-down. The runner reverts that commit on top of the live code; the revert goes through the same checks.`;
+      const text = system
+        ? `Undo change ${commit.slice(0, 12)} of ${of} ("${r.title}"): the outcome check measured it after it went live and found that ${why ? WHY_TEXT[why] : 'it is worse than the code before it'}. The runner reverts that commit on top of the live code; the revert goes through the same checks.`
+        : `Undo change ${commit.slice(0, 12)} of ${of} ("${r.title}"): ${u.name} gave it a thumbs-down. The runner reverts that commit on top of the live code; the revert goes through the same checks.`;
       const nid = await createMission(c, { tenantId: TENANT, owner: { id: u.id, name: u.name }, text, files: [], shared: false, improve: true,
-        actor: ACTOR, actorKind: 'system', correlationId: `evolve-revert-${of}`, presentation: { origin: 'revert', revertOf: { mission: of, commit }, filedBy: 'thumbs-down' },
-        title: clip(`Revert: ${r.title}`, 160) });
+        actor: ACTOR, actorKind: 'system', correlationId: `evolve-revert-${of}`,
+        presentation: { origin: 'revert', revertOf: { mission: of, commit }, filedBy: system ? SYSTEM_REQUESTER : 'thumbs-down' }, title: clip(`Revert: ${r.title}`, 160) });
       // at most one revert per commit: a second request rolls this whole transaction back (the mission above included)
-      if (await recordRevert(c, TENANT, { commit, ofMission: of, missionId: nid, by: u.id }) === 'exists') throw new RevertExists();
+      if (await recordRevert(c, TENANT, { commit, ofMission: of, missionId: nid, by: system ? SYSTEM_REQUESTER : u.id }) === 'exists') throw new RevertExists();
+      if (system) await audit(c, { tenantId: TENANT, actor: ACTOR, action: 'evolve.revert.outcome', subject: nid, result: 'ok', correlationId: `evolve-revert-${of}`, detail: { of, commit, ...(why ? { why } : {}) } });
       return nid;
     });
   } catch (e) {
@@ -530,13 +592,6 @@ async function signals(io: CliIo) {
   return { halts, missions };
 }
 
-/**
- * An ISO time exactly as toISOString writes it, in the years 1970..9999. Postgres timestamptz refuses some 4-digit years toISOString
- * writes (year 0 → 22008), and one such row would fail the whole sync batch, so the bound is checked here (the round trip refuses
- * impossible dates such as 02-30).
- */
-const isoTime = z.string().regex(/^(?:19[7-9]\d|[2-9]\d{3})-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z$/)
-  .refine((s) => Date.parse(s) >= 0 && new Date(s).toISOString() === s, 'an ISO time in the years 1970..9999');
 const int4 = z.number().int().min(0).max(2 ** 31 - 1);
 const ChangeRowIn = z.object({
   commit: z.string().regex(/^[0-9a-f]{40}$/), at: isoTime, outcome: z.enum(EVOLVE_OUTCOMES),
@@ -544,12 +599,25 @@ const ChangeRowIn = z.object({
   testsPassed: int4.optional(), rollbackSeconds: int4.optional(), reason: cut(300).optional(),
   strategyVersion: z.number().int().min(1).max(999_999_999).optional(), // step 4 (P4): from the runner-history claim line
 }).strict() satisfies z.ZodType<ChangeRow>;
+/** a UTC day as the runner's chat series writes it (YYYY-MM-DD, a real date) */
+const chatDay = z.string().regex(/^\d{4}-\d\d-\d\d$/).refine((d) => { const t = Date.parse(`${d}T00:00:00.000Z`); return Number.isFinite(t) && new Date(t).toISOString().startsWith(d); }, 'a real date');
+const chatCount = z.number().int().min(0).max(999);
 const RunnerIn = z.object({
   at: isoTime, paused: cut(EVOLVE_PAUSE_REASON_MAX).nullable(), quotaUntil: isoTime.nullable(), streak: int4, changesToday: int4,
   limits: z.object({ changesPerDay: int4, wallMinutes: int4, engineerMinutes: int4, rollbacksToPause: int4, ideasEnabled: z.boolean() }).strict(),
   blockedAreas: list, lastIdeaAt: isoTime.nullable(),
   // step 5: the 7-day attack counts; optional, so an older runner's status is still accepted
   attacks: z.object({ survived: int4, defect: int4, invalid: int4, error: int4, sinceDays: z.literal(7) }).strict().optional(),
+  // step 6: the 7-day outcome counts and the daily chat check (strict and bounded: a text over EVOLVE_CHAT_BOUNDS is refused, so the runner clips first)
+  outcomes: z.object({ kept: int4, reverted: int4, error: int4, skipped: int4, sinceDays: z.literal(7) }).strict().optional(),
+  chat: z.object({
+    series: z.array(z.object({ day: chatDay, score: z.number().min(0).max(5).nullable(), failed: chatCount }).strict()).max(EVOLVE_CHAT_BOUNDS.series),
+    last: z.object({
+      at: isoTime, score: z.number().min(0).max(5), failed: chatCount,
+      answers: z.array(z.object({ persona: str().min(1).max(EVOLVE_CHAT_BOUNDS.persona), turn: z.number().int().min(1).max(3), question: str().max(EVOLVE_CHAT_BOUNDS.question),
+        answer: str().max(EVOLVE_CHAT_BOUNDS.answer), score: z.number().min(1).max(5).nullable(), failed: z.boolean(), why: str().max(EVOLVE_CHAT_BOUNDS.why) }).strict()).max(EVOLVE_CHAT_BOUNDS.answers),
+    }).strict().nullable(),
+  }).strict().optional(),
 }).strict() satisfies z.ZodType<EvolveRunnerStatus>;
 const SyncIn = z.object({ changes: z.array(z.unknown()).max(500), runner: RunnerIn }).strict();
 
@@ -683,13 +751,49 @@ async function evidence(io: CliIo) {
   return { missions: await strategyEvidence(io.pool, TENANT, { since: new Date(b.since).toISOString(), exclude: b.excludeMissions, limit: b.limit ?? 30 }) };
 }
 
+// ---- evolution step 6: the outcome record of a live change, the chat alert
+
+const OutcomeIn = z.object({ commit: sha, outcome: EVOLVE_SHAPE.outcome }).strict();
+const ChatAlertIn = z.object({ at: isoTime, score: z.number().min(0).max(5).nullable(), failed: z.number().int().min(0).max(999) }).strict();
+
+/** S6-P3: `evolve.outcome` of a live mission, only for its current commit. `progress` and `finish` refuse a finished change, so this is the one door. */
+async function outcome(argv: string[], io: CliIo) {
+  const id = missionId(argv, 'outcome');
+  const b = await readJson(io, OutcomeIn);
+  return tx(io.pool, async (c) => {
+    const r = await lockMission(c, id);
+    if (!r) throw refuse({ error: 'no_such_mission' });
+    if (r.kind !== 'improve') throw refuse({ error: 'not_improve' });
+    const e = r.presentation?.evolve as EvolveInfo | undefined;
+    if (e?.state !== 'live' || e.commit !== b.commit) throw refuse({ error: 'not_live' });
+    const o = b.outcome;
+    await write(c, r, { by: ACTOR, text: clip(`Outcome check: ${o.verdict}${o.rule ? ` (${o.rule})` : ''}${o.reason ? `. ${o.reason}` : ''}`, CAPS.text), evolve: { outcome: o }, now: io.now?.() ?? Date.now() });
+    return { ok: true, id };
+  });
+}
+
+/** S6-P10: the runner cannot write notifications. One admins-only warning per `at`; the alert is audited as the runner, and that row is what dedupes. */
+async function chatAlert(io: CliIo) {
+  const b = await readJson(io, ChatAlertIn);
+  return tx(io.pool, async (c) => {
+    await advisoryXactLock(c, 'evolve-chat-alert:' + TENANT);
+    const seen = (await c.query(`select detail->>'notification' as id from audit_events where tenant_id = $1 and action = 'evolve.chat.alert' and subject = $2 limit 1`, [TENANT, b.at])).rows[0];
+    if (seen) return { ok: true, created: false, id: (seen.id ?? null) as string | null };
+    const score = b.score === null ? 'The judge could not score the answers' : `The chat scored ${b.score.toFixed(1)} out of 5`;
+    const id = await createNotification(c, { tenantId: TENANT, severity: 'warning', category: 'evolution', adminsOnly: true, route: '/evolve', title: 'Chat quality needs a look',
+      body: `${score} in the daily chat check (${b.at.slice(0, 16).replace('T', ' ')} UTC), and ${b.failed} answer${b.failed === 1 ? '' : 's'} failed. The chat check only reports: it never reverts a change. Open Evolution to read the answers.` });
+    await audit(c, { tenantId: TENANT, actor: ACTOR, action: 'evolve.chat.alert', subject: b.at, result: 'ok', correlationId: `evolve-chat-alert-${b.at}`, detail: { score: b.score, failed: b.failed, notification: id } });
+    return { ok: true, created: true, id };
+  });
+}
+
 const COMMANDS = 'halted | recover | next | progress <id> | finish <id> | approved <id> | file --owner <name> --text <text> | file --origin idea | '
-  + 'file --origin revert --of <id> --commit <sha> --by <user id> | config | signals | sync | settings-pause [--by <admin>] | settings-resume [--by <admin>] | settings-set [--by <admin>] | '
+  + 'file --origin revert --of <id> --commit <sha> (--by <user id> | --by-system evolve-outcome [--why broken|slower|console|chat|demo]) | config | signals | sync | settings-pause [--by <admin>] | settings-resume [--by <admin>] | settings-set [--by <admin>] | '
   + 'claimable | strategy-active | strategy-list | strategy-seed | strategy-candidate | strategy-decide | strategy-activate | bench-start | bench-result | bench-end | '
-  + 'bench-cached | bench-count-today | strategy-evidence';
+  + 'bench-cached | bench-count-today | strategy-evidence | outcome <id> | chat-alert';
 /** step 4: the commands that read one JSON object on stdin */
 const STEP4_STDIN = ['strategy-seed', 'strategy-candidate', 'strategy-decide', 'strategy-activate', 'bench-start', 'bench-result', 'bench-end', 'bench-cached',
-  'bench-count-today', 'strategy-evidence'];
+  'bench-count-today', 'strategy-evidence', 'outcome', 'chat-alert'];
 /** the commands that read one JSON object on stdin */
 export const readsStdin = (argv: string[]) => ['progress', 'finish', 'sync', 'settings-pause', 'settings-set', ...STEP4_STDIN].includes(argv[0])
   || (argv[0] === 'file' && flag(argv, '--origin') === 'idea');
@@ -725,6 +829,8 @@ export async function runCli(argv: string[], io: CliIo): Promise<CliResult> {
     else if (cmd === 'bench-cached') out = await benchCached(io);
     else if (cmd === 'bench-count-today') out = await benchCountToday(io);
     else if (cmd === 'strategy-evidence') out = await evidence(io);
+    else if (cmd === 'outcome') out = await outcome(argv, io);
+    else if (cmd === 'chat-alert') out = await chatAlert(io);
     else throw usage(`commands: ${COMMANDS}`);
     return { code: 0, out };
   } catch (e) {

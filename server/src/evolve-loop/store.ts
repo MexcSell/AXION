@@ -1,7 +1,7 @@
 import type { Db, Tx } from '../db.ts';
 import { advisoryXactLock } from '../locks.ts';
 import type {
-  EvolveAttackOutcome, EvolveSettings, EvolveSettingsPatch, EvolveRunnerStatus, EvolveChangeDto, EvolveScorecardDto, EvolveOrigin, EvolveVote,
+  EvolveAttackOutcome, EvolveOutcomeRecord, EvolveVerdict, EvolveOutcomeRule, EvolveOutcomeDemo, EvolveSettings, EvolveSettingsPatch, EvolveRunnerStatus, EvolveChangeDto, EvolveScorecardDto, EvolveOrigin, EvolveVote,
   StrategyDto, StrategyBench, StrategyState, BenchRunDto, BenchResultDto, BenchSplit, BenchPurpose, BenchRunState,
 } from '../../../shared/contracts/src/evolve-loop.ts';
 
@@ -18,13 +18,19 @@ const DEFAULTS: EvolveSettings = {
   changesPerDay: 48, wallMinutes: 45, engineerMinutes: 30, rollbacksToPause: 2,
   ideasEnabled: false, paused: false, pauseReason: null, updatedAt: null, updatedBy: null,
   selfImproveEnabled: false, benchCyclesPerDay: 1, lastRollbackAt: null, attackerEnabled: false,
+  outcomeEnabled: false, chatCheckEnabled: false,
 };
 /** The settings columns a patch may write (a fixed map: no caller text reaches the SQL). */
 const COLUMNS = {
   changesPerDay: 'changes_per_day', wallMinutes: 'wall_minutes', engineerMinutes: 'engineer_minutes', rollbacksToPause: 'rollbacks_to_pause', ideasEnabled: 'ideas_enabled',
   selfImproveEnabled: 'self_improve_enabled', benchCyclesPerDay: 'bench_cycles_per_day', attackerEnabled: 'attacker_enabled',
+  outcomeEnabled: 'outcome_enabled', chatCheckEnabled: 'chat_check_enabled',
 } as const satisfies Record<keyof EvolveSettingsPatch, string>;
 const ORIGINS: readonly EvolveOrigin[] = ['owner', 'idea', 'revert'];
+/** step 6: the verdicts, rules and demos as literals (the contracts are type-only here; evolve6-outcome-api.test.ts pins them equal) */
+export const OUTCOME_VERDICTS: readonly EvolveVerdict[] = ['kept', 'reverted', 'skipped', 'error'];
+const OUTCOME_RULES: readonly EvolveOutcomeRule[] = ['broken', 'slower', 'console', 'chat'];
+const OUTCOME_DEMOS: readonly EvolveOutcomeDemo[] = ['slowdown', 'chat-break'];
 /** step 5: EVOLVE_ATTACK_OUTCOMES as a literal (pinned equal by evolve5-attacker-api.test.ts) */
 export const ATTACK_OUTCOMES: readonly EvolveAttackOutcome[] = ['survived', 'defect', 'invalid', 'error', 'skipped', 'missed'];
 const iso = (v: unknown): string => new Date(v as string).toISOString();
@@ -32,14 +38,14 @@ const iso = (v: unknown): string => new Date(v as string).toISOString();
 /** The settings, or the defaults when no row exists. */
 export async function readSettings(db: Q, tenant: string): Promise<EvolveSettings> {
   const r = (await db.query(`select changes_per_day, wall_minutes, engineer_minutes, rollbacks_to_pause, ideas_enabled, paused, pause_reason, updated_by, updated_at,
-    self_improve_enabled, bench_cycles_per_day, last_rollback_at, attacker_enabled
+    self_improve_enabled, bench_cycles_per_day, last_rollback_at, attacker_enabled, outcome_enabled, chat_check_enabled
     from evolve_settings where tenant_id = $1`, [tenant])).rows[0];
   if (!r) return { ...DEFAULTS };
   return {
     changesPerDay: r.changes_per_day, wallMinutes: r.wall_minutes, engineerMinutes: r.engineer_minutes, rollbacksToPause: r.rollbacks_to_pause,
     ideasEnabled: r.ideas_enabled, paused: r.paused, pauseReason: r.pause_reason ?? null, updatedAt: iso(r.updated_at), updatedBy: r.updated_by ?? null,
     selfImproveEnabled: r.self_improve_enabled, benchCyclesPerDay: r.bench_cycles_per_day, lastRollbackAt: r.last_rollback_at ? iso(r.last_rollback_at) : null,
-    attackerEnabled: r.attacker_enabled,
+    attackerEnabled: r.attacker_enabled, outcomeEnabled: r.outcome_enabled, chatCheckEnabled: r.chat_check_enabled,
   };
 }
 
@@ -143,13 +149,15 @@ export async function revertMission(db: Q, tenant: string, commit: string): Prom
 
 const MISSION_COLS = `m.id as m_id, m.presentation->>'origin' as m_origin, m.presentation->'evolve'->>'commit' as m_commit, r.title, u.name as owner,
   coalesce(${VOTABLE_SQL}, false) as votable, th.vote, rv.mission_id as revert_mission,
-  m.presentation->'evolve'->'attack' as m_attack, m.presentation->'evolve'->'attempt' as m_attempt`;
+  m.presentation->'evolve'->'attack' as m_attack, m.presentation->'evolve'->'attempt' as m_attempt,
+  m.presentation->'evolve'->'outcome' as m_outcome, rv.requested_by as revert_by, rm.presentation->'evolve'->>'state' as revert_state`;
 const MISSION_JOINS = (missionId: string, commit: string) => `
   left join missions m on m.id = ${missionId} and m.tenant_id = $1 and m.deleted_at is null
   left join mission_revisions r on r.mission_id = m.id and r.revision = m.current_revision
   left join users u on u.id = m.owner_id and u.tenant_id = m.tenant_id
   left join evolve_thumbs th on th.tenant_id = $1 and th.mission_id = m.id and th.user_id = $2 and th.commit = ${commit}
-  left join evolve_reverts rv on rv.tenant_id = $1 and rv.commit = ${commit}`;
+  left join evolve_reverts rv on rv.tenant_id = $1 and rv.commit = ${commit}
+  left join missions rm on rm.id = rv.mission_id and rm.tenant_id = $1 and rm.deleted_at is null`;
 
 /**
  * Step 5 (P4): the mission's attack record, read defensively (a JSON field the runner's CLI wrote; anything malformed reads as none). Only on
@@ -167,14 +175,55 @@ function attackOf(r: Record<string, any>): EvolveChangeDto['attack'] {
   return { outcome, files, found, invalid, attempt: attempt(a.attempt) ?? attempt(r.m_attempt) };
 }
 
+/**
+ * Step 6 (S6-P3): a stored outcome record read defensively (a JSON field the runner's CLI wrote; a malformed one reads as none). The whole
+ * record is rebuilt field by field, so nothing unknown is passed on.
+ */
+export function readOutcome(raw: unknown): EvolveOutcomeRecord | null {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const o = raw as Record<string, unknown>;
+  const verdict = o.verdict as EvolveVerdict;
+  if (!OUTCOME_VERDICTS.includes(verdict) || typeof o.reason !== 'string' || typeof o.at !== 'string') return null;
+  const rec: EvolveOutcomeRecord = { verdict, reason: o.reason, at: o.at };
+  if (o.rule !== undefined) { if (!OUTCOME_RULES.includes(o.rule as EvolveOutcomeRule)) return null; rec.rule = o.rule as EvolveOutcomeRule; }
+  if (o.journey !== undefined) { if (typeof o.journey !== 'string') return null; rec.journey = o.journey; }
+  if (o.numbers !== undefined) {
+    if (!o.numbers || typeof o.numbers !== 'object' || Array.isArray(o.numbers)) return null;
+    const nums = o.numbers as Record<string, unknown>;
+    if (!Object.values(nums).every((v) => typeof v === 'number' && Number.isFinite(v))) return null;
+    rec.numbers = { ...(nums as Record<string, number>) };
+  }
+  if (o.personas !== undefined) { if (typeof o.personas !== 'boolean') return null; rec.personas = o.personas; }
+  if (o.personasSkipped !== undefined) { if (o.personasSkipped !== 'cap') return null; rec.personasSkipped = 'cap'; }
+  if (o.demo !== undefined) { if (!OUTCOME_DEMOS.includes(o.demo as EvolveOutcomeDemo)) return null; rec.demo = o.demo as EvolveOutcomeDemo; }
+  if (o.revert !== undefined) {
+    const v = o.revert as Record<string, unknown> | null;
+    if (!v || typeof v !== 'object' || typeof v.mission !== 'string') return null;
+    rec.revert = { mission: v.mission };
+  }
+  return rec;
+}
+
+/** Step 6 (S6-P3): the outcome check's record, only on the row of the mission's current live change (an older row of a re-claimed mission never shows it). */
+function outcomeOf(r: Record<string, any>): EvolveChangeDto['outcomeCheck'] {
+  if (!r.m_commit || r.commit !== r.m_commit || r.outcome !== 'live') return null;
+  return readOutcome(r.m_outcome);
+}
+
+/** Step 6 (S6-P15): who asked for the revert: the outcome check files it as `evolve-outcome` (S6-R14), a down vote as the voter's user id. */
+function revertBy(v: unknown): 'outcome' | 'thumbs' | null {
+  return v === 'evolve-outcome' ? 'outcome' : typeof v === 'string' && v !== '' ? 'thumbs' : null;
+}
+
 function changeDto(r: Record<string, any>): EvolveChangeDto {
   const origin = (r.m_id ? (r.m_origin ?? 'owner') : r.row_origin) as EvolveOrigin | null;
   return {
     commit: r.commit, at: iso(r.at), outcome: r.outcome, failedStep: r.failed_step ?? null, mission: r.mission_id ?? null, title: r.title ?? null, owner: r.owner ?? null,
     origin: origin && ORIGINS.includes(origin) ? origin : null, testsPassed: r.tests_passed ?? null, rollbackSeconds: r.rollback_seconds ?? null,
-    thumb: r.vote ?? null, revert: r.revert_mission ? { mission: r.revert_mission } : null,
+    thumb: r.vote ?? null,
+    revert: r.revert_mission ? { mission: r.revert_mission, by: revertBy(r.revert_by), state: typeof r.revert_state === 'string' ? r.revert_state : null } : null,
     canVote: r.votable === true && r.outcome === 'live' && r.commit === r.m_commit,
-    attack: attackOf(r),
+    attack: attackOf(r), outcomeCheck: outcomeOf(r),
   };
 }
 
@@ -426,6 +475,8 @@ export const EVIDENCE_CAPS = { feedbackLines: 6, feedbackChars: 500, title: 120,
 export interface EvidenceMission {
   id: string; title: string; origin: string; status: string; state: string | null;
   attempts: number; failedStep: string | null; guardReason: string | null;
+  /** step 6: the outcome check's verdict on the mission's change (`evolve.outcome.verdict`), or null (none, or a malformed record) */
+  outcome: EvolveVerdict | null;
   /** the end states of this mission's earlier changes (a re-claim), oldest first */
   earlier: string[];
   /** the newest timeline lines of the reviewer, the gates, the proof check and the Guard (not the engineer's), oldest first, each clipped */
@@ -443,6 +494,7 @@ export async function strategyEvidence(db: Q, tenant: string, q: { since: string
   const C = EVIDENCE_CAPS;
   const rows = (await db.query(`select m.id, left(r.title, ${C.title}) as title, coalesce(m.presentation->>'origin', 'owner') as origin, m.status, m.created_at,
         m.presentation->'evolve'->>'state' as state, m.presentation->'evolve'->>'attempt' as attempt,
+        m.presentation->'evolve'->'outcome'->>'verdict' as outcome_verdict,
         left(m.presentation->'evolve'->'guard'->>'failedStep', 80) as failed_step, left(m.presentation->'evolve'->'guard'->>'reason', ${C.reason}) as guard_reason,
         (select coalesce(jsonb_agg(h->>'state' order by o) filter (where jsonb_typeof(h) = 'object' and h->>'state' is not null), '[]'::jsonb) from jsonb_array_elements(case when jsonb_typeof(m.presentation->'evolve'->'history') = 'array'
             then m.presentation->'evolve'->'history' else '[]'::jsonb end) with ordinality as x(h, o)) as earlier,
@@ -461,7 +513,8 @@ export async function strategyEvidence(db: Q, tenant: string, q: { since: string
      order by m.created_at desc, m.id desc limit $5`, [tenant, q.since, EVIDENCE_NOT_FEEDBACK, q.exclude, q.limit])).rows;
   return rows.map((m) => ({
     id: m.id, title: m.title, origin: m.origin, status: m.status, state: m.state ?? null, attempts: Number(m.attempt ?? 0) || 0,
-    failedStep: m.failed_step ?? null, guardReason: m.guard_reason ?? null, earlier: (m.earlier as unknown[]).map((x) => String(x)),
+    failedStep: m.failed_step ?? null, guardReason: m.guard_reason ?? null,
+    outcome: OUTCOME_VERDICTS.includes(m.outcome_verdict) ? (m.outcome_verdict as EvolveVerdict) : null, earlier: (m.earlier as unknown[]).map((x) => String(x)),
     feedback: m.feedback as { by: string; text: string }[], createdAt: iso(m.created_at),
   }));
 }

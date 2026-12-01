@@ -26,7 +26,7 @@ import {
   type ReleaseDto, type ReleaseMarkDto, type LastGoodDto, type ReleasesDto, RELEASE_MARK_KINDS,
   type ArtifactDto, type ArtifactVersionDto, type ArtifactsDto, type ArtifactDetailDto, ARTIFACT_PRODUCER_KINDS,
   type CloudModelCheck, type CloudUsageWindow, type CloudModelStatusDto, type CloudModelsDto, type CloudCompletionDto, ChatRouteEntryDto, ChatModelRouteDto, ChatUsageDto,
-  EVOLVE_LIMITS, EVOLVE_ORIGINS, EVOLVE_OUTCOMES, EVOLVE_ATTACK_OUTCOMES, type EvolveSettings, type EvolveRunnerStatus, type EvolveSettingsDto, type EvolveChangeDto, type EvolveScorecardDto,
+  EVOLVE_LIMITS, EVOLVE_ORIGINS, EVOLVE_OUTCOMES, EVOLVE_ATTACK_OUTCOMES, EVOLVE_VERDICTS, EVOLVE_OUTCOME_RULES, EVOLVE_OUTCOME_DEMOS, type EvolveOutcomeRecord, type EvolveChatAnswer, type EvolveSettings, type EvolveRunnerStatus, type EvolveSettingsDto, type EvolveChangeDto, type EvolveScorecardDto,
   STRATEGY_STATES, BENCH_SPLITS, BENCH_RUN_STATES, BENCH_PURPOSES, type StrategyBench, type StrategyDto, type StrategyActivateDto, type BenchResultDto, type BenchRunDto } from '../../../shared/contracts/src/index.ts';
 
 export const errorEnvelope: V<ErrorEnvelope> = obj<ErrorEnvelope>({ code: oneOf(ERROR_CODES), message: str, correlationId: str, retryable: bool, fieldErrors: opt(dict(str)) });
@@ -575,18 +575,26 @@ export const trajectoryDetail: V<TrajectoryDetailDto> = obj<TrajectoryDetailDto>
 // ---- evolution step 3: the admin API /evolve/* (Settings › Evolution, the scorecard, thumbs)
 const evolveSettings: V<EvolveSettings> = obj<EvolveSettings>({ changesPerDay: int, wallMinutes: int, engineerMinutes: int, rollbacksToPause: int, ideasEnabled: bool, paused: bool,
   pauseReason: nullable(str), updatedAt: nullable(iso), updatedBy: nullable(str), selfImproveEnabled: bool, benchCyclesPerDay: int, lastRollbackAt: nullable(iso),
-  attackerEnabled: bool });
+  attackerEnabled: bool, outcomeEnabled: bool, chatCheckEnabled: bool });
 const limitV = (l: { min: number; max: number; default: number }) => obj({ min: lit(l.min), max: lit(l.max), default: lit(l.default) });
 const evolveLimits = obj({ changesPerDay: limitV(EVOLVE_LIMITS.changesPerDay), wallMinutes: limitV(EVOLVE_LIMITS.wallMinutes), engineerMinutes: limitV(EVOLVE_LIMITS.engineerMinutes),
   rollbacksToPause: limitV(EVOLVE_LIMITS.rollbacksToPause) }) as unknown as V<typeof EVOLVE_LIMITS>;
 const evolveRunner: V<EvolveRunnerStatus> = obj<EvolveRunnerStatus>({ at: iso, paused: nullable(str), quotaUntil: nullable(iso), streak: int, changesToday: int,
   limits: obj<EvolveRunnerStatus['limits']>({ changesPerDay: int, wallMinutes: int, engineerMinutes: int, rollbacksToPause: int, ideasEnabled: bool }), blockedAreas: arr(str), lastIdeaAt: nullable(iso),
-  attacks: opt(obj<NonNullable<EvolveRunnerStatus['attacks']>>({ survived: int, defect: int, invalid: int, error: int, sinceDays: lit(7 as const) })) });
+  attacks: opt(obj<NonNullable<EvolveRunnerStatus['attacks']>>({ survived: int, defect: int, invalid: int, error: int, sinceDays: lit(7 as const) })),
+  outcomes: opt(obj<NonNullable<EvolveRunnerStatus['outcomes']>>({ kept: int, reverted: int, error: int, skipped: int, sinceDays: lit(7 as const) })),
+  chat: opt(obj<NonNullable<EvolveRunnerStatus['chat']>>({
+    series: arr(obj<NonNullable<EvolveRunnerStatus['chat']>['series'][number]>({ day: str, score: nullable(num), failed: int })),
+    last: nullable(obj<NonNullable<NonNullable<EvolveRunnerStatus['chat']>['last']>>({ at: iso, score: num, failed: int,
+      answers: arr(obj<EvolveChatAnswer>({ persona: str, turn: int, question: str, answer: str, score: nullable(num), failed: bool, why: str })) })) })) });
 export const evolveSettingsBody: V<EvolveSettingsDto> = obj<EvolveSettingsDto>({ settings: evolveSettings, limits: evolveLimits, runner: nullable(evolveRunner) });
+const evolveOutcomeRecord: V<EvolveOutcomeRecord> = obj<EvolveOutcomeRecord>({ verdict: oneOf(EVOLVE_VERDICTS), reason: str, rule: opt(oneOf(EVOLVE_OUTCOME_RULES)), journey: opt(str),
+  numbers: opt(dict(num)), personas: opt(bool), personasSkipped: opt(lit('cap' as const)), demo: opt(oneOf(EVOLVE_OUTCOME_DEMOS)), revert: opt(obj<{ mission: string }>({ mission: str })), at: iso });
 const evolveChange: V<EvolveChangeDto> = obj<EvolveChangeDto>({ commit: str, at: iso, outcome: oneOf(EVOLVE_OUTCOMES), failedStep: nullable(str), mission: nullable(str), title: nullable(str),
   owner: nullable(str), origin: nullable(oneOf(EVOLVE_ORIGINS)), testsPassed: nullable(int), rollbackSeconds: nullable(int), thumb: nullable(oneOf(['up', 'down'] as const)),
-  revert: nullable(obj<{ mission: string }>({ mission: str })), canVote: bool,
-  attack: nullable(obj<NonNullable<EvolveChangeDto['attack']>>({ outcome: oneOf(EVOLVE_ATTACK_OUTCOMES), files: int, found: int, invalid: int, attempt: nullable(int) })) });
+  revert: nullable(obj<NonNullable<EvolveChangeDto['revert']>>({ mission: str, by: nullable(oneOf(['outcome', 'thumbs'] as const)), state: nullable(str) })), canVote: bool,
+  attack: nullable(obj<NonNullable<EvolveChangeDto['attack']>>({ outcome: oneOf(EVOLVE_ATTACK_OUTCOMES), files: int, found: int, invalid: int, attempt: nullable(int) })),
+  outcomeCheck: nullable(evolveOutcomeRecord) });
 export const evolveChangeBody = obj<{ change: EvolveChangeDto }>({ change: evolveChange });
 export const evolveScorecard: V<EvolveScorecardDto> = obj<EvolveScorecardDto>({ days: int,
   perDay: arr(obj<EvolveScorecardDto['perDay'][number]>({ day: str, live: int, rolledBack: int, rejected: int, needsOwner: int })),

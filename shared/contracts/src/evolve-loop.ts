@@ -44,6 +44,51 @@ export interface EvolveAttack {
   attempt?: number;
 }
 
+/**
+ * Step 6 (S6-R1): what the outcome check decided about a live change. `skipped`: the check did not run for the change (the reason says why);
+ * `error`: the measurement failed, the change is kept (S6-R3).
+ */
+export const EVOLVE_VERDICTS = ['kept', 'reverted', 'skipped', 'error'] as const;
+export type EvolveVerdict = (typeof EVOLVE_VERDICTS)[number];
+/** The rule that reverted a change (the verdict rule of evolve/runner/outcome.ts). */
+export const EVOLVE_OUTCOME_RULES = ['broken', 'slower', 'console', 'chat'] as const;
+export type EvolveOutcomeRule = (typeof EVOLVE_OUTCOME_RULES)[number];
+/** The outcome demos (S6-R11): a planted slowdown, a planted chat break. */
+export const EVOLVE_OUTCOME_DEMOS = ['slowdown', 'chat-break'] as const;
+export type EvolveOutcomeDemo = (typeof EVOLVE_OUTCOME_DEMOS)[number];
+/** `file --origin revert --by-system evolve-outcome --why`: the rule that decided, or `demo`. */
+export const EVOLVE_REVERT_WHY = [...EVOLVE_OUTCOME_RULES, 'demo'] as const;
+export type EvolveRevertWhy = (typeof EVOLVE_REVERT_WHY)[number];
+/**
+ * Step 6: the caps of the outcome record and of the chat status the host runner syncs. The three text caps equal MEASURE_BOUNDS of
+ * evolve/guard/measure-types.ts (the server image has no evolve/ directory; evolve6-outcome-api.test.ts pins them equal).
+ */
+export const EVOLVE_CHAT_BOUNDS = { question: 300, answer: 600, why: 200, persona: 40, answers: 9, series: 30 } as const;
+/** Step 6: caps of the outcome record the mission carries (the CLI cuts or refuses beyond them). */
+export const EVOLVE_OUTCOME_BOUNDS = { reason: 300, journey: 60, numbers: 40, numberKey: 40 } as const;
+/** Step 6 (S6-P3): the outcome record of a live change (presentation.evolve.outcome; EvolveInfo in web/src/data/types.ts). */
+export interface EvolveOutcomeRecord {
+  verdict: EvolveVerdict;
+  reason: string;
+  /** the rule that reverted the change (`reverted` only) */
+  rule?: EvolveOutcomeRule;
+  /** the journey that decided the verdict */
+  journey?: string;
+  /** the deciding numbers (a tooltip) */
+  numbers?: Record<string, number>;
+  /** the measurement ran a persona A/B run */
+  personas?: boolean;
+  /** a chat change measured without personas because the day's cap was used up */
+  personasSkipped?: 'cap';
+  /** the outcome demo (S6-R11) this change was */
+  demo?: EvolveOutcomeDemo;
+  /** the revert filed for it, when the runner knew it at the time of writing (the scorecard's `revert` always has it) */
+  revert?: { mission: string };
+  at: string;
+}
+/** One judged answer of the daily chat check (the runner redacts and bounds the text before it syncs). */
+export interface EvolveChatAnswer { persona: string; turn: number; question: string; answer: string; score: number | null; failed: boolean; why: string }
+
 export interface EvolveSettings {
   changesPerDay: number; wallMinutes: number; engineerMinutes: number; rollbacksToPause: number;
   ideasEnabled: boolean; paused: boolean;
@@ -56,13 +101,17 @@ export interface EvolveSettings {
   lastRollbackAt: string | null;
   /** step 5: the Attacker switch (off by default, S5-R7; the runner's invalid-rate brake turns it off, S5-R5) */
   attackerEnabled: boolean;
+  /** step 6: the Outcome check switch (off by default, S6-R7; the runner's error-rate brake turns it off, S6-R6) */
+  outcomeEnabled: boolean;
+  /** step 6: the daily Chat check switch (off by default, S6-R7) */
+  chatCheckEnabled: boolean;
   /** null while no settings row exists (the defaults) */
   updatedAt: string | null;
   /** the user id of the administrator who last changed them */
   updatedBy: string | null;
 }
 /** PUT /evolve/settings: any subset; every number within EVOLVE_LIMITS (benchCyclesPerDay within EVOLVE_BENCH_CYCLES). Pause is its own route. */
-export type EvolveSettingsPatch = Partial<Pick<EvolveSettings, EvolveLimitKey | 'ideasEnabled' | 'selfImproveEnabled' | 'benchCyclesPerDay' | 'attackerEnabled'>>;
+export type EvolveSettingsPatch = Partial<Pick<EvolveSettings, EvolveLimitKey | 'ideasEnabled' | 'selfImproveEnabled' | 'benchCyclesPerDay' | 'attackerEnabled' | 'outcomeEnabled' | 'chatCheckEnabled'>>;
 
 /** What the host runner last reported (copied in by its sync). */
 export interface EvolveRunnerStatus {
@@ -84,6 +133,13 @@ export interface EvolveRunnerStatus {
    * older runner's status has none
    */
   attacks?: { survived: number; defect: number; invalid: number; error: number; sinceDays: 7 };
+  /** step 6: outcome verdicts of the changes of the last 7 days, from the runner's durable outcome log (demos left out). Optional: an older runner's status has none */
+  outcomes?: { kept: number; reverted: number; error: number; skipped: number; sinceDays: 7 };
+  /** step 6: the daily chat check: the newest score of each of the last 30 UTC days (oldest first) and the last run's judged answers. Optional */
+  chat?: {
+    series: { day: string; score: number | null; failed: number }[];
+    last: { at: string; score: number; failed: number; answers: EvolveChatAnswer[] } | null;
+  };
 }
 
 export interface EvolveSettingsDto { settings: EvolveSettings; limits: typeof EVOLVE_LIMITS; runner: EvolveRunnerStatus | null }
@@ -100,8 +156,11 @@ export interface EvolveChangeDto {
   rollbackSeconds: number | null;
   /** the viewer's own vote on this change */
   thumb: EvolveVote | null;
-  /** the revert mission filed for this commit */
-  revert: { mission: string } | null;
+  /**
+   * the revert mission filed for this commit. `by` (S6-P15): `outcome` when the outcome check filed it, `thumbs` when a vote did, null when the
+   * requester is not known; `state`: the revert mission's change state (needs_owner = waiting for the owner's approval, S6-R14), null before it is claimed
+   */
+  revert: { mission: string; by: 'outcome' | 'thumbs' | null; state: string | null } | null;
   canVote: boolean;
   /**
    * step 5 (P4): the attack record of the mission, when the row is the mission's current change (its commit). `attempt` is the record's own
@@ -109,6 +168,11 @@ export interface EvolveChangeDto {
    * mission, or when the mission has no attack record
    */
   attack: (Omit<EvolveAttack, 'attempt'> & { attempt: number | null }) | null;
+  /**
+   * step 6 (S6-P3): the outcome check's record of the mission (`evolve.outcome`), when the row is the mission's current live change (its commit);
+   * null otherwise, or when there is none. Named `outcomeCheck` because `outcome` is already this row's end state (EVOLVE_OUTCOMES)
+   */
+  outcomeCheck: EvolveOutcomeRecord | null;
 }
 
 export interface EvolveScorecardDto {

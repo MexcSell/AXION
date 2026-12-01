@@ -142,7 +142,7 @@ describe('strategy-evidence', () => {
     expect(m.feedback.map((f: { by: string }) => f.by)).toEqual(['gm', 'tester-01', 'release-01']);
     expect(m.feedback[1].text).toHaveLength(500);
     expect(JSON.stringify(r)).not.toContain('ENGINEER REPORT');
-    expect(Object.keys(m).sort()).toEqual(['attempts', 'createdAt', 'earlier', 'failedStep', 'feedback', 'guardReason', 'id', 'origin', 'state', 'status', 'title']); // no request text
+    expect(Object.keys(m).sort()).toEqual(['attempts', 'createdAt', 'earlier', 'failedStep', 'feedback', 'guardReason', 'id', 'origin', 'outcome', 'state', 'status', 'title']); // no request text; step 6: the outcome check's verdict (null here)
     expect(ok<{ missions: any[] }>(await cli(['strategy-evidence'], { since, excludeMissions: [], limit: 1 })).missions.map((x) => x.id)).toEqual([b]);
     for (const bad of [{ since: 'yesterday', excludeMissions: [] }, { since, excludeMissions: ['x'] }, { since, excludeMissions: [], limit: 31 }]) {
       expect((await cli(['strategy-evidence'], bad)).code, JSON.stringify(bad)).toBe(2);

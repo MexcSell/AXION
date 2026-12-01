@@ -15,6 +15,9 @@ export const SettingsIn = z.object({
   benchCyclesPerDay: z.number().int().min(EVOLVE_BENCH_CYCLES.min).max(EVOLVE_BENCH_CYCLES.max).optional(),
   // step 5: the Attacker switch (S5-R7; the runner's brake sets it false through `settings-set`, S5-R5)
   attackerEnabled: z.boolean().optional(),
+  // step 6: the Outcome check and the daily Chat check switches (S6-R7; the runner's brake sets outcomeEnabled false through `settings-set`, S6-R6)
+  outcomeEnabled: z.boolean().optional(),
+  chatCheckEnabled: z.boolean().optional(),
 }).strict().refine((b) => Object.values(b).some((v) => v !== undefined), { message: 'Change at least one setting.' });
 /** The pause reason: 1..EVOLVE_PAUSE_REASON_MAX characters after trimming. */
 export const PauseReason = z.string().trim().min(1, 'Say why the loop is paused.').max(EVOLVE_PAUSE_REASON_MAX);
