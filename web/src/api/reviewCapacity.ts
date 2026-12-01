@@ -20,7 +20,14 @@ export function useReviewCapacity(windowDays: number, admin: boolean, wantPeople
       api<{ review: ReviewCapacityDto }>('GET', `/review-capacity${q}`),
       admin && wantPeople ? api<CapacityPeopleBody>('GET', `/review-capacity/people${q}`) : Promise.resolve(null),
     ]).then(([a, p]) => { if (live) setSt({ review: a.review, people: p, error: null, for: key }); })
-      .catch((e) => { if (live) setSt((x) => ({ ...x, error: e instanceof ApiFailure ? e.message : 'Something went wrong.', for: key })); });
+      .catch((e) => {
+        if (!live) return;
+        // keep the previous numbers only when they are for the window just asked for; never show another window's numbers as current
+        setSt((x) => {
+          const same = x.for.split('|')[0] === String(windowDays);
+          return { review: same ? x.review : null, people: same ? x.people : null, error: e instanceof ApiFailure ? e.message : 'Something went wrong.', for: key };
+        });
+      });
     return () => { live = false; };
   }, [windowDays, admin, wantPeople, key]);
   const retry = useCallback(() => setTick((n) => n + 1), []);

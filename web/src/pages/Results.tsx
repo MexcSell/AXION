@@ -36,7 +36,7 @@ function ArtifactLibrary() {
   const { data, error, refresh } = useRecords<ArtifactsDto>('/artifacts');
   const [selected, setSelected] = useState('');
   return <Panel title="Artifacts" icon={FileBox} actions={<button className="btn sm" onClick={refresh}><RefreshCw size={14} />Refresh</button>}>
-    {error ? <span role="alert">{error}</span> : !data ? <span role="status">Loading artifacts…</span> : data.artifacts.length === 0 ? <p>No artifacts have been recorded.</p> :
+    {error ? <span role="alert" data-artifacts-error>{error} <button className="btn sm" data-artifacts-retry onClick={refresh}>Retry</button></span> : !data ? <span role="status">Loading artifacts…</span> : data.artifacts.length === 0 ? <p>No artifacts have been recorded.</p> :
       data.artifacts.map(a => <div className="subpanel" key={a.id}>
         <button className="btn ghost" aria-expanded={selected === a.id} onClick={() => setSelected(selected === a.id ? '' : a.id)}>{a.name} · {a.versionCount} {a.versionCount === 1 ? 'version' : 'versions'}</button>
         {selected === a.id && <Versions id={a.id} />}
@@ -47,7 +47,7 @@ function ArtifactLibrary() {
 function Releases() {
   const { data, error, refresh } = useRecords<ReleasesDto>('/releases');
   return <Panel title="Releases" icon={GitBranch} actions={<button className="btn sm" onClick={refresh}><RefreshCw size={14} />Refresh</button>}>
-    {error ? <span role="alert">{error}</span> : !data ? <span role="status">Loading releases…</span> : data.releases.length === 0 ? <p>No releases have been recorded.</p> :
+    {error ? <span role="alert" data-releases-error>{error} <button className="btn sm" data-releases-retry onClick={refresh}>Retry</button></span> : !data ? <span role="status">Loading releases…</span> : data.releases.length === 0 ? <p>No releases have been recorded.</p> :
       data.releases.map(r => <div className="subpanel" key={r.id}><b>{r.version}{data.lastGood?.releaseId === r.id && ' · last good'}</b><p>{r.what}</p>
         <small>{r.releasedByName} · {new Date(r.createdAt).toLocaleString()}</small></div>)}
   </Panel>;
