@@ -15,7 +15,7 @@ export function AgentCard({ agent, index = 0 }: { agent: Agent; index?: number }
     <div className="agent-card-top">
       <RobotAvatar role={agent.role} size={66} />
       <div className="agent-card-info">
-        <Link className="agent-name" to={`/agents/${agent.id}`}>{agent.name}</Link>
+        <Link className="agent-name" to={`/agents/${agent.id}`} data-journey="agent-row">{agent.name}</Link>
         <RoleChip role={agent.role} /><span className="dim">{agent.dept} · {agent.version}</span>
       </div>
     </div>

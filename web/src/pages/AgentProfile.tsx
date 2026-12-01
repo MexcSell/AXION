@@ -47,7 +47,7 @@ function Profile({ agent }: { agent: Agent }) {
   const manager = agent.managerId ? AGENT_BY_ID[agent.managerId] : undefined;
   const icons = [Bot, Wrench, Boxes, MessagesSquare, Gauge, GraduationCap, Dna];
   return <div className="page">
-    <section className="panel" style={{ padding: 16 }}>
+    <section className="panel" style={{ padding: 16 }} data-journey="agent-profile-ready">
       <Link to="/agents" className="btn ghost sm"><ArrowLeft size={14} />Agents</Link>
       <div className="row wrap" style={{ gap: 16 }}>
         <RobotAvatar role={agent.role} size={76} />

@@ -153,7 +153,7 @@ export default function MissionsPage() {
           collapsed={collapsed} setCollapsed={setCollapsed}
         />
         {!collapsed && <Splitter pane="prev" width={listW} onChange={setListW} onReset={resetListW} min={260} maxFrac={.45} label="Resize mission list" className="mw-split" />}
-        <div className="mw-main">
+        <div className="mw-main" data-journey={m ? 'mission-ready' : undefined}>
           {m ? (
             <>
               <MissionHeader key={m.id} m={m} />
@@ -327,7 +327,7 @@ function MissionList({ missions, list, selected, onSelect, filter, setFilter, q,
         <HelpTrigger k="mission.visibility" />
       </div>
 
-      <div className="mission-list" role="listbox" aria-label="Missions">
+      <div className="mission-list" role="listbox" aria-label="Missions" data-journey="missions-ready">
         <LayoutGroup>
           <AnimatePresence initial={false}>
             {rows.map((m, i) => (
@@ -363,6 +363,7 @@ function MissionRow({ m, selected, pinned, onSelect, index }: {
         onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); onSelect(); } }}
         style={{ ['--tone' as string]: TONE_VAR[st.tone] }}
         data-mission={m.id}
+        data-journey="mission-row"
       >
         {selected && <motion.span layoutId="mission-sel" className="mission-sel" transition={{ type: 'spring', stiffness: 480, damping: 40 }} />}
         <div className="mission-row-main">

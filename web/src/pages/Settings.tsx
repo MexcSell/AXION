@@ -43,7 +43,7 @@ export default function SettingsPage() {
     setTab(t);
   };
   return (
-    <div className="page">
+    <div className="page" data-journey="settings-ready">
       <TopBoard icon={SettingsIcon} title="Settings" help="settings.general" sub="Configure your workspace, users and devices, navigation, appearance, avatars, accessibility, browser, integrations and security."
         tabs={{ tabs, value: tab, onChange: change, icons: SETTINGS_ICONS, ariaLabel: 'Settings sections' }}
         toolbar={dirty.length ? <span className="warn">{dirty.length} unsaved change{dirty.length > 1 ? 's' : ''}</span> : undefined} />

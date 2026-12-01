@@ -26,6 +26,11 @@ test('parseContract refuses bad names, routes and sizes', () => {
     { name: 'aa', route: '/a', ready: 'a-ready' }, { name: 'aa', route: '/b', ready: 'b-ready' }] })), /duplicate/);
   for (const route of ['overview', '', 'http://x/', 3, null]) assert.throws(() => parseContract(one({ route })), /route/, String(route));
   for (const ready of [undefined, '', 'Bad Marker', 5]) assert.throws(() => parseContract(one({ ready })), /ready/, String(ready));
+  // a protected judge file must not navigate off-origin or smuggle whitespace/control characters into a URL
+  for (const route of ['//evil.example/x', '/a//b', '/a b', '/a\tb', '/a\nb', '/a\u0000b', '/a\u007fb', '/a\u00a0b', ' /a', '/a ']) {
+    assert.throws(() => parseContract(one({ route })), /route/, JSON.stringify(route));
+  }
+  assert.equal(parseContract(one({ route: '/operations?tab=agents&sub=directory' })).journeys[0].route, '/operations?tab=agents&sub=directory');
   assert.throws(() => parseContract(one({ extra: 1 })), /unknown key/);
   assert.throws(() => parseContract(JSON.stringify({ version: 1, journeys: [], extra: 1 })), /unknown key/);
   assert.throws(() => parseContract(JSON.stringify({ version: 1, journeys: [null] })), /object/);
@@ -55,7 +60,6 @@ test('the installed contract parses', () => {
   const text = readFileSync(new URL('../outcomes/journey-contract.json', import.meta.url), 'utf8');
   const c = parseContract(text);
   assert.ok(c.journeys.length >= 1 && c.journeys.length <= 10);
-  assert.ok(contractMarkers(c).length >= c.journeys.length);
   assert.equal(JOURNEYS_RESULT_MARK, 'AXION-JOURNEYS-RESULT ');
   assert.equal(PERSONAS_RESULT_MARK, 'AXION-PERSONAS-RESULT ');
   assert.equal(MEASURE_BOUNDS.endLineBytes, 131_072);

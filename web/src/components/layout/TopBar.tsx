@@ -125,7 +125,7 @@ export function TopBar() {
           onClick={() => { set({ themeMode: nextTheme }); toast({ tone: 'info', title: `Theme: ${nextTheme}` }); }} />
         <IconButton icon={Bell} label={`Notifications (${unread} unread, ${pending} approvals)`} badge={unread || undefined} tipSide="bottom" onClick={() => nav('/notifications')} />
         <IconButton icon={MessagesSquare} label={`Chat with the General Manager and administrators${chatUnread ? ` (${chatUnread} unread)` : ''}`} badge={chatUnread || undefined} tipSide="bottom"
-          variant={chatOpen ? 'active' : undefined} onClick={() => (chatOpen ? closeChat() : openChat())} />
+          variant={chatOpen ? 'active' : undefined} onClick={() => (chatOpen ? closeChat() : openChat())} data-journey="chat-launch" />
         <Menu
           trigger={<button className="avatar-btn uav-btn" aria-label={`Account menu: ${me?.name ?? 'signed out'}`}>{me ? <UserAvatar account={me} size={36} ring={admin && approvals.total ? 'warn' : undefined} /> : <span>?</span>}{admin && approvals.total > 0 && <span className="badge avatar-badge">{approvals.total}</span>}</button>}
           items={[

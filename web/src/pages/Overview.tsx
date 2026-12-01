@@ -34,7 +34,7 @@ export default function OverviewPage() {
   const kpis = useCompanyKpis();
   const admin = isAdmin(useMe());
   return (
-    <div className="page ov-page">
+    <div className="page ov-page" data-journey="overview-ready">
       <TopBoard icon={Landmark} title="Company Command Center" help="overview.tabs" sub="Run, build, verify, evolve, and grow your AI company."
         actions={<button className="btn primary" onClick={() => openDialog('mission-create')}><Plus size={16} />New Mission</button>}
         kpis={kpis} aside={tab === 'Needs you' ? undefined : <CompanyScorecard />}

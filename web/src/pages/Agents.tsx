@@ -54,7 +54,7 @@ export function useAgentsSection() {
       : view === 'hierarchy' ? <AgentHierarchy highlight={a => list.includes(a)} /> : view === 'list' ? <div className="table-wrap"><table className="table ag-table">
         <thead><tr><th>Agent</th><th>Department</th><th>Duty</th><th>Version</th><th>Reliability</th></tr></thead>
         <tbody>{list.map(a => <tr key={a.id}><td><Link to={`/agents/${a.id}`}>{a.name}</Link></td><td>{a.dept}</td><td>{a.duty}</td><td>{a.version}</td><td><ReliabilityChip agent={a} /></td></tr>)}</tbody>
-      </table></div> : <div className="agent-grid">{list.map((a, i) => <AgentCard key={a.id} agent={a} index={i} />)}</div>)}
+      </table></div> : <div className="agent-grid" data-journey="agents-ready">{list.map((a, i) => <AgentCard key={a.id} agent={a} index={i} />)}</div>)}
     {tab === 'Development' && <ServerDevelopment />}
     {tab === 'Lineage' && <Lineage />}
     {tab === 'Live Instances' && <AgentInstances />}

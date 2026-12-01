@@ -57,7 +57,9 @@ export function parseContract(text: string): JourneyContract {
     if (typeof j.name !== 'string' || !NAME_RE.test(j.name)) throw new Error(`journey contract: ${at}: name ${JSON.stringify(j.name)} must match ${NAME_RE.source}`);
     if (seen.has(j.name)) throw new Error(`journey contract: duplicate journey name ${JSON.stringify(j.name)}`);
     seen.add(j.name);
-    if (typeof j.route !== 'string' || !j.route.startsWith('/')) throw new Error(`journey contract: ${at} (${j.name}): route must be a string starting with '/'`);
+    if (typeof j.route !== 'string' || !j.route.startsWith('/') || j.route.includes('//') || /[\s\u0000-\u001f\u007f]/u.test(j.route)) {
+      throw new Error(`journey contract: ${at} (${j.name}): route must be a string starting with '/', without '//', whitespace or control characters`);
+    }
     const out: JourneyContract['journeys'][number] = { name: j.name, route: j.route, ready: '' };
     for (const f of MARKER_FIELDS) {
       const v = j[f];

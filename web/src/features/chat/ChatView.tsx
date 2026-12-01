@@ -71,7 +71,7 @@ export const ChatBubble = memo(function ChatBubble({ m, right, compact, missionI
     </motion.div>
   );
   return (
-    <motion.div className={cx('bubble-row', right ? 'right' : 'left', human && 'human')} layout initial={enter ? { opacity: 0, y: 10, scale: .98 } : false} animate={{ opacity: 1, y: 0, scale: 1 }} transition={{ duration: .25 }}>
+    <motion.div className={cx('bubble-row', right ? 'right' : 'left', human && 'human')} data-journey={right && human ? 'chat-sent' : undefined} layout initial={enter ? { opacity: 0, y: 10, scale: .98 } : false} animate={{ opacity: 1, y: 0, scale: 1 }} transition={{ duration: .25 }}>
       {!right && (au.kind === 'agent' ? <RobotAvatar role={au.agent.role} size={28} /> : au.kind === 'human' ? <UserAvatar account={au.account} name={au.name} size={28} /> : <span className="bubble-sys"><Info size={14} /></span>)}
       <div className={cx('bubble', `k-${m.kind}`, compact && 'compact')}>
         <div className="bubble-meta">
@@ -178,7 +178,7 @@ export function ChatComposer({ modes, initialMode, toName, draftKey, disabled, d
         <textarea ref={ta} rows={1} value={text} onChange={(e) => setText(e.target.value)}
           onKeyDown={(e) => { if (e.key === 'Enter' && (e.ctrlKey || e.metaKey || compact) && !e.shiftKey) { e.preventDefault(); submit(); } }}
           onPaste={(e) => { if (e.clipboardData.files.length) { e.preventDefault(); setFiles([...files, ...toLocal(e.clipboardData.files)]); } }}
-          placeholder={cur.placeholder} aria-label={typeof cur.label === 'string' ? cur.label : 'Message'} />
+          placeholder={cur.placeholder} aria-label={typeof cur.label === 'string' ? cur.label : 'Message'} data-journey={compact ? 'chat-ready' : undefined} />
         <div className="row" style={{ gap: 2 }}>
           <IconButton icon={Paperclip} label="Attach file (image, audio, video, doc, pdf, txt)" size="sm" onClick={() => fileIn.current?.click()} />
           <IconButton icon={ImageIcon} label="Attach image / screenshot" size="sm" onClick={() => imgIn.current?.click()} />

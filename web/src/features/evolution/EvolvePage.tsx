@@ -88,7 +88,7 @@ function EvolveBody() {
               </div>
             ))
           : (
-            <div className="evo-stack">
+            <div className="evo-stack" data-journey={data ? 'evolve-ready' : undefined}>
               {!data
                 ? (error ? scoreError : <LiveStatus className="dim">Loading…</LiveStatus>)
                 : <ScorecardView data={data} attackerOn={attackerOn} attacksHelp={<HelpTrigger k="evolve.attacks" />} />}
