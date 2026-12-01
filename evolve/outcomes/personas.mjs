@@ -23,6 +23,7 @@
 //      six judge calls run side by side (I3, final review), and the whole run keeps RUN_BUDGET_MS, under the Guard's personasTimeoutMs:
 //      every model call gets at most the time left, a retry is made only while a full call still fits, and no time left is a judge error.
 import { spawn } from 'node:child_process';
+import { Agent, request as httpRequest } from 'node:http';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { mkdirSync, readFileSync, statSync } from 'node:fs';
 import { delimiter, join } from 'node:path';
@@ -205,6 +206,46 @@ export function runClaude({ prompt, system, model }, o) {
 
 // ---- the GM chat of one copy ----
 
+/** The sandbox calls own their agent: no keep-alive (a stale socket is never reused) and no proxy, whatever HTTPS_PROXY and NODE_USE_ENV_PROXY say. */
+const sandboxAgent = new Agent({ keepAlive: false });
+
+/**
+ * The HTTP function for the sandbox copies, on node:http. Node's global fetch (undici) refuses the WHATWG "bad ports", and the copies
+ * serve on 4190, which is one of them ("fetch failed", cause "bad port"). It gives the subset of the fetch interface this script uses:
+ * (url, {method, headers, body, signal}) -> {status, headers: {get, getSetCookie}, json(), text()}. Plain http only, never via a proxy.
+ * A signal that aborts (the callers pass AbortSignal.timeout(FETCH_MS)) rejects the call and destroys the socket.
+ */
+export function nodeHttpFetch(url, init = {}) {
+  return new Promise((resolve, reject) => {
+    let u;
+    try { u = new URL(url); } catch (e) { reject(e); return; }
+    if (u.protocol !== 'http:') { reject(new Error(`sandbox calls are plain http, not ${u.protocol}`)); return; }
+    const body = init.body === undefined || init.body === null ? undefined : Buffer.from(String(init.body));
+    const headers = { ...(init.headers ?? {}) };
+    if (body && !Object.keys(headers).some((k) => k.toLowerCase() === 'content-length')) headers['content-length'] = String(body.length);
+    let req;
+    try {
+      req = httpRequest({ protocol: u.protocol, hostname: u.hostname, port: u.port || 80, path: u.pathname + u.search, method: init.method ?? 'GET', headers, agent: sandboxAgent, signal: init.signal }, (res) => {
+        const chunks = [];
+        res.on('data', (c) => chunks.push(c));
+        res.on('error', reject);
+        res.on('end', () => {
+          const text = Buffer.concat(chunks).toString('utf8');
+          const all = (name) => { const v = res.headers[name.toLowerCase()]; return v === undefined ? [] : Array.isArray(v) ? v : [String(v)]; };
+          resolve({
+            status: res.statusCode ?? 0,
+            headers: { get: (name) => { const v = all(name); return v.length ? v.join(', ') : null; }, getSetCookie: () => all('set-cookie') },
+            text: async () => text,
+            json: async () => JSON.parse(text),
+          });
+        });
+      });
+    } catch (e) { reject(e); return; }
+    req.on('error', reject);
+    req.end(body);
+  });
+}
+
 const jsonHeaders = { 'content-type': 'application/json' };
 const setCookies = (res) => {
   const h = res.headers;
@@ -326,7 +367,7 @@ export async function run(env, d = {}) {
   // I3: the run's deadline; every model call gets at most the time left
   const deadline = world.now() + (d.budgetMs ?? RUN_BUDGET_MS);
   const left = () => deadline - world.now();
-  const f = d.fetch ?? globalThis.fetch;
+  const f = d.fetch ?? nodeHttpFetch;
   let claude = d.claude;
   if (!claude) {
     const bin = findClaudeBin(env.PATH);

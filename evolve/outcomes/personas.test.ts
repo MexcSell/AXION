@@ -5,6 +5,8 @@ import assert from 'node:assert/strict';
 import { chmodSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { createServer } from 'node:http';
+import type { IncomingMessage, Server, ServerResponse } from 'node:http';
 import { MEASURE_BOUNDS, PERSONAS_RESULT_MARK } from '../guard/measure-types.ts';
 import type { Facts } from '../guard/measure-types.ts';
 import { personasFromStdout } from '../guard/measure.ts';
@@ -594,4 +596,87 @@ test('HOME is created before the CLI runs', async () => {
   const made: string[] = [];
   await P.run(baseEnv(), deps(c, { claude: fakeClaude(), fetch: fakeSites(c).fetch, rubric: RUBRIC, briefs: BRIEFS, mkdir: (p: string) => made.push(p) }));
   assert.deepEqual(made, ['/tmp/home']);
+});
+
+// --- the sandbox HTTP on node:http (Node's fetch refuses port 4190, a WHATWG "bad port") ---
+function fakeGm(seen: { cookie?: string; csrf?: string; posts: string[] }) {
+  let seq = 10;
+  return (req: IncomingMessage, res: ServerResponse) => {
+    let body = '';
+    req.on('data', (c) => { body += c; });
+    req.on('end', () => {
+      const send = (status: number, obj: unknown, extra: Record<string, string | string[]> = {}) => { res.writeHead(status, { 'content-type': 'application/json', ...extra }); res.end(JSON.stringify(obj)); };
+      if (req.method === 'POST' && req.url === '/api/v1/auth/connect') {
+        const b = JSON.parse(body);
+        seen.cookie = String(req.headers.cookie);
+        if (b.name !== 'Mina' || b.password !== 'pw-1') return send(401, {});
+        return send(200, { me: { csrf: 'csrf-1' } }, { 'set-cookie': ['axion_sid=sid-abc; Path=/; HttpOnly', 'other=1; Path=/'] });
+      }
+      if (req.url?.startsWith('/api/v1/channels/gm/messages')) {
+        seen.cookie = String(req.headers.cookie); seen.csrf = String(req.headers['x-csrf']);
+        if (req.method === 'POST') { seen.posts.push(JSON.parse(body).text); seq += 2; return send(201, { message: { id: 'm1', seq } }); }
+        return send(200, { messages: [{ seq: seq - 2, author: { kind: 'user' }, text: 'q' }, { seq: seq + 1, author: { kind: 'agent' }, replyTo: 'm1', text: 'the answer' }] });
+      }
+      return send(404, {});
+    });
+  };
+}
+const listen = (server: Server, port: number) => new Promise<number>((resolve, reject) => { server.once('error', reject); server.listen(port, '127.0.0.1', () => resolve((server.address() as { port: number }).port)); });
+const world = { now: Date.now, sleep: (ms: number) => new Promise((r) => setTimeout(r, ms)), pollMs: 5, answerMs: 5_000 };
+
+async function roundTrip(port: number) {
+  const seen: { cookie?: string; csrf?: string; posts: string[] } = { posts: [] };
+  const server = createServer(fakeGm(seen));
+  const real = await listen(server, port);
+  const realFetch = globalThis.fetch;
+  globalThis.fetch = (() => { throw new Error('the sandbox calls must not use the global fetch'); }) as never;
+  try {
+    const base = `http://127.0.0.1:${real}`;
+    const session = await P.signIn(P.nodeHttpFetch, base, { name: 'Mina', password: 'pw-1', dev: 'dev-cookie-1' });
+    assert.deepEqual(session, { cookie: 'axion_dev=dev-cookie-1; axion_sid=sid-abc', csrf: 'csrf-1' });
+    assert.equal(seen.cookie, 'axion_dev=dev-cookie-1');
+    const got = await P.ask(P.nodeHttpFetch, base, session, 'How do I start?', world);
+    assert.deepEqual({ failed: got.failed, answer: got.answer }, { failed: false, answer: 'the answer' });
+    assert.deepEqual(seen.posts, ['How do I start?']);
+    assert.equal(seen.cookie, 'axion_dev=dev-cookie-1; axion_sid=sid-abc');
+    assert.equal(seen.csrf, 'csrf-1');
+    // a refused sign-in is a status, a dead port is a rejection (the callers' timeouts and protocol rules stay as they are)
+    const bad = await P.nodeHttpFetch(`${base}/api/v1/auth/connect`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ name: 'x', password: 'y' }) });
+    assert.equal(bad.status, 401);
+    assert.equal(bad.headers.get('set-cookie'), null);
+    assert.deepEqual(bad.headers.getSetCookie(), []);
+    assert.equal(await (await P.nodeHttpFetch(`${base}/nope`)).text(), '{}');
+    await assert.rejects(P.nodeHttpFetch('https://127.0.0.1:1/x'), /plain http/);
+    await assert.rejects(P.nodeHttpFetch(`${base}/slow`, { signal: AbortSignal.abort() }));
+  } finally {
+    globalThis.fetch = realFetch;
+    await new Promise((r) => server.close(r));
+  }
+}
+
+test('the sandbox HTTP round trip on node:http: sign-in sets the cookie, the post is 201 with a seq, the read returns the reply', async () => {
+  await roundTrip(0);
+});
+
+test('port 4190 (a WHATWG bad port for Node\'s fetch) is served by the node:http function', async (t) => {
+  try { await roundTrip(4190); } catch (e) {
+    if ((e as NodeJS.ErrnoException).code === 'EADDRINUSE') { t.skip('4190 is in use here; the first test proves the global fetch is not used'); return; }
+    throw e;
+  }
+});
+
+test('the request is bounded by the caller\'s signal', async () => {
+  const server = createServer(() => { /* never answers */ });
+  const port = await listen(server, 0);
+  try {
+    const t0 = Date.now();
+    await assert.rejects(P.nodeHttpFetch(`http://127.0.0.1:${port}/x`, { signal: AbortSignal.timeout(150) }));
+    assert.ok(Date.now() - t0 < 3_000);
+  } finally { server.closeAllConnections(); await new Promise((r) => server.close(r)); }
+});
+
+test('the default HTTP function of a run is the node:http one, and the script never reaches for the global fetch', () => {
+  const code = readFileSync(new URL('./personas.mjs', import.meta.url), 'utf8').replace(/\/\/.*$/gm, '').replace(/\/\*[\s\S]*?\*\//g, '');
+  assert.ok(/const f = d\.fetch \?\? nodeHttpFetch;/.test(code));
+  assert.ok(!/globalThis\.fetch|\bfetch\(/.test(code));
 });
