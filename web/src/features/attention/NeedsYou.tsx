@@ -73,7 +73,10 @@ export function NeedsYou() {
         actions={<>{!isApi() && <DemoTag title="Prototype sample: invented rows, not read from the server" />}<span className="ny-rank"><ListOrdered size={13} aria-hidden /><span className="oa-hide-sm">Tier, expiry, age</span><HelpTrigger k="attention.ranking" /></span></>}>
         {loading ? <div className="ov-fill ny-state" role="status">Reading what needs you…</div>
           : error && !data ? <div className="ov-fill ny-state" role="alert"><span>Could not load the queue. {error}</span><button className="btn sm" onClick={retry}><RefreshCw size={14} />Try again</button></div>
-          : rows.length === 0 ? <div className="ov-fill"><EmptyState icon={CheckCircle2} title="Nothing needs you" body="Approvals, stale reviews, waiting tasks, failures without a detection channel, proposals about to expire and lessons to review appear here." /></div>
+          : <>
+          {/* a refresh failed after an earlier load: keep the rows, but say they may be out of date (cleared by the next good load) */}
+          {error && data && <div className="ny-stale" role="alert" data-attention-stale><span>Queue not refreshed: {error}. These rows may be out of date.</span><button type="button" className="btn sm" onClick={retry} data-attention-retry><RefreshCw size={14} />Retry</button></div>}
+          {rows.length === 0 ? <div className="ov-fill"><EmptyState icon={CheckCircle2} title="Nothing needs you" body="Approvals, stale reviews, waiting tasks, failures without a detection channel, proposals about to expire and lessons to review appear here." /></div>
           : (
             <ul className="ov-fill ny-scroll ny-rows" role="listbox" aria-label="Needs you, in ranked order. Arrow keys move, Enter shows the evidence">
               <AnimatePresence initial={false}>
@@ -101,6 +104,7 @@ export function NeedsYou() {
               </AnimatePresence>
             </ul>
           )}
+          </>}
       </Panel>
       <Detail row={cur} level={level} setLevel={setLevel} item={item} setItem={setItem} />
     </div>
