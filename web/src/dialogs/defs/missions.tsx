@@ -337,7 +337,10 @@ function TaskReassign({ close, props }: DialogComponentProps<{ missionId: string
   const [fe, setFe] = useState<Record<string, string>>({});
   const [taskClass, setTaskClass] = useState('');
   const [difficulty, setDifficulty] = useState('');
-  const kinds = useDelegationBriefs(props.missionId).data?.kinds;
+  const bq = useDelegationBriefs(props.missionId);
+  const kinds = bq.data?.kinds;
+  // api mode: until the capability kinds are read, a submit would send capabilities: [] (not the person's choice)
+  const capsMissing = isApi() && !kinds;
   if (!m) return <Missing close={close} />;
   const tasks = getMissionControl(m).tasks;
   const taskId = props.taskId ?? tasks.find((t) => t.state !== 'passed')?.id ?? tasks[0]?.id;
@@ -349,10 +352,10 @@ function TaskReassign({ close, props }: DialogComponentProps<{ missionId: string
   const candidates = AGENTS.filter((a) => a.id !== task?.owner && a.id !== 'gm' && (!joined || joined.has(a.id))).slice(0, 14);
   const submit = async () => {
     if (!isApi()) { toast({ tone: 'success', title: 'Reassignment submitted', body: `${AGENT_BY_ID[to]?.name} will receive it after privilege checks. Audited.` }); close(); return; }
-    if (!task || busy) return;
+    if (!task || busy || !kinds) return;
     setBusy(true);
     const node = getMissionControl(m).nodes.find((n) => n.agentId === to);
-    const brief = { goal: goal.trim() || task.title, acceptance: criteria, capabilities: (kinds ?? []).filter((k) => k.allowed && caps.includes(k.kind)).map((k) => ({ kind: k.kind })), escalation: esc.trim() || 'Ask the mission owner when scope is unclear', ...(deadline ? { deadline: new Date(deadline).toISOString() } : {}), ...(taskClass ? { taskClass } : {}), ...(difficulty ? { difficulty: Number(difficulty) } : {}) };
+    const brief = { goal: goal.trim() || task.title, acceptance: criteria, capabilities: kinds.filter((k) => k.allowed && caps.includes(k.kind)).map((k) => ({ kind: k.kind })), escalation: esc.trim() || 'Ask the mission owner when scope is unclear', ...(deadline ? { deadline: new Date(deadline).toISOString() } : {}), ...(taskClass ? { taskClass } : {}), ...(difficulty ? { difficulty: Number(difficulty) } : {}) };
     const r = node ? await taskAction(m.id, task.id, 'reassign', { toInstanceId: node.instanceId, reason: why.trim(), brief }) : { ok: false as const, message: 'This agent has not joined the mission.' };
     setBusy(false);
     setFe(!r.ok && r.fieldErrors ? r.fieldErrors : {});
@@ -361,7 +364,7 @@ function TaskReassign({ close, props }: DialogComponentProps<{ missionId: string
   };
   return (
     <Modal title="Delegate / reassign task" icon={GitBranch} dialogId="DL-12" help="hierarchy.delegation" onClose={close} sub={task ? `${task.id} · ${task.title}` : m.id}
-      footer={<><button className="btn" onClick={close}>Cancel</button><button className="btn primary" disabled={!to || !why.trim() || busy || (isApi() && criteria.length === 0)} title={isApi() && criteria.length === 0 ? 'Add at least one acceptance criterion to the hand-off brief' : undefined} onClick={() => void submit()}>Submit Reassignment</button></>}>
+      footer={<><button className="btn" onClick={close}>Cancel</button><button className="btn primary" disabled={!to || !why.trim() || busy || capsMissing || (isApi() && criteria.length === 0)} title={capsMissing ? (bq.error ? 'Capabilities not loaded: Retry before submitting, or the brief would carry no capabilities' : 'Waiting for the capabilities to load') : isApi() && criteria.length === 0 ? 'Add at least one acceptance criterion to the hand-off brief' : undefined} onClick={() => void submit()}>Submit Reassignment</button></>}>
       <Field label="Assign to" required>
         <div className="pick-grid">
           {candidates.map((a) => (
@@ -379,6 +382,8 @@ function TaskReassign({ close, props }: DialogComponentProps<{ missionId: string
           <textarea className="input" aria-label="Acceptance criteria" aria-invalid={!!(fe.acceptance || Object.keys(fe).some((k) => k.startsWith('acceptance.')))} maxLength={3000} value={accept} onChange={(e) => setAccept(e.target.value)} placeholder="Acceptance criteria, one per line (required)." />
           <div className="dbrief-hint">Required: at least one line. Each line 3 to 300 characters, at most 20 lines.</div>
           {Object.entries(fe).filter(([k]) => k === 'goal' || k.startsWith('acceptance') || k === 'escalation' || k === 'deadline' || k === 'capabilities' || k === 'budget' || k === 'depth' || k === 'taskClass' || k === 'difficulty').map(([k, v]) => <div key={k} className="dbrief-err" role="alert">{k.replace(/\.\d+$/, '')}: {v}</div>)}
+          {!kinds && bq.loading && <LiveStatus className="dim" data-caps-loading="">Loading capabilities…</LiveStatus>}
+          {!kinds && !bq.loading && bq.error && <LiveStatus kind="error" className="dbrief-err" data-caps-error="">Capabilities not loaded: {bq.error} <button type="button" className="btn sm ghost" onClick={bq.reload} data-caps-retry="">Retry</button></LiveStatus>}
           <div className="dbrief-pick" role="group" aria-label="Allowed capabilities">
             {(kinds ?? []).filter((k) => k.tier === 'R0' || k.tier === 'R1' || k.tier === 'R2').map((k) => (
               <button key={k.kind} type="button" disabled={!k.allowed} aria-pressed={caps.includes(k.kind)} title={`${k.why} (${k.tier})`} onClick={() => setCaps((c) => (c.includes(k.kind) ? c.filter((x) => x !== k.kind) : [...c, k.kind]))}>
