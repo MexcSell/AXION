@@ -17,6 +17,8 @@ interface DataState {
   serverNotices: Notice[];
   connection: Connection;
   loaded: boolean;
+  /** Why the last snapshot load failed ('' = it did not fail); cleared by the next successful load. */
+  loadError: string;
   approvalDecisions: Record<string, 'approved' | 'denied'>;
   readNotifications: Record<string, true>;
   lastEventAt: number;
@@ -39,6 +41,7 @@ export const useData = create<DataState>((set) => ({
   serverNotices: [],
   connection: 'off',
   loaded: false,
+  loadError: '',
   approvalDecisions: {},
   readNotifications: {},
   lastEventAt: Date.now(),
@@ -108,10 +111,14 @@ export async function loadSnapshot() {
     api<{ missions: ServerMission[] }>('GET', '/missions'),
     api<{ approvals: ServerApproval[] }>('GET', '/approvals'),
     api<{ notifications: Notice[]; read: string[] }>('GET', '/notifications'),
-  ]);
+  ]).catch((e: unknown) => {
+    // recorded so the Missions list can say the load failed instead of showing an empty list
+    if (mine === snapGen) useData.setState({ loadError: e instanceof ApiFailure ? e.message : 'Something went wrong. Try again.' });
+    throw e;
+  });
   if (mine !== snapGen) return; // a newer snapshot was started meanwhile
   useData.setState((s) => ({
-    missions: ms.missions.filter(m => !m.demo), loaded: true, lastEventAt: Date.now(),
+    missions: ms.missions.filter(m => !m.demo), loaded: true, loadError: '', lastEventAt: Date.now(),
     ...approvalsState(ap.approvals),
     serverNotices: nt.notifications,
     readNotifications: { ...s.readNotifications, ...Object.fromEntries(nt.read.map((i) => [i, true as const])) },
@@ -149,7 +156,7 @@ export async function refreshNotices() {
   const nt = await api<{ notifications: Notice[]; read: string[] }>('GET', '/notifications');
   useData.setState((s) => ({ serverNotices: nt.notifications, readNotifications: { ...s.readNotifications, ...Object.fromEntries(nt.read.map((i) => [i, true as const])) } }));
 }
-export function clearServerData() { useData.setState({ missions: [], approvals: [], serverNotices: [], approvalDecisions: {}, readNotifications: {}, loaded: false, connection: 'off' }); }
+export function clearServerData() { useData.setState({ missions: [], approvals: [], serverNotices: [], approvalDecisions: {}, readNotifications: {}, loaded: false, loadError: '', connection: 'off' }); }
 
 async function uploadMissionFiles(files: { name: string; blob?: Blob }[]) {
   const ids: string[] = [];
