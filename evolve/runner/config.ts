@@ -60,6 +60,54 @@ export const ATTACK_LIMITS = {
   countDays: 7,
 } as const;
 
+/**
+ * Evolution step 6 (S6-R3, S6-R6, S6-R12, S6-R13): the outcome check (outcome.ts). `slowRatio`/`slowMinMs`: rule 2 needs the candidate
+ * median at least this many times the base median and this many ms above it; `brokenCandFails`: rule 1 needs this many failed candidate
+ * runs; `consoleRuns`/`consoleExtra`: rule 3 needs a new signature in this many candidate runs and this many more console errors in
+ * total; `chatDrop`: rule 4 needs the candidate score this far below the base. `personaAbPerDay`: persona A/B runs per UTC day (the
+ * daily chat check is on top); `answerMs`: one GM answer's wait; the brake: more than `brakeMax` errors among the newest `brakeWindow`
+ * counted measurements turns the outcome check off; `guardBusyMaxMs`: how long a measurement waits for a busy Guard. The chat alert
+ * fires below `chatAlertScore` or at `chatAlertFails` failed answers. The series keeps `seriesDays` days, the status counts `countDays`.
+ */
+export const OUTCOME_LIMITS = {
+  personaAbPerDay: 4,
+  answerMs: 90_000,
+  brakeWindow: 8,
+  brakeMax: 4,
+  guardBusyMaxMs: 30 * 60_000,
+  slowRatio: 1.3,
+  slowMinMs: 300,
+  brokenCandFails: 2,
+  consoleRuns: 2,
+  consoleExtra: 2,
+  chatDrop: 1.0,
+  chatAlertScore: 3.0,
+  chatAlertFails: 3,
+  seriesDays: 30,
+  countDays: 7,
+} as const;
+
+/**
+ * S6-R13: the design values of the thresholds that decide `reverted`. The A/A calibration may raise `OUTCOME_LIMITS` above them,
+ * never below (a false revert costs a good change). outcome.ts also clamps whatever limits it is given up to these.
+ */
+export const OUTCOME_FLOOR = {
+  slowRatio: 1.3,
+  slowMinMs: 300,
+  brokenCandFails: 2,
+  consoleRuns: 2,
+  consoleExtra: 2,
+  chatDrop: 1.0,
+} as const;
+
+/** S6-R3 (§4.5): a change that touches one of these is a chat change: its measurement runs the personas (a trailing `/**` is a prefix) */
+export const CHAT_PATHS = [
+  'server/src/conversations/**',
+  'server/src/cloud/**',
+  'web/src/features/chat/**',
+  'shared/contracts/src/conversations.ts',
+] as const;
+
 export const TIMING = {
   /** the service polls for work (and for a lifted kill switch) this often */
   pollMs: 30_000,
