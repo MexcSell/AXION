@@ -24,7 +24,7 @@ export function useMentoringPlans(agentId?: string): Read<MentoringPlanDto[]> {
       .catch((e) => { if (live) setSt((x) => ({ path, data: x.path === path ? x.data : null, error: e instanceof ApiFailure ? e.message : 'Something went wrong.' })); });
     return () => { live = false; };
   }, [path, tick]);
-  return { data: st.path === path ? st.data : null, error: st.error, retry: bumpMentoring };
+  return { data: st.path === path ? st.data : null, error: st.path === path ? st.error : null, retry: bumpMentoring };
 }
 
 export type Write<T> = { ok: true; value: T } | { ok: false; code: string; message: string; fieldErrors?: Record<string, string> };

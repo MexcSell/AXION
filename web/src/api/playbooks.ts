@@ -23,7 +23,7 @@ function useTickedRead<T>(path: string | null, pick: (r: any) => T): Read<T> { /
       .catch((e) => { if (live) setSt((x) => ({ path, data: x.path === path ? x.data : null, error: e instanceof ApiFailure ? e.message : 'Something went wrong.' })); });
     return () => { live = false; };
   }, [path, tick]); // eslint-disable-line react-hooks/exhaustive-deps
-  return { data: st.path === path ? st.data : null, error: st.error, retry: bumpPlaybooks };
+  return { data: st.path === path ? st.data : null, error: st.path === path ? st.error : null, retry: bumpPlaybooks };
 }
 
 export interface PlaybookRead { playbook: PlaybookDto; versions: PlaybookVersionRow[] }
