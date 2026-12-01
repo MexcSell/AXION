@@ -1,3 +1,4 @@
+import { useState } from 'react';
 import { motion } from 'motion/react';
 import { MessagesSquare, TrendingUp, CircleAlert, ListChecks, Inbox } from 'lucide-react';
 import type { EvolveChatAnswer, EvolveRunnerStatus } from '../../../../shared/contracts/src/evolve-loop';
@@ -64,11 +65,14 @@ export function ChatTrend({ series }: { series: ChatStatus['series'] }) {
 /** One judged answer: its persona and turn, the score (or "no score"), the question, the answer and the judge's reason. Long texts are cut to fit; the title holds all. */
 export function ChatAnswerCard({ a, i }: { a: EvolveChatAnswer; i: number }) {
   const has = typeof a.score === 'number' && Number.isFinite(a.score);
+  const [open, setOpen] = useState(false);
   return (
-    <motion.li className={`evo-chat-answer ${a.failed ? 'failed' : ''}`} data-chat-answer="" data-persona={a.persona} data-turn={a.turn} data-failed={a.failed ? '1' : undefined}
+    <motion.li className={`evo-chat-answer ${a.failed ? 'failed' : ''}${open ? ' open' : ''}`} data-chat-answer="" data-persona={a.persona} data-turn={a.turn} data-failed={a.failed ? '1' : undefined}
       title={`${a.question}\n\n${a.answer}\n\n${a.why}`} initial={{ opacity: 0, y: 4 }} animate={{ opacity: 1, y: 0 }} transition={{ delay: Math.min(i, 10) * .02 }}>
       <div className="evo-chat-answer-h">
         <b>{a.persona}</b><span className="dim">question {a.turn}</span><span className="spacer" />
+        {/* the texts are cut to fit one screen; this opens the whole question, answer and reason (a keyboard and touch way to what the hover title also holds) */}
+        <button type="button" className="evo-chat-more" aria-expanded={open} aria-label={`${open ? 'Show less of' : 'Show all of'} the ${a.persona} persona's question ${a.turn}`} data-chat-more="" onClick={() => setOpen((v) => !v)}>{open ? 'Less' : 'All'}</button>
         {a.failed && <span className="chip evo-chat-fail" data-chat-failed=""><CircleAlert size={11} aria-hidden />failed</span>}
         <span className={`chip evo-chat-score ${tone(a.score)}`} data-score={has ? String(a.score) : 'none'}>{has ? `${a.score} / ${SCORE_MAX}` : 'no score'}</span>
       </div>
@@ -119,7 +123,7 @@ export function ChatQualityView({ chat, checkOn }: { chat: ChatStatus | null | u
         </section>
       </div>
       <section className="subpanel evo-card evo-chat-answers" aria-label="Judged answers of the last run">
-        <div className="row evo-card-h"><ListChecks size={15} className="info" aria-hidden /><b>The last run&apos;s answers</b><span className="dim evo-chat-scale">hover an answer for its whole text</span></div>
+        <div className="row evo-card-h"><ListChecks size={15} className="info" aria-hidden /><b>The last run&apos;s answers</b><span className="dim evo-chat-scale">press All on an answer for its whole text</span></div>
         {groups.length
           ? <div className="evo-chat-cols">{groups.map((g) => <ul key={g.persona} className="evo-chat-col" aria-label={`Answers of the ${g.persona} persona`}>{g.items.map((a) => <ChatAnswerCard key={`${a.persona}-${a.turn}-${n}`} a={a} i={n++} />)}</ul>)}</div>
           : <div className="dim evo-spark-empty">No answers were judged in the last run.</div>}

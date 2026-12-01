@@ -15,10 +15,8 @@ export type OutcomeCounts = NonNullable<EvolveRunnerStatus['outcomes']>;
 export type OutcomeRecord = EvolveOutcomeRecord;
 export type ChangeRevert = EvolveChangeDto['revert'];
 
-const plural = (n: number, one: string, many: string) => (n === 1 ? one : many);
-
-/** "Outcomes (7 days): N kept · M reverted · K errors · L skipped" (the scorecard line). */
-export const outcomesLine = (o: OutcomeCounts): string => `Outcomes (7 days): ${o.kept} kept · ${o.reverted} reverted · ${o.error} ${plural(o.error, 'error', 'errors')} · ${o.skipped} skipped`;
+/** "Outcomes (7 days): N kept · M reverted · K error · L skipped" (the scorecard line; the design §4.7 words "N kept · M reverted · K error", with the skipped count added). */
+export const outcomesLine = (o: OutcomeCounts): string => `Outcomes (7 days): ${o.kept} kept · ${o.reverted} reverted · ${o.error} error · ${o.skipped} skipped`;
 
 /** The exact words of the waiting chip (S6-R14). */
 export const REVERT_WAITING = 'Revert waiting for your approval';
@@ -108,7 +106,7 @@ export function OutcomesLine({ outcomes, outcomeOn, help }: { outcomes: OutcomeC
   const parts: { k: string; n: number; label: string; tone: string }[] = [
     { k: 'kept', n: outcomes.kept, label: 'kept', tone: 'good' },
     { k: 'reverted', n: outcomes.reverted, label: 'reverted', tone: 'warn' },
-    { k: 'error', n: outcomes.error, label: plural(outcomes.error, 'error', 'errors'), tone: 'grey' },
+    { k: 'error', n: outcomes.error, label: 'error', tone: 'grey' },
     { k: 'skipped', n: outcomes.skipped, label: 'skipped', tone: 'grey' },
   ];
   const off = outcomeOn === false;

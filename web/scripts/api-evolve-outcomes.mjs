@@ -8,7 +8,7 @@
 //  - Settings › Evolution: an "Outcome check" and a "Daily chat check" switch (each name = its visible label) with a ? help, both off by
 //    default (S6-R7); each turns on, is stored and stays on after a reload; a failed save shows inline (role=alert, Retry); the page fits one
 //    screen at 1440×900 off, on, and on with a paused loop and the longest pause reason;
-//  - Evolution › Scorecard (real fixture data): "Outcomes (7 days): N kept · M reverted · K errors · L skipped" read as a 4-item list with a ?
+//  - Evolution › Scorecard (real fixture data): "Outcomes (7 days): N kept · M reverted · K error · L skipped" (the design §4.7 words, plus the skipped count) read as a 4-item list with a ?
 //    help (the counts come from the outcome log, so no "from recent runner history" note), and the page fits 1440×900 with the full Strategy
 //    section; with the check off the counts get an "Outcome check off" tag, and with nothing counted the line says only that (no zeros);
 //  - Evolution › Changes: each seeded chip (kept, reverted, skipped, error) with the deciding numbers, and "Revert waiting for your approval"
@@ -38,8 +38,7 @@ const goto = async (path) => { await p.goto(base + path, { waitUntil: 'domconten
 const get = async (path) => { const r = await p.request.get(base + '/api/v1' + path); return { status: r.status(), body: await r.json().catch(() => ({})) }; };
 const fits = () => p.evaluate(() => { const m = document.querySelector('main'); return m ? m.scrollHeight - m.clientHeight : 999; });
 const text = async (loc) => ((await loc.first().textContent({ timeout: 2000 }).catch(() => '')) ?? '').replace(/\s+/g, ' ').trim();
-const plural = (n, one, many) => (n === 1 ? one : many);
-const LINE = (o) => `Outcomes (7 days): ${o.kept} kept · ${o.reverted} reverted · ${o.error} ${plural(o.error, 'error', 'errors')} · ${o.skipped} skipped`;
+const LINE = (o) => `Outcomes (7 days): ${o.kept} kept · ${o.reverted} reverted · ${o.error} error · ${o.skipped} skipped`;
 const LABEL = { kept: 'Outcome kept', reverted: 'Outcome reverted', skipped: 'Check skipped', error: 'Check error' };
 const TONE = { kept: 'good', reverted: 'warn', skipped: 'grey', error: 'grey' };
 const WAITING = 'Revert waiting for your approval';
@@ -283,7 +282,7 @@ try {
   await p.route(runsRe, json(runs));
   await goto('/evolve?tab=scorecard');
   check('Mock: the full scorecard rendered (runner card with its lines)', await until(async () => (await p.locator('.evo-runner[data-paused="1"]').count()) === 1, 15000));
-  check('Mock: the line reads "Outcomes (7 days): 12 kept · 3 reverted · 4 errors · 2 skipped"', (await lineText(line)) === LINE(fullRunner.outcomes), await lineText(line));
+  check('Mock: the line reads "Outcomes (7 days): 12 kept · 3 reverted · 4 error · 2 skipped"', (await lineText(line)) === LINE(fullRunner.outcomes), await lineText(line));
   check('Mock: the attack line is still there beside it', (await p.locator('[data-attacks]').count()) === 1);
   check('Scorecard: the page fits one screen at 1440×900 (main does not scroll)', (await fits()) <= 2, String(await fits()));
   const region = await p.evaluate(() => { const r = [...document.querySelectorAll('main .fit-scroll')].find((e) => e.offsetParent); return r ? r.scrollHeight - r.clientHeight : -1; });
@@ -338,6 +337,14 @@ try {
   check('Mock: a 30-day series shows only its last 14 days', (await cq.locator('[data-chat-series] [data-chat-day]').count()) === 14, String(await cq.locator('[data-chat-series] [data-chat-day]').count()));
   check('Mock: the 9 answers with the longest texts are listed (cut to fit, whole text on hover)', (await cq.locator('[data-chat-answer]').count()) === 9 && ((await cq.locator('[data-chat-answer]').first().getAttribute('title')) ?? '').includes('A'.repeat(100)));
   check('Mock: the page fits one screen at 1440×900 (main does not scroll)', (await fits()) <= 2, String(await fits()));
+  // the texts are cut to fit: the All button opens one answer to its whole text (keyboard and touch, not only the hover title)
+  const firstCard = cq.locator('[data-chat-answer]').first();
+  const clipped = (sel) => firstCard.locator(sel).evaluate((e) => e.scrollHeight - e.clientHeight);
+  check('Mock: a long answer is cut to fit (clipped) until opened', (await clipped('.evo-chat-a')) > 2);
+  await firstCard.locator('[data-chat-more]').click();
+  check('Mock: the All button opens the whole question, answer and reason', (await firstCard.locator('[data-chat-more]').getAttribute('aria-expanded')) === 'true' && (await clipped('.evo-chat-a')) <= 2 && (await clipped('.evo-chat-q')) <= 2 && (await clipped('.evo-chat-why')) <= 2);
+  await firstCard.locator('[data-chat-more]').click();
+  check('Mock: the button closes it again', (await firstCard.locator('[data-chat-more]').getAttribute('aria-expanded')) === 'false' && (await clipped('.evo-chat-a')) > 2);
   const cbox2 = await cq.boundingBox();
   check('Mock: the Chat quality content is on screen without scrolling', !!cbox2 && cbox2.y + cbox2.height <= 901, cbox2 ? `bottom ${Math.round(cbox2.y + cbox2.height)}` : 'no box');
   await shot('chat-quality-full');
