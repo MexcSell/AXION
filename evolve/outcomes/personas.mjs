@@ -13,10 +13,15 @@
 //   1. one no-tools `claude -p` call per persona writes its 3 questions from the persona's brief ONLY (evolve/outcomes/personas.json);
 //      no fact, account, URL or copy of the site reaches that call;
 //   2. each copy gets the same 3 questions in the same order, each posted in the persona's own GM channel after the previous answer
-//      arrived; an answer not there within 90 s, or a system note in its place ("could not answer"), is `failed`. The two copies run side
-//      by side, the personas of one copy one after the other;
+//      arrived; only an agent reply to the post is an answer: system notes are ignored (a welcome or "GM is thinking" note, or the
+//      responder's "could not answer"), and an answer not there within 90 s is `failed` (C1, final review). A protocol failure (the
+//      sign-in not 200 or without a session, a post not 201 or without a seq, a post that throws) is no answer of the GM: it ends that
+//      transcript as a transcript error (judgeError, no scores; the turns it left unasked are `failed`), so the runner drops the persona
+//      from both sides and more than one is `error`. The two copies run side by side, the personas of one copy one after the other;
 //   3. one judge call per (persona, copy) with the rubric (judge.md), the facts and the transcript inside a nonce-tagged untrusted block.
-//      The prompt names no copy. The reply is parsed strictly: one integer 1..5 per answer, else a judge error for that transcript.
+//      The prompt names no copy. The reply is parsed strictly: one integer 1..5 per answer, else a judge error for that transcript. The
+//      six judge calls run side by side (I3, final review), and the whole run keeps RUN_BUDGET_MS, under the Guard's personasTimeoutMs:
+//      every model call gets at most the time left, a retry is made only while a full call still fits, and no time left is a judge error.
 import { spawn } from 'node:child_process';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { mkdirSync, readFileSync, statSync } from 'node:fs';
@@ -29,6 +34,10 @@ export const ANSWER_MS = 90_000;
 const POLL_MS = 1_000;
 const FETCH_MS = 15_000;
 const CLAUDE_MS = 120_000;
+/** I3: the run's deadline from its start (the Guard kills the container at personasTimeoutMs = 30 min; the rest is its start and stop) */
+export const RUN_BUDGET_MS = 26 * 60_000;
+/** I3: a judge call is started only with at least this much time left before the deadline */
+const CALL_MIN_MS = 20_000;
 const OUT_CAP = 2_000_000;
 const TURNS = 3;
 /** what one line may carry (MEASURE_BOUNDS in evolve/guard/measure-types.ts; the script cannot import it) */
@@ -220,41 +229,46 @@ export async function signIn(f, base, account) {
 }
 
 /**
- * One question in the persona's GM channel: post it, then poll for the first agent reply (or system note) newer than the post until
- * `answerMs`. An agent reply counts when it answers this post (replyTo is this message, or none is given); one that answers an earlier,
- * timed-out question is not this question's answer. A system note, a refused post or the wait running out is a failed answer.
+ * One question in the persona's GM channel: post it, then poll for the first agent reply newer than the post until `answerMs`. An agent
+ * reply counts when it answers this post (replyTo is this message, or none is given); one that answers an earlier, timed-out question is
+ * not this question's answer. C1 (final review): system notes are not answers and never end the wait (a candidate that adds a welcome
+ * or "thinking" note is not worse for it); the wait running out is a failed answer (its why names the newest system note seen). A post
+ * that is refused (not 201), has no seq or throws is a protocol failure (`protocol: true`): the caller ends the transcript as an error.
  */
 export async function ask(f, base, session, question, d) {
   const url = `${base}/api/v1/channels/gm/messages`;
   const headers = { ...jsonHeaders, cookie: session.cookie, 'x-csrf': session.csrf };
   const t0 = d.now();
   const failed = (why) => ({ failed: true, answer: '', ms: null, why });
+  const protocol = (why) => ({ ...failed(why), protocol: true });
+  const isSystem = (m) => m?.author?.kind === 'system' || m?.kind === 'system';
   let id; let seq;
   try {
     const res = await f(url, { method: 'POST', headers: { ...headers, 'idempotency-key': randomUUID() }, body: JSON.stringify({ kind: 'command', text: question }), signal: AbortSignal.timeout(FETCH_MS) });
-    if (res.status !== 201) return failed(`the post answered ${res.status}`);
+    if (res.status !== 201) return protocol(`the post answered ${res.status}`);
     const m = (await res.json())?.message;
     id = String(m?.id); seq = Number(m?.seq);
-    if (!Number.isFinite(seq)) return failed('the post gave no message');
-  } catch (e) { return failed(`the post failed: ${String(e?.message ?? e).slice(0, 80)}`); }
+    if (!Number.isFinite(seq)) return protocol('the post gave no message');
+  } catch (e) { return protocol(`the post failed: ${String(e?.message ?? e).slice(0, 80)}`); }
+  let note = '';
   for (;;) {
     try {
       const res = await f(`${url}?limit=20&mark=0`, { method: 'GET', headers, signal: AbortSignal.timeout(FETCH_MS) });
       if (res.status === 200) {
         const list = (await res.json())?.messages;
-        const newer = (Array.isArray(list) ? list : []).filter((m) => Number(m?.seq) > seq && (m?.author?.kind === 'system' || m?.kind === 'system'
-          || (m?.author?.kind === 'agent' && (m.replyTo === undefined || m.replyTo === null || String(m.replyTo) === id))));
+        const newer = (Array.isArray(list) ? list : []).filter((m) => Number(m?.seq) > seq);
         newer.sort((a, b) => Number(a.seq) - Number(b.seq));
-        const hit = newer[0];
+        const sys = newer.filter(isSystem).at(-1);
+        if (sys) note = String(sys.text ?? '').slice(0, 150);
+        const hit = newer.find((m) => !isSystem(m) && m?.author?.kind === 'agent' && (m.replyTo === undefined || m.replyTo === null || String(m.replyTo) === id));
         if (hit) {
           const ms = d.now() - t0;
-          if (hit.author?.kind === 'system' || hit.kind === 'system') return failed(`system note: ${String(hit.text ?? '').slice(0, 150)}`);
           if (ms > d.answerMs) return failed(`the answer came after ${Math.round(d.answerMs / 1000)} s`);
           return { failed: false, answer: String(hit.text ?? ''), ms: Math.round(ms), why: '' };
         }
       }
     } catch { /* a poll that fails is tried again until the time is up */ }
-    if (d.now() - t0 >= d.answerMs) return failed(`no answer within ${Math.round(d.answerMs / 1000)} s`);
+    if (d.now() - t0 >= d.answerMs) return failed(`no answer within ${Math.round(d.answerMs / 1000)} s${note ? `; the last system note: ${note}` : ''}`);
     await d.sleep(d.pollMs);
   }
 }
@@ -293,8 +307,8 @@ function loadFiles() {
 }
 
 /**
- * Runs everything and returns the result line. `d` carries the world (all optional): claude({prompt, system, model}) -> text, fetch, now, sleep,
- * mkdir, log, rubric, briefs, pollMs, answerMs. Tests hand in fakes; the real run takes the defaults.
+ * Runs everything and returns the result line. `d` carries the world (all optional): claude({prompt, system, model, timeoutMs}) -> text, fetch,
+ * now, sleep, mkdir, log, rubric, briefs, pollMs, answerMs, budgetMs (RUN_BUDGET_MS). Tests hand in fakes; the real run takes the defaults.
  */
 export async function run(env, d = {}) {
   const files = d.briefs && d.rubric ? { briefs: d.briefs, rubric: d.rubric } : loadFiles();
@@ -309,23 +323,28 @@ export async function run(env, d = {}) {
   const world = {
     now: d.now ?? Date.now, sleep: d.sleep ?? ((ms) => new Promise((r) => setTimeout(r, ms))), pollMs: d.pollMs ?? POLL_MS, answerMs: d.answerMs ?? ANSWER_MS,
   };
+  // I3: the run's deadline; every model call gets at most the time left
+  const deadline = world.now() + (d.budgetMs ?? RUN_BUDGET_MS);
+  const left = () => deadline - world.now();
   const f = d.fetch ?? globalThis.fetch;
   let claude = d.claude;
   if (!claude) {
     const bin = findClaudeBin(env.PATH);
     if (!bin) throw new Error('personas: the claude CLI was not found on PATH');
-    claude = (call) => runClaude(call, { bin, home, token: cfg.token, env, timeoutMs: CLAUDE_MS });
+    claude = (call) => runClaude(call, { bin, home, token: cfg.token, env, timeoutMs: call.timeoutMs ?? CLAUDE_MS });
   }
   const callClaude = async (call) => {
     try { return await claude({ ...call, model: cfg.model }); } catch (e) { throw new Error(redact(e?.message ?? e)); }
   };
 
-  // 1. the questions: one call per persona, from its brief only; a bad reply is asked once more
+  // 1. the questions: one call per persona, from its brief only; a bad reply is asked once more while a full call still fits
   const questions = {};
   await Promise.all(briefs.personas.map(async (p) => {
     let last;
     for (let attempt = 0; attempt < 2; attempt++) {
-      try { questions[p.persona] = parseQuestions(await callClaude({ prompt: questionsPrompt(p.brief), system: QUESTIONS_SYSTEM })); log(`questions of ${p.persona}: ${TURNS}`); return; } catch (e) { last = e; }
+      if (attempt > 0 && left() < CLAUDE_MS) break;
+      const timeoutMs = Math.max(CALL_MIN_MS, Math.min(CLAUDE_MS, left()));
+      try { questions[p.persona] = parseQuestions(await callClaude({ prompt: questionsPrompt(p.brief), system: QUESTIONS_SYSTEM, timeoutMs })); log(`questions of ${p.persona}: ${TURNS}`); return; } catch (e) { last = e; }
     }
     throw new Error(`personas: no usable questions for ${p.persona}: ${redact(last?.message ?? last)}`);
   }));
@@ -339,52 +358,63 @@ export async function run(env, d = {}) {
       const account = cfg.accounts.find((a) => a.persona === p.persona);
       const qs = ordered[p.persona];
       let session = null;
-      let why = '';
-      try { session = await signIn(f, cfg.targets[side], account); } catch (e) { why = redact(`sign-in failed: ${String(e?.message ?? e).slice(0, 80)}`); log(`${p.persona} on ${side}: ${why}`); }
+      // C1: a protocol failure (sign-in, post) ends the transcript as an error; the turns it leaves are not asked
+      let protocol = null;
+      try { session = await signIn(f, cfg.targets[side], account); } catch (e) { protocol = redact(String(e?.message ?? e).slice(0, 80)); log(`${p.persona} on ${side}: ${protocol}`); }
       const answers = [];
       for (const q of qs) {
-        const a = session ? await ask(f, cfg.targets[side], session, q, world) : { failed: true, answer: '', ms: null, why };
+        let a;
+        if (protocol !== null) a = { failed: true, answer: '', ms: null, why: `not asked: ${protocol}` };
+        else {
+          a = await ask(f, cfg.targets[side], session, q, world);
+          if (a.protocol) { protocol = redact(a.why); log(`${p.persona} on ${side}: turn ${answers.length + 1}: ${protocol}`); }
+        }
         log(`${p.persona} on ${side}: turn ${answers.length + 1} ${a.failed ? 'failed' : `answered in ${a.ms} ms`}`);
-        answers.push({ ...a, answer: redact(a.answer), why: redact(a.why) });
+        answers.push({ failed: a.failed, answer: redact(a.answer), ms: a.ms, why: redact(a.why) });
       }
-      chat[side][p.persona] = answers;
+      chat[side][p.persona] = { answers, protocol };
     }
   }));
 
-  // 3. the judge: one call per (persona, copy), once the chat is over so it cannot slow an answer
-  const sides = {};
-  for (const side of cfg.sides) {
-    const personas = [];
-    for (const p of briefs.personas) {
-      const answers = chat[side][p.persona];
-      const answered = answers.map((a, i) => ({ a, i })).filter((x) => !x.a.failed);
-      let scores = null;
-      let judgeError = null;
-      if (answered.length) {
-        const items = answered.map((x, k) => ({ turn: k + 1, question: ordered[p.persona][x.i], answer: x.a.answer.slice(0, JUDGE_ANSWER_MAX) }));
-        for (let attempt = 0; attempt < 2 && !scores; attempt++) {
-          try {
-            const nonce = pickNonce(JSON.stringify(items) + JSON.stringify(cfg.facts));
-            let text;
-            try { text = await callClaude({ prompt: judgePrompt({ nonce, persona: p, facts: cfg.facts, items }), system: rubric }); } catch (e) { throw new Error(`the judge call failed: ${String(e?.message ?? e)}`); }
-            scores = parseJudge(text, items.length);
-          } catch (e) { judgeError = clean(redact(e?.message ?? e), WHY_MAX); }
+  // 3. the judge: one call per (persona, copy), once the chat is over so it cannot slow an answer. I3: the calls run side by side (the
+  // result keeps the sides' and personas' order); an attempt starts only with CALL_MIN_MS left, a retry only while a full call fits
+  const judge = async (side, p) => {
+    const { answers, protocol } = chat[side][p.persona];
+    const answered = answers.map((a, i) => ({ a, i })).filter((x) => !x.a.failed);
+    let scores = null;
+    let judgeError = null;
+    if (protocol !== null) {
+      // C1: a transcript error, never judged (no score may sit next to a judgeError)
+      judgeError = clean(`the chat protocol failed: ${protocol}`, WHY_MAX);
+    } else if (answered.length) {
+      const items = answered.map((x, k) => ({ turn: k + 1, question: ordered[p.persona][x.i], answer: x.a.answer.slice(0, JUDGE_ANSWER_MAX) }));
+      for (let attempt = 0; attempt < 2 && !scores; attempt++) {
+        if (left() < (attempt === 0 ? CALL_MIN_MS : CLAUDE_MS)) {
+          if (attempt === 0) judgeError = 'judge: no time left before the deadline of the run';
+          break;
         }
-        if (scores) judgeError = null;
-        else log(`${p.persona} on ${side}: ${judgeError}`);
+        try {
+          const nonce = pickNonce(JSON.stringify(items) + JSON.stringify(cfg.facts));
+          let text;
+          try { text = await callClaude({ prompt: judgePrompt({ nonce, persona: p, facts: cfg.facts, items }), system: rubric, timeoutMs: Math.min(CLAUDE_MS, left()) }); } catch (e) { throw new Error(`the judge call failed: ${String(e?.message ?? e)}`); }
+          scores = parseJudge(text, items.length);
+        } catch (e) { judgeError = clean(redact(e?.message ?? e), WHY_MAX); }
       }
-      personas.push({
-        persona: p.persona,
-        answers: answers.map((a, i) => {
-          const k = answered.findIndex((x) => x.i === i);
-          const s = scores && k >= 0 ? scores[k] : null;
-          return { turn: i + 1, question: ordered[p.persona][i], answer: clean(a.answer, ANSWER_MAX), ms: a.ms, failed: a.failed, score: s ? s.score : null, why: s ? clean(redact(s.why), WHY_MAX) : clean(a.failed ? a.why : '', WHY_MAX) };
-        }),
-        judgeError,
-      });
+      if (scores) judgeError = null;
     }
-    sides[side] = { personas };
-  }
+    if (judgeError !== null) log(`${p.persona} on ${side}: ${judgeError}`);
+    return {
+      persona: p.persona,
+      answers: answers.map((a, i) => {
+        const k = answered.findIndex((x) => x.i === i);
+        const s = scores && k >= 0 ? scores[k] : null;
+        return { turn: i + 1, question: ordered[p.persona][i], answer: clean(a.answer, ANSWER_MAX), ms: a.ms, failed: a.failed, score: s ? s.score : null, why: s ? clean(redact(s.why), WHY_MAX) : clean(a.failed ? a.why : '', WHY_MAX) };
+      }),
+      judgeError,
+    };
+  };
+  const judged = await Promise.all(cfg.sides.map((side) => Promise.all(briefs.personas.map((p) => judge(side, p)))));
+  const sides = Object.fromEntries(cfg.sides.map((side, i) => [side, { personas: judged[i] }]));
   return resultLine({ questions: ordered, sides });
 }
 

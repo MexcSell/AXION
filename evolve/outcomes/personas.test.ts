@@ -8,6 +8,9 @@ import { join } from 'node:path';
 import { MEASURE_BOUNDS, PERSONAS_RESULT_MARK } from '../guard/measure-types.ts';
 import type { Facts } from '../guard/measure-types.ts';
 import { personasFromStdout } from '../guard/measure.ts';
+import type { JourneyRun, MeasureMetrics, PersonaTranscript } from '../guard/measure-types.ts';
+import { loadConfig } from '../guard/config.ts';
+import { verdict } from '../runner/outcome.ts';
 // @ts-expect-error the script is plain JavaScript (it runs in the deps image without a build)
 import * as P from './personas.mjs';
 
@@ -60,9 +63,12 @@ function fakeClaude(o: { judge?: (turns: number) => string; questions?: (persona
 
 /**
  * Two fake sites. A post gets its agent reply once the clock has run `delayMs` past it; `answer(side, persona, question)` makes the text,
- * `systemNote(side, persona)` replaces the reply by a system note, `signIn(side)` can refuse the sign-in.
+ * `systemNote(side, persona)` replaces the reply by a system note, `signIn(side)` can refuse the sign-in. C1 (final review): `extraNote(side,
+ * persona, turn)` adds a system note right after the post (a welcome or "GM is thinking" note; the reply still comes), `post(side, persona,
+ * turn)` answers a post with another status (or 'noseq': 201 without a message seq).
  */
-function fakeSites(c: Clock, o: { delayMs?: (side: string, persona: string, turn: number) => number; answer?: (side: string, persona: string, q: string) => string; systemNote?: (side: string, persona: string) => string | null; signIn?: (side: string) => number } = {}) {
+function fakeSites(c: Clock, o: { delayMs?: (side: string, persona: string, turn: number) => number; answer?: (side: string, persona: string, q: string) => string; systemNote?: (side: string, persona: string) => string | null; signIn?: (side: string) => number;
+  extraNote?: (side: string, persona: string, turn: number) => string | null; post?: (side: string, persona: string, turn: number) => number | 'noseq' | null } = {}) {
   type Post = { side: string; persona: string; text: string; at: number; seq: number; turn: number; replied: boolean };
   const posts: Post[] = [];
   const threads = new Map<string, { seq: number; messages: Record<string, unknown>[] }>();
@@ -94,10 +100,15 @@ function fakeSites(c: Clock, o: { delayMs?: (side: string, persona: string, turn
     if (path === '/api/v1/channels/gm/messages' && init.method === 'POST') {
       if (headers['x-csrf'] !== `csrf-${persona}`) return json(403, { error: { code: 'CSRF' } });
       const body = JSON.parse(init.body ?? '{}');
-      const seq = ++th.seq;
       const turn = posts.filter((p) => p.side === side && p.persona === persona).length + 1;
+      const refused = o.post?.(side, persona, turn);
+      if (typeof refused === 'number') return json(refused, { error: { code: 'NOPE' } });
+      const seq = ++th.seq;
       th.messages.push({ id: String(seq), seq, kind: body.kind, text: body.text, author: { kind: 'human', id: 'u', name: persona } });
       posts.push({ side, persona, text: body.text, at: c.t, seq, turn, replied: false });
+      const extra = o.extraNote?.(side, persona, turn);
+      if (extra) { const s2 = ++th.seq; th.messages.push({ id: String(s2), seq: s2, kind: 'system', text: extra, author: { kind: 'system', id: 'system', name: 'System' } }); }
+      if (refused === 'noseq') return json(201, { message: { id: String(seq), kind: body.kind, text: body.text } });
       return json(201, { message: { id: String(seq), seq, kind: body.kind, text: body.text } });
     }
     if (path.startsWith('/api/v1/channels/gm/messages?')) {
@@ -258,6 +269,122 @@ test('a sign-in the site refuses fails that persona on that side, the run goes o
   for (const t of out.sides.cand!) assert.deepEqual(t.answers.map((a) => a.failed), [true, true, true]);
   for (const t of out.sides.base!) assert.deepEqual(t.answers.map((a) => a.score), [4, 4, 4]);
   assert.equal(site.posts.filter((p) => p.side === 'cand').length, 0);
+});
+
+// ---- C1 (final review): only an agent reply is an answer; a protocol failure is a transcript error, never a failed answer ----
+
+/** the runner's verdict on a personas result: every journey ok on both sides, both chat sides with 9 asked and 9 caused (S6-R16 counts agent replies only) */
+function verdictOf(out: { sides: Partial<Record<'base' | 'cand', PersonaTranscript[]>> }) {
+  const journeys: JourneyRun[] = [];
+  for (let round = 1; round <= 3; round++) for (const side of ['base', 'cand'] as const) journeys.push({ round, side, journey: 'overview', ok: true, readyMs: 1000, failedRequests: 0, consoleErrors: [] });
+  const chatSide = (personas: PersonaTranscript[]) => ({ personas, answersAsked: 9, answersCaused: 9 });
+  const m: MeasureMetrics = { v: 1, kind: 'ab', cand: 'c'.repeat(40), base: 'b'.repeat(40), order: [['base', 'cand'], ['cand', 'base'], ['base', 'cand']], journeys,
+    chat: { base: chatSide(out.sides.base!), cand: chatSide(out.sides.cand!) }, facts: null, seconds: 300 };
+  return verdict(m);
+}
+
+test('C1: a candidate that posts one extra system note per thread (a welcome, "GM is thinking") is answered and kept', async () => {
+  const c = clock();
+  const site = fakeSites(c, { extraNote: (side, _p, turn) => (side === 'cand' && turn === 1 ? 'Welcome! The GM is thinking about your question.' : null) });
+  const out = parse(await P.run(baseEnv(), deps(c, { claude: fakeClaude(), fetch: site.fetch, rubric: RUBRIC, briefs: BRIEFS })));
+  for (const side of ['base', 'cand'] as const) for (const t of out.sides[side]!) {
+    assert.deepEqual(t.answers.map((a) => [a.failed, a.score]), [[false, 4], [false, 4], [false, 4]], `${side}/${t.persona}`);
+    assert.match(t.answers[0].answer, /^Answer to: /, 'the agent reply, never the note');
+    assert.equal(t.judgeError, null);
+  }
+  const v = verdictOf(out);
+  assert.equal(v.verdict, 'kept', JSON.stringify(v));
+  assert.equal(v.numbers.candFailed, 0);
+});
+
+test('C1: a system note without an agent reply still fails the answer, after the full wait (no early stop on a note)', async () => {
+  const c = clock();
+  const site = fakeSites(c, { systemNote: (side, persona) => (side === 'cand' && persona === 'owner' ? 'The General Manager could not answer: Claude 1 failed. Your message is kept.' : null) });
+  const t0 = c.t;
+  const out = parse(await P.run(baseEnv(), deps(c, { claude: fakeClaude(), fetch: site.fetch, rubric: RUBRIC, briefs: BRIEFS })));
+  const a = out.sides.cand!.find((x) => x.persona === 'owner')!.answers;
+  assert.deepEqual(a.map((x) => x.failed), [true, true, true]);
+  assert.match(a[0].why, /^no answer within 90 s.*could not answer/);
+  assert.ok(c.t - t0 >= 3 * 90_000, 'each turn waited the full 90 s for an agent reply');
+});
+
+test('C1: a protocol failure (post not 201, no seq, sign-in refused) is a transcript error: dropped from both sides, never a failed answer worth 1', async () => {
+  // one persona's post refused on the candidate: before the fix 3 failed answers on the candidate only reverted the change
+  for (const post of [500, 'noseq'] as const) {
+    const c = clock();
+    const log: { prompt: string; system: string; model: string }[] = [];
+    const site = fakeSites(c, { post: (side, persona, turn) => (side === 'cand' && persona === 'owner' && turn === 1 ? post : null) });
+    const out = parse(await P.run(baseEnv(), deps(c, { claude: fakeClaude({ log }), fetch: site.fetch, rubric: RUBRIC, briefs: BRIEFS })));
+    const t = out.sides.cand!.find((x) => x.persona === 'owner')!;
+    assert.match(t.judgeError ?? '', /^the chat protocol failed: the post (answered 500|gave no message)/, String(post));
+    assert.ok(t.answers.every((a) => a.score === null), 'no score on a transcript error (the parser\'s rule)');
+    // S6-P10: the daily chat check still counts the turns that got no answer (a dead chat API alerts the owner)
+    assert.deepEqual(t.answers.map((a) => a.failed), [true, true, true]);
+    assert.equal(log.filter((l) => l.prompt.includes('<transcript_untrusted') && l.prompt.includes(QUESTIONS.owner[0])).length, 1, 'only the base owner is judged');
+    const v = verdictOf(out);
+    assert.equal(v.verdict, 'kept', JSON.stringify(v));
+    assert.deepEqual([v.numbers.personas, v.numbers.judgeErrors, v.numbers.candFailed], [2, 1, 0], 'the owner left both sides');
+  }
+  // a turn answered before the protocol failed keeps its text, unscored; the later turns are not asked
+  const c = clock();
+  const site = fakeSites(c, { post: (side, persona, turn) => (side === 'cand' && persona === 'member' && turn === 2 ? 503 : null) });
+  const out = parse(await P.run(baseEnv(), deps(c, { claude: fakeClaude(), fetch: site.fetch, rubric: RUBRIC, briefs: BRIEFS })));
+  const m = out.sides.cand!.find((x) => x.persona === 'member')!;
+  assert.deepEqual(m.answers.map((a) => [a.failed, a.score]), [[false, null], [true, null], [true, null]]);
+  assert.match(m.answers[0].answer, /^Answer to: /);
+  assert.equal(site.posts.filter((p) => p.side === 'cand' && p.persona === 'member').length, 1);
+  // the sign-in refused for every persona on the candidate: 3 transcript errors, more than 1 → error (the change is kept)
+  const d = clock();
+  const all = fakeSites(d, { signIn: (side) => (side === 'cand' ? 500 : 200) });
+  const res = parse(await P.run(baseEnv(), deps(d, { claude: fakeClaude(), fetch: all.fetch, rubric: RUBRIC, briefs: BRIEFS })));
+  for (const t of res.sides.cand!) assert.match(t.judgeError ?? '', /^the chat protocol failed: sign-in answered 500/);
+  const v = verdictOf(res);
+  assert.equal(v.verdict, 'error', JSON.stringify(v));
+  assert.equal(v.numbers.judgeErrors, 3);
+});
+
+// ---- I3 (final review, M18): the judge calls run side by side, and the run keeps a deadline under the Guard's personas timeout ----
+
+test('I3: the 6 judge calls run concurrently; the result keeps the personas order', async () => {
+  const c = clock();
+  const site = fakeSites(c);
+  const sleep = sleeper(c);
+  const base = fakeClaude();
+  let inFlight = 0; let most = 0;
+  const slow = async (call: { prompt: string; system: string; model: string }) => {
+    if (!call.prompt.includes('<transcript_untrusted')) return base(call);
+    inFlight++; most = Math.max(most, inFlight);
+    await sleep(100_000);
+    inFlight--;
+    return base(call);
+  };
+  let judgeStart = 0;
+  const line: string = await P.run(baseEnv(), deps(c, { claude: async (call: { prompt: string; system: string; model: string }) => { if (call.prompt.includes('<transcript_untrusted') && !judgeStart) judgeStart = c.t; return slow(call); }, fetch: site.fetch, rubric: RUBRIC, briefs: BRIEFS, sleep }));
+  assert.equal(most, 6, 'all six transcripts are judged at once');
+  assert.ok(c.t - judgeStart < 2 * 100_000, `the judge phase took ${c.t - judgeStart} ms of virtual time`);
+  const raw = readJson(line) as { sides: Record<string, { personas: { persona: string }[] }> };
+  assert.deepEqual(Object.keys(raw.sides), ['base', 'cand']);
+  for (const s of ['base', 'cand']) assert.deepEqual(raw.sides[s].personas.map((p) => p.persona), PERSONAS);
+});
+
+test('I3: no judge retry when the time left is short, no judge call when none is left; each call gets a timeout within the deadline', async () => {
+  // the chat ends ~10 s after the start; a 70 s budget leaves ~60 s: one attempt (with a timeout under 60 s), no retry
+  const c = clock();
+  const site = fakeSites(c);
+  const log: { prompt: string; system: string; model: string; timeoutMs?: number }[] = [];
+  const out = parse(await P.run(baseEnv(), deps(c, { claude: fakeClaude({ log, judge: () => 'a solid 4' }), fetch: site.fetch, rubric: RUBRIC, briefs: BRIEFS, budgetMs: 70_000 })));
+  const judged = log.filter((l) => l.prompt.includes('<transcript_untrusted'));
+  assert.equal(judged.length, 6, 'one attempt per transcript, no retry');
+  for (const l of judged) assert.ok(typeof l.timeoutMs === 'number' && l.timeoutMs > 0 && l.timeoutMs <= 60_000, String(l.timeoutMs));
+  for (const side of ['base', 'cand'] as const) for (const t of out.sides[side]!) assert.match(t.judgeError ?? '', /judge/);
+  // a budget that ran out during the chat: no judge call at all, a judge error (never a guessed score)
+  const d = clock();
+  const log2: { prompt: string }[] = [];
+  const out2 = parse(await P.run(baseEnv(), deps(d, { claude: fakeClaude({ log: log2 as never }), fetch: fakeSites(d).fetch, rubric: RUBRIC, briefs: BRIEFS, budgetMs: 5_000 })));
+  assert.equal(log2.filter((l) => l.prompt.includes('<transcript_untrusted')).length, 0);
+  for (const t of out2.sides.cand!) { assert.match(t.judgeError ?? '', /no time left/); assert.ok(t.answers.every((a) => a.score === null)); }
+  // the default budget sits under the Guard's personas timeout, with room for the container to start and stop
+  assert.ok(P.RUN_BUDGET_MS + 2 * 60_000 <= loadConfig({}).personasTimeoutMs, `${P.RUN_BUDGET_MS} vs ${loadConfig({}).personasTimeoutMs}`);
 });
 
 test('--chat-only: one side, the same line shape', async () => {
