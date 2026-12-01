@@ -1,5 +1,17 @@
 # Improvement loop state (resume from here)
 
+## Evolution step 5 (the attacker agent): live 2026-11-30 18:06Z (`d5ab94fd`), exit fixes live 2026-12-01 01:58Z (`c5cb3b57`), report `web/docs/evolve/step5-report.md`
+- After the proof check an attacker agent writes ≤ 3 tests against each change; a referee judges each failure (defect → back to
+  the engineer; invalid never blocks). A brake turns the Attacker off at > 6 invalid/error of 10. Attack tests are thrown away.
+- Settings › Evolution: Attacker **on**, ideas **on**, self-improvement on, **48 changes/day** (owner 2026-11-30, was 12).
+- Exit checks 1–5 passed (M-193 defect found; M-195 survived + live; M-183/M-184 skipped; safety; 2 h watch M-196…M-198 live).
+- **Invariant (incident I2):** the Guard swaps its installed `evolve/` into every candidate, so the installed commit and
+  `evolve/main` must match: install and deploy the same commit, back to back, with the runner paused. Never a runner-only install.
+- Fast deploy (axion-0a, `a5ed2148`): cached deps/browsers images, 6 browser lanes, 180 s watch; idea → live ≈ 15 min.
+- `once --inject-defect` type-checks up to 4 planted candidates before the attack (F4); the attacker's settings use `Edit(path)`
+  rules (F5: `Write(path)` rules never match in Claude Code).
+- Ledger: `/home/luca/AXION-evolve/.superpowers/sdd/2026-11-30-step5/progress.md`. Next: step 6 (axion-0a, branch `evolve-step6`).
+
 ## Evolution step 4 (the improver improves itself): live 2026-11-30 00:08Z (`6524cefa`), report `web/docs/evolve/step4-report.md`
 - Proof check before the Guard (new tests must fail on the old code); strategy-as-data (Settings › Evolution, Evolution page);
   replay benchmark `evolve/bench/tasks.json` (8 tasks, bench base B `0f0c0de3`); daily self-improvement round (on).
