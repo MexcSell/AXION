@@ -81,18 +81,30 @@ function LedgerEdit({ close, props }: DialogComponentProps<{ missionId?: string;
   };
   // after a conflict, read the newer version; a failed read ('unread') is not a missing ledger ('gone') and offers Retry
   const reread = async () => {
-    setRebased(false); setTheirChanges(null);
+    setRebased(false); setTheirChanges(null); setDiffUnread(null);
     const l = await latestLedger(missionId);
     if (!l) { setConflict('unread'); return; }
     const their = l[kind];
     setConflict(their ?? 'gone');
-    // what the other session changed since the version I started from
-    const mine = base > 0 ? await fetchLedgerBody(missionId, kind, base) : null;
-    const none = kind === 'task' ? { facts: { given: [], to_look_up: [], to_derive: [], guesses: [] }, steps: [] } : { satisfied: false, looping: false, progressing: false, notes: '', stall: 0 };
-    if (their) setTheirChanges(diffLedgers(kind, (mine?.body ?? none) as never, their.body as never));
+    if (their) await readDiff(base, their);
   };
+  // what the other session changed since the version I started from; when that version (from > 0) cannot be read, show no
+  // diff (an empty ledger would make everything look 'added') and remember it so Retry can read it again
+  const readDiff = async (from: number, their: LedgerDto) => {
+    const none = kind === 'task' ? { facts: { given: [], to_look_up: [], to_derive: [], guesses: [] }, steps: [] } : { satisfied: false, looping: false, progressing: false, notes: '', stall: 0 };
+    const mine = from > 0 ? await fetchLedgerBody(missionId, kind, from) : null;
+    if (from > 0 && !mine) { setTheirChanges(null); setDiffUnread(from); return; }
+    setDiffUnread(null);
+    setTheirChanges(diffLedgers(kind, (mine?.body ?? none) as never, their.body as never));
+  };
+  const [diffUnread, setDiffUnread] = useState<number | null>(null);
   const [rereading, setRereading] = useState(false);
   const retryReread = async () => { if (rereading) return; setRereading(true); await reread(); setRereading(false); };
+  const [rediffing, setRediffing] = useState(false);
+  const retryDiff = async () => {
+    if (rediffing || diffUnread === null || !conflict || conflict === 'gone' || conflict === 'unread') return;
+    setRediffing(true); await readDiff(diffUnread, conflict); setRediffing(false);
+  };
   const unread = conflict === 'unread';
   const theirs = conflict && conflict !== 'gone' && conflict !== 'unread' ? conflict : null;
   const loadTheirs = () => { if (theirs) adopt(theirs); setConflict(null); setRebased(false); };
@@ -113,6 +125,10 @@ function LedgerEdit({ close, props }: DialogComponentProps<{ missionId?: string;
           <div className="oa-banner ld-conflict" role="alert" data-ledger-conflict>
             <div className="row"><ShieldAlert size={15} /><span>{unread ? 'Someone saved meanwhile. Could not read the newer version.' : theirs ? <>Someone saved <b>version {theirs.version}</b> ({theirs.authorName}) while you were editing.</> : 'The ledger changed while you were editing.'}</span>
               {unread && <button type="button" className="btn sm" disabled={rereading} onClick={retryReread} data-ledger-reread-retry>{rereading ? <Loader2 size={13} className="spin" /> : <RefreshCw size={13} />}Retry</button>}</div>
+            {theirs && diffUnread !== null && (
+              <div className="row" data-ledger-conflict-diff-unread><span className="dim">Could not read what changed since version {diffUnread}.</span>
+                <button type="button" className="btn sm" disabled={rediffing} onClick={retryDiff} data-ledger-diff-retry>{rediffing ? <Loader2 size={13} className="spin" /> : <RefreshCw size={13} />}Retry</button></div>
+            )}
             {theirChanges && theirChanges.length > 0 && (
               <ul className="ld-conf-diff" data-ledger-conflict-diff aria-label="What the other session changed">
                 {theirChanges.slice(0, 8).map((c, i) => <li key={i} data-change={c.change}><b>{c.label}</b> {c.change === 'changed' ? <>{c.from || 'empty'} to {c.to || 'empty'}</> : c.change === 'added' ? <>added: {c.to}</> : <>removed: {c.from}</>}</li>)}
