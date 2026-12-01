@@ -343,7 +343,7 @@ function MissionList({ missions, list, selected, onSelect, filter, setFilter, q,
         ) : list.length === 0 && (
           <EmptyState icon={Inbox} title={q ? 'No missions match' : `No ${filter.toLowerCase()} missions`}
             body={filter === 'Archived' ? 'Archived missions appear here with their retention date.' : scope === 'shared' ? 'Nobody has shared a mission in this filter yet.' : 'Write what you want done and attach files. The General Manager staffs it.'}
-            action={<button className="btn primary" onClick={() => openDialog('mission-create')}><Plus size={15} />Add Mission</button>} />
+            action={<button className="btn primary" title="Write what you want done; the General Manager staffs it" onClick={() => openDialog('mission-create')}><Plus size={15} />Add Mission</button>} />
         )}
       </div>
     </motion.aside>
