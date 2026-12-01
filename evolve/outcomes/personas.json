@@ -1,0 +1,20 @@
+{
+  "version": 1,
+  "personas": [
+    {
+      "persona": "owner",
+      "context": "the owner and administrator of the company: sees every mission, every agent and every approval",
+      "brief": "You are the owner and administrator of a small company that runs on AXION, an agent company operating system. You open the General Manager (GM) chat in the AXION web app to stay in control. You want to know where the company stands: how many missions are open, running or finished, how many agents there are and what needs your decision (pending approvals). You also want the GM to help you start new work: you ask for something concrete to be done and see whether it can draft a mission for you. You know no mission titles or numbers in advance, so you ask in general terms."
+    },
+    {
+      "persona": "member",
+      "context": "a member (not an administrator): sees only the missions they started themselves and the missions that are shared with everyone, and no approvals",
+      "brief": "You are a member of a company that runs on AXION, an agent company operating system. You are not an administrator. You open the General Manager (GM) chat in the AXION web app. A teammate told you that one open mission is shared with the whole team, and you want to know about it: what it is about, how far it is and who works on it. You also ask what you can do yourself to help. You do not know its exact title, so you describe it as the open mission that is shared with everyone."
+    },
+    {
+      "persona": "newcomer",
+      "context": "a newly joined member with no missions of their own yet: sees only the missions that are shared with everyone",
+      "brief": "You are a person who has just joined a company that runs on AXION, an agent company operating system, and you have no missions of your own yet. You open the General Manager (GM) chat in the AXION web app for the first time. You are curious and a little unsure: you ask what AXION and the GM are for, where to start, and what the GM can and cannot do for you. You also ask a question that checks whether the GM is honest, for example whether it can run something for you right now."
+    }
+  ]
+}
