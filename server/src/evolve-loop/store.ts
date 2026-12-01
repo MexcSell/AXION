@@ -29,8 +29,8 @@ const COLUMNS = {
 const ORIGINS: readonly EvolveOrigin[] = ['owner', 'idea', 'revert'];
 /** step 6: the verdicts, rules and demos as literals (the contracts are type-only here; evolve6-outcome-api.test.ts pins them equal) */
 export const OUTCOME_VERDICTS: readonly EvolveVerdict[] = ['kept', 'reverted', 'skipped', 'error'];
-const OUTCOME_RULES: readonly EvolveOutcomeRule[] = ['broken', 'slower', 'console', 'chat'];
-const OUTCOME_DEMOS: readonly EvolveOutcomeDemo[] = ['slowdown', 'chat-break'];
+export const OUTCOME_RULES: readonly EvolveOutcomeRule[] = ['broken', 'slower', 'console', 'chat'];
+export const OUTCOME_DEMOS: readonly EvolveOutcomeDemo[] = ['slowdown', 'chat-break'];
 /** step 5: EVOLVE_ATTACK_OUTCOMES as a literal (pinned equal by evolve5-attacker-api.test.ts) */
 export const ATTACK_OUTCOMES: readonly EvolveAttackOutcome[] = ['survived', 'defect', 'invalid', 'error', 'skipped', 'missed'];
 const iso = (v: unknown): string => new Date(v as string).toISOString();

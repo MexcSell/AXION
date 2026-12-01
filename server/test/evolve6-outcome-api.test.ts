@@ -6,9 +6,9 @@ import { makeTestApp, makeSchema, withAdmin, type TestApp, type Browser } from '
 import { tx } from '../src/db.ts';
 import { migrate } from '../src/migrate.ts';
 import { lintMigration } from './migration-lint.ts';
-import { upsertChanges, hasSettingsRow, readSettings, strategyEvidence } from '../src/evolve-loop/store.ts';
+import { upsertChanges, hasSettingsRow, readSettings, strategyEvidence, OUTCOME_VERDICTS, OUTCOME_RULES, OUTCOME_DEMOS } from '../src/evolve-loop/store.ts';
 import { runCli } from '../src/cli/evolve-missions.ts';
-import { EVOLVE_VERDICTS, EVOLVE_OUTCOME_RULES, EVOLVE_CHAT_BOUNDS, type EvolveOutcomeRecord, type EvolveRunnerStatus } from '../../shared/contracts/src/evolve-loop.ts';
+import { EVOLVE_VERDICTS, EVOLVE_OUTCOME_RULES, EVOLVE_OUTCOME_DEMOS, EVOLVE_CHAT_BOUNDS, type EvolveOutcomeRecord, type EvolveRunnerStatus } from '../../shared/contracts/src/evolve-loop.ts';
 import { MEASURE_BOUNDS } from '../../evolve/guard/measure-types.ts';
 import type { EvolveInfo } from '../../web/src/data/types.ts';
 import { check } from './contracts/validate.ts';
@@ -211,6 +211,10 @@ describe('the scorecard: the outcome check and the revert details of a change (S
   it('the outcome list is the same on the contract and the Guard\'s bounds', () => {
     expect([...EVOLVE_VERDICTS]).toEqual(['kept', 'reverted', 'skipped', 'error']);
     expect([...EVOLVE_OUTCOME_RULES]).toEqual(['broken', 'slower', 'console', 'chat']);
+    // FW-c (M24): the store's literal copies are the contract's (the store reads them to validate a mission's outcome record)
+    expect([...OUTCOME_VERDICTS]).toEqual([...EVOLVE_VERDICTS]);
+    expect([...OUTCOME_RULES]).toEqual([...EVOLVE_OUTCOME_RULES]);
+    expect([...OUTCOME_DEMOS]).toEqual([...EVOLVE_OUTCOME_DEMOS]);
     // the sync bounds are the Guard's MEASURE_BOUNDS (the server image has no evolve/ directory, so they are copied)
     expect(EVOLVE_CHAT_BOUNDS).toMatchObject({ question: MEASURE_BOUNDS.question, answer: MEASURE_BOUNDS.answer, why: MEASURE_BOUNDS.why });
   });

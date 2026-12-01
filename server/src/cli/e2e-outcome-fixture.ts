@@ -1,5 +1,5 @@
 /**
- * Harness only (web/scripts/api-evolve-outcome.mjs), e2e databases only (isE2eDatabaseUrl). Usage: e2e-outcome-fixture.ts <missionId> × 4 [<revertMissionId>]
+ * Harness only (web/scripts/api-evolve-outcomes.mjs), e2e databases only (isE2eDatabaseUrl). Usage: e2e-outcome-fixture.ts <missionId> × 4 [<revertMissionId>]
  * Evolution step 6 (C4): seeds what the outcome parts of the Evolution page read, with plain writes in one transaction, for tenant t-1:
  *  - the four given `improve` missions (the script created them through POST /missions) each get a live evolve record with an outcome record, as the
  *    runner's `outcome` command writes it (S6-P3), in this order:
