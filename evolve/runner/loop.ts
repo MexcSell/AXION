@@ -1676,8 +1676,15 @@ async function tickBody(fx: RunnerEffects, inject: boolean, cadence: boolean, t:
   }
   if (cfg.settings?.paused) return { kind: 'halted', reason: `paused in Settings › Evolution: ${String(cfg.settings.pauseReason ?? 'no reason given').slice(0, 200)}` };
   // step 6 (§4.1, S6-R1): a change that went live is measured before new work is claimed; a revert it files is claimed by `next` below
-  // in this tick (reverts sort first). Never on an inject run (the claim is the demo's; the change waits for the next plain tick)
-  if (!inject && (await outcomeTick(fx, { cfg })).measured) {
+  // in this tick (reverts sort first). Never on an inject run (the claim is the demo's; the change waits for the next plain tick).
+  // I1 (final review): while a needed revert is not filed yet (`revertPending`), the tick claims only reverts, as on the day cap, so no new
+  // change goes live on top of a measured-bad one; the outcome check tries the filing again at every tick (bounded, then given up)
+  const ot = inject ? { measured: false, revertPending: null } : await outcomeTick(fx, { cfg });
+  const pending = ot.revertPending;
+  const pendingWhy = pending
+    ? `the outcome check found ${pending.mission} (${pending.commit.slice(0, 12)}) worse, and its revert could not be filed yet (tried again at the next tick); only reverts are claimed until it is`
+    : '';
+  if (ot.measured) {
     // the measurement took minutes: the pauses are read again before anything is filed or claimed (`next` reads the run halt and the
     // Settings pause itself, M7)
     if (fx.stopping()) return { kind: 'idle' };
@@ -1694,10 +1701,13 @@ async function tickBody(fx: RunnerEffects, inject: boolean, cadence: boolean, t:
   try { await fx.wentLive('M-0'); } catch (e) {
     return { kind: 'halted', reason: `the went-live record cannot be read (${msg(e).slice(0, 120)}); nothing is claimed until it can be read` };
   }
-  let n = await fx.missions.next(capped ? { revertOnly: true } : undefined);
+  const revertOnly = capped || pending !== null;
+  let n = await fx.missions.next(revertOnly ? { revertOnly: true } : undefined);
   if (n.halted !== undefined) return { kind: 'halted', reason: n.halted };
   // T4b-C7: the day cap: no revert to claim → an idle tick at the cap (no idea round)
   if (capped && !n.mission) return capIdle();
+  // I1: a pending revert and nothing to claim yet: no idea round, no new work
+  if (pending && !n.mission) return { kind: 'halted', reason: pendingWhy };
   if (!n.mission) {
     // step 3 (S1): nothing queued → at most one GM idea (ideas.ts); a filed idea is claimed in the same tick. An idea tick that
     // files nothing is an idle tick (F13: TickResult gains no kind; `once` exits 5)
@@ -1715,13 +1725,15 @@ async function tickBody(fx: RunnerEffects, inject: boolean, cadence: boolean, t:
   }
   const m = n.mission;
   if (!m) return { kind: 'idle' };
-  if (capped && m.origin !== 'revert') {
-    // T4b-C7, defence in depth: a CLI that ignored --revert-only handed out new work at the cap. It is put back (finish requeue: it stays
-    // queued and is claimed again when the cap allows), with no claim line (nothing of it ran, nothing counts)
-    fx.log(`${m.id} was claimed at the day cap although only a revert may be; it is put back (requeue)`);
-    await fx.missions.finish(m.id, { outcome: 'requeue', text: `The day cap of ${limits.changesPerDay} changes is reached; this mission waits for the next UTC day.`, evolve: {} })
+  if (revertOnly && m.origin !== 'revert') {
+    // T4b-C7, defence in depth: a CLI that ignored --revert-only handed out new work at the cap (or, I1, while a revert is pending). It is
+    // put back (finish requeue: it stays queued and is claimed again when the cap allows), with no claim line (nothing of it ran, nothing counts)
+    fx.log(`${m.id} was claimed ${capped ? 'at the day cap' : 'while a needed revert waits to be filed'} although only a revert may be; it is put back (requeue)`);
+    const text = capped ? `The day cap of ${limits.changesPerDay} changes is reached; this mission waits for the next UTC day.`
+      : 'A measured-bad change waits for its revert; this mission waits until that revert is filed.';
+    await fx.missions.finish(m.id, { outcome: 'requeue', text, evolve: {} })
       .catch((e: unknown) => fx.log(`${m.id}: putting it back failed (${msg(e).slice(0, 200)}); recover at the next start ends it`));
-    return { kind: 'cap', count };
+    return capped ? { kind: 'cap', count } : { kind: 'halted', reason: pendingWhy };
   }
   if (!ID_RE.test(m.id)) {
     fx.log(`claimed a mission with an unusable id ${JSON.stringify(m.id)}; ending it`);

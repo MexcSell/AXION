@@ -11,15 +11,20 @@
 //      Only the newest: older live changes are never walked back (their missions keep their summaries).
 //   2. skip rules (measureSkip): a revert, an injected demo other than the outcome demos, the switch off, not live any more (state.json's
 //      activeSha), the base not kept (the deploy line's base is not state.json's previousSha), stale (> 24 h). A skip is recorded
-//      `skipped` in runner-history and outcomes.jsonl, and on the mission unless it is a revert (T5-M3) or an injected non-outcome demo.
+//      `skipped` in runner-history and outcomes.jsonl, and on the mission unless it is a revert (T5-M3), an injected non-outcome demo or
+//      (FW-a, final review) the switch off (that would replace the mission summary of every live change while the switch is off).
 //   3. measure: `axion-guard measure <cand> --base <base>`, with `--personas` for a chat change while the day's persona cap allows (else
 //      `personasSkipped: 'cap'`). Busy: wait 60 s and ask again, for at most 30 min, then an uncounted `error`. A pause or a stop while
 //      waiting records nothing (the next tick measures it).
 //   4. the verdict (outcome.ts) → the runner-history `outcome` line, then outcomes.jsonl (the truth first), then the revert, then the
 //      mission's record (`outcome <M-id>`: its summary says the change is live and what the check found).
 //   5. `reverted` → a revert change through step 3's revert path, filed as the system requester `evolve-outcome` with why = the rule
-//      (S6-R4, S6-R14); `next` claims it in the same tick. A filing that fails is tried again at the next ticks (at most 3 times per
-//      process) while the change is live: the records are never rewritten.
+//      (S6-R4, S6-R14); `next` claims it in the same tick. I1 (final review): a filing that fails leaves the revert pending: every tick
+//      first tries the newest needed revert that has no `revert_filed` line (pendingRevert: whatever went live since, as long as the
+//      change is still in the live code by the deploy lines), and while one is pending outcomeTick reports it, so the tick claims only
+//      reverts (`next --revert-only`, as on the day cap) and no new change goes live on top of a measured-bad one. At most
+//      OUTCOME_REVERT_TRIES failed filings per process, and never for a record older than 24 h: then a `revert_given_up` history line
+//      (durable: never tried again) and the mission says so; normal claims resume. The records are never rewritten.
 //   6. demos (S6-R11): always a revert with why `demo`, whatever the verdict (also a skipped or failed one), so a planted slowdown or chat
 //      break never stays live. Their record keeps the rule's verdict and gets `demo` and `injected` (the brake and the counts skip it).
 //   7. the brake (S6-R6, §5): more than 4 errors among the newest 8 counted measurements → `settings-set {outcomeEnabled: false}`, a
@@ -33,7 +38,7 @@
 
 import { redactSecrets } from './gates.ts';
 import { OUTCOME_LIMITS, TIMING } from './config.ts';
-import { chatAlert, chatScore, isChatChange, measureSkip, outcomeBrake, verdict } from './outcome.ts';
+import { chatAlert, chatScore, isChatChange, measureSkip, outcomeBrake, SKIP_SWITCH_OFF, verdict } from './outcome.ts';
 import type { OutcomeAnswer, OutcomeLimits, OutcomeRecord, OutcomeVerdict, Rule } from './outcome.ts';
 import { MEASURE_BOUNDS } from '../guard/measure-types.ts';
 import type { MeasureMetrics } from '../guard/measure-types.ts';
@@ -66,6 +71,10 @@ export const OUTCOME_REQUESTER = 'evolve-outcome';
 export const STALE_MS = 24 * 3_600_000;
 /** a filing of a needed revert that fails is tried again at most this often per process (as revert.ts REVERT_FILE_TRIES) */
 export const OUTCOME_REVERT_TRIES = 3;
+/** I1 (final review): the history outcome that ends a needed revert's retries for good (tries used up, or the record is stale) */
+export const REVERT_GIVEN_UP = 'revert_given_up';
+/** I1: how many deploy lines the live-code walk follows back from the active commit */
+const LIVE_WALK_MAX = 20;
 /** fx.diff of a live change reads repo.git only (no change directory, no scratch objects; as approve's diff) */
 const OUTCOME_DIFF_DIR = '/nonexistent/axion-evolve-outcome';
 const REASON_MAX = 300;
@@ -182,18 +191,19 @@ async function measureWaiting(fx: RunnerEffects, o: { cand: string; base: string
 }
 
 /** the mission's text: the change is live, plus what the check found (`outcome <id>` replaces the summary, Task 5 carry-over) */
-function missionReason(c: { commit: string; verdict: OutcomeVerdict; reason: string; revert: string | null; needsRevert: boolean }): string {
-  const what = c.verdict === 'skipped' ? '; not measured'
-    : c.revert ? `; a revert is filed (${c.revert})` : c.needsRevert ? '; its revert could not be filed yet (tried again at the next tick)' : '';
+function missionReason(c: { commit: string; verdict: OutcomeVerdict; reason: string; revert: string | null; needsRevert: boolean; gaveUp?: string }): string {
+  const what = c.verdict === 'skipped' && !c.gaveUp ? '; not measured'
+    : c.revert ? `; a revert is filed (${c.revert})` : !c.needsRevert ? ''
+      : c.gaveUp ? `; its revert could not be filed (given up after ${c.gaveUp}); revert it by hand` : '; its revert could not be filed yet (tried again at the next tick)';
   return `Live as ${short(c.commit)}${what}: ${c.reason}`;
 }
 
 /** `outcome <M-id>`: never throws (a refusal or a failure is logged; runner-history and outcomes.jsonl already hold the truth) */
-async function writeMission(x: Ctx, mission: string, commit: string, rec: OutcomeRecord, revert: string | null, needsRevert: boolean): Promise<void> {
+async function writeMission(x: Ctx, mission: string, commit: string, rec: OutcomeRecord, revert: string | null, needsRevert: boolean, gaveUp?: string): Promise<void> {
   const verdict = rec.verdict ?? 'error';
   const outcome: MissionOutcome = {
     verdict,
-    reason: x.red(missionReason({ commit, verdict, reason: rec.reason ?? '', revert, needsRevert })),
+    reason: x.red(missionReason({ commit, verdict, reason: rec.reason ?? '', revert, needsRevert, gaveUp })),
     ...(rec.rule ? { rule: rec.rule } : {}),
     ...(rec.journey ? { journey: rec.journey.slice(0, JOURNEY_MAX) } : {}),
     ...(finiteNumbers(rec.numbers) ? { numbers: finiteNumbers(rec.numbers) } : {}),
@@ -232,11 +242,21 @@ export async function runHalted(fx: RunnerEffects): Promise<boolean> {
 /** per process: the failed filings of a needed revert, by commit */
 const revertTries = new WeakMap<RunnerEffects, Map<string, number>>();
 
+const triesOf = (fx: RunnerEffects, commit: string) => revertTries.get(fx)?.get(commit) ?? 0;
+
+/** I1: the durable end of a needed revert's retries (the line is written once: pendingRevert never returns a commit that has it) */
+async function giveUpRevert(x: Ctx, o: { mission: string; commit: string; why: Rule | 'demo' }, after: string): Promise<void> {
+  const text = `outcome check: the revert of ${short(o.commit)} (${o.mission}, ${o.why}) is given up after ${after}; revert it by hand`;
+  x.fx.log(text);
+  await x.fx.appendHistory({ event: 'outcome', outcome: REVERT_GIVEN_UP, mission: o.mission, commit: o.commit, reason: text.slice(0, REASON_MAX) });
+}
+
 /**
  * S6-R4/R14: the revert of a live change as `evolve-outcome` (step 3's revert path: `next` claims it first). Never throws: the filed (or
- * already existing) revert mission, or null when the filing failed (tried again at a later tick, at most OUTCOME_REVERT_TRIES times).
+ * already existing) revert mission, or null when the filing failed (tried again at a later tick); `gaveUp` when that was the
+ * OUTCOME_REVERT_TRIES-th failed filing of this process (the give-up is recorded, I1).
  */
-async function fileOutcomeRevert(x: Ctx, o: { mission: string; commit: string; why: Rule | 'demo' }): Promise<string | null> {
+async function fileOutcomeRevert(x: Ctx, o: { mission: string; commit: string; why: Rule | 'demo' }): Promise<{ id: string | null; gaveUp?: string }> {
   const { fx } = x;
   let tries = revertTries.get(fx);
   if (!tries) { tries = new Map(); revertTries.set(fx, tries); }
@@ -246,14 +266,17 @@ async function fileOutcomeRevert(x: Ctx, o: { mission: string; commit: string; w
     await fx.appendHistory({ event: 'outcome', outcome: 'revert_filed', mission: o.mission, commit: o.commit, revertMission: id,
       reason: `${'id' in res ? 'filed' : 'already filed'}: ${id} reverts ${short(o.commit)} of ${o.mission} (${o.why})` });
     fx.log(`outcome check: ${id} reverts ${short(o.commit)} of ${o.mission} (${o.why})`);
-    return id;
+    return { id };
   } catch (e) {
     const n = (tries.get(o.commit) ?? 0) + 1;
     tries.set(o.commit, n);
     const text = `outcome check: the revert of ${short(o.commit)} (${o.mission}, ${o.why}) could not be filed (try ${n} of ${OUTCOME_REVERT_TRIES}): ${x.red(msg(e), 200)}`;
     fx.log(text);
     await fx.appendHistory({ event: 'note', mission: o.mission, commit: o.commit, reason: text.slice(0, REASON_MAX) }).catch(() => {});
-    return null;
+    if (n < OUTCOME_REVERT_TRIES) return { id: null };
+    const after = `${n} failed filings`;
+    await giveUpRevert(x, o, after).catch((e2: unknown) => fx.log(`outcome check: the give-up line was not written (written at the next tick): ${x.red(msg(e2), 200)}`));
+    return { id: null, gaveUp: after };
   }
 }
 
@@ -299,25 +322,78 @@ function outcomeLine(rec: OutcomeRecord): Omit<HistoryEntry, 'at'> {
     ...(rec.demo ? { injected: true, injectKind: 'outcome' as const, demo: rec.demo } : {}) };
 }
 
+/** I1: the needed revert the tick waits for (only reverts are claimed while it is set) */
+export type PendingRevert = { mission: string; commit: string };
+
 /**
  * The outcome check of the newest live change (see the header). Never throws. `measured`: a measurement ran (minutes passed), so the
- * caller reads the pauses again before it files or claims anything.
+ * caller reads the pauses again before it files or claims anything. `revertPending` (I1, final review): a needed revert is not filed yet
+ * and is still tried (pendingRevert, read again after the tick from the files: every path, a thrown append included); the caller then
+ * claims only reverts. Files that cannot be read report none (fail open: the tick still claims, as before).
  */
-export async function outcomeTick(fx: RunnerEffects, o: { cfg: CliConfig; limits?: OutcomeLimits }): Promise<{ measured: boolean }> {
+export async function outcomeTick(fx: RunnerEffects, o: { cfg: CliConfig; limits?: OutcomeLimits }): Promise<{ measured: boolean; revertPending: PendingRevert | null }> {
   const st = outcomeState(o.cfg);
-  if (!st.supported) return { measured: false };
+  if (!st.supported) return { measured: false, revertPending: null };
   // C3: the tick also calls it on the day cap, before its own Settings pause check: measuring stops while Settings › Evolution is paused
-  if (o.cfg.settings?.paused === true) return { measured: false };
+  if (o.cfg.settings?.paused === true) return { measured: false, revertPending: null };
   const res = { measured: false };
   let secrets: string[] = [];
   try {
     secrets = await fx.secrets().catch(() => [] as string[]);
-    if (secrets.length === 0) { fx.log('outcome check skipped: the secrets cannot be read, so nothing could be redacted'); return res; }
-    await tick(fx, st.enabled, o.limits ?? OUTCOME_LIMITS, secrets, res);
+    if (secrets.length === 0) fx.log('outcome check skipped: the secrets cannot be read, so nothing could be redacted');
+    else await tick(fx, st.enabled, o.limits ?? OUTCOME_LIMITS, secrets, res);
   } catch (e) {
     fx.log(`outcome check failed (tried again at the next tick): ${secrets.length ? cleanText(msg(e), secrets, 300) : '(details withheld)'}`);
   }
-  return res;
+  return { ...res, revertPending: await stillPending(fx) };
+}
+
+/** I1: the pending revert as the files say after the tick (never throws: a file that cannot be read is none) */
+async function stillPending(fx: RunnerEffects): Promise<PendingRevert | null> {
+  try {
+    const p = pendingRevert(await fx.readOutcomes(), await fx.readHistory(), await fx.guardState(), fx.now(), (c) => triesOf(fx, c));
+    return p && p.state === 'pending' ? { mission: p.rec.mission!, commit: p.rec.commit! } : null;
+  } catch {
+    return null;
+  }
+}
+
+/** I1: is `commit` in the live code: the active commit, or reached from it through the deploy lines' bases (a change went live on top) */
+export function inLiveCode(commit: string, h: HistoryEntry[], gs: { activeSha: string | null } | null): boolean {
+  let cur = gs?.activeSha ?? null;
+  for (let hop = 0; cur && hop <= LIVE_WALK_MAX; hop++) {
+    if (cur === commit) return true;
+    const at = cur;
+    const dep = [...h].reverse().find((e) => e.event === 'deploy' && e.commit === at && typeof e.base === 'string' && SHA_RE.test(e.base));
+    cur = dep?.base ?? null;
+  }
+  return false;
+}
+
+/**
+ * I1 (final review): the newest needed revert (a `reverted` record, or an outcome demo) of the last 48 h that has neither a `revert_filed`
+ * nor a `revert_given_up` line and whose commit is still in the live code, whatever went live since. Records come from outcomes.jsonl and,
+ * when its append failed, from the runner-history line. `state`: `pending` (file it), `stale` (older than 24 h) or `tries` (this process
+ * used up its OUTCOME_REVERT_TRIES): the last two are given up. null: nothing to revert.
+ */
+export function pendingRevert(records: OutcomeRecord[], h: HistoryEntry[], gs: { activeSha: string | null } | null, now: number, tries: (commit: string) => number):
+  { rec: OutcomeRecord; why: Rule | 'demo'; state: 'pending' | 'stale' | 'tries' } | null {
+  const closed = new Set(h.filter((e) => e.event === 'outcome' && (e.outcome === 'revert_filed' || e.outcome === REVERT_GIVEN_UP) && typeof e.commit === 'string').map((e) => e.commit));
+  const recs = records.filter((r) => r.kind === 'change');
+  const known = new Set(recs.map((r) => r.commit));
+  for (const e of h) {
+    if (e.event !== 'outcome' || typeof e.commit !== 'string' || known.has(e.commit) || typeof e.outcome !== 'string' || !VERDICTS.includes(e.outcome)) continue;
+    const r = recordFromHistory(h, e.commit);
+    if (r) { recs.push(r); known.add(e.commit); }
+  }
+  const timed = recs.map((r) => ({ r, t: Date.parse(r.at) })).filter((x) => Number.isFinite(x.t) && now - x.t <= 2 * STALE_MS).sort((a, b) => b.t - a.t);
+  for (const { r, t } of timed) {
+    if (!(r.verdict === 'reverted' || r.demo) || typeof r.commit !== 'string' || !SHA_RE.test(r.commit) || !MISSION_RE.test(r.mission ?? '')) continue;
+    const why = r.demo ? 'demo' : r.rule;
+    if (!why || closed.has(r.commit) || !inLiveCode(r.commit, h, gs)) continue;
+    return { rec: r, why, state: now - t > STALE_MS ? 'stale' : tries(r.commit) >= OUTCOME_REVERT_TRIES ? 'tries' : 'pending' };
+  }
+  return null;
 }
 
 async function tick(fx: RunnerEffects, enabled: boolean, limits: OutcomeLimits, secrets: string[], res: { measured: boolean }): Promise<void> {
@@ -325,14 +401,16 @@ async function tick(fx: RunnerEffects, enabled: boolean, limits: OutcomeLimits, 
   const x: Ctx = { fx, secrets, red: (s, n = REASON_MAX) => cleanText(s, secrets, n) };
   let records = await fx.readOutcomes();
   records = await seeSwitch(fx, records, enabled);
-  const wl = await fx.lastWentLive();
-  if (!wl || !SHA_RE.test(wl.commit) || !MISSION_RE.test(wl.mission)) return;
   const h = await fx.readHistory();
   const gs = await fx.guardState();
+  // I1: a needed revert whose filing failed comes first, whatever went live since
+  await retryRevert(x, records, h, gs);
+  const wl = await fx.lastWentLive();
+  if (!wl || !SHA_RE.test(wl.commit) || !MISSION_RE.test(wl.mission)) return;
   const live = gs !== null && gs.activeSha === wl.commit;
   const done = records.some((r) => r.kind === 'change' && r.commit === wl.commit)
     || h.some((e) => e.event === 'outcome' && e.commit === wl.commit && typeof e.outcome === 'string' && VERDICTS.includes(e.outcome));
-  if (done) { await retryRevert(x, records, h, wl, live); return; }
+  if (done) return;
 
   const now = fx.now();
   const at = () => new Date(fx.now()).toISOString();
@@ -358,9 +436,13 @@ async function tick(fx: RunnerEffects, enabled: boolean, limits: OutcomeLimits, 
     await fx.appendOutcome(rec);
     fx.log(`outcome check: ${wl.mission} (${short(wl.commit)}) not measured: ${skip}`);
     // S6-R11: a demo is cleaned up whatever happened to its measurement (only while it is live)
-    const revert = demo && live ? await fileOutcomeRevert(x, { mission: wl.mission, commit: wl.commit, why: 'demo' }) : null;
-    // T5-M3: never on a revert mission; an injected non-outcome demo's mission is not a live change; an unknown deploy line: unknown origin
-    if (dep && origin !== 'revert' && !(injected && injectKind !== 'outcome')) await writeMission(x, wl.mission, wl.commit, rec, revert, demo !== undefined && live);
+    const fr = demo && live ? await fileOutcomeRevert(x, { mission: wl.mission, commit: wl.commit, why: 'demo' }) : null;
+    // T5-M3: never on a revert mission; an injected non-outcome demo's mission is not a live change; an unknown deploy line: unknown origin.
+    // FW-a: the switch off is recorded in runner-history and outcomes.jsonl only (a demo still says what happened to its revert)
+    const switchOff = skip === SKIP_SWITCH_OFF && demo === undefined;
+    if (dep && origin !== 'revert' && !(injected && injectKind !== 'outcome') && !switchOff) {
+      await writeMission(x, wl.mission, wl.commit, rec, fr?.id ?? null, demo !== undefined && live, fr?.gaveUp);
+    }
     return;
   }
 
@@ -405,8 +487,8 @@ async function tick(fx: RunnerEffects, enabled: boolean, limits: OutcomeLimits, 
   await fx.appendOutcome(rec);
   fx.log(`outcome check: ${wl.mission} (${short(wl.commit)}) ${rec.verdict}${rec.rule ? ` (${rec.rule})` : ''}: ${rec.reason}`);
   const needsRevert = v.verdict === 'reverted' || demo !== undefined;
-  const revert = needsRevert ? await fileOutcomeRevert(x, { mission: wl.mission, commit: wl.commit, why: demo ? 'demo' : v.rule ?? 'broken' }) : null;
-  await writeMission(x, wl.mission, wl.commit, rec, revert, needsRevert);
+  const fr = needsRevert ? await fileOutcomeRevert(x, { mission: wl.mission, commit: wl.commit, why: demo ? 'demo' : v.rule ?? 'broken' }) : null;
+  await writeMission(x, wl.mission, wl.commit, rec, fr?.id ?? null, needsRevert, fr?.gaveUp);
   if (!demo && !uncounted) await applyOutcomeBrake(x, [...records, rec]);
 }
 
@@ -424,19 +506,24 @@ function recordFromHistory(h: HistoryEntry[], commit: string): OutcomeRecord | u
     ...(e.personas === true ? { personas: true } : {}) };
 }
 
-/** a needed revert (reverted, or a demo) whose filing failed earlier: filed again while the change is live and the record is fresh */
-async function retryRevert(x: Ctx, records: OutcomeRecord[], h: HistoryEntry[], wl: { mission: string; commit: string }, live: boolean): Promise<void> {
-  if (!live) return;
-  const rec = [...records].reverse().find((r) => r.kind === 'change' && r.commit === wl.commit) ?? recordFromHistory(h, wl.commit);
-  if (!rec || !(rec.verdict === 'reverted' || rec.demo)) return;
-  if (h.some((e) => e.event === 'outcome' && e.outcome === 'revert_filed' && e.commit === wl.commit)) return;
-  const t = Date.parse(rec.at);
-  if (!Number.isFinite(t) || x.fx.now() - t > STALE_MS) return;
-  if ((revertTries.get(x.fx)?.get(wl.commit) ?? 0) >= OUTCOME_REVERT_TRIES) return;
-  const why = rec.demo ? 'demo' : rec.rule;
-  if (!why) return;
-  const id = await fileOutcomeRevert(x, { mission: wl.mission, commit: wl.commit, why });
-  if (id && rec.mission && !(rec.injected && !rec.demo)) await writeMission(x, wl.mission, wl.commit, rec, id, true);
+/**
+ * I1: the pending needed revert (pendingRevert: reverted, or a demo, not filed, still in the live code) is filed again; a stale record or a
+ * process that used up its tries gives it up (recorded once, durably). The mission is told either way.
+ */
+async function retryRevert(x: Ctx, records: OutcomeRecord[], h: HistoryEntry[], gs: { activeSha: string | null } | null): Promise<void> {
+  const p = pendingRevert(records, h, gs, x.fx.now(), (c) => triesOf(x.fx, c));
+  if (!p) return;
+  const { rec, why } = p;
+  const o = { mission: rec.mission!, commit: rec.commit!, why };
+  const tell = !(rec.injected && !rec.demo);
+  if (p.state !== 'pending') {
+    const after = p.state === 'stale' ? 'its record became older than 24 h' : `${triesOf(x.fx, o.commit)} failed filings`;
+    await giveUpRevert(x, o, after);
+    if (tell) await writeMission(x, o.mission, o.commit, rec, null, true, after);
+    return;
+  }
+  const fr = await fileOutcomeRevert(x, o);
+  if (tell && (fr.id || fr.gaveUp)) await writeMission(x, o.mission, o.commit, rec, fr.id, true, fr.gaveUp);
 }
 
 // ---- the daily chat check (§4.6, S6-P18) ----

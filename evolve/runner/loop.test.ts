@@ -7,7 +7,7 @@ import { approve, claimsToday, once, rollbackStreak, runForever, startup, StillD
 import type { ChangeRow, CliConfig, CliSignals, CliStrategy, DeployAnswer, EvolveRunnerStatus, GuardStep, HistoryEntry, RevertResult, RunnerEffects, WriteResult } from './loop.ts';
 import type { ChurnEntry } from './churn.ts';
 import { areaBlocked } from './churn.ts';
-import { HALT_RECHECK_MS, manualMeasure, personaRunsLeft } from './outcome-tick.ts';
+import { HALT_RECHECK_MS, manualMeasure, OUTCOME_REVERT_TRIES, personaRunsLeft } from './outcome-tick.ts';
 import type { DbSettings } from './limits.ts';
 import { createHash } from 'node:crypto';
 import type { IdeaInfo, Mission } from './prompts.ts';
@@ -2888,7 +2888,8 @@ test('S6 order: no measure while Settings › Evolution is paused, PAUSED or the
 test('S6 skip rules: a revert, the switch off, not live any more, the base not kept and a stale change each record `skipped` (a revert never on its mission, T5-M3)', async () => {
   const cases: { name: string; s: Partial<Script>; reason: RegExp; mission: boolean }[] = [
     { name: 'revert', s: { ...liveWorld({ origin: 'revert' }), config: outCfg() }, reason: /a revert is not measured/, mission: false },
-    { name: 'off', s: { ...liveWorld(), config: outCfg({ outcomeEnabled: false }) }, reason: /the outcome check is off/, mission: true },
+    // FW-a (final review): a switch-off skip is recorded in runner-history and outcomes.jsonl only: the mission's summary stays as it was
+    { name: 'off', s: { ...liveWorld(), config: outCfg({ outcomeEnabled: false }) }, reason: /the outcome check is off/, mission: false },
     { name: 'not live', s: { ...liveWorld(), config: outCfg(), guardState: () => ({ activeSha: BASE, previousSha: 'a'.repeat(40) }) }, reason: /not live any more/, mission: true },
     { name: 'base not kept', s: { ...liveWorld(), config: outCfg(), guardState: () => ({ activeSha: LIVE, previousSha: 'a'.repeat(40) }) }, reason: /base image of the change is no longer kept/, mission: true },
     { name: 'stale', s: { ...liveWorld({ at: new Date(T0 - 25 * 3_600_000).toISOString() }), config: outCfg() }, reason: /stale/, mission: true },
@@ -3456,4 +3457,110 @@ test('I1: personaRunsLeft counts a run once whether outcomes.jsonl, runner-histo
   assert.equal(personaRunsLeft([rec('manual', LIVE), rec('manual', LIVE)], [line('manual', LIVE), line('manual', LIVE), line('manual', LIVE)], T0), 1, 'three A/A runs of one commit, one append lost');
   assert.equal(personaRunsLeft([], [line('chat', LIVE), { ...line('kept', shaOf(3)), personas: undefined }], T0), 4, 'a chat check and a journeys-only run use no slot');
   assert.equal(personaRunsLeft([], [{ ...line('kept', shaOf(1)), at: new Date(T0 - 86_400_000).toISOString() }], T0), 4, 'yesterday does not count');
+});
+
+// ---- final review I1: a needed revert whose filing fails is never superseded (only reverts are claimed until it is filed or given up) ----
+
+const slowMeasure = (o: { cand: string; base?: string }) => ({ kind: 'ok' as const, metrics: abMetrics(o.cand, o.base!, { slow: 'missions' }) });
+const NO_ADMIN = () => { throw new Error('evolve-missions file --origin revert: exit 1 {"error":"no_admin"}'); };
+const claimedNew = (h: HistoryEntry[], id: string) => h.some((e) => e.event === 'claim' && e.mission === id);
+
+test('final I1: a failed revert filing → the next ticks claim no new work and retry it; once it is filed normal claims resume', async () => {
+  let tries = 0;
+  const f = fake({ ...liveWorld(), missions: [mission('M-2')], outcomes: [SWITCH_ON], config: outCfg(), measure: slowMeasure,
+    fileRevert: () => (++tries <= 2 ? NO_ADMIN() : { id: 'M-77' }) });
+  const r1 = await once(f.fx, { inject: false });
+  assert.equal(r1.kind, 'halted', JSON.stringify(r1));
+  assert.match(r1.kind === 'halted' ? r1.reason : '', /M-1 \(4e4e4e4e4e4e\).*revert.*only reverts are claimed/);
+  assert.deepEqual(f.nextOpts, [true], 'the tick asked for a revert only');
+  assert.ok(!claimedNew(f.history, 'M-2'), 'no new change on top of a measured-bad one');
+  assert.match(f.outcomeWrites.at(-1)!.body.outcome.reason, /its revert could not be filed yet \(tried again at the next tick\)/);
+  // the next tick: tried again (fails), still only reverts
+  const r2 = await once(f.fx, { inject: false });
+  assert.equal(r2.kind, 'halted');
+  assert.equal(f.revertsFiled.length, 2);
+  assert.ok(!claimedNew(f.history, 'M-2'));
+  // the third: filed, so normal claims resume in this very tick, and the revert sorts first (claimed before M-2)
+  const r3 = await once(f.fx, { inject: false });
+  assert.deepEqual(r3.kind === 'change' && r3.outcome.mission, 'M-77');
+  assert.deepEqual(f.revertsFiled.map((x) => [x.mission, x.commit]), [['M-1', LIVE], ['M-1', LIVE], ['M-1', LIVE]]);
+  assert.ok(outcomeLines(f.history).some((e) => e.outcome === 'revert_filed' && e.commit === LIVE && e.revertMission === 'M-77'));
+  assert.deepEqual(f.outcomeWrites.at(-1)!.body.outcome.revert, { mission: 'M-77' });
+  assert.ok(!claimedNew(f.history, 'M-2'));
+  assert.deepEqual(f.nextOpts, [true, true, false]);
+  // the revert is filed: normal claims again
+  const r4 = await once(f.fx, { inject: false });
+  assert.deepEqual(r4.kind === 'change' && r4.outcome.mission, 'M-2');
+  assert.equal(f.nextOpts.at(-1), false);
+  assert.equal(f.revertsFiled.length, 3, 'never filed twice');
+});
+
+test('final I1: the retry finds the newest unfiled revert whatever went live since (in the live code by the deploy lines), never one rolled back', async () => {
+  const NEXT = '6f'.repeat(20);
+  const at1 = new Date(T0 - 2 * 3_600_000).toISOString();
+  const atR = new Date(T0 - 110 * 60_000).toISOString();
+  const at2 = new Date(T0 - 600_000).toISOString();
+  const history: HistoryEntry[] = [
+    { at: at1, event: 'claim', mission: 'M-1', origin: 'owner' },
+    { at: at1, event: 'deploy', mission: 'M-1', attempt: 1, ref: 'incoming/evolve-M-1-a1', commit: LIVE, base: BASE, since: at1, origin: 'owner' },
+    { at: at1, event: 'end', mission: 'M-1', attempt: 1, commit: LIVE, outcome: 'live', reason: 'Live' },
+    { at: atR, event: 'outcome', mission: 'M-1', commit: LIVE, base: BASE, outcome: 'reverted', rule: 'slower', reason: 'journey missions is slower' },
+    { at: at2, event: 'claim', mission: 'M-2', origin: 'owner' },
+    { at: at2, event: 'deploy', mission: 'M-2', attempt: 1, ref: 'incoming/evolve-M-2-a1', commit: NEXT, base: LIVE, since: at2, origin: 'owner' },
+    { at: at2, event: 'end', mission: 'M-2', attempt: 1, commit: NEXT, outcome: 'live', reason: 'Live' },
+  ];
+  const rec: OutcomeRecord = { at: atR, kind: 'change', mission: 'M-1', commit: LIVE, base: BASE, verdict: 'reverted', rule: 'slower', reason: 'journey missions is slower' };
+  const world = (activeSha: string) => ({ history: history.map((e) => ({ ...e })), wentLive: [{ mission: 'M-1', commit: LIVE, at: at1 }, { mission: 'M-2', commit: NEXT, at: at2 }],
+    outcomes: [SWITCH_ON, rec], config: outCfg(), guardState: () => ({ activeSha, previousSha: LIVE }) });
+  // M-2 went live on top of M-1 (its deploy line's base): M-1 is still in the live code, so its revert is filed (and M-2 is measured)
+  const f = fake({ ...world(NEXT), missions: [mission('M-3')] });
+  await once(f.fx, { inject: false });
+  assert.deepEqual(f.revertsFiled, [{ mission: 'M-1', commit: LIVE, bySystem: 'evolve-outcome', why: 'slower' } as never]);
+  assert.deepEqual(f.measures.map((m) => m.cand), [NEXT]);
+  assert.ok(!claimedNew(f.history, 'M-3'), 'the revert comes first');
+  // the Guard rolled back to the base: M-1 is not in the live code, nothing to revert (and nothing blocks new work)
+  const g = fake({ ...world(BASE), missions: [mission('M-3')] });
+  await once(g.fx, { inject: false });
+  assert.equal(g.revertsFiled.length, 0);
+  assert.ok(claimedNew(g.history, 'M-3'));
+});
+
+test('final I1: the bound: after OUTCOME_REVERT_TRIES failed filings, or a record older than 24 h, the give-up is recorded (history and mission) and normal claims resume', async () => {
+  const f = fake({ ...liveWorld(), missions: [mission('M-2')], outcomes: [SWITCH_ON], config: outCfg(), measure: slowMeasure, fileRevert: NO_ADMIN });
+  for (let i = 0; i < OUTCOME_REVERT_TRIES - 1; i++) {
+    assert.equal((await once(f.fx, { inject: false })).kind, 'halted', `tick ${i + 1}`);
+    assert.ok(!claimedNew(f.history, 'M-2'));
+  }
+  // the last try fails: given up in this tick, so it claims normally
+  const r = await once(f.fx, { inject: false });
+  assert.equal(f.revertsFiled.length, OUTCOME_REVERT_TRIES);
+  assert.deepEqual(r.kind === 'change' && r.outcome.mission, 'M-2');
+  const gave = outcomeLines(f.history).filter((e) => e.outcome === 'revert_given_up');
+  assert.deepEqual(gave.map((e) => [e.mission, e.commit]), [['M-1', LIVE]]);
+  assert.match(gave[0].reason ?? '', /3 failed filings/);
+  const w = f.outcomeWrites.filter((x) => x.id === 'M-1').at(-1)!.body.outcome;
+  assert.deepEqual([w.verdict, w.revert], ['reverted', undefined]);
+  assert.match(w.reason, /its revert could not be filed \(given up after 3 failed filings\); revert it by hand/);
+  // never tried again, never given up twice (M-2, live now and measured slower too, files its own revert)
+  f.requeue(mission('M-3'));
+  await once(f.fx, { inject: false });
+  assert.equal(f.revertsFiled.filter((x) => x.commit === LIVE).length, OUTCOME_REVERT_TRIES);
+  assert.equal(outcomeLines(f.history).filter((e) => e.outcome === 'revert_given_up').length, 1);
+  // a needed revert older than 24 h: given up without a filing (the next process has no tries in memory, the history line holds it)
+  const old = new Date(T0 - 25 * 3_600_000).toISOString();
+  const s = fake({ ...liveWorld({ at: old }), missions: [mission('M-2')], config: outCfg(),
+    outcomes: [SWITCH_ON, { at: old, kind: 'change', mission: 'M-1', commit: LIVE, base: BASE, verdict: 'reverted', rule: 'broken', reason: 'journey missions failed' }] });
+  const rs = await once(s.fx, { inject: false });
+  assert.equal(s.revertsFiled.length, 0);
+  assert.deepEqual(rs.kind === 'change' && rs.outcome.mission, 'M-2');
+  assert.match(outcomeLines(s.history).find((e) => e.outcome === 'revert_given_up')?.reason ?? '', /older than 24 h/);
+});
+
+test('final I1: a CLI that ignores --revert-only while a revert is pending: the new mission is put back, never run', async () => {
+  const f = fake({ ...liveWorld(), missions: [mission('M-2')], outcomes: [SWITCH_ON], config: outCfg(), measure: slowMeasure, fileRevert: NO_ADMIN, ignoreRevertOnly: true });
+  const r = await once(f.fx, { inject: false });
+  assert.equal(r.kind, 'halted');
+  assert.deepEqual(f.finish().map((w) => [w.id, w.body.outcome]), [['M-2', 'requeue']]);
+  assert.match(f.finish()[0].body.text, /waits until that revert is filed/);
+  assert.ok(!claimedNew(f.history, 'M-2') && !f.calls.includes('engineer:a1'));
 });
