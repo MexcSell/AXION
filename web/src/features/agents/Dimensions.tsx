@@ -91,6 +91,8 @@ export function Dimensions() {
           </span>
           {view === 'outcomes' && <span className="dim-ctl dim" style={{ fontSize: 12 }} title="Reading a cell"><HelpTrigger k="dimensions.cell" /></span>}
       </div>}>
+      {/* a failed metric-guard read says so (instead of every gameable mark silently missing) */}
+      {mg.error && <LiveStatus kind="error" className="dim" data-guard-error="1">Gameable marks hidden: metric guard not loaded: {mg.error} <button type="button" className="btn sm ghost" data-guard-retry onClick={mg.retry}>Retry</button></LiveStatus>}
       {view === 'process' ? <ProcessView data={procShown} error={procLive.error} w={w} byId={mg.byId} onRetry={procLive.retry} /> : (
       <div className="dim-wrap" data-dimensions={shown ? 'ready' : live.error ? 'error' : 'loading'} data-window={w} data-department={dept ?? ''}>
         {!shown ? (live.error ? <LiveStatus kind="error" className="dim">{live.error} <button type="button" className="btn sm ghost" data-dimensions-retry onClick={live.retry}>Retry</button></LiveStatus> : <LiveStatus className="dim">Reading the six dimensions…</LiveStatus>) : (

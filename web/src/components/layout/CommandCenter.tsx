@@ -122,6 +122,10 @@ export function CompanyScorecard() {
             </Tip>
           );
         })}
+        {/* a failed metric-guard read says so (instead of every gameable mark silently missing) */}
+        {mg.error && (
+          <LiveStatus kind="error" className="dim sc-empty" data-guard-error="1">Gameable marks hidden: metric guard not loaded: {mg.error} <button type="button" className="btn sm ghost" data-guard-retry onClick={mg.retry}>Retry</button></LiveStatus>
+        )}
         {tput && (
           <div className="sc-tput" data-tput-ready="1" aria-label="Weekly throughput">
             <span className="dim sc-tput-l"><span>weekly</span><span>8 wk</span></span>
