@@ -43,6 +43,9 @@ shared/contracts/src/evolve-loop.ts
 web/src/features/evolution/**
 
 # The Guard, deploy and Docker files
+# Evolution step 6: evolve/** also covers the outcome check's judges (evolve/outcomes/journey-contract.json, journeys.mjs, personas.json,
+# personas.mjs, judge.md; evolve/runner/outcome.ts, outcome-tick.ts; the Guard's measure code),
+# so the engineer cannot rewrite the journeys, thresholds or rubric a change is judged by. No separate rule is needed
 evolve/**
 .dockerignore
 **/Dockerfile*

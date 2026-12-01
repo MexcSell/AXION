@@ -46,3 +46,7 @@ api-kpi-tile-retry.mjs
 api-org-proposal-chart-retry.mjs
 api-failure-tags-counts-retry-busy.mjs
 api-skill-vector-retry.mjs
+
+# Evolution step 6: the journey markers the outcome check measures (api-journey-markers.mjs) and the Outcome section of Settings › Evolution
+api-journey-markers.mjs
+api-evolve-outcomes.mjs
