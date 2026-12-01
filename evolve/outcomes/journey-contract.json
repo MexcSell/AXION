@@ -1,0 +1,11 @@
+{
+  "version": 1,
+  "journeys": [
+    { "name": "overview", "route": "/overview", "ready": "overview-ready" },
+    { "name": "missions", "route": "/missions", "ready": "missions-ready", "open": "mission-row", "then": "mission-ready" },
+    { "name": "agents", "route": "/agents", "ready": "agents-ready", "open": "agent-row", "then": "agent-profile-ready" },
+    { "name": "evolution", "route": "/evolve", "ready": "evolve-ready" },
+    { "name": "settings", "route": "/settings", "ready": "settings-ready" },
+    { "name": "gm-chat", "route": "/overview", "ready": "chat-ready", "post": true, "sent": "chat-answered" }
+  ]
+}
