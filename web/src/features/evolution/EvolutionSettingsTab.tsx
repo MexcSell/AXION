@@ -1,9 +1,10 @@
 import { useState } from 'react';
 import { motion } from 'motion/react';
-import { Sparkles, SlidersHorizontal, OctagonAlert, Lightbulb, FlaskConical, Compass, RefreshCw, Swords } from 'lucide-react';
+import { Sparkles, SlidersHorizontal, OctagonAlert, Lightbulb, FlaskConical, Compass, RefreshCw, Swords, Gauge } from 'lucide-react';
 import { Panel } from '@/components/ui/Panel';
 import { EmptyState } from '@/components/ui/EmptyState';
 import { LiveStatus } from '@/components/ui/LiveStatus';
+import { HelpTrigger } from '@/components/ui/HelpTrigger';
 import { Segmented } from '@/components/ui/Form';
 import { useUI } from '@/store/ui';
 import { plainError } from '@/lib/plainError';
@@ -13,9 +14,10 @@ import { useEvolveSettings, useEvolveStrategy, saveSettings, pause, resume, acti
 import { LimitsForm, PauseCard, IdeasSwitch } from './EvolutionSettings';
 import { StrategyRollback } from './StrategyPanel';
 import { AttackerSwitch } from './Attack';
+import { OutcomeSwitch, ChatCheckSwitch } from './Outcome';
 import '@/theme/pages/evolve.css';
 
-type SaveScope = 'limits' | 'pause' | 'ideas' | 'self' | 'attacker' | 'other';
+type SaveScope = 'limits' | 'pause' | 'ideas' | 'self' | 'attacker' | 'outcome' | 'chatcheck' | 'other';
 
 /** Step 4: the self-improvement switch (off by default, S4-R9) and the benchmark cycles per UTC day (0..2, S4-R11). */
 function SelfImprove({ on, cycles, busy, onToggle, onCycles }: { on: boolean; cycles: number; busy: boolean; onToggle: (v: boolean) => void; onCycles: (n: number) => void }) {
@@ -42,7 +44,7 @@ function SelfImprove({ on, cycles, busy, onToggle, onCycles }: { on: boolean; cy
   );
 }
 
-/** Settings › Evolution (administrators): the limits, Pause with a reason, ideas on/off; step 4: self-improvement and the strategy rollback; step 5: the Attacker. Protected (evolve/protected.txt). */
+/** Settings › Evolution (administrators): the limits, Pause with a reason, ideas on/off; step 4: self-improvement and the strategy rollback; step 5: the Attacker; step 6: the Outcome check and the Daily chat check. Protected (evolve/protected.txt). */
 export function EvolutionSettingsTab() {
   const { data, error, apply, refresh } = useEvolveSettings();
   const strategy = useEvolveStrategy();
@@ -70,13 +72,27 @@ export function EvolutionSettingsTab() {
   const { settings, limits, runner } = data;
   return (
     <div className="grid g-3 evo-set">
-      <Panel icon={SlidersHorizontal} title="Limits" help="settings.evolution.limits" sub="You can go lower than the ceiling, never higher" delay={.05}>
-        {/* keyed on what is stored: a save (or a reload) resets the form to the stored numbers */}
-        <LimitsForm key={`${settings.updatedAt}-${settings.changesPerDay}-${settings.wallMinutes}-${settings.engineerMinutes}-${settings.rollbacksToPause}`}
-          value={settings} limits={limits} busy={busy}
-          onSave={(patch: EvolveSettingsPatch) => { void run('Saving the limits', () => saveSettings(patch), 'Limits saved', 'limits'); }} />
-        {saveError('limits')}
-      </Panel>
+      <div className="evo-col">
+        <Panel icon={SlidersHorizontal} title="Limits" help="settings.evolution.limits" sub="You can go lower than the ceiling, never higher" delay={.05}>
+          {/* keyed on what is stored: a save (or a reload) resets the form to the stored numbers */}
+          <LimitsForm key={`${settings.updatedAt}-${settings.changesPerDay}-${settings.wallMinutes}-${settings.engineerMinutes}-${settings.rollbacksToPause}`}
+            value={settings} limits={limits} busy={busy}
+            onSave={(patch: EvolveSettingsPatch) => { void run('Saving the limits', () => saveSettings(patch), 'Limits saved', 'limits'); }} />
+          {saveError('limits')}
+        </Panel>
+        {/* step 6: the Outcome check and the Daily chat check (both off by default, S6-R7): one panel, two switches, each with its own ?; under Limits,
+            the shortest column, so the page keeps one screen at 1440×900 */}
+        <Panel icon={Gauge} title="Outcome checks" sub="Both off by default" delay={.35}>
+          <div className="evo-checks">
+            <OutcomeSwitch value={settings.outcomeEnabled === true} busy={busy} help={<HelpTrigger k="settings.evolution.outcome" />}
+              onChange={(v) => { void run(v ? 'Turning the Outcome check on' : 'Turning the Outcome check off', () => saveSettings({ outcomeEnabled: v }), v ? 'The Outcome check is on' : 'The Outcome check is off', 'outcome'); }} />
+            {saveError('outcome')}
+            <ChatCheckSwitch value={settings.chatCheckEnabled === true} busy={busy} help={<HelpTrigger k="settings.evolution.chatcheck" />}
+              onChange={(v) => { void run(v ? 'Turning the Daily chat check on' : 'Turning the Daily chat check off', () => saveSettings({ chatCheckEnabled: v }), v ? 'The Daily chat check is on' : 'The Daily chat check is off', 'chatcheck'); }} />
+            {saveError('chatcheck')}
+          </div>
+        </Panel>
+      </div>
       <div className="evo-col">
         <Panel icon={OctagonAlert} title="Pause" help="settings.evolution.pause" sub={settings.paused ? 'The loop is paused' : 'The loop is running'} delay={.1}>
           <PauseCard key={settings.paused ? 'p' : 'r'} settings={settings} runner={runner} busy={busy}

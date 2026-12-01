@@ -1,6 +1,6 @@
 import { useMemo, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { Sparkles, CircleCheck, Undo2, CircleX, Timer, Activity, ListChecks, RefreshCw } from 'lucide-react';
+import { Sparkles, CircleCheck, Undo2, CircleX, Timer, Activity, ListChecks, RefreshCw, MessagesSquare } from 'lucide-react';
 import { TopBoard, FrameBody, type KpiItem } from '@/components/layout/PageFrame';
 import { Panel } from '@/components/ui/Panel';
 import { EmptyState } from '@/components/ui/EmptyState';
@@ -14,6 +14,7 @@ import type { EvolveChangeDto, EvolveVote } from '@contracts';
 import { useEvolveScorecard, useEvolveSettings, useEvolveStrategy, vote } from './api';
 import { ScorecardView, ChangesList, fmtDuration } from './Scorecard';
 import { StrategyPanel } from './StrategyPanel';
+import { ChatQualityView } from './ChatQuality';
 import '@/theme/pages/evolve.css';
 
 const DAYS = 14;
@@ -42,6 +43,9 @@ function EvolveBody() {
   // step 5: whether the Attacker is on, for the scorecard's attack line ("Attacker off" instead of zeros); unknown while it loads or fails
   const evolveSettings = useEvolveSettings();
   const attackerOn = evolveSettings.data ? evolveSettings.data.settings.attackerEnabled === true : null;
+  // step 6: the same for the Outcome check (the scorecard's "Outcome check off") and the Daily chat check (the Chat quality tab's tag)
+  const outcomeOn = evolveSettings.data ? evolveSettings.data.settings.outcomeEnabled === true : null;
+  const chatCheckOn = evolveSettings.data ? evolveSettings.data.settings.chatCheckEnabled === true : null;
   const toast = useUI((s) => s.toast);
   const navigate = useNavigate();
   const [busyId, setBusyId] = useState<string | null>(null);
@@ -74,12 +78,16 @@ function EvolveBody() {
   return (
     <div className="page">
       <TopBoard icon={Sparkles} title="Evolution" help="evolve.page" sub="What AXION changed in itself: the last 14 days, the runner and every change with its thumbs." kpis={kpis}
-        tabs={{ tabs, value: tab, onChange: setTab, icons: [Activity, ListChecks], ariaLabel: 'Evolution sections' }}
-        toolbar={<span className="evo-help-tab">{tab === 'Changes' ? <HelpTrigger k="evolve.changes" /> : <HelpTrigger k="evolve.scorecard" />}{tab === 'Changes' && <HelpTrigger k="evolve.thumbs" />}</span>} />
+        tabs={{ tabs, value: tab, onChange: setTab, icons: [Activity, ListChecks, MessagesSquare], ariaLabel: 'Evolution sections' }}
+        toolbar={<span className="evo-help-tab">{tab === 'Changes' ? <HelpTrigger k="evolve.changes" /> : tab === 'Chat quality' ? <HelpTrigger k="evolve.chatquality" /> : <HelpTrigger k="evolve.scorecard" />}{tab === 'Changes' && <HelpTrigger k="evolve.thumbs" />}</span>} />
       {/* step 5 final: the Changes tab is no scroller itself; the list scrolls in its own bounded region (focusable, labelled), so a
           long list never makes the page scroll */}
       <FrameBody tab={tab} panel={false} scroll={tab !== 'Changes'}>
-        {tab === 'Changes'
+        {tab === 'Chat quality'
+          ? (!data
+            ? (error ? scoreError : <LiveStatus className="dim">Loading…</LiveStatus>)
+            : <ChatQualityView chat={data.runner?.chat} checkOn={chatCheckOn} />)
+          : tab === 'Changes'
           ? (!data
             ? (error ? scoreError : <LiveStatus className="dim">Loading…</LiveStatus>)
             : (
@@ -91,7 +99,7 @@ function EvolveBody() {
             <div className="evo-stack" data-journey={data ? 'evolve-ready' : undefined}>
               {!data
                 ? (error ? scoreError : <LiveStatus className="dim">Loading…</LiveStatus>)
-                : <ScorecardView data={data} attackerOn={attackerOn} attacksHelp={<HelpTrigger k="evolve.attacks" />} />}
+                : <ScorecardView data={data} attackerOn={attackerOn} attacksHelp={<HelpTrigger k="evolve.attacks" />} outcomeOn={outcomeOn} outcomesHelp={<HelpTrigger k="evolve.outcomes" />} />}
               {/* step 4: the strategy in use, its history and the last bench runs; loads (and fails) on its own, under the scorecard */}
               <StrategyPanel data={strategy.data} error={strategy.error} loading={strategy.loading} onRetry={strategy.refresh} />
             </div>

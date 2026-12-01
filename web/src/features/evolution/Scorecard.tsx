@@ -3,6 +3,7 @@ import { ThumbsUp, ThumbsDown, GitCommitHorizontal, ExternalLink, Gauge, Timer, 
 import type { ReactNode } from 'react';
 import type { EvolveChangeDto, EvolveOrigin, EvolveRunnerStatus, EvolveScorecardDto, EvolveVote } from '../../../../shared/contracts/src/evolve-loop';
 import { AttackChip, AttacksLine } from './Attack';
+import { OutcomeChip, OutcomeDetail, OutcomesLine, RevertWaitingChip } from './Outcome';
 
 /**
  * Evolution step 3: the pure parts of the Evolution page (scorecard, changes list, thumbs, origin badge). Relative imports only, no store and
@@ -105,6 +106,9 @@ export function ChangesList({ changes, onVote, onOpen, busyId }: {
                 <Pill hue={o.hue} title={c.failedStep ? `failed at ${c.failedStep}` : undefined}><span className="dot sm" />{o.label}</Pill>
                 {/* step 5: the attack outcome, read from the mission record (P4) */}
                 <AttackChip attack={c.attack} />
+                {/* step 6: what the outcome check decided about the live change, and a revert waiting for the owner (S6-R14) */}
+                <OutcomeChip outcomeCheck={c.outcomeCheck} />
+                <RevertWaitingChip revert={c.revert} />
                 <code className="evo-sha" title={c.commit}><GitCommitHorizontal size={12} aria-hidden /> {shortSha(c.commit)}</code>
                 <time className="dim" dateTime={c.at}>{when(c.at)}</time>
                 {c.rollbackSeconds != null && <span className="dim">rolled back in {fmtDuration(c.rollbackSeconds)}</span>}
@@ -115,6 +119,7 @@ export function ChangesList({ changes, onVote, onOpen, busyId }: {
                   </a>
                 )}
               </div>
+              <OutcomeDetail outcomeCheck={c.outcomeCheck} />
               {!c.canVote && c.revert && <div className="dim evo-revert-note">Revert requested as {c.revert.mission}</div>}
             </div>
             <ThumbButtons change={c} onVote={onVote} busy={busyId === c.mission} />
@@ -180,8 +185,8 @@ export function RunnerCard({ runner }: { runner: EvolveRunnerStatus | null }) {
   );
 }
 
-/** The Scorecard tab: the day bars, the headline numbers (step 5: and the 7-day attack line), the test sparkline and the runner card. */
-export function ScorecardView({ data, attacksHelp, attackerOn }: { data: EvolveScorecardDto; attacksHelp?: ReactNode; attackerOn?: boolean | null }) {
+/** The Scorecard tab: the day bars, the headline numbers (step 5: and the 7-day attack line; step 6: and the 7-day outcome line), the test sparkline and the runner card. */
+export function ScorecardView({ data, attacksHelp, attackerOn, outcomesHelp, outcomeOn }: { data: EvolveScorecardDto; attacksHelp?: ReactNode; attackerOn?: boolean | null; outcomesHelp?: ReactNode; outcomeOn?: boolean | null }) {
   return (
     <div className="evo-score">
       <section className="subpanel evo-card" aria-label="Changes per day">
@@ -189,6 +194,8 @@ export function ScorecardView({ data, attacksHelp, attackerOn }: { data: EvolveS
           <span className="spacer" />
           <span className="evo-legend"><i className="live" />live<i className="rb" />rolled back<i className="rej" />rejected</span></div>
         <DayBars perDay={data.perDay} />
+        {/* step 6: the 7-day outcome counts (from the runner's outcome log), under the day bars: their card has the room (the fit of 1440×900) */}
+        <OutcomesLine outcomes={data.runner?.outcomes} outcomeOn={outcomeOn} help={outcomesHelp} />
       </section>
       <div className="evo-side">
         <section className="subpanel evo-card" aria-label="Headline numbers">

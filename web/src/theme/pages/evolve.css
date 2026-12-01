@@ -87,6 +87,9 @@
      taller than the runner card, and the Strategy section stays on screen at 1440×900 with every line of the runner and the attacks */
   .evo-stack .evo-score [aria-label='Tests passed'] .evo-spark { flex: 1 1 44px; height: 44px; min-height: 44px; }
   .evo-stack .evo-day { line-height: 15px; }
+  /* step 6 (fit): the outcome line sits under the day bars, so the bars are 13 px rows (the day card sets the height of the whole row) */
+  .evo-stack .evo-day { line-height: 13px; }
+  .evo-stack .evo-day-bar { height: 12px; }
   .evo-stack .evo-stats { gap: 8px 10px; }
 }
 .evo-stack .evo-runner .chip { white-space: normal; height: auto; min-height: 22px; text-align: left; }
@@ -183,3 +186,70 @@
 .evo-save-error { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; margin-top: 8px; padding: 6px 8px; border-radius: 8px; font-size: 12.5px;
   color: var(--bad); border: 1px solid rgba(var(--bad-rgb), .45); background: rgba(var(--bad-rgb), .08); }
 .evo-save-error > span { min-width: 0; overflow-wrap: anywhere; flex: 1; }
+
+/* Evolution step 6: the outcome check (Settings switches, the scorecard's 7-day outcome line, the outcome chip and the waiting-revert chip of a change)
+   and the Chat quality tab */
+.evo-outcome { position: relative; }
+.evo-outcome.good { --h: 150; }
+.evo-outcome.warn { --h: 38; }
+.evo-outcome.grey { color: var(--text-2); background: var(--panel-2); border-color: var(--border); }
+.evo-outcome.warn { box-shadow: 0 0 10px rgba(var(--warn-rgb), .28); }
+.evo-outcome-detail { font-size: 12px; line-height: 1.4; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; overflow-wrap: anywhere; }
+.evo-outcomes { display: flex; flex-wrap: wrap; align-items: center; column-gap: 8px; row-gap: 1px; margin-top: 6px; padding-top: 6px;
+  border-top: 1px solid var(--border-soft); font-size: 12.5px; min-width: 0; }
+/* under the day bars (their card has room to spare at 1440×900): the heading, the counts, the "Outcome check off" tag and the ?, wrapping if the card is narrow */
+.evo-outcomes { margin-top: 6px; row-gap: 2px; }
+/* two rows, never three: the heading with its ? and the "off" tag, then the counts */
+.evo-outcomes > .help-btn { order: 1; }
+.evo-outcomes-off { order: 2; margin-left: auto; }
+.evo-outcomes-v { order: 3; flex-basis: 100%; }
+.evo-outcomes-h { display: inline-flex; align-items: center; gap: 6px; color: var(--text-2); }
+.evo-outcomes-h svg { color: var(--good); filter: drop-shadow(0 0 6px rgba(var(--good-rgb, 80, 200, 120), .5)); }
+.evo-outcomes-h b { font-weight: 600; }
+.evo-outcomes-v { display: flex; flex-wrap: wrap; align-items: baseline; min-width: 0; list-style: none; margin: 0; padding: 0; }
+.evo-outcomes-n { white-space: nowrap; color: var(--text-2); }
+.evo-outcomes-n + .evo-outcomes-n::before { content: ' · ' / ''; white-space: pre; color: var(--text-muted); }
+.evo-outcomes-n > b { font-size: 13.5px; font-weight: 700; }
+.evo-outcomes-n.good > b { color: var(--good); }
+.evo-outcomes-n.warn > b { color: var(--warn); }
+.evo-outcomes-n.grey > b { color: var(--text-muted); }
+.evo-outcomes-off { display: inline-flex; align-items: center; height: 18px; padding: 0 8px; border-radius: 6px; font-size: 11.5px; font-weight: 600;
+  color: var(--text-2); background: var(--panel-2); border: 1px solid var(--border); }
+
+/* the Chat quality tab: the score trend and the last run on top, the 9 judged answers (one column per persona) below */
+.evo-chat { display: grid; gap: var(--gap, 14px); align-content: start; }
+.evo-chat-top { display: grid; grid-template-columns: minmax(0, 1fr) 260px; gap: var(--gap, 14px); align-items: stretch; }
+@media (max-width: 900px) { .evo-chat-top { grid-template-columns: minmax(0, 1fr); } }
+.evo-chat-scale { font-size: 11.5px; }
+.evo-chat-trend { width: 100%; height: auto; max-height: 150px; display: block; color: var(--accent-2); }
+.evo-chat-trend .grid { stroke: var(--border-soft); stroke-width: 1; }
+.evo-chat-trend .alert { stroke: rgba(var(--warn-rgb), .65); stroke-width: 1; stroke-dasharray: 4 4; }
+.evo-chat-trend .axis { fill: var(--text-muted); font-size: 10.5px; }
+.evo-chat-trend .line { fill: none; stroke: currentColor; stroke-width: 2; stroke-linejoin: round; stroke-linecap: round; }
+.evo-chat-trend .hit { fill: transparent; }
+.evo-chat-trend .pt { fill: currentColor; stroke: var(--panel-2); stroke-width: 1.5; }
+.evo-chat-trend .pt.warn { fill: var(--warn); }
+.evo-chat-trend .fail { fill: var(--bad); }
+.evo-chat-trend [data-chat-day]:hover .pt { r: 5; }
+.evo-chat-last { display: flex; flex-direction: column; }
+.evo-chat-big { font-size: 38px; font-weight: 800; line-height: 1.1; color: var(--good); }
+.evo-chat-big.warn { color: var(--warn); }
+.evo-chat-big.grey { color: var(--text-muted); font-size: 24px; }
+.evo-chat-big .dim { font-size: 15px; font-weight: 500; }
+.evo-chat-meta { display: grid; gap: 2px; margin-top: 8px; font-size: 12.5px; }
+.evo-chat-failed-n { color: var(--bad); font-weight: 600; }
+.evo-chat-cols { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 10px; align-items: start; }
+.evo-chat-col { list-style: none; margin: 0; padding: 0; display: grid; gap: 8px; min-width: 0; }
+.evo-chat-answer { display: grid; gap: 3px; padding: 7px 10px; border-radius: 10px; border: 1px solid var(--border-soft); background: var(--panel-2); font-size: 12px; min-width: 0; }
+.evo-chat-answer.failed { border-color: rgba(var(--bad-rgb), .45); }
+.evo-chat-answer-h { display: flex; align-items: center; gap: 6px; font-size: 12px; }
+.evo-chat-answer-h b { text-transform: capitalize; font-weight: 600; }
+.evo-chat-score.good { --h: 150; }
+.evo-chat-score.warn { --h: 38; }
+.evo-chat-score.grey { color: var(--text-2); background: var(--panel-2); border-color: var(--border); }
+.evo-chat-fail { color: var(--bad); border-color: rgba(var(--bad-rgb), .45); background: rgba(var(--bad-rgb), .08); }
+.evo-chat-q, .evo-chat-a, .evo-chat-why { display: -webkit-box; -webkit-box-orient: vertical; overflow: hidden; overflow-wrap: anywhere; -webkit-line-clamp: 2; line-height: 1.35; }
+.evo-chat-q { color: var(--text-2); font-style: italic; -webkit-line-clamp: 1; }
+.evo-chat-why { font-size: 11.5px; -webkit-line-clamp: 1; }
+.evo-checks { display: grid; gap: 12px; }
+.evo-checks > .evo-attacker[data-chatcheck] { padding-top: 12px; border-top: 1px solid var(--border-soft); }

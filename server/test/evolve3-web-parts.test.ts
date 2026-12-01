@@ -197,7 +197,7 @@ describe('Settings and nav', () => {
     expect(ROUTE_TABS.settings.indexOf('Evolution')).toBe(ROUTE_TABS.settings.indexOf('AI Chat') + 1);
     expect(ROUTE_TABS.settings.length).toBe(10);
     expect(SETTINGS_ICONS.length).toBe(ROUTE_TABS.settings.length);
-    expect(ROUTE_TABS.evolve).toEqual(['Scorecard', 'Changes']);
+    expect(ROUTE_TABS.evolve).toEqual(['Scorecard', 'Changes', 'Chat quality']);
     const n = NAV.find((x) => x.key === 'evolve');
     expect(n).toMatchObject({ label: 'Evolution', path: '/evolve', shown: false, note: 'What AXION changed in itself, its scorecard and thumbs' });
   });
