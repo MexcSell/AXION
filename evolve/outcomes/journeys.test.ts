@@ -9,7 +9,7 @@ import { contractMarkers, JOURNEYS_RESULT_MARK, MEASURE_BOUNDS, parseContract, r
 import type { JourneyRun } from '../guard/measure-types.ts';
 import { journeysFromStdout } from '../guard/measure.ts';
 // @ts-expect-error the script is plain JavaScript (it runs in the browsers image without a build)
-import { planRuns, resultLine, signature, stepsOf } from './journeys.mjs';
+import { main, planRuns, resultLine, signature, stepsOf } from './journeys.mjs';
 
 const CONTRACT_PATH = new URL('./journey-contract.json', import.meta.url);
 const contract = () => parseContract(readFileSync(CONTRACT_PATH, 'utf8'));
@@ -103,4 +103,115 @@ test('every contract marker exists in web/src', () => {
   for (const marker of contractMarkers(contract())) {
     assert.ok(new RegExp(`data-journey=(\\{[^}]*['"\`]${marker}['"\`]|["']${marker}["'])`).test(text), `data-journey="${marker}" is missing in web/src`);
   }
+});
+
+// --- a fresh page per journey (the 7th full load in one page ran out of resources on real Chromium) ---
+type Handler = (arg: unknown) => void;
+function fakeBrowser(opts: { failSignIn?: boolean; failRoute?: string } = {}) {
+  const log: string[] = [];
+  const contexts: { cookies: unknown[]; pages: FakePage[]; closed: boolean }[] = [];
+  let open = 0;
+  let maxOpen = 0;
+  class FakePage {
+    handlers: Record<string, Handler[]> = {};
+    closed = false;
+    first = false;
+    route = '';
+    n: number;
+    constructor(n: number) { this.n = n; }
+    on(ev: string, h: Handler) { (this.handlers[ev] ??= []).push(h); }
+    emit(ev: string, arg: unknown) { for (const h of this.handlers[ev] ?? []) h(arg); }
+    async goto(url: string) {
+      this.route = new URL(url).pathname;
+      log.push(`goto ${this.n} ${this.route}`);
+      this.emit('response', { url: () => url, status: () => 200 });
+      if (this.first) this.emit('response', { url: () => url, status: () => 401 }); // the probe before sign-in
+      if (this.route === opts.failRoute) this.emit('response', { url: () => url, status: () => 404 });
+    }
+    async waitForSelector(selector: string) {
+      if (opts.failSignIn && selector.includes('signin-name')) throw new Error('no form');
+    }
+    locator() {
+      const l = { first: () => l, fill: async () => {}, click: async () => {}, press: async () => {} };
+      return l;
+    }
+    async close() {
+      log.push(`close ${this.n}`);
+      this.closed = true;
+      open--;
+      // closing a page must not read as a failure or a console error of any journey
+      this.emit('console', { type: () => 'error', text: () => 'Target closed' });
+      this.emit('pageerror', new Error('page closed'));
+      this.emit('response', { url: () => 'http://10.0.0.1:4190/x', status: () => 500 });
+    }
+  }
+  let pageSeq = 0;
+  const browser = {
+    async newContext() {
+      const c = { cookies: [] as unknown[], pages: [] as FakePage[], closed: false };
+      contexts.push(c);
+      log.push(`context ${contexts.length}`);
+      return {
+        async addCookies(x: unknown[]) { c.cookies.push(...x); },
+        async newPage() {
+          const p = new FakePage(++pageSeq);
+          p.first = c.pages.length === 0;
+          c.pages.push(p);
+          open++;
+          maxOpen = Math.max(maxOpen, open);
+          return p;
+        },
+        async close() { c.closed = true; },
+      };
+    },
+    async close() { log.push('browser close'); },
+  };
+  return { chromium: { launch: async () => browser }, log, contexts, maxOpen: () => maxOpen };
+}
+const journeyEnv = (plan: string[][]) => ({
+  HOME: '/tmp',
+  JOURNEY_TARGETS: JSON.stringify({ base: 'http://10.0.0.1:4190', cand: 'http://10.0.0.2:4190' }),
+  JOURNEY_PLAN: JSON.stringify(plan),
+  JOURNEY_ACCOUNT: JSON.stringify({ name: 'admin', password: 'pw', dev: 'devcookie1234' }),
+  JOURNEY_CONTRACT: fileURLToPath(CONTRACT_PATH),
+});
+
+test('main opens a fresh page per journey in one shared context per round and side, closing each page', async () => {
+  const f = fakeBrowser({ failRoute: contract().journeys[2].route });
+  const runs = await main(journeyEnv([['base', 'cand'], ['cand', 'base']]), { chromium: f.chromium });
+  const n = contract().journeys.length;
+  assert.equal(runs.length, 4 * n);
+  assert.equal(f.contexts.length, 4, 'one context per (round, side)');
+  for (const c of f.contexts) {
+    assert.equal(c.cookies.length, 1, 'the axion_dev cookie is added once per context');
+    assert.equal(c.pages.length, n, 'one page per journey');
+    assert.ok(c.pages.every((p) => p.closed), 'every page is closed');
+    assert.ok(c.closed);
+    for (const p of c.pages) {
+      for (const ev of ['response', 'console', 'pageerror']) assert.equal(p.handlers[ev]?.length, 1, `${ev} listener on every page`);
+    }
+  }
+  assert.equal(f.maxOpen(), 1, 'the previous page is closed before the next opens');
+  // order within a context: goto 1, close 1, goto 2, close 2, ...
+  const first = f.log.slice(f.log.indexOf('context 1'), f.log.indexOf('context 2'));
+  assert.deepEqual(first.filter((l) => l.startsWith('close') || l.startsWith('goto')).map((l) => l.split(' ')[0]), Array.from({ length: n }, () => ['goto', 'close']).flat());
+  // closing counted for nothing: no console errors, and the only failed request is the one 404 (the sign-in 401 is excluded)
+  for (const r of runs) {
+    assert.deepEqual(r.consoleErrors, [], r.journey);
+    assert.equal(r.failedRequests, r.journey === contract().journeys[2].name ? 1 : 0, r.journey);
+    assert.equal(r.ok, true);
+    assert.equal(typeof r.readyMs, 'number');
+  }
+  assert.equal(runs[0].journey, 'sign-in');
+});
+
+test('a failed sign-in fails the rest of the context without opening more pages', async () => {
+  const f = fakeBrowser({ failSignIn: true });
+  const runs = await main(journeyEnv([['base']]), { chromium: f.chromium });
+  const n = contract().journeys.length;
+  assert.equal(runs.length, n);
+  assert.ok(runs.every((r) => !r.ok && r.readyMs === null));
+  assert.equal(f.contexts.length, 1);
+  assert.equal(f.contexts[0].pages.length, 1, 'only the sign-in page was opened');
+  assert.ok(f.contexts[0].pages[0].closed);
 });

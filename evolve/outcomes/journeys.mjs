@@ -9,7 +9,7 @@
 // JOURNEY_ACCOUNT {name, password, dev} (the sandbox administrator; `dev` is the axion_dev cookie value), JOURNEY_CONTRACT (the
 // path of the contract: evolve/outcomes/journey-contract.json).
 //
-// Every (round, side) gets a fresh browser context with the axion_dev cookie set before the first navigation. The journey named
+// Every (round, side) gets a fresh browser context with the axion_dev cookie set before the first navigation, and every journey a fresh page in it (one page cannot take seven full loads on real Chromium). The journey named
 // `sign-in` (required, with three `inputs`) signs in through the real sign-in form and is the first one; every other journey reuses that context's session. A
 // journey touches the app only through its contract route and the `data-journey="<marker>"` attributes (S6-R12), the sign-in form
 // included (the journey's `inputs`: name input, password input, submit button). No sleeps: every wait is waitForSelector, 20 s.
@@ -117,7 +117,7 @@ function readEnv(env) {
   return { targets, contexts, account, journeys: contract.journeys };
 }
 
-/** Counters for the journey that is running; the page's listeners write into whatever `cur` holds. */
+/** Counters for one journey; its page's listeners write into this record. */
 function newRecord(signIn) {
   return { signIn, failed: 0, errors: [] };
 }
@@ -156,46 +156,73 @@ async function oneJourney(page, j, base, ctx, account) {
   return { ok, readyMs: ok ? readyMs : null };
 }
 
-export async function main(env = process.env) {
+/** The page's listeners write into the one record they were attached with, so a late event of a closed page never lands in the next journey. */
+function attachListeners(page, rec, origin) {
+  page.on('response', (r) => {
+    try { if (new URL(r.url()).origin === origin && r.status() >= 400 && !(rec.signIn && r.status() === 401)) rec.failed++; } catch { /* a response without a URL */ }
+  });
+  page.on('console', (m) => {
+    if (m.type() !== 'error') return;
+    const text = m.text();
+    if (rec.signIn && /Failed to load resource.*\b401\b/.test(text)) return; // the probe before sign-in
+    rec.errors.push(signature(text));
+  });
+  page.on('pageerror', (e) => rec.errors.push(signature(e?.message ?? e)));
+}
+
+/**
+ * One (round, side): one browser context (the session and axion_dev cookies live there) and a FRESH page per journey. A page that
+ * loads six full pages in a row runs out of resources on real Chromium (net::ERR_INSUFFICIENT_RESOURCES on the 7th), so each
+ * journey gets its own page and the page is closed, and awaited, before the next journey opens its own. The close happens after the
+ * journey's record is taken, so closing is never a failure or a console error of any journey.
+ */
+async function contextRuns(browser, ctx, targets, account, journeys) {
+  const base = targets[ctx.side].replace(/\/$/, '');
+  const origin = new URL(base).origin;
+  const runs = [];
+  const context = await browser.newContext({ viewport: { width: 1440, height: 900 }, reducedMotion: 'reduce' });
+  try {
+    await context.addCookies([{ name: 'axion_dev', value: account.dev, url: base }]);
+    // the sign-in journey first; a failed sign-in fails the rest of this context at once
+    const ordered = [...journeys.filter((j) => j.name === SIGN_IN), ...journeys.filter((j) => j.name !== SIGN_IN)];
+    let signedIn = false;
+    for (const j of ordered) {
+      const rec = newRecord(j.name === SIGN_IN);
+      let r;
+      // signing in failed: nothing else can work in this context, and each wait would cost 20 s
+      if (j.name !== SIGN_IN && !signedIn) r = { ok: false, readyMs: null };
+      else {
+        const page = await context.newPage();
+        attachListeners(page, rec, origin);
+        try {
+          r = await oneJourney(page, j, base, ctx, account);
+        } finally {
+          const closed = { failed: rec.failed, errors: [...new Set(rec.errors)] };
+          await page.close().catch(() => {});
+          // what the close itself raised (if anything) is not part of the journey
+          rec.failed = closed.failed;
+          rec.errors = closed.errors;
+        }
+      }
+      if (j.name === SIGN_IN && r.ok) signedIn = true;
+      runs.push({ round: ctx.round, side: ctx.side, journey: j.name, ok: r.ok, readyMs: r.readyMs, failedRequests: rec.failed, consoleErrors: [...new Set(rec.errors)] });
+    }
+  } finally {
+    await context.close().catch(() => {});
+  }
+  return runs;
+}
+
+/** `deps.chromium` is for the unit test (a fake browser); the Guard's run loads Playwright from the cached image. */
+export async function main(env = process.env, deps = {}) {
   // Chromium wants a HOME and the container has none (--read-only; /tmp is the one writable place)
   if (!env.HOME) process.env.HOME = '/tmp';
   const { targets, contexts, account, journeys } = readEnv(env);
-  const { chromium } = createRequire('/app/web/package.json')('playwright');
+  const chromium = deps.chromium ?? createRequire('/app/web/package.json')('playwright').chromium;
   const browser = await chromium.launch();
   const runs = [];
   try {
-    for (const ctx of contexts) {
-      const base = targets[ctx.side].replace(/\/$/, '');
-      const origin = new URL(base).origin;
-      const context = await browser.newContext({ viewport: { width: 1440, height: 900 }, reducedMotion: 'reduce' });
-      try {
-        await context.addCookies([{ name: 'axion_dev', value: account.dev, url: base }]);
-        const page = await context.newPage();
-        let cur = newRecord(false);
-        page.on('response', (r) => {
-          try { if (new URL(r.url()).origin === origin && r.status() >= 400 && !(cur.signIn && r.status() === 401)) cur.failed++; } catch { /* a response without a URL */ }
-        });
-        page.on('console', (m) => {
-          if (m.type() !== 'error') return;
-          const text = m.text();
-          if (cur.signIn && /Failed to load resource.*\b401\b/.test(text)) return; // the probe before sign-in
-          cur.errors.push(signature(text));
-        });
-        page.on('pageerror', (e) => cur.errors.push(signature(e?.message ?? e)));
-        // the sign-in journey first; a failed sign-in fails the rest of this context at once
-        const ordered = [...journeys.filter((j) => j.name === SIGN_IN), ...journeys.filter((j) => j.name !== SIGN_IN)];
-        let signedIn = false;
-        for (const j of ordered) {
-          cur = newRecord(j.name === SIGN_IN);
-          // signing in failed: nothing else can work in this context, and each wait would cost 20 s
-          const r = j.name !== SIGN_IN && !signedIn ? { ok: false, readyMs: null } : await oneJourney(page, j, base, ctx, account);
-          if (j.name === SIGN_IN && r.ok) signedIn = true;
-          runs.push({ round: ctx.round, side: ctx.side, journey: j.name, ok: r.ok, readyMs: r.readyMs, failedRequests: cur.failed, consoleErrors: [...new Set(cur.errors)] });
-        }
-      } finally {
-        await context.close().catch(() => {});
-      }
-    }
+    for (const ctx of contexts) runs.push(...await contextRuns(browser, ctx, targets, account, journeys));
   } finally {
     await browser.close().catch(() => {});
   }
