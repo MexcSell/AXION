@@ -42,7 +42,12 @@ export function ServerHealth() {
     catch (e) { setErr(e instanceof ApiFailure ? e.message : 'Not reachable'); }
     finally { setBusy(false); }
   };
-  const loadAnchor = async () => { try { setAn(await api<AnchorInfo>('GET', '/operations/anchors')); } catch { setAn(null); } };
+  // null = no failure; any string (even an empty server message gets a fallback) means the last anchor check failed
+  const [anErr, setAnErr] = useState<string | null>(null);
+  const loadAnchor = async () => {
+    try { setAn(await api<AnchorInfo>('GET', '/operations/anchors')); setAnErr(null); }
+    catch (e) { setAnErr((e instanceof ApiFailure && e.message.trim()) || 'Not reachable'); }
+  };
   useEffect(() => { void loadAnchor(); }, []);
   useEffect(() => { void load(); const t = window.setInterval(() => void load(), 15000); return () => window.clearInterval(t); }, []);
   useEffect(() => { const t = window.setTimeout(() => void load(), 400); return () => window.clearTimeout(t); }, [lastEventAt]);
@@ -76,7 +81,19 @@ export function ServerHealth() {
               <div className="dim ellipsis" style={{ fontSize: 11.5, marginTop: 4 }} title={t.sub}>{t.sub}</div>
             </motion.div>
           ))}
-          {an && (() => {
+          {anErr !== null && (
+            // a failed check must stay visible: a missing tile would read as "the audit log is fine"
+            <motion.div className="subpanel glass-card svc-card" data-testid="audit-anchor" data-status="not_checked" style={{ gridColumn: 'span 2' }} initial={{ opacity: 0, y: 10 }} animate={{ opacity: 1, y: 0 }} transition={{ delay: .26 }}>
+              <div className="row" style={{ gap: 8 }}>
+                <Dot tone="warn" pulse />
+                <Anchor size={15} />
+                <b style={{ fontSize: 13 }}>Audit anchor</b>
+                <HelpTrigger k="ops.auditAnchor" />
+              </div>
+              <LiveStatus kind="error" className="warn" style={{ fontSize: 11.5, marginTop: 4 }} data-audit-anchor-error="">Audit anchor not checked: {anErr} <button type="button" className="btn sm ghost" data-audit-anchor-retry onClick={() => void loadAnchor()}>Retry</button></LiveStatus>
+            </motion.div>
+          )}
+          {anErr === null && an && (() => {
             const bad = an.tenants.find((t) => t.status !== 'ok');
             const tone = an.ok ? 'good' as const : an.configured && bad && bad.status !== 'anchor_missing' ? 'bad' as const : 'warn' as const;
             const word = an.ok ? 'Matches' : bad ? (ANCHOR_WORDS[bad.status] ?? bad.status) : 'Not verifiable';

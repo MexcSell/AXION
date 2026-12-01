@@ -52,6 +52,7 @@ function ApprovalQuality({ close }: DialogComponentProps) {
         </div>
         {!agg ? (live.error ? <LiveStatus kind="error" className="dim">{live.error} <button type="button" className="btn sm ghost" onClick={live.retry}>Retry</button></LiveStatus> : <LiveStatus className="dim">Reading the decision records…</LiveStatus>) : (
           <>
+            {api_ && live.error && <div className="aq-stale row" role="alert" data-approval-quality-stale><span>Approval quality not refreshed: {live.error}. These numbers may be out of date.</span><span className="spacer" /><button type="button" className="btn sm ghost" onClick={live.retry}>Retry</button></div>}
             <div className="aq-cells" role="list" aria-label="All approvers together">
               <Cell i={0} testid="n" icon={ListOrdered} label="Decisions" value={String(agg.n)} n={agg.n} enough />
               <Cell i={1} testid="rate" icon={Percent} label="Approval rate" value={agg.approvalRate === null ? '' : pct(agg.approvalRate)} n={agg.n} enough={agg.enough} />
