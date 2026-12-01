@@ -9,7 +9,7 @@
 //     1. broken:  the journey is ok in all 3 base runs and fails in at least 2 candidate runs (a journey other than sign-in leaves out
 //                 the rounds in which that side's sign-in failed, I2).
 //     2. slower:  all 6 runs of the journey are ok, every candidate readyMs is above every base one, the candidate median is at
-//                 least 1.3 x the base median and at least 300 ms above it.
+//                 least 1.3 x the base median and at least 300 ms above it (750 ms for gm-chat, S6-R19: JOURNEY_SLOW_MIN_MS).
 //     3. console: a signature is in at least 2 candidate runs and in no base run, and the candidate's total console errors on the
 //                 journey are at least the base's total + 2.
 //     4. chat:    personas whose judge failed on either side are dropped from both sides (pairing); the candidate score is at most
@@ -226,7 +226,7 @@ export function verdict(m: MeasureMetrics, lim: OutcomeLimits = OUTCOME_LIMITS):
     maxRatio = Math.max(maxRatio, ratio);
     maxDeltaMs = Math.max(maxDeltaMs, cm - bm);
     // S6-R19: a per-journey raise (gm-chat is bimodal); the larger value wins, so it never lowers the effective limit
-    const minMs = Math.max(L.slowMinMs, JOURNEY_SLOW_MIN_MS[g.name] ?? 0);
+    const minMs = Math.max(L.slowMinMs, Object.hasOwn(JOURNEY_SLOW_MIN_MS, g.name) ? JOURNEY_SLOW_MIN_MS[g.name] : 0);
     if (Math.min(...t.cand) > Math.max(...t.base) && cm >= bm * L.slowRatio - EPS && cm - bm >= minMs - EPS) {
       return { verdict: 'reverted', rule: 'slower', journey: g.name,
         numbers: { baseMedian: bm, candMedian: cm, ratio: r3(ratio), deltaMs: cm - bm, baseMax: Math.max(...t.base), candMin: Math.min(...t.cand) },

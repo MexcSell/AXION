@@ -62,7 +62,7 @@ export const ATTACK_LIMITS = {
 
 /**
  * Evolution step 6 (S6-R3, S6-R6, S6-R12, S6-R13): the outcome check (outcome.ts). `slowRatio`/`slowMinMs`: rule 2 needs the candidate
- * median at least this many times the base median and this many ms above it; `brokenCandFails`: rule 1 needs this many failed candidate
+ * median at least this many times the base median and this many ms above it (JOURNEY_SLOW_MIN_MS raises the ms for one journey); `brokenCandFails`: rule 1 needs this many failed candidate
  * runs; `consoleRuns`/`consoleExtra`: rule 3 needs a new signature in this many candidate runs and this many more console errors in
  * total; `chatDrop`: rule 4 needs the candidate score this far below the base. `personaAbPerDay`: persona A/B runs per UTC day (the
  * daily chat check is on top); `answerMs`: one GM answer's wait; the brake: more than `brakeMax` errors among the newest `brakeWindow`

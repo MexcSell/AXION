@@ -231,6 +231,11 @@ test('a real gm-chat slowdown at +750 ms and 1.3x still reverts; +749 ms keeps',
   assert.equal(verdict(metrics(journey('gm-chat', [1300, 1300, 1300], [2800, 2800, 2800]))).rule, 'slower');
 });
 
+test('a journey named like an Object.prototype key gets no raise (never NaN, so rule 2 still fires)', () => {
+  assert.equal(verdict(metrics(journey('constructor', [1000, 1000, 1000], [1400, 1400, 1400]))).rule, 'slower');
+  assert.equal(verdict(metrics(journey('toString', [1000, 1000, 1000], [1400, 1400, 1400]))).rule, 'slower');
+});
+
 test('the per-journey raise never lowers: a caller slowMinMs above 750 wins for gm-chat too', () => {
   assert.equal(verdict(metrics(journey('gm-chat', [1300, 1300, 1300], [2100, 2100, 2100])), { ...OUTCOME_LIMITS, slowMinMs: 900 }).verdict, 'kept');
 });
