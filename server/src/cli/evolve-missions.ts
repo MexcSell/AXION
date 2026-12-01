@@ -9,7 +9,8 @@
  *   halted                         → {halted:false} | {halted:true, reason}   (run_halts: global, or class `evolution`; then the Settings pause:
  *                                    "paused in Settings › Evolution by <name>: <reason>")
  *   recover                        → {recovered: [ids]}   evolve.state claimed|working|checking|deploying → failed, "interrupted (runner restarted)"
- *   next                           → {mission:null} | {mission:null, halted:true, reason} | {mission:{id,title,text,criteria,owner,origin,idea?,revertOf?}}
+ *   next [--revert-only]           → {mission:null} | {mission:null, halted:true, reason} | {mission:{id,title,text,criteria,owner,origin,idea?,revertOf?}}
+ *                                    (step 6, T4b-C7: --revert-only claims a revert mission or nothing: a revert is exempt from the day cap)
  *                                    (claims it: evolve.state claimed, attempt 1). Order: reverts, then owner requests, then ideas (each oldest
  *                                    first); idea missions are skipped while Settings › Evolution has ideas off. The Settings pause halts like a run halt.
  *                                    A running mission whose last change ended without going live (rejected|rolled_back|failed|needs_owner|queued,
@@ -299,24 +300,29 @@ const CLAIM_SQL = `select m.id from missions m
           and (not (m.presentation ? 'evolve') or m.presentation->'evolve'->>'state' = any($2::text[]))
           and m.presentation->'staffing'->>'stage' = 'working'
           and ($3::boolean or coalesce(m.presentation->>'origin', 'owner') <> 'idea')
+        and (not $4::boolean or m.presentation->>'origin' = 'revert')
         order by case m.presentation->>'origin' when 'revert' then 0 when 'idea' then 2 else 1 end, m.created_at, m.id
         limit 1`;
 
-async function next(io: CliIo) {
+async function next(argv: string[], io: CliIo) {
+  // step 6 (ruling T4b-C7): `next --revert-only` claims a revert mission or nothing (the runner's day-cap tick: a revert is exempt from the cap)
+  const rest = argv.slice(1);
+  if (rest.length > 1 || (rest.length === 1 && rest[0] !== '--revert-only')) throw usage('next takes only --revert-only');
+  const revertOnly = rest[0] === '--revert-only';
   const now = io.now?.() ?? Date.now();
   return tx(io.pool, async (c) => {
     const { out: h, settings } = await haltState(c);
     if (h.halted) return { mission: null, ...h };
     // reverts first, then owner requests, then ideas (G5), oldest first; idea missions wait while ideas are off.
     // A row another runner holds is skipped, and every clause is checked again on the locked row
-    const cand = (await c.query(`${CLAIM_SQL} for update of m skip locked`, [TENANT, RECLAIMABLE, settings.ideasEnabled])).rows[0];
+    const cand = (await c.query(`${CLAIM_SQL} for update of m skip locked`, [TENANT, RECLAIMABLE, settings.ideasEnabled, revertOnly])).rows[0];
     if (!cand) return { mission: null };
     const r = await lockMission(c, cand.id);
     const p = r?.presentation ?? {};
     const prev = p.evolve as EvolveInfo | undefined;
     if (!r || r.status !== 'running' || r.kind !== 'improve' || r.owner_role !== 'admin' || r.owner_status !== 'approved' || r.editor_role !== 'admin'
       || r.editor_status !== 'approved' || (prev && !RECLAIMABLE.includes(prev.state)) || p.staffing?.stage !== 'working'
-      || (!settings.ideasEnabled && p.origin === 'idea')) return { mission: null };
+      || (!settings.ideasEnabled && p.origin === 'idea') || (revertOnly && p.origin !== 'revert')) return { mission: null };
     // a fresh change: the previous one (if any) is kept, without its own history, in a bounded tail
     const history = prev ? [...(prev.history ?? []), (({ history: _h, ...rest }) => rest)(prev)].slice(-HISTORY_TAIL) : undefined;
     await write(c, r, { by: ACTOR, text: prev ? `The runner picked up this mission again (the previous change ended ${prev.state}).` : 'The runner picked up this change.',
@@ -676,7 +682,7 @@ const EvidenceIn = z.object({
 async function claimable(io: CliIo) {
   const { out: h, settings } = await haltState(io.pool);
   if (h.halted) return { claimable: false, ...h };
-  const r = (await io.pool.query(CLAIM_SQL, [TENANT, RECLAIMABLE, settings.ideasEnabled])).rows[0];
+  const r = (await io.pool.query(CLAIM_SQL, [TENANT, RECLAIMABLE, settings.ideasEnabled, false])).rows[0];
   return { claimable: !!r };
 }
 
@@ -807,7 +813,7 @@ export async function runCli(argv: string[], io: CliIo): Promise<CliResult> {
     let out: Record<string, unknown>;
     if (cmd === 'halted') out = await halted(io.pool);
     else if (cmd === 'recover') out = await recover(io);
-    else if (cmd === 'next') out = await next(io);
+    else if (cmd === 'next') out = await next(argv, io);
     else if (cmd === 'progress') out = await progress(argv, io);
     else if (cmd === 'finish') out = await finish(argv, io);
     else if (cmd === 'approved') out = await approved(argv, io);

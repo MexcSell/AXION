@@ -192,6 +192,8 @@ type Script = {
   markers: (attempt: number) => Set<string>;
   /** missions.recordOutcome (default ok) */
   recordOutcome: (id: string, body: { commit: string; outcome: MissionOutcome }) => WriteResult;
+  /** T4b-C7: the fake CLI ignores --revert-only (an image without the flag) */
+  ignoreRevertOnly: boolean;
 };
 
 const IDEA: IdeaInfo = { title: 'Collapse the files list after 20 files', goal: 'Long file lists push the change report off the screen; collapse them.',
@@ -251,15 +253,20 @@ function fake(s: Partial<Script> = {}) {
   const measures: { cand: string; base?: string; personas?: boolean; chatOnly?: boolean }[] = [];
   const outcomeWrites: { id: string; body: { commit: string; outcome: MissionOutcome } }[] = [];
   const chatAlerts: { at: string; score: number | null; failed: number }[] = [];
+  /** T4b-C7: whether each `next` asked for --revert-only */
+  const nextOpts: boolean[] = [];
   const fx: RunnerEffects = {
     missions: {
       async halted() { calls.push('halted'); return s.halted?.() ?? { halted: false }; },
       async recover() { calls.push('recover'); return s.recovered?.() ?? []; },
-      async next() {
+      async next(o) {
         calls.push('next');
+        nextOpts.push(o?.revertOnly === true);
         const h = s.halted?.();
         if (h?.halted) return { mission: null, halted: h.reason ?? 'halted' };
-        const m = queue.shift() ?? null;
+        // T4b-C7: --revert-only claims a revert or nothing (a fake CLI that ignores the flag: s.ignoreRevertOnly)
+        const i = o?.revertOnly && !s.ignoreRevertOnly ? queue.findIndex((x) => x.origin === 'revert') : 0;
+        const m = i >= 0 ? queue.splice(i, 1)[0] ?? null : null;
         if (m) { claimed[m.id] = m; reverting = m.origin === 'revert'; missionNow = m.id; }
         return { mission: m };
       },
@@ -487,7 +494,7 @@ function fake(s: Partial<Script> = {}) {
   const finish = () => writes.filter((w) => w.kind === 'finish');
   return { fx, calls, writes, history, refs, engineerInputs, reviewerDiffs, deployInputs, finish, isPaused: () => paused, ideaInputs, judgeInputs, filed, reviewerMissions,
     churn, syncs, logs, guard, quota: () => quota, revertInputs, revertsFiled, strategyCalls, guardTests, siCalls, guardRollbacks, advance: (ms: number) => { now += ms; }, now: () => now,
-    attackerInputs, planted, outcomes, measures, outcomeWrites, chatAlerts,
+    attackerInputs, planted, outcomes, measures, outcomeWrites, chatAlerts, nextOpts,
     /** the owner's Retry (or any re-queue): the mission is claimable again */
     requeue: (m: Mission) => { queue.push(m); } };
 }
@@ -3263,9 +3270,9 @@ test('C3: a change that goes live and then hits the day cap is measured on the n
   assert.deepEqual(f.measures.map((m) => m.cand), [shaOf(1)], 'measured on the next tick, not the next day');
   assert.deepEqual(changeRecords(f.outcomes).map((x) => [x.mission, x.verdict]), [['M-1', 'kept']]);
   assert.ok(f.calls.includes('recordOutcome:kept'));
-  // a reverted verdict on the cap tick: the revert is filed (claimed at the next claim the cap allows)
+  // a reverted verdict on the cap tick: the revert is filed (T4b-C7: and claimed in the same tick, exempt from the cap)
   const g = fake({ ...liveWorld(), missions: [], outcomes: [SWITCH_ON], config: outCfg({ changesPerDay: 1 }), measure: (o) => ({ kind: 'ok', metrics: abMetrics(o.cand, o.base!, { slow: 'missions' }) }) });
-  assert.equal((await once(g.fx, { inject: false })).kind, 'cap');
+  assert.equal((await once(g.fx, { inject: false })).kind, 'change');
   assert.deepEqual(g.revertsFiled, [{ mission: 'M-1', commit: LIVE, bySystem: 'evolve-outcome', why: 'slower' } as never]);
   // liveWorld's claim is today's: the day cap of 1 is reached; each stop keeps the measure off
   for (const s of [{ config: outCfg({ changesPerDay: 1, paused: true, pauseReason: 'owner looks' }) }, { config: outCfg({ changesPerDay: 1 }), paused: () => 'paused by the owner' },
@@ -3284,7 +3291,8 @@ test('C5: no Guard measure starts under a run halt (outcome check and chat check
   const f = fake({ ...liveWorld(), missions: [], outcomes: [SWITCH_ON], config: outCfg({ changesPerDay: 1, chatCheckEnabled: true }), halted,
     guardState: () => ({ activeSha: LIVE, previousSha: BASE }), measure: (o) => ({ kind: 'ok', metrics: o.chatOnly ? chatMetrics(o.cand, 4) : abMetrics(o.cand, o.base!) }) });
   for (let i = 0; i < 4; i++) {
-    assert.equal((await once(f.fx, { inject: false })).kind, 'cap');
+    // T4b-C7: a capped tick of a step 6 image asks `next --revert-only`, which reports the halt
+    assert.equal((await once(f.fx, { inject: false })).kind, 'halted');
     f.advance(60_000);
   }
   assert.equal(f.measures.length, 0);
@@ -3307,4 +3315,65 @@ test('C5: no Guard measure starts under a run halt (outcome check and chat check
   const r2 = await once(g.fx, { inject: false });
   assert.equal(g.measures.length, 1);
   assert.equal(r2.kind === 'change' && r2.outcome.mission, 'M-2');
+});
+
+// ---- controller ruling T4b-C7: a revert is exempt from the day cap ----
+
+test('T4b-C7: a reverted verdict on a day-cap tick has its revert claimed in the same tick (next --revert-only), never new work', async () => {
+  const f = fake({ ...liveWorld(), missions: [mission('M-2')], outcomes: [SWITCH_ON], config: outCfg({ changesPerDay: 1 }),
+    measure: (o) => ({ kind: 'ok', metrics: abMetrics(o.cand, o.base!, { slow: 'missions' }) }) });
+  const r = await once(f.fx, { inject: false });
+  inOrder(f.calls, ['measure:journeys', 'fileRevert', 'next', 'revertCommit', 'deploy', 'finish:completed']);
+  assert.deepEqual(r.kind === 'change' && [r.outcome.mission, r.outcome.outcome], ['M-71', 'live']);
+  assert.deepEqual(f.nextOpts, [true], 'the capped tick asks for a revert only');
+  // the next tick: still capped (the revert's claim does not count), no revert left → cap; M-2 never claimed today
+  const r2 = await once(f.fx, { inject: false });
+  assert.equal(r2.kind, 'cap');
+  assert.ok(!f.history.some((e) => e.event === 'claim' && e.mission === 'M-2'));
+  assert.equal(claimsToday(f.history, f.now()), 1, 'only M-1\'s claim counts');
+  // every other stop holds: the Settings pause, a run halt (next reports it), PAUSED
+  for (const s of [{ config: outCfg({ changesPerDay: 1, paused: true, pauseReason: 'owner' }) }, { config: outCfg({ changesPerDay: 1 }), halted: () => ({ halted: true, reason: 'run halt' }) },
+    { config: outCfg({ changesPerDay: 1 }), paused: () => 'paused by the owner' }] as Partial<Script>[]) {
+    const g = fake({ ...liveWorld(), missions: [revertMission('M-30', { mission: 'M-1', commit: LIVE })], outcomes: [SWITCH_ON], ...s });
+    const rg = await once(g.fx, { inject: false });
+    assert.ok(rg.kind === 'halted' || rg.kind === 'paused', rg.kind);
+    assert.ok(!g.history.some((e) => e.event === 'claim' && e.mission === 'M-30'), 'the revert is not claimed');
+    assert.ok(!g.calls.includes('revertCommit'));
+  }
+});
+
+test('T4b-C7: reverts don\'t use up the cap for new changes', async () => {
+  const at = new Date(T0 - 3_600_000).toISOString();
+  // two reverts claimed today, the cap is 1: a new change is still claimed
+  const h: HistoryEntry[] = [{ at, event: 'claim', mission: 'M-30', origin: 'revert' }, { at, event: 'claim', mission: 'M-31', origin: 'revert' }];
+  assert.equal(claimsToday(h, T0), 0);
+  const f = fake({ history: h, missions: [mission('M-2')], config: outCfg({ changesPerDay: 1 }) });
+  const r = await once(f.fx, { inject: false });
+  assert.deepEqual(r.kind === 'change' && [r.outcome.mission, r.outcome.outcome], ['M-2', 'live']);
+  assert.deepEqual(f.nextOpts, [false]);
+  assert.equal(claimsToday(f.history, f.now()), 1);
+  // that claim reaches the cap: the next tick is capped
+  f.requeue(mission('M-3'));
+  assert.equal((await once(f.fx, { inject: false })).kind, 'cap');
+  // a CLI that ignores --revert-only (an image without the flag) hands out new work at the cap: it is put back, never run or counted
+  const g = fake({ history: [{ at, event: 'claim', mission: 'M-9', origin: 'owner' }], missions: [mission('M-2')], config: outCfg({ changesPerDay: 1 }), ignoreRevertOnly: true });
+  const rg = await once(g.fx, { inject: false });
+  assert.equal(rg.kind, 'cap');
+  assert.deepEqual(g.finish().map((w) => [w.id, w.body.outcome]), [['M-2', 'requeue']]);
+  assert.ok(!g.calls.includes('engineer:a1') && !g.history.some((e) => e.event === 'claim' && e.mission === 'M-2'));
+  // an older image (no outcomeEnabled in config): the cap ends the tick as before, `next` is never asked
+  const o = fake({ history: [{ at, event: 'claim', mission: 'M-9', origin: 'owner' }], missions: [revertMission('M-30', { mission: 'M-1', commit: TARGET })], config: () => cfgOf({ changesPerDay: 1 }) });
+  assert.equal((await once(o.fx, { inject: false })).kind, 'cap');
+  assert.ok(!o.calls.includes('next'));
+});
+
+test('T4b-C7: a thumbs revert on a day-cap tick is claimed too', async () => {
+  const at = new Date(T0 - 3_600_000).toISOString();
+  const f = fake({ missions: [mission('M-2')], history: [{ at, event: 'claim', mission: 'M-9', origin: 'owner' }], wentLive: [{ mission: 'M-1', commit: TARGET }],
+    config: () => ({ ...outCfg({ changesPerDay: 1 })(), revertRequests: [REQ] }), diff: revertDiffs() });
+  const r = await once(f.fx, { inject: false });
+  inOrder(f.calls, ['fileRevert', 'next', 'revertCommit', 'deploy', 'churn:reverted', 'finish:completed']);
+  assert.deepEqual(r.kind === 'change' && [r.outcome.mission, r.outcome.outcome], ['M-71', 'live']);
+  assert.deepEqual(f.nextOpts, [true]);
+  assert.ok(!f.history.some((e) => e.event === 'claim' && e.mission === 'M-2'), 'no new work at the cap');
 });

@@ -772,8 +772,9 @@ export function makeEffects(o: EffectsOptions): RunnerEffects {
       if (code !== 0 || !Array.isArray(out.recovered)) throw new Error(`evolve-missions recover: exit ${code} ${JSON.stringify(out).slice(0, 200)}`);
       return out.recovered.map(String);
     },
-    async next() {
-      const { code, out } = await cli('next');
+    async next(o) {
+      // T4b-C7: --revert-only only when asked (the day-cap tick of a step 6 image: the loop checks C6)
+      const { code, out } = await cli('next', o?.revertOnly === true ? ['--revert-only'] : []);
       if (code !== 0) throw new Error(`evolve-missions next: exit ${code} ${JSON.stringify(out).slice(0, 200)}`);
       const m = out.mission as Record<string, unknown> | null | undefined;
       // M7: the claim checks the run halt itself (no separate `halted` container per tick)

@@ -346,3 +346,18 @@ describe('the e2e outcome fixture', () => {
     }
   });
 });
+
+describe('next --revert-only (ruling T4b-C7: a revert is exempt from the day cap)', () => {
+  it('claims a revert mission or nothing; plain next is unchanged; any other argument is exit 2', async () => {
+    const owner = await fileOne('Add a filter.');
+    expect(ok(await cli(['next', '--revert-only'])).mission).toBeNull();
+    const L = await liveOne(sha('a'), 'Calm the colours');
+    const R = ok<{ id: string }>(await cli(['file', '--origin', 'revert', '--of', L, '--commit', sha('a'), '--by-system', 'evolve-outcome', '--why', 'slower'])).id;
+    expect(ok<{ mission: Record<string, any> }>(await cli(['next', '--revert-only'])).mission).toMatchObject({ id: R, origin: 'revert', revertOf: { mission: L, commit: sha('a') } });
+    // only the owner mission is left: --revert-only claims nothing, plain next claims it
+    expect(ok(await cli(['next', '--revert-only'])).mission).toBeNull();
+    expect((await pres(owner)).evolve).toBeUndefined();
+    expect(ok<{ mission: Record<string, any> }>(await cli(['next'])).mission).toMatchObject({ id: owner, origin: 'owner' });
+    for (const bad of [['next', '--revert'], ['next', '--revert-only', 'x'], ['next', 'M-1']]) expect((await cli(bad)).code, bad.join(' ')).toBe(2);
+  });
+});

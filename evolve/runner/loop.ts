@@ -165,8 +165,11 @@ export interface MissionCli extends BenchCli, SelfImproveCli {
   /** any failure of the check itself counts as halted (fail closed); also the Settings › Evolution pause */
   halted(): Promise<{ halted: boolean; reason?: string }>;
   recover(): Promise<string[]>;
-  /** claims the next mission; `halted` = the run halt or the Settings pause is active (the claim checks it, M7) */
-  next(): Promise<{ mission: Mission | null; halted?: string }>;
+  /**
+   * claims the next mission; `halted` = the run halt or the Settings pause is active (the claim checks it, M7). Step 6 (T4b-C7):
+   * `revertOnly` (`next --revert-only`, only to a step 6 image, C6): a revert mission or nothing (the day-cap tick)
+   */
+  next(o?: { revertOnly?: boolean }): Promise<{ mission: Mission | null; halted?: string }>;
   /** M6: `file --owner <name> --text <text>` (Claude Code files an owner request) */
   file(owner: string, text: string): Promise<{ id: string }>;
   progress(id: string, body: ProgressBody): Promise<WriteResult>;
@@ -500,10 +503,13 @@ const LONE = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uD
 export const storable = (s: string) => s.replace(/\u0000/g, '�').replace(LONE, '�');
 export const lastLines = (s: string, n = FEEDBACK_LINES) => s.replace(/\s+$/, '').split('\n').slice(-n).join('\n');
 
-/** UTC-day claims in the runner's own history (the day cap) */
+/**
+ * UTC-day claims in the runner's own history (the day cap). Step 6 (ruling T4b-C7): a revert's claim (origin 'revert') is exempt from the
+ * cap: it lowers risk, so a day with reverts still allows the full number of new changes
+ */
 export function claimsToday(h: HistoryEntry[], now: number): number {
   const day = new Date(now).toISOString().slice(0, 10);
-  return h.filter((e) => e.event === 'claim' && typeof e.at === 'string' && e.at.slice(0, 10) === day).length;
+  return h.filter((e) => e.event === 'claim' && e.origin !== 'revert' && typeof e.at === 'string' && e.at.slice(0, 10) === day).length;
 }
 
 /**
@@ -1614,17 +1620,14 @@ async function tickBody(fx: RunnerEffects, inject: boolean, cadence: boolean, t:
   const streak = await streakPause(fx, h, limits.rollbacksToPause);
   if (streak !== null) return { kind: 'paused', reason: streak };
   const count = claimsToday(h, fx.now());
-  if (count >= limits.changesPerDay) {
-    // step 6 (controller ruling C3): measuring is not new work: the change that went live last is measured on the day cap too (outcomeTick
-    // checks the Settings pause and, before a measure, the run halt itself; PAUSED and the quota pause were read above). A revert it files
-    // waits for a claim like any mission. Never on an inject run; the pauses are read again after a measurement
-    if (!inject && (await outcomeTick(fx, { cfg: await config() })).measured) {
-      if (fx.stopping()) return { kind: 'idle' };
-      const pc = await fx.paused();
-      if (pc !== null) return { kind: 'paused', reason: pc.trim() };
-      const qc = await quotaReason(fx);
-      if (qc !== null) return { kind: 'paused', reason: qc };
-    }
+  /**
+   * the day cap. Step 6 (rulings C3, T4b-C7): on a step 6 image (C6: `config` reports outcomeEnabled) a capped tick goes on: the outcome
+   * check measures (measuring is not new work) and a revert (the outcome check's or a thumbs-down's) is claimed with `next --revert-only`,
+   * exempt from the cap; every other stop (the Settings pause, PAUSED, the quota pause, a run halt) holds as on any tick. No new change,
+   * no idea round. An inject run, or an older image, ends the tick at the cap as before.
+   */
+  const capped = count >= limits.changesPerDay;
+  const capIdle = async (): Promise<TickResult> => {
     // step 6 (S6-P18): the day cap is an idle tick for the daily chat check too (it checks the switch, the day, the Settings pause and
     // the run halt itself); never on an inject run
     if (!inject) await chatCheckTick(fx, { cfg: await config(), now: fx.now() });
@@ -1632,7 +1635,8 @@ async function tickBody(fx: RunnerEffects, inject: boolean, cadence: boolean, t:
     // the switch, the day count, the cooling-off and every pause, the Settings pause included; off → no call at all)
     await selfImproveTick(fx, limits, await config(), { inject });
     return { kind: 'cap', count };
-  }
+  };
+  if (capped && (inject || !outcomeState(await config()).supported)) return capIdle();
   // step 3 (Task 7, F17): the Settings › Evolution pause stops the tick here: no revert is filed and nothing is claimed (the run
   // halt stays `next`'s check, M7)
   const cfg = await config();
@@ -1688,8 +1692,10 @@ async function tickBody(fx: RunnerEffects, inject: boolean, cadence: boolean, t:
   try { await fx.wentLive('M-0'); } catch (e) {
     return { kind: 'halted', reason: `the went-live record cannot be read (${msg(e).slice(0, 120)}); nothing is claimed until it can be read` };
   }
-  let n = await fx.missions.next();
+  let n = await fx.missions.next(capped ? { revertOnly: true } : undefined);
   if (n.halted !== undefined) return { kind: 'halted', reason: n.halted };
+  // T4b-C7: the day cap: no revert to claim → an idle tick at the cap (no idea round)
+  if (capped && !n.mission) return capIdle();
   if (!n.mission) {
     // step 3 (S1): nothing queued → at most one GM idea (ideas.ts); a filed idea is claimed in the same tick. An idea tick that
     // files nothing is an idle tick (F13: TickResult gains no kind; `once` exits 5)
@@ -1707,6 +1713,14 @@ async function tickBody(fx: RunnerEffects, inject: boolean, cadence: boolean, t:
   }
   const m = n.mission;
   if (!m) return { kind: 'idle' };
+  if (capped && m.origin !== 'revert') {
+    // T4b-C7, defence in depth: a CLI that ignored --revert-only handed out new work at the cap. It is put back (finish requeue: it stays
+    // queued and is claimed again when the cap allows), with no claim line (nothing of it ran, nothing counts)
+    fx.log(`${m.id} was claimed at the day cap although only a revert may be; it is put back (requeue)`);
+    await fx.missions.finish(m.id, { outcome: 'requeue', text: `The day cap of ${limits.changesPerDay} changes is reached; this mission waits for the next UTC day.`, evolve: {} })
+      .catch((e: unknown) => fx.log(`${m.id}: putting it back failed (${msg(e).slice(0, 200)}); recover at the next start ends it`));
+    return { kind: 'cap', count };
+  }
   if (!ID_RE.test(m.id)) {
     fx.log(`claimed a mission with an unusable id ${JSON.stringify(m.id)}; ending it`);
     await fx.missions.finish(m.id, { outcome: 'failed', text: 'The runner cannot use this mission id.', evolve: { state: 'failed' } }).catch(() => null);

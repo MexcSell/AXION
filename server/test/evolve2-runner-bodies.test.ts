@@ -72,8 +72,8 @@ function realMissions(bodies: { cmd: string; body: unknown; code: number; out: u
   return {
     async halted() { const r = await call(['halted']); return { halted: r.out.halted === true, ...(typeof r.out.reason === 'string' ? { reason: r.out.reason } : {}) }; },
     async recover() { const r = await call(['recover']); return (r.out.recovered as string[]) ?? []; },
-    async next() {
-      const r = await call(['next']);
+    async next(o) {
+      const r = await call(['next', ...(o?.revertOnly ? ['--revert-only'] : [])]);
       if (r.out.halted === true) return { mission: null, halted: String(r.out.reason) };
       const m = r.out.mission as Mission | null;
       return { mission: m };
@@ -806,6 +806,30 @@ describe('the runner loop through the real mission CLI (M12: bodies and schemas 
     const n1 = f.bodies.length;
     await once(f.fx, { inject: false });
     expect(f.bodies.slice(n1).some((b) => b.cmd === 'chat-alert')).toBe(false);
+  });
+
+  it('T4b-C7: at the day cap the outcome check\'s revert is claimed through the real next --revert-only; the queued owner mission is not', async () => {
+    let live = BASE;
+    const f = fakeRunner({
+      commit: () => C1, liveSha: () => live, guardState: () => ({ activeSha: live, previousSha: live === C1 ? BASE : C1 }),
+      measure: (o) => ({ kind: 'ok', metrics: abSlow(o.cand, o.base!) }),
+      revertCommit: (o) => ({ kind: 'ok', sha: revertSha(o.target), changeDir: `/changes/${o.id}/a1`, parent: PARENT }), isAncestor: () => true,
+    });
+    await realMissions([]).settingsSet({ outcomeEnabled: true, changesPerDay: 1 } as never);
+    const idA = await fileOne('Make the missions list denser.');
+    expect((await once(f.fx, { inject: false })).kind).toBe('change');
+    live = C1;
+    const idB = await fileOne('Rename a label.');
+    const r = await once(f.fx, { inject: false });
+    expect(f.bodies.filter((b) => b.code !== 0), JSON.stringify(f.bodies.filter((b) => b.code !== 0))).toEqual([]);
+    expect(r.kind === 'change' && r.outcome.outcome).toBe('live');
+    const rid = r.kind === 'change' ? r.outcome.mission : '';
+    expect((await pres(rid)).presentation).toMatchObject({ origin: 'revert', revertOf: { mission: idA, commit: C1 }, evolve: { state: 'live' } });
+    expect(f.bodies.filter((b) => b.cmd === 'next').map((b) => b.out)).toContainEqual(expect.objectContaining({ mission: expect.objectContaining({ id: rid }) }));
+    expect((await pres(idB)).presentation.evolve).toBeUndefined();
+    // still capped: the next tick claims nothing new (the revert's claim did not count, A's did)
+    expect((await once(f.fx, { inject: false })).kind).toBe('cap');
+    expect((await pres(idB)).presentation.evolve).toBeUndefined();
   });
 
   it('a body the CLI would refuse (an unknown evolve key) is exit 2, so drift is loud', async () => {
