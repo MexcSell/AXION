@@ -43,7 +43,7 @@ function LedgerEdit({ close, props }: DialogComponentProps<{ missionId?: string;
   const [busy, setBusy] = useState(false);
   const [srvErr, setSrvErr] = useState<string | null>(null);
   const [fields, setFields] = useState<Record<string, string>>({});
-  const [conflict, setConflict] = useState<LedgerDto | null | 'gone'>(null);
+  const [conflict, setConflict] = useState<LedgerDto | null | 'gone' | 'unread'>(null);
   const [rebased, setRebased] = useState(false);
   const [theirChanges, setTheirChanges] = useState<LedgerChange[] | null>(null);
   const adopt = (l: LedgerDto | null) => {
@@ -76,21 +76,27 @@ function LedgerEdit({ close, props }: DialogComponentProps<{ missionId?: string;
     const r = await saveLedger(missionId, kind, base, body);
     setBusy(false);
     if (r.ok) { toast({ tone: 'success', title: `${kind === 'task' ? 'Task' : 'Progress'} ledger saved`, body: `Version ${r.value.version} is now the current one.` }); close(); return; }
-    if (r.code === 'LEDGER_CONFLICT') {
-      const l = await latestLedger(missionId);
-      const their = l ? l[kind] : null;
-      setConflict(their ?? 'gone'); setRebased(false); setTheirChanges(null);
-      // what the other session changed since the version I started from
-      const mine = base > 0 ? await fetchLedgerBody(missionId, kind, base) : null;
-      const none = kind === 'task' ? { facts: { given: [], to_look_up: [], to_derive: [], guesses: [] }, steps: [] } : { satisfied: false, looping: false, progressing: false, notes: '', stall: 0 };
-      if (their) setTheirChanges(diffLedgers(kind, (mine?.body ?? none) as never, their.body as never));
-      return;
-    }
+    if (r.code === 'LEDGER_CONFLICT') { await reread(); return; }
     setSrvErr(r.message); setFields(r.fieldErrors ?? {});
   };
-  const loadTheirs = () => { if (conflict && conflict !== 'gone') adopt(conflict); setConflict(null); setRebased(false); };
-  const keepMine = () => { setBase(conflict && conflict !== 'gone' ? conflict.version : 0); setRebased(true); };
-  const theirs = conflict && conflict !== 'gone' ? conflict : null;
+  // after a conflict, read the newer version; a failed read ('unread') is not a missing ledger ('gone') and offers Retry
+  const reread = async () => {
+    setRebased(false); setTheirChanges(null);
+    const l = await latestLedger(missionId);
+    if (!l) { setConflict('unread'); return; }
+    const their = l[kind];
+    setConflict(their ?? 'gone');
+    // what the other session changed since the version I started from
+    const mine = base > 0 ? await fetchLedgerBody(missionId, kind, base) : null;
+    const none = kind === 'task' ? { facts: { given: [], to_look_up: [], to_derive: [], guesses: [] }, steps: [] } : { satisfied: false, looping: false, progressing: false, notes: '', stall: 0 };
+    if (their) setTheirChanges(diffLedgers(kind, (mine?.body ?? none) as never, their.body as never));
+  };
+  const [rereading, setRereading] = useState(false);
+  const retryReread = async () => { if (rereading) return; setRereading(true); await reread(); setRereading(false); };
+  const unread = conflict === 'unread';
+  const theirs = conflict && conflict !== 'gone' && conflict !== 'unread' ? conflict : null;
+  const loadTheirs = () => { if (theirs) adopt(theirs); setConflict(null); setRebased(false); };
+  const keepMine = () => { setBase(theirs ? theirs.version : 0); setRebased(true); };
   const setStep = (i: number, p: Partial<Step>) => { touch(); setTask((t) => ({ ...t, steps: t.steps.map((s, j) => (j === i ? { ...s, ...p } : s)) })); };
   const addStep = () => setTask((t) => {
     const used = new Set(t.steps.map((s) => s.id)); let n = t.steps.length + 1; while (used.has(`s${n}`)) n++;
@@ -105,14 +111,15 @@ function LedgerEdit({ close, props }: DialogComponentProps<{ missionId?: string;
         {!api_ && <div className="oa-banner"><Info size={15} /><span>Ledgers are stored on the server. In demo mode this dialog only shows the form.</span></div>}
         {conflict && (
           <div className="oa-banner ld-conflict" role="alert" data-ledger-conflict>
-            <div className="row"><ShieldAlert size={15} /><span>{theirs ? <>Someone saved <b>version {theirs.version}</b> ({theirs.authorName}) while you were editing.</> : 'The ledger changed while you were editing.'}</span></div>
+            <div className="row"><ShieldAlert size={15} /><span>{unread ? 'Someone saved meanwhile. Could not read the newer version.' : theirs ? <>Someone saved <b>version {theirs.version}</b> ({theirs.authorName}) while you were editing.</> : 'The ledger changed while you were editing.'}</span>
+              {unread && <button type="button" className="btn sm" disabled={rereading} onClick={retryReread} data-ledger-reread-retry>{rereading ? <Loader2 size={13} className="spin" /> : <RefreshCw size={13} />}Retry</button>}</div>
             {theirChanges && theirChanges.length > 0 && (
               <ul className="ld-conf-diff" data-ledger-conflict-diff aria-label="What the other session changed">
                 {theirChanges.slice(0, 8).map((c, i) => <li key={i} data-change={c.change}><b>{c.label}</b> {c.change === 'changed' ? <>{c.from || 'empty'} to {c.to || 'empty'}</> : c.change === 'added' ? <>added: {c.to}</> : <>removed: {c.from}</>}</li>)}
                 {theirChanges.length > 8 && <li className="dim">and {theirChanges.length - 8} more</li>}
               </ul>
             )}
-            {!rebased && <div className="row">
+            {!rebased && !unread && <div className="row">
               <button className="btn sm" onClick={loadTheirs}><RefreshCw size={13} />Load their version (drop my edit)</button>
               <button className="btn sm" onClick={keepMine}><GitMerge size={13} />Save mine as the next version</button>
             </div>}
