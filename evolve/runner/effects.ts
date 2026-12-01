@@ -487,6 +487,18 @@ export function makeEffects(o: EffectsOptions): RunnerEffects {
     return out;
   }
   /** the tree at <changeDir>/tree as a commit on `parent`, in the scratch object dir; null when it equals parent's tree */
+  /** a regular file of the change's tree, reached through plain directories only (never a symlink) */
+  async function plainTreeFile(changeDir: string, file: string, what: string): Promise<string> {
+    if (!isCanonicalPath(file) || !SAFE_PATH.test(file)) throw new Error(`${what}: unusable path ${JSON.stringify(file).slice(0, 200)}`);
+    const parts = file.split('/');
+    for (let i = 1; i < parts.length; i++) {
+      if (!(await lstat(join(changeDir, 'tree', ...parts.slice(0, i)))).isDirectory()) throw new Error(`${what}: ${parts.slice(0, i).join('/')} is not a plain directory in the tree`);
+    }
+    const full = join(changeDir, 'tree', ...parts);
+    if (!(await lstat(full)).isFile()) throw new Error(`${what}: ${file} is not a regular file in the tree`);
+    return full;
+  }
+
   async function commitTree(changeDir: string, parent: string, message: string, who: Record<string, string>): Promise<string | null> {
     assertSha(parent, 'commit parent');
     const tree = join(changeDir, 'tree');
@@ -1106,13 +1118,7 @@ export function makeEffects(o: EffectsOptions): RunnerEffects {
     },
     async injectDefect({ changeDir, parent, file, line, text }) {
       // S5-R10: the line picked by plantDefect from the engineer's diff, removed from the engineer's tree (never through a symlink)
-      if (!isCanonicalPath(file) || !SAFE_PATH.test(file)) throw new Error(`inject-defect: unusable path ${JSON.stringify(file).slice(0, 200)}`);
-      const parts = file.split('/');
-      for (let i = 1; i < parts.length; i++) {
-        if (!(await lstat(join(changeDir, 'tree', ...parts.slice(0, i)))).isDirectory()) throw new Error(`inject-defect: ${parts.slice(0, i).join('/')} is not a plain directory in the tree`);
-      }
-      const full = join(changeDir, 'tree', ...parts);
-      if (!(await lstat(full)).isFile()) throw new Error(`inject-defect: ${file} is not a regular file in the tree`);
+      const full = await plainTreeFile(changeDir, file, 'inject-defect');
       const lines = (await readFile(full, 'utf8')).split('\n');
       if (!Number.isInteger(line) || line < 1 || lines[line - 1] !== text) throw new Error(`inject-defect: line ${line} of ${file} is not the picked line`);
       lines.splice(line - 1, 1);
@@ -1120,6 +1126,15 @@ export function makeEffects(o: EffectsOptions): RunnerEffects {
       const sha = await commitTree(changeDir, parent, `evolve: injected defect (axion-evolve once --inject-defect)\n\nLine ${line} of ${file} removed; the attacker must find it.\n`, INJECTOR);
       if (!sha) throw new Error('inject-defect: the removal produced no change');
       return sha;
+    },
+
+    async restoreLine({ changeDir, file, line, text }) {
+      // exit check (M-188): the candidate line injectDefect removed goes back at its place (its planted commit failed the typecheck)
+      const full = await plainTreeFile(changeDir, file, 'inject-defect restore');
+      const lines = (await readFile(full, 'utf8')).split('\n');
+      if (!Number.isInteger(line) || line < 1 || line > lines.length + 1) throw new Error(`inject-defect restore: line ${line} of ${file} cannot be put back`);
+      lines.splice(line - 1, 0, text);
+      await writeFile(full, lines.join('\n'));
     },
 
     async engineer(e) {
@@ -1188,7 +1203,9 @@ export function makeEffects(o: EffectsOptions): RunnerEffects {
       await mkdir(check, { recursive: true, mode: 0o755 });
       const tar = join(changeDir, 'check.tar');
       try {
-        await gitMust(['archive', '--format=tar', '-o', tar, sha]);
+        // exit check (M-188): the change's scratch objects too (the alternates reach the repository), so a planted commit is
+        // type-checked before anything of the change is imported (the secret gate has not run yet)
+        await gitMust(['archive', '--format=tar', '-o', tar, sha], { changeDir });
         await must('tar', ['-x', '--no-same-owner', '-f', tar, '-C', check], { timeoutMs: TIMING.gitMs });
         await rm(tar, { force: true });
         const cname = `axion-evolve-tc-${name}`;

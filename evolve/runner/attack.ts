@@ -175,8 +175,12 @@ export function attackCounts(h: HistoryEntry[], now: number): { survived: number
 
 const CODE_FILE = /\.(?:ts|tsx|mts|cts|js|jsx|mjs|cjs)$/;
 const COMMENT = /^\s*(?:\/\/|\/\*|\*|#|<!--)/;
-/** a line that opens or closes a block or a JSX element: removing it breaks the build (spec §7, I2) */
-const STRUCTURE = /^\s*[}\])]|\belse\b|\breturn\s*\(\s*$|^\s*<\/?[A-Za-z>]|\/>|<\/[A-Za-z]/;
+/**
+ * a line that opens or closes a block or a JSX element: removing it breaks the build (spec §7, I2). A JSX tag counts at the line
+ * start and also mid-line after an operator or opener (`? <div>`, `: <span>`, `&& <B>`, `= (<s>`, `{<x>`, `return <p>`; step 5 exit
+ * check M-186); a `<` right after a name or a number (`useState<T>`, `a<b`, `n<10`) or before a space (`c < d`) does not.
+ */
+const STRUCTURE = /^\s*[}\])]|\belse\b|\breturn\s*\(\s*$|(?:^|[?:&|=({,]|\breturn)\s*<\/?[A-Za-z>]|\/>|<\/[A-Za-z]/;
 /** every (), {} and [] pair of the line closes on the line (counted on the text without string literals) */
 function balanced(t: string): boolean {
   const code = t.replace(/(["'`])(?:\\.|(?!\1).)*\1/g, '""');
@@ -192,20 +196,66 @@ function balanced(t: string): boolean {
 }
 /** imports and re-exports: removing one breaks the typecheck, never the behaviour the attacker should find */
 const IMPORT = /^\s*(?:import\b|export\s+(?:\*|type\s*\{|\{)[^;]*\bfrom\b)/;
+/**
+ * a declaration (const/let/var, function, class, type, interface, enum; exported or not): the name is used later (web tsc has
+ * noUnusedLocals), so removing it breaks the typecheck, never the behaviour (step 5 exit check M-186: `const onRetry = …`)
+ */
+const DECLARATION = /^\s*(?:export\s+)?(?:default\s+)?(?:declare\s+)?(?:const|let|var|(?:async\s+)?function\b|class|type|interface|enum|abstract\s+class)\s/;
+
+/** the names a declaration line declares (const/let/var incl. a flat destructuring, function, class, type, interface, enum) */
+export function declaredNames(t: string): string[] {
+  if (!DECLARATION.test(t)) return [];
+  const one = /\b(?:const|let|var|function\*?|class|type|interface|enum)\s+([A-Za-z_$][\w$]*)/.exec(t);
+  if (one) return [one[1]];
+  const many = /\b(?:const|let|var)\s*[[{]([^\]}=]*)[\]}]/.exec(t);
+  if (!many) return [];
+  return many[1].split(',').map((x) => x.split(':').pop()!.trim().replace(/^\.\.\./, '')).filter((x) => /^[A-Za-z_$][\w$]*$/.test(x));
+}
+
+/**
+ * step 5 exit check (M-187): a line that is the only use of a name the same file's added lines declare. Removing it leaves the name
+ * unused (web tsc noUnusedLocals), so the planted commit fails the typecheck instead of the attack.
+ */
+function soleUse(a: { file: string; line: number; text: string }, added: { file: string; line: number; text: string }[]): boolean {
+  const same = added.filter((x) => x.file === a.file && x !== a);
+  for (const decl of same) {
+    for (const name of declaredNames(decl.text)) {
+      const re = new RegExp(`(?<![\\w$.])${name.replace(/\$/g, '\\$')}(?![\\w$])`);
+      if (re.test(a.text) && !same.some((x) => x !== decl && re.test(x.text))) return true;
+    }
+  }
+  return false;
+}
+
+/** a line the picker may remove: code (not punctuation, a comment, an import or a declaration), balanced and no structure */
+const plantable = (t: string) => /[A-Za-z0-9]/.test(t) && !COMMENT.test(t) && !IMPORT.test(t) && !DECLARATION.test(t) && !t.includes('\r')
+  && !STRUCTURE.test(t) && balanced(t);
 
 /**
  * The line `--inject-defect` removes: the last added non-blank line of a product code file (classifyChange's product, not a test or
  * a helper) in the engineer's diff, skipping lines that are only brackets or punctuation (a lone `}` would break the build),
  * comments and imports, and (I2) lines that would break the build when removed: unbalanced (), {} or [], lines starting with }, ) or
- * ], `else` and `return (` forms, and JSX tag lines (`<…>`, `</…>`, `/>`). `line` is its 1-based number in the new file. null = nothing to plant (the demo is then "not reached").
+ * ], `else` and `return (` forms, JSX tag lines (`<…>`, `</…>`, `/>`), declarations, and the only use of a name the file's added lines declare. `line` is its 1-based number in the new file. null = nothing to plant (the demo is then "not reached").
  */
 export function plantDefect(diff: string, files: ClassifyInput[]): { file: string; line: number; text: string } | null {
   const product = new Set(classifyChange(files).product.filter((p) => CODE_FILE.test(p)));
   for (const f of files) if (f.status.startsWith('D')) product.delete(f.path);
-  const ok = (t: string) => /[A-Za-z0-9]/.test(t) && !COMMENT.test(t) && !IMPORT.test(t) && !t.includes('\r') && !STRUCTURE.test(t) && balanced(t);
-  const cands = parseDiff(diff).added.filter((a) => product.has(a.file) && ok(a.text));
+  const added = parseDiff(diff).added.filter((a) => product.has(a.file));
+  const cands = added.filter((a) => plantable(a.text) && !soleUse(a, added));
   const last = cands[cands.length - 1];
   return last ? { file: last.file, line: last.line, text: last.text } : null;
+}
+
+/**
+ * step 5 exit check (M-185…M-188): the lines `plantDefect` may remove, the last first, at most `max`. The runner type-checks each
+ * planted commit and keeps the first that compiles, because line rules alone cannot see every name a removal leaves unused.
+ */
+export function plantCandidates(diff: string, files: ClassifyInput[], max: number): { file: string; line: number; text: string }[] {
+  const product = new Set(classifyChange(files).product.filter((p) => CODE_FILE.test(p)));
+  for (const f of files) if (f.status.startsWith('D')) product.delete(f.path);
+  const added = parseDiff(diff).added.filter((a) => product.has(a.file));
+  return added.filter((a) => plantable(a.text) && !soleUse(a, added)).reverse().slice(0, Math.max(0, max))
+    .map((a) => ({ file: a.file, line: a.line, text: a.text }));
 }
 
 // ---- one attack ----

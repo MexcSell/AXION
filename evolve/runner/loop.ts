@@ -53,7 +53,7 @@ import type { GateResult } from './gates.ts';
 import type { Mission } from './prompts.ts';
 import type { EngineerResult, ReviewResult } from './workshop.ts';
 import type { ClassifyInput } from '../guard/classify.ts';
-import { AGENTS, CAPS, FEEDBACK_LINES, QUOTA, REF_PREFIX, TIMING } from './config.ts';
+import { AGENTS, ATTACK_LIMITS, CAPS, FEEDBACK_LINES, QUOTA, REF_PREFIX, TIMING } from './config.ts';
 import { effectiveLimits, HOST_LIMITS } from './limits.ts';
 import type { DbSettings, Limits } from './limits.ts';
 import { areaBlocked, areasOf, blockedPatch, churnKind } from './churn.ts';
@@ -74,7 +74,7 @@ import { selfImproveTick } from './selfimprove.ts';
 import { recoverRebootDeploy } from './reboot.ts';
 import type { GuardDeploying, GuardLockInfo } from './reboot.ts';
 import type { CycleScores, SelfImproveCli, SelfImproveEffects } from './selfimprove.ts';
-import { attackerState, attackRecord, attackSkip, brake, BRAKE_OUTCOME, isReservedAttackName, plantDefect, runAttack, switchNote } from './attack.ts';
+import { attackerState, attackRecord, attackSkip, brake, BRAKE_OUTCOME, isReservedAttackName, plantCandidates, runAttack, switchNote } from './attack.ts';
 import type { AttackFileLine, AttackRecord, AttackRun } from './attack.ts';
 
 export type Refusal = { error: string; [k: string]: unknown };
@@ -388,6 +388,8 @@ export interface RunnerEffects extends BenchEffects, SelfImproveEffects {
   removeAttackTree(id: string, attempt: number): Promise<void>;
   /** S5-R10, `once --inject-defect` only: a commit on `parent` with line `line` (exactly `text`) of `file` removed from the tree */
   injectDefect(o: { changeDir: string; parent: string; file: string; line: number; text: string }): Promise<string>;
+  /** exit check (M-188): puts a removed candidate line back into the engineer's tree (its planted commit failed the typecheck) */
+  restoreLine(o: { changeDir: string; file: string; line: number; text: string }): Promise<void>;
 }
 
 export type ChangeOutcome = {
@@ -777,6 +779,7 @@ export async function runChange(fx: RunnerEffects, m: Mission, opts: { inject: b
     let lastRejected: { text: string; evolve: FinishEvolve } | null = null;
     /** S5-R10: the line `--inject-defect` removed (attempt 1, its only attempt) */
     let planted: { file: string; line: number; text: string } | null = null;
+    let plantedSha: string | null = null;
     for (attempt = 1; attempt <= maxAttempts; attempt++) {
       await checkpoint(`attempt ${attempt}`);
       let changeDir: string, base: string, sha: string, d: Diff, g: GateResult, message: string, engDiff: string, patchId: string, areas: string[];
@@ -827,15 +830,33 @@ export async function runChange(fx: RunnerEffects, m: Mission, opts: { inject: b
         if (opts.defect) {
           // S5-R10 (C11): the planted defect: the last added code line of a product file of the engineer's commit, removed
           const ed = await fx.diff(changeDir, base, engSha);
-          planted = plantDefect(ed.text, ed.files);
-          if (planted === null) {
+          const cands = plantCandidates(ed.text, ed.files, ATTACK_LIMITS.plantTries);
+          if (cands.length === 0) {
             return await end('failed', 'failed', 'The engineer\'s change has no added code line in a product file to plant a defect in. Nothing was deployed.', { state: 'failed', base });
           }
-          fx.log(`${m.id}: inject-defect: removing ${planted.file}:${planted.line} of the engineer's commit`);
+          // exit check (M-185…M-188): a removal that fails the typecheck never reaches the attack, so each planted commit but the
+          // last candidate is type-checked; one that fails gets its line back and the line before is tried. The last candidate is
+          // kept as it is: the normal typecheck below reports it (and an engineer change that does not compile at all)
+          for (const [i, c] of cands.entries()) {
+            await checkpoint('the planted defect');
+            const s = await fx.injectDefect({ changeDir, parent: engSha, ...c });
+            if (i < cands.length - 1) {
+              const tc = await fx.typecheck({ changeDir, sha: s, name: `${m.id}-p${i + 1}` });
+              if (!tc.ok && tc.ran !== false) {
+                fx.log(`${m.id}: inject-defect: removing ${c.file}:${c.line} fails the typecheck; the line goes back and the one before is tried`);
+                await fx.restoreLine({ changeDir, ...c });
+                continue;
+              }
+            }
+            planted = c;
+            plantedSha = s;
+            break;
+          }
+          fx.log(`${m.id}: inject-defect: removing ${planted!.file}:${planted!.line} of the engineer's commit`);
         }
         sha = opts.inject ? await fx.injectFailure({ changeDir, parent: engSha })
           : opts.vacuous ? await fx.injectVacuous({ changeDir, parent: engSha, mission: m.id })
-            : planted ? await fx.injectDefect({ changeDir, parent: engSha, ...planted }) : engSha;
+            : planted && plantedSha ? plantedSha : engSha;
         d = await fx.diff(changeDir, base, sha);
         g = gates({ diff: d.text, files: d.files, secrets, report: eng.report, message });
         if (g.secretHits.length > 0) {

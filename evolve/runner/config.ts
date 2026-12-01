@@ -49,6 +49,8 @@ export const ATTACK_LIMITS = {
   attackerMs: 600_000,
   refereeMs: 120_000,
   maxFiles: 3,
+  /** --inject-defect: candidate lines tried (each planted commit type-checked; the first that compiles is attacked) */
+  plantTries: 5,
   tailChars: 2_000,
   feedbackFileChars: 6_000,
   /** the change's diff in the attacker's and the referee's prompts (a larger one is cut, and the prompt says so) */

@@ -2,7 +2,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { randomBytes } from 'node:crypto';
-import { aggregate, attackCounts, attackerState, attackPaths, attackRef, attackSkip, brake, cleanTail, defectFeedback, isReservedAttackName, plantDefect, runAttack, switchNote } from './attack.ts';
+import { aggregate, attackCounts, attackerState, attackPaths, attackRef, attackSkip, brake, cleanTail, declaredNames, defectFeedback, isReservedAttackName, plantDefect, runAttack, switchNote } from './attack.ts';
 import type { AttackFile, AttackFx } from './attack.ts';
 import type { Diff, HistoryEntry } from './loop.ts';
 import type { Mission } from './prompts.ts';
@@ -167,7 +167,7 @@ test('each skip rule (§4.1, S5-R9, C10): revert, demo run, held, test-only, Att
 test('plantDefect (S5-R10, C11): the last added code line of a product file; skips punctuation, comments, imports, tests, helpers; null when none', () => {
   const d = [
     'diff --git a/web/src/a.ts b/web/src/a.ts', '--- a/web/src/a.ts', '+++ b/web/src/a.ts', '@@ -1,2 +1,7 @@', ' export function f(x: string) {',
-    '+  if (x === "") return false;', '+  const n = x.trim().length;', '+  // a comment', '+  return n > 0;', '+}', '+);', ' }',
+    '+  if (x === "") return false;', '+  n = x.trim().length;', '+  // a comment', '+  return n > 0;', '+}', '+);', ' }',
     'diff --git a/web/src/b.tsx b/web/src/b.tsx', '--- a/web/src/b.tsx', '+++ b/web/src/b.tsx', '@@ -10,1 +10,3 @@', ' ctx',
     '+import { y } from "./y";', '+  ];', '',
     'diff --git a/web/scripts/a-check.mjs b/web/scripts/a-check.mjs', '--- /dev/null', '+++ b/web/scripts/a-check.mjs', '@@ -0,0 +1,1 @@', '+check(f(""));',
@@ -369,14 +369,38 @@ test('I2: the picker skips lines whose removal breaks the build: unbalanced brac
     '  return (', '    <section className="card">', '      <Button onClick={() => go(label)} />', '      <h2>{label}</h2>', '    </section>', '  );', '}'];
   assert.equal(pick('web/src/Card.tsx', tsx), '    return null;');
   for (const [lines, want] of [
-    [['  const n = items.filter((x) => x.ok).length;', '  if (n > 0) {', '  }'], '  const n = items.filter((x) => x.ok).length;'],
-    [['  const s = "a { b";', '  doIt(s);', '  ]);'], '  doIt(s);'],
+    [['  n = items.filter((x) => x.ok).length;', '  if (n > 0) {', '  }'], '  n = items.filter((x) => x.ok).length;'],
+    [['  const s = "a { b";', '  doIt(s);', '  log(s);', '  ]);'], '  log(s);'],
     [['  x = 1;', '  } else if (y) {', '  ), [deps]);', '  return ('], '  x = 1;'],
-    [['  const m = new Map([', '  ["a", 1],'], '  ["a", 1],'],
+    [['  m.set("a", 1);', '  ["a", 1],'], '  ["a", 1],'],
     [['  </div>', '  <div>', '  />'], null],
   ] as [string[], string | null][]) {
     assert.equal(pick('server/src/x.ts', lines), want, JSON.stringify(lines));
   }
+  // step 5 exit check (M-186): a JSX element opened mid-line (after a ternary ? or :, &&, ||, =, ( or a JSX {) is structure too,
+  // and a declaration is skipped (its name is used later: removing it fails the typecheck); TS generics and comparisons are code
+  const m186 = ['  useEffect(() => { if (rv.errorSeq) setRetry((s) => settleRetry(s, false)); }, [rv.errorSeq]);',
+    '  const onRetry = () => { setRetry((s) => ({ ...s, pending: true })); rv.retry(); };',
+    '        ? <div data-review-list-error="" data-failed-retries={retry.failed}>', '          : <span className="dim">',
+    '      {ok && <Badge tone={t}>{x}', '  x = (<section>'];
+  assert.equal(pick('web/src/features/review/TaskReviews.tsx', m186), m186[0]);
+  for (const line of ['  setRetry(useState<RetryState>(init)[0]);', '  ok = a<b && c < d;', '  return n<10 ? 1 : 2;']) {
+    assert.equal(pick('web/src/x.tsx', [line]), line, line);
+  }
+  for (const line of ['  const n = 1;', '  let x = f();', 'export const RETRY_HINT_AFTER = 3;', 'export function f(a: number): number { return a; }',
+    'async function g() { await h(); }', 'export type T = { a: number };', 'interface I { a: number }', 'export default class C {}', 'enum E { A }']) {
+    assert.equal(pick('web/src/x.ts', [line]), null, line);
+  }
+  // step 5 exit check (M-187): the only use of a name the file's added lines declare is skipped (removing it leaves the name unused)
+  const m187 = ['  const retrying = useRef(false);', '  const onRetry = () => { retrying.current = true; rv.retry(); };',
+    '  const onReadSettled = (ok: boolean) => {', '    if (ok) setFailedRetries(0);', '    retrying.current = false;', '  };',
+    '  useEffect(() => { if (rv.loads > 0) onReadSettled(rv.error === null); }, [rv.loads]);',
+    '      {failedRetries >= 3 && <div className="dim">Still failing.</div>}', '            onClick={onRetry} data-x="">Retry'];
+  assert.equal(pick('web/src/features/review/TaskReviews.tsx', m187), '    retrying.current = false;');
+  assert.deepEqual(declaredNames('  const [retry, setRetry] = useState(0);'), ['retry', 'setRetry']);
+  assert.deepEqual(declaredNames('  const { a, b: c, ...rest } = o;'), ['a', 'c', 'rest']);
+  assert.deepEqual(declaredNames('export async function go() {'), ['go']);
+  assert.deepEqual(declaredNames('  go();'), []);
 });
 
 test('M2: a stop or a pause that killed the attacker\'s run is recorded stopped, never a counted error', async () => {

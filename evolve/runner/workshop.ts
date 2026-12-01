@@ -178,7 +178,10 @@ export function ideaSettings(): object {
 export function attackerSettings(mission: string): object {
   return {
     permissions: {
-      allow: [...['Read', 'Glob', 'Grep'].map((t) => `${t}(/${WORK}/**)`), ...attackPaths(mission).map((p) => `Write(/${WORK}/${p})`)],
+      // exit check (M-189): Claude Code checks a Write against Edit(path) rules only, and Glob/Grep against Read(path): a Write(path)
+      // or Glob/Grep(path) rule is accepted but never matches, so under dontAsk the attacker could not write its files. The tool
+      // list has no Edit, so these rules let the Write tool create the attack files and nothing else
+      allow: [`Read(/${WORK}/**)`, ...attackPaths(mission).map((p) => `Edit(/${WORK}/${p})`)],
       deny: NO_READ.flatMap((d) => [`Read(/${d})`, `Read(/${d}/**)`]),
     },
   };
