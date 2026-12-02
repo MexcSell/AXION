@@ -283,3 +283,28 @@ Built to the owner's taste: reference-exact, polished, fits one screen, shared P
   tasks, no promotion is possible; the page and the report say "saturated" with the numbers.
 - **S7-R14 (old task set, §5.1):** `evolve/bench/tasks.json` becomes the v2 set; v1 moves to `tasks-v1.json` unchanged.
   Bench runs use only `tasks.json`.
+
+## 11. Calibration and review answers (controller rulings, 2026-12-02; they override the sections above)
+
+- **S7-R15 (text descriptor, §5.3):** word 3-shingles saturate: on the live strategies v2↔v3 (a GM edit of v2) is 0.90 apart
+  and v1↔v2 0.99, so text novelty would say nothing. The text descriptor is the **set of words** (lower-cased, after
+  `normalize`, punctuation removed): v2↔v3 0.52, v1↔v2 0.94, v1↔v3 0.95. The near-duplicate threshold stays **0.15** (a
+  child that changes under 15% of its distinct words).
+- **S7-R16 (racing bound, §5.4 step 5, replaces S7-R11's bound):** a child is raced out when
+  `solved + remaining < min(ceil(0.5 × N), activeSolved − 2)`: it can then reach neither pool route (§5.5) nor promotion.
+  When `activeSolved − 2 ≤ 0` the child is never raced out.
+- **S7-R17 (one-off cap, replaces S7-R12's one-off part):** the 150-minute one-off cap counts only **completed** `aa`/`seed`
+  runs; a stopped or failed one-off run counts toward the weekly 240 minutes instead. If the cap is reached with work
+  missing, the one-off work ends as it is: one A/A run → its result is the active's, `M = 3`; none → the active's newest
+  `done` train run on the base, `M = 3`; versions not yet seeded stay out of the pool. Cycles start once the one-off work is
+  done or ended.
+- **S7-R18 (full pool):** when the pool is full and no member can leave (all under 3 days old, or only the active), a child
+  that qualifies is not admitted ("pool full") and stays in the archive.
+- **S7-R19 (the active's score):** the active's train result on a base is never re-run (it is kept for the life of the base,
+  not 7 days); flips, and so `M`, come only from the A/A runs. This replaces §5.2's "later re-runs of the active".
+- **S7-R20 (which tasks, §5.1):** headroom check on runner-history: of the 42 live missions since M-161, 7 needed a second
+  attempt or had a proof refusal (M-167, M-200, M-204, M-206, M-207, M-217, M-219). A bench task gets one attempt, so these are
+  where strategies can differ. When more than 20 tasks qualify, these "hard" missions are kept first, then the seeded shuffle
+  fills up to 20; the 70/30 split is stratified so both splits get hard tasks.
+- **Building the task set** runs `axion-guard test` per candidate (the Guard lock): the runner is paused while it runs. A dry
+  run on the current main follows Task 3, before the runner integration is built, to learn the task count early.
