@@ -844,7 +844,8 @@ async function runCycle(fx: RunnerEffects, o: { dryRun: boolean; population?: bo
         return await end('screened_out', `screened out (near duplicate): ${dup}`);
       }
       // anti-gaming (step 7): the population cycle's screen gets no benchmark names; the step 4 cycle's still lists them
-      const jr = await fx.judge({ prompt: draw ? screenPrompt({ active: shownParent, candidate: p })
+      // (also the dry run on a population image: no task id or judge path reaches any screen prompt there)
+      const jr = await fx.judge({ prompt: draw || o.population ? screenPrompt({ active: shownParent, candidate: p })
         : screenPrompt({ active: shown, candidate: p, taskIds: [...forbidden.missions, ...forbidden.taskIds], judgePaths: forbidden.paths }), name: `${id}-screen` });
       if (jr.quota && !o.dryRun) await fx.writeQuotaPause(jr.quota.until, `Claude 1's usage limit was reached (the strategy screen, ${AGENTS.reviewer})`);
       if (!jr.ok) {
@@ -985,7 +986,10 @@ async function cachedOrRun(fx: RunnerEffects, o: { strategy: Strategy; split: Be
  * nothing (no candidate, no history line, no bench, no quota pause). The caller holds runner.lock.
  */
 export async function proposeDryRun(fx: RunnerEffects): Promise<DryRun & { outcome: SelfImproveOutcome }> {
-  const r = await runCycle(fx, { dryRun: true });
+  // step 7: on a population image the screen gets no benchmark names (the global anti-gaming rule); an unreadable config is treated
+  // the same way (fail closed: fewer names, never more). Without a draw the dry run still improves the active.
+  const population = await fx.missions.config().then((c) => c.population === true, () => true);
+  const r = await runCycle(fx, { dryRun: true, population });
   const d = r.dry ?? { evidenceSha256: '', evidenceBytes: 0, removedPaths: [], missions: 0, decisions: 0, candidate: null, screen: null, error: 'the cycle ended before the proposal' };
   return { ...d, outcome: r.result.outcome };
 }

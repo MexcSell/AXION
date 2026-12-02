@@ -168,6 +168,28 @@ export function trainScoreOf(complete: BenchRunRow[], active: boolean): Score | 
   return complete.length > 0 ? scoreOfRun(complete[0], active ? 'its newest done train run' : 'its train run') : null;
 }
 
+/**
+ * THE definition of "the one-off work on this base is over", durable (read from the mission CLI only, never from memory or
+ * runner-history), shared by oneOffStep and the tick's pre-join (popcycle.ts activeJoinsPool):
+ *   the margin is set AND ( a version with two complete A/A runs on the base has a population row (the one-off joins the A/A's
+ *   active last, S7-R13) OR the one-off ended at its cap (bench-usage's one-off total over 150 minutes, which never falls, S7-R17)
+ *   and the pool has a row (the cap branch's joins happened) ).
+ * Once over, oneOffStep never joins anyone again: later joins go only through admit/evictee and S7-R21 (popcycle.ts).
+ */
+export async function oneOffOver(fx: RunnerEffects, set: BenchTaskSet, known: { margin?: number | null; rows?: PopulationMember[] } = {}): Promise<boolean> {
+  const base = set.benchBase;
+  const margin = known.margin !== undefined ? known.margin : (await fx.missions.benchMargin({ benchBase: base })).margin;
+  if (margin === null) return false;
+  const rows = known.rows ?? await fx.missions.populationList({ benchBase: base });
+  if (rows.length === 0) return false;
+  const trainIds = set.tasks.filter((t) => t.split === 'train').map((t) => t.id).sort();
+  for (const r of rows) {
+    const aa = completeRuns(await fx.missions.benchResults({ strategyVersion: r.version, benchBase: base, split: 'train' }), r.version, base, trainIds).filter((x) => x.purpose === 'aa');
+    if (aa.length >= 2) return true;
+  }
+  return budgetCheck({ ...(await fx.missions.benchUsage({ benchBase: base })), oneOff: true }) !== null;
+}
+
 // ---- the one-off step ----
 
 export type OneOffResult = 'done' | 'ran' | 'stopped' | 'skipped';
@@ -219,8 +241,9 @@ export async function oneOffStep(fx: RunnerEffects, set: BenchTaskSet): Promise<
     let margin = await fx.missions.benchMargin({ benchBase: base });
     const members = await fx.missions.populationList({ benchBase: base });
     const has = (v: number) => members.some((m) => m.version === v);
-    // the terminal state: the margin set (the A/A is over) and the active a pool member (its join is the one-off's last write)
-    if (margin.margin !== null && has(active.version)) { markDone(); return 'done'; }
+    // the terminal state (oneOffOver, durable): once over, nothing here joins anyone again (a rowless active after a rollback or a
+    // restart joins through the tick's pre-join or the cycle, under the pool rules)
+    if (await oneOffOver(fx, set, { margin: margin.margin, rows: members })) { markDone(); return 'done'; }
 
     const list = await fx.missions.strategyList();
     const h = await fx.readHistory();

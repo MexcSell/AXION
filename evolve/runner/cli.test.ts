@@ -381,7 +381,7 @@ test('M5: no settings row: attacker --on creates it through settings-set (a step
 test('step 5 (P7): once --inject-defect is refused while the Attacker is off (or unknown); nothing claimed, no lock taken', async () => {
   for (const settings of [{ attackerEnabled: false }, null, { ideasEnabled: true }]) {
     const f = fakeFx({ config: () => ({ settings, revertRequests: [], queuedIdeas: 0 }) });
-    (f.fx as { lockFree: boolean }).lockFree = true;
+    (f.fx as unknown as { lockFree: boolean }).lockFree = true;
     let locked = 0;
     const lock = f.fx.lock.bind(f.fx);
     (f.fx as { lock: unknown }).lock = async () => { locked++; return lock(); };
@@ -457,7 +457,7 @@ test('step 6 (S6-R11): once --inject-slowdown | --inject-chat-break are refused 
   ] as [Record<string, unknown> | null, string, OutcomeRecord[], RegExp][]) {
     const f = fakeFx({ config: () => ({ settings, revertRequests: [], queuedIdeas: 0 }) });
     (f.fx as { readOutcomes: unknown }).readOutcomes = async () => records;
-    (f.fx as { lockFree: boolean }).lockFree = true;
+    (f.fx as unknown as { lockFree: boolean }).lockFree = true;
     let locked = 0;
     const lock = f.fx.lock.bind(f.fx);
     (f.fx as { lock: unknown }).lock = async () => { locked++; return lock(); };
@@ -473,7 +473,7 @@ test('step 6 (S6-P14): measure runs under runner.lock, prints the verdict JSON, 
   const C = 'c'.repeat(40);
   const B = 'b'.repeat(40);
   const f = fakeFx();
-  (f.fx as { lockFree: boolean }).lockFree = true;
+  (f.fx as unknown as { lockFree: boolean }).lockFree = true;
   const recs: OutcomeRecord[] = [];
   const asked: unknown[] = [];
   const journeys = (['base', 'cand'] as const).flatMap((side) => [1, 2, 3].map((round) => ({ round, side, journey: 'overview', ok: true, readyMs: 1000 + round, failedRequests: 0, consoleErrors: [] })));
@@ -498,7 +498,7 @@ test('step 6 (S6-P14): measure runs under runner.lock, prints the verdict JSON, 
   assert.equal(await main(['measure', C, '--personas'], deps), 1);
   assert.match(out.at(-1) ?? '', /persona A\/B runs of today/);
   // the lock held (a change runs): busy
-  (f.fx as { lockFree: boolean }).lockFree = false;
+  (f.fx as unknown as { lockFree: boolean }).lockFree = false;
   assert.equal(await main(['measure', C], deps), 4);
 });
 

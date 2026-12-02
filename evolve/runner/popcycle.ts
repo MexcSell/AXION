@@ -21,7 +21,7 @@ import type { BenchDeadline, BenchOutcome, BenchTaskSet, CliStrategyRow } from '
 import type { HistoryEntry, RunnerEffects } from './loop.ts';
 import type { Strategy } from './strategy.ts';
 import { capGuidance } from './strategy.ts';
-import { completeRuns, onceADay, quietLog, trainScoreOf } from './oneoff.ts';
+import { completeRuns, onceADay, oneOffOver, quietLog, trainScoreOf } from './oneoff.ts';
 import type { PopulationMember, PopulationSetBody, Score } from './oneoff.ts';
 import type { AggScore, CycleScores, Forbidden, SelfImproveOutcome, StrategyBench } from './selfimprove.ts';
 import { cleanText, scrubber } from './selfimprove.ts';
@@ -244,10 +244,9 @@ async function rewriteStored(fx: RunnerEffects, ctx: PopCycleCtx, pop: Populatio
 /**
  * Ruling 3: the active is always in the pool. At the start of a population tick (before the one-off step): once the one-off work
  * is over, an active without an in-pool row joins (a rollback target, a promoted child whose join failed) with its train result
- * when it has one. The one-off is over when the margin is set and a version with two complete A/A runs on the base has a row (the
- * one-off joins the A/A's active last). While it runs (also after a rollback in the middle of the seeding) nothing is joined here:
- * a row for the active would end the one-off early; the one-off joins the current active itself. Returns true when nothing is
- * left to do. Never throws.
+ * when it has one. "Over" is oneoff.ts's oneOffOver (durable: the A/A's active has a row, or the one-off ended at its cap). While it
+ * runs (also after a rollback in the middle of the seeding) nothing is joined here: the one-off joins the current active itself.
+ * Returns true when nothing is left to do. Never throws.
  */
 export async function activeJoinsPool(fx: RunnerEffects, set: BenchTaskSet): Promise<boolean> {
   const base = set.benchBase;
@@ -261,10 +260,8 @@ export async function activeJoinsPool(fx: RunnerEffects, set: BenchTaskSet): Pro
     if (row?.inPool) return true;
     const trainIds = set.tasks.filter((t) => t.split === 'train').map((t) => t.id).sort();
     const completeOf = async (v: number) => completeRuns(await fx.missions.benchResults({ strategyVersion: v, benchBase: base, split: 'train' }), v, base, trainIds);
-    // the one-off work is over only when the A/A's active (two complete aa runs on this base) has a row
-    let over = false;
-    for (const r of rows) if ((await completeOf(r.version)).filter((x) => x.purpose === 'aa').length >= 2) { over = true; break; }
-    if (!over) return true;
+    // while the one-off work runs it joins the current active itself (oneoff.ts oneOffOver: the one durable definition)
+    if (!(await oneOffOver(fx, set, { margin: m.margin, rows }))) return true;
     // S7-R21: the pool never exceeds P: a full pool loses members (stored f + λn; the cap wins over the 3-day protection) first
     const now = fx.now();
     const inPool = rows.filter((r) => r.inPool && r.version !== active.version);
@@ -407,9 +404,11 @@ export async function afterScreen<R>(fx: RunnerEffects, ctx: PopCycleCtx<R>, dra
   const benchOf = (train: { solved: number }, hold: Extract<BenchOutcome, { kind: 'done' }> | null, seconds: number): StrategyBench => ({
     benchBase: base, trainSolved: train.solved, trainTotal: N, holdoutSolved: hold ? hold.solved : null, holdoutTotal: hold ? hold.total : null,
     engineerSeconds: Math.round(seconds), runIds: runIds.slice(0, 8), againstVersion: pop.active.version });
+  /** like with like (4b review R-b): the engineer minutes in a reason are the train runs' on both sides (§5.6 compares those) */
+  const trainSeconds = { active: activeScore.engineerSeconds, child: 0 };
   const totals = (c: AggScore) => ` (train ${c.trainSolved}/${c.trainTotal} vs ${activeAgg.trainSolved}/${N}`
     + `${c.holdoutSolved !== null && activeAgg.holdoutSolved !== null ? `, holdout ${c.holdoutSolved}/${c.holdoutTotal} vs ${activeAgg.holdoutSolved}/${activeAgg.holdoutTotal}` : ''}`
-    + `, engineer ${Math.round(c.engineerSeconds / 60)} vs ${Math.round(activeAgg.engineerSeconds / 60)} min on train)`;
+    + `, engineer ${Math.round(trainSeconds.child / 60)} vs ${Math.round(trainSeconds.active / 60)} min on train)`;
 
   let g = await ctx.gate('the candidate\'s train run');
   if (g) return g;
@@ -430,6 +429,7 @@ export async function afterScreen<R>(fx: RunnerEffects, ctx: PopCycleCtx<R>, dra
     return ctx.end('refused', reason);
   }
   const candAgg: AggScore = { trainSolved: cTrain.solved, trainTotal: N, holdoutSolved: null, holdoutTotal: null, engineerSeconds: cTrain.engineerSeconds };
+  trainSeconds.child = cTrain.engineerSeconds;
   const { losses } = paired(cTrain.perTask, activeScore.perTask);
   ctx.state.scores = { candidate: candAgg, active: activeAgg, regressions: losses };
   // §5.6: engineer minutes on train, both sides
@@ -443,6 +443,11 @@ export async function afterScreen<R>(fx: RunnerEffects, ctx: PopCycleCtx<R>, dra
     return ctx.end('refused', `${reason}${totals(candAgg)}; ${note}`);
   };
   if (!t.trainOk) return notPromoted(t.reason, benchOf(cTrain, null, cTrain.engineerSeconds));
+  // 4b review R-c: the 1.5× engineer-minutes rule (train, both sides) is known now: a child that fails it gets no holdout run
+  if (!(minutes.child <= 1.5 * minutes.active)) {
+    const fmt = (m: number) => (Math.round(m * 10) / 10).toString();
+    return notPromoted(`refused: engineer ${fmt(minutes.child)} min vs the active's ${fmt(minutes.active)} min on train (at most 1.5×); no holdout run`, benchOf(cTrain, null, cTrain.engineerSeconds));
+  }
 
   if ((g = await ctx.gate('the candidate\'s holdout run'))) return g;
   const cHold = await runBench(fx, { strategy: child, split: 'holdout', purpose: 'cycle', deadline: ctx.deadline });
@@ -456,6 +461,8 @@ export async function afterScreen<R>(fx: RunnerEffects, ctx: PopCycleCtx<R>, dra
   if (aHold.kind !== 'done') return notDone(ctx, 'the active\'s holdout run', aHold);
   activeAgg.holdoutSolved = aHold.solved;
   activeAgg.holdoutTotal = aHold.total;
+  // R-b: the history scores compare like with like: the child's train + holdout seconds against the active's train + holdout
+  activeAgg.engineerSeconds = Math.round(activeScore.engineerSeconds + aHold.engineerSeconds);
   const bench = benchOf(cTrain, cHold, cTrain.engineerSeconds + cHold.engineerSeconds);
   if (ctx.overTime()) return ctx.end('stopped', `stopped before the decision: ${ctx.deadline.reason}; no decision`);
   // Task 1's carry: promoteCheck does not compare the holdout totals; another task set never decides

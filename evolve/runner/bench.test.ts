@@ -59,7 +59,7 @@ type Plan = {
   paused?: (n: number) => string | null;
   revertRequests?: number;
   /** the Settings the CLI answers before the n-th claimable check (m1) */
-  settings?: (n: number) => Partial<typeof SETTINGS>;
+  settings?: (n: number) => Partial<Omit<typeof SETTINGS, 'pauseReason'> & { pauseReason: string | null }>;
 };
 
 function fakeBench(plan: Plan = {}) {
