@@ -88,3 +88,13 @@
   api-agent-version-dialogs-error. These go into evolve/e2e-scripts.txt with the next install (protected list).
   Changes: agents.ts readForPath (an error is shown only for the path it was read for), versionProposals.ts the same,
   TaskForecast "Reviews not loaded" + Retry, Models "Retry" on the error, agent-versions dialogs "not loaded" instead of "loading…". Safe to merge.
+
+## 2026-12-02 17:20–17:45Z: owner: start step 7 now (S7-R22)
+- 16:32:52Z the owner resumed the runner. 17:2xZ the owner asked to drop the 24 h waits and start step 7 at once, and to "remove the usage limits".
+- Found: since go-live the runner never reached selfImproveTick: it runs only on an idle tick (ideas off, or an idea round that filed nothing), and ideas filed every round (M-227..M-233). So the one-off needs ideas off, besides the courtesy.
+- Ruling S7-R22: owner command `axion-evolve self-improve --clear-courtesy` (one population/courtesy-cleared history line, fixed non-quota reason); quota lines at or before it no longer hold the courtesy; a later one re-arms it — the owner asked for it explicitly — cost if wrong: live chat hits the weekly limit again while the bench runs (TOKEN1 shared).
+- Ruling: exit check 7 is judged at close with the actual hours since go-live (reported as a number), not after a full 24 h — the owner asked not to wait — cost if wrong: a slow problem in the normal loop shows after the report.
+- Ruling: ideas off during the one-off and the 2 cycles (owner command; `axion-evolve ideas --off` was refused to me by the permission check) — speeds the one-off and cuts model use — cost if wrong: fewer GM ideas for a few hours; back on after the exit check.
+- Commits: e2c1e128 (S7-R22 + tests), a4fa70de (merge evolve/main a4edbc39, M-233 read: web-only), c5a1cd9e (regression list +6: M-227..M-231, M-233), d48a3759 (review minors). Review (sonnet): approve, 3 minors applied. node 948/948 (runner 636+), tsc server+web clean; no server/shared change since ff8057ee.
+- 17:34:11Z runner paused by me (idle moment). Staged incoming/step7-r22 = d48a3759 (base = live a4edbc39). Owner: stop + install + approved deploy + start, then resume + clear-courtesy + ideas off.
+- Step 7 control: session axion-a8 handed step 7 to this session (17:4xZ); it does not touch branch/runner/Guard.
