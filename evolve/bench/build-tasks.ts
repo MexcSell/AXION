@@ -184,20 +184,21 @@ function jsonLines(text: string): Record<string, unknown>[] {
 }
 const MISSION_RE = /^M-\d{1,9}$/;
 
-export type WentLiveEntry = { mission: string; commit: string; origin?: string };
-/** went-live.jsonl: the newest line of each mission ({mission, commit, …}); lines without a mission id and a commit are skipped */
+export type WentLiveEntry = { mission: string; commit: string };
+/** went-live.jsonl: the newest line of each mission ({at, mission, commit}); lines without a mission id and a commit are skipped */
 export function parseWentLive(text: string): WentLiveEntry[] {
   const by = new Map<string, WentLiveEntry>();
   for (const r of jsonLines(text)) {
     if (typeof r.mission !== 'string' || !MISSION_RE.test(r.mission) || typeof r.commit !== 'string' || r.commit === '') continue;
-    by.set(r.mission, { mission: r.mission, commit: r.commit, ...(typeof r.origin === 'string' ? { origin: r.origin } : {}) });
+    by.set(r.mission, { mission: r.mission, commit: r.commit });
   }
   return [...by.values()];
 }
 
 /**
  * runner-history.jsonl: the injected demo missions (a line with `injected` true or a kind string), the hard missions (S7-R20: a
- * line with `attempt` >= 2, or a `proof` event whose outcome is `refused`) and the missions filed as reverts (origin `revert`)
+ * line with `attempt` >= 2, or a `proof` event whose outcome is `refused`) and the missions filed as reverts (a line with origin
+ * `revert`, which the claim, deploy and held lines carry, or with `revertOf`)
  */
 export function historyFacts(text: string): { injected: Set<string>; hard: Set<string>; revert: Set<string> } {
   const injected = new Set<string>();
@@ -207,14 +208,14 @@ export function historyFacts(text: string): { injected: Set<string>; hard: Set<s
     if (typeof r.mission !== 'string' || !MISSION_RE.test(r.mission)) continue;
     if (r.injected === true || (typeof r.injected === 'string' && r.injected !== '')) injected.add(r.mission);
     if ((typeof r.attempt === 'number' && r.attempt >= 2) || (r.event === 'proof' && r.outcome === 'refused')) hard.add(r.mission);
-    if (r.origin === 'revert') revert.add(r.mission);
+    if (r.origin === 'revert' || (r.revertOf && typeof r.revertOf === 'object')) revert.add(r.mission);
   }
   return { injected, hard, revert };
 }
 
 /**
  * S7 §5.1: the candidate missions from the went-live record: M-<from> and later, minus injected demos (history `injected`,
- * KNOWN_INJECTED_MISSIONS), reverts (origin `revert`, in the went-live line or the history) and a went-live commit whose
+ * KNOWN_INJECTED_MISSIONS), reverts (history lines with origin `revert` or `revertOf`) and a went-live commit whose
  * `subjects` entry starts with `Revert` or contains `injected` (a commit not in `subjects` is no exclusion); plus `extra`
  * (CANDIDATES), which are never excluded. In mission-number order.
  */
@@ -229,7 +230,7 @@ export function selectCandidates(o: { wentLive: WentLiveEntry[]; subjects: Recor
     if (missionNo(e.mission) < from) continue;
     const subject = subjectOf(e.commit) ?? '';
     const why = injected.has(e.mission) ? 'an injected demo run'
-      : e.origin === 'revert' || revert.has(e.mission) ? 'a revert mission'
+      : revert.has(e.mission) ? 'a revert mission'
         : /^Revert/.test(subject) ? 'its went-live commit is a Revert'
           : /injected/i.test(subject) ? 'its went-live commit is an injected demo' : null;
     if (why) excluded.push({ mission: e.mission, why }); else keep.add(e.mission);
@@ -584,11 +585,13 @@ export async function main(argv: string[], env: Record<string, string | undefine
     }
     const g = gitOf(a.repo);
     const subjects = new Map<string, string>();
+    const unread: string[] = [];
     for (const e of wl) {
-      if (!/^[0-9a-f]{7,40}$/.test(e.commit)) continue;
-      const r = g.run(['log', '-1', '--format=%s', e.commit, '--']);
-      if (r.code === 0) subjects.set(e.commit, firstLine(r.stdout));
+      const r = /^[0-9a-f]{7,40}$/.test(e.commit) ? g.run(['log', '-1', '--format=%s', e.commit, '--']) : null;
+      if (r && r.code === 0) subjects.set(e.commit, firstLine(r.stdout)); else unread.push(e.mission);
     }
+    // a went-live commit that is not in --repo cannot be checked for a Revert / injected subject: say how many
+    if (unread.length) log(`${unread.length} went-live commit(s) not readable in --repo (their Revert/injected subject check is skipped): ${unread.join(', ')}`);
     const sel = selectCandidates({ wentLive: wl, subjects, injected: facts.injected, revert: facts.revert });
     for (const x of sel.excluded) log(`${x.mission}: not a candidate: ${x.why}`);
     missions = sel.missions;

@@ -7,6 +7,7 @@ import { mkdtempSync, mkdirSync, readFileSync, writeFileSync, chmodSync } from '
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { buildTasks, CANDIDATES, historyFacts, main, missionCommits, parseArgs, parseWentLive, selectCandidates, selectTasks, splitOf, splitStratified, TRAIN_SHARE } from './build-tasks.ts';
 import type { JudgeRun } from './build-tasks.ts';
 import { fileKind, parseTaskSet } from '../runner/bench.ts';
@@ -261,7 +262,7 @@ const WL = [
   { at: '2026-12-01T00:00:00.000Z', mission: 'M-162', commit: 'c162' },
   { at: '2026-12-01T01:00:00.000Z', mission: 'M-163', commit: 'c163' },
   { at: '2026-12-01T02:00:00.000Z', mission: 'M-164', commit: 'c164' },
-  { at: '2026-12-01T03:00:00.000Z', mission: 'M-165', commit: 'c165', origin: 'revert' },
+  { at: '2026-12-01T03:00:00.000Z', mission: 'M-165', commit: 'c165' },
   { at: '2026-12-01T04:00:00.000Z', mission: 'M-166', commit: 'c166' },
   { at: '2026-12-01T05:00:00.000Z', mission: 'M-167', commit: 'c167' },
 ];
@@ -272,20 +273,23 @@ test('went-live candidates skip reverts and injected demos', () => {
     { mission: 'M-162', event: 'claim', attempt: 1, injected: true },
     { mission: 'M-163', event: 'end', attempt: 1, injected: 'vacuous' },
     { mission: 'M-167', event: 'claim', attempt: 1 },
+    { mission: 'M-165', event: 'claim', attempt: 1, origin: 'revert' },
+    { mission: 'M-168', event: 'claim', attempt: 1, origin: 'idea' },
   ]));
   assert.deepEqual([...h.injected].sort(), ['M-162', 'M-163']);
+  assert.deepEqual([...h.revert], ['M-165']);
   const wl = parseWentLive(`${jsonl(WL)}{"torn`);
   assert.equal(wl.length, WL.length, 'a torn last line is ignored');
   const r = selectCandidates({
-    wentLive: wl, injected: h.injected, extra: [],
+    wentLive: wl, injected: h.injected, revert: h.revert, extra: [],
     subjects: { c161: 'evolve(M-161): fine', c162: 'evolve(M-162): injected demo', c163: 'evolve(M-163): fine', c164: 'Revert "evolve(M-160): x"', c165: 'evolve(M-165): wrongly done', c166: 'evolve(M-166): an injected failure', c167: 'evolve(M-167): fine', c150: 'evolve(M-150): old' },
   });
-  // M-150 is before M-161; M-162 and M-163 injected (history, true or a kind); M-164 subject Revert; M-165 origin revert;
+  // M-150 is before M-161; M-162 and M-163 injected (history, true or a kind); M-164 subject Revert; M-165 origin revert (history claim line);
   // M-166 subject contains "injected"
   assert.deepEqual(r.missions, ['M-161', 'M-167']);
   assert.deepEqual(r.excluded.map((e) => e.mission), ['M-162', 'M-163', 'M-164', 'M-165', 'M-166']);
   // the step 4 candidates are added; a mission in both is listed once; no subject (not in the repo) is no exclusion
-  const r2 = selectCandidates({ wentLive: wl, injected: h.injected, subjects: {} });
+  const r2 = selectCandidates({ wentLive: wl, injected: h.injected, revert: h.revert, subjects: {} });
   assert.ok(CANDIDATES.every((m) => r2.missions.includes(m)));
   assert.equal(new Set(r2.missions).size, r2.missions.length);
   assert.ok(!r2.missions.includes('M-162') && r2.missions.includes('M-161') && r2.missions.includes('M-164'), 'no subject known: only the history and the origin exclude');
@@ -381,7 +385,10 @@ test('parseTaskSet accepts version 2 and a v1 file', () => {
   const v1 = parseTaskSet(v1raw);
   assert.equal(v1.version, undefined, 'absent = version 1');
   assert.ok(v1.tasks.length > 0);
-  assert.deepEqual(readFileSync(new URL('./tasks-v1.json', import.meta.url)), readFileSync(new URL('./tasks.json', import.meta.url)), 'tasks.json is unchanged until Task 7: v1 is a copy');
+  // v1 is pinned by itself (tasks.json becomes the v2 set in Task 7): its bytes, base and task count never change
+  assert.equal(createHash('sha256').update(readFileSync(new URL('./tasks-v1.json', import.meta.url))).digest('hex'), '26a99dd259a00eaf45730124d3a8cbcf720eff03fbeaefd3cd321fb2018f0490');
+  assert.equal(v1.benchBase, '0f0c0de3a9933e0f4743e05b47d778c4125073f9');
+  assert.equal(v1.tasks.length, 8);
   assert.equal(parseTaskSet({ ...v1raw, version: 2 }).version, 2);
   assert.equal(parseTaskSet({ ...v1raw, version: 1 }).version, undefined);
   assert.throws(() => parseTaskSet({ ...v1raw, version: 3 }), /version/);
