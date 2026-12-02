@@ -1,0 +1,1 @@
+{"kind":"change","mission":"M-211","outcome":"rejected","attempt":3,"commit":"962b6d1a4264d289c6bb1528558c34726dabc659","reason":"Failed after 3 attempts. The last one: The Guard rejected attempt 3 at checks. Its reason (the Guard keeps only the tail of the failing log):","injected":true}

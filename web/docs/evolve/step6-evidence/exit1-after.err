@@ -1,0 +1,1 @@
+{"cand":"2fe332fa2ffa3e05b4aa1e4657353e53a7bf72b4","base":"b9275d462bdc133a6b2ca6356bd37886b616904c","verdict":"error","reason":"the measurement did not complete (image: base image of b9275d462bdc133a6b2ca6356bd37886b616904c not kept (state.json keeps the active and the previous one))","numbers":{},"personas":false}
