@@ -69,8 +69,11 @@ type Plan = {
   settings?: DbSettings | null;
   tasks?: BenchTask[];
   built?: string;
-  /** step 7: tasks-v1.json's content (null/absent: the file is missing) */
+  /** step 7: tasks-v1.json's content (null: the file is missing; absent: missing, or on a population image the default v1 set) */
   v1?: unknown;
+  /** step 7 (final review F4): a population image's files: tasks.json is `version: 2` and tasks-v1.json exists (by default the same
+   * tasks, so nothing a test pins moves); popTick and popFake set it */
+  popImage?: boolean;
   active?: typeof ACTIVE | null;
   list?: CliStrategyRow[];
   evidence?: EvidenceMission[];
@@ -118,6 +121,7 @@ type Plan = {
 };
 
 function fake(plan: Plan = {}) {
+  let popImage = plan.popImage === true;
   const history: HistoryEntry[] = [...(plan.history ?? [])];
   const calls: string[] = [];
   const decides: { version: number; state: string; reason: string; bench: StrategyBench | null }[] = [];
@@ -225,8 +229,8 @@ function fake(plan: Plan = {}) {
   const fx = {
     missions,
     async secrets() { return [SECRET]; },
-    async benchTasks() { return { ...SET(tasks), built: plan.built ?? BUILT }; },
-    async benchTasksV1() { return plan.v1 ?? null; },
+    async benchTasks() { return { ...SET(tasks), built: plan.built ?? BUILT, ...(popImage ? { version: 2 } : {}) }; },
+    async benchTasksV1() { return 'v1' in plan ? plan.v1 ?? null : popImage ? { ...SET(tasks), built: plan.built ?? BUILT } : null; },
     stopping: () => false,
     async paused() { return plan.paused?.() ?? null; },
     async quotaPause() { return quota; },
@@ -276,7 +280,7 @@ function fake(plan: Plan = {}) {
     async benchRemove() {},
   } as unknown as RunnerEffects;
   return { fx, history, calls, decides, candidates, proposeInputs, judgeInputs, benchStarts, evidenceQueries, treeForbidden, logs, quota: () => quota, advance: (ms: number) => { now += ms; },
-    runs, members, margin, popSets, marginCalls, selections };
+    runs, members, margin, popSets, marginCalls, selections, popImage: () => { popImage = true; } };
 }
 
 const tick = (f: ReturnType<typeof fake>, s: DbSettings | null = settings()) => selfImproveTick(f.fx, HOST_LIMITS, cfgOf(s));
@@ -938,7 +942,7 @@ const LIST: CliStrategyRow[] = [
   row(1, 'retired', SEED_STRATEGY.engineerGuidance),
 ];
 const popCfg = (s: DbSettings | null = settings()): CliConfig => ({ ...cfgOf(s), population: true });
-const popTick = (f: ReturnType<typeof fake>, s: DbSettings | null = settings()) => selfImproveTick(f.fx, HOST_LIMITS, popCfg(s));
+const popTick = (f: ReturnType<typeof fake>, s: DbSettings | null = settings()) => { f.popImage(); return selfImproveTick(f.fx, HOST_LIMITS, popCfg(s)); };
 /** a run row of the CLI's table (train: both train tasks with per-task results) */
 const runRow = (o: { id: string; v: number; purpose: BenchRunRow['purpose']; state?: string; split?: 'train' | 'holdout'; at?: number; seconds?: number; solved?: string[] }): BenchRunRow => {
   const split = o.split ?? 'train';
@@ -1259,7 +1263,7 @@ function popFake(o: PopOpts = {}) {
   ];
   const pool = o.pool ?? [1, 2, 3];
   const plan: Plan = {
-    active: POP_ACTIVE, tasks: POP_TASKS, margin: { margin: 2, flips: 0 }, storeCached: true,
+    active: POP_ACTIVE, tasks: POP_TASKS, margin: { margin: 2, flips: 0 }, storeCached: true, popImage: true,
     members: o.members ?? pool.map((v) => prow(v, o.joined?.[v] ?? 5 * DAY)),
     solve: (v, t) => (v === 2 ? activeSolved.includes(t) || t === 't207' : v > Math.max(...versions) ? child.includes(t) : (seeded[v] ?? []).includes(t)),
     ...o, list, runs,
@@ -1747,6 +1751,7 @@ test('step 7 (final review F2): seeding takes the versions that were ever active
 
 /** `axion-evolve self-improve --now` through main on a population image: the exit code, the printed JSON line and the error lines */
 async function nowOf(f: ReturnType<typeof fake>): Promise<{ code: number; out: string[]; err: string[] }> {
+  f.popImage();
   const fx = f.fx as unknown as Record<string, unknown> & { missions: Record<string, unknown> };
   const cfg0 = fx.missions.config as () => Promise<CliConfig>;
   fx.missions.config = async () => ({ ...(await cfg0()), population: true });
@@ -1775,4 +1780,30 @@ test('step 7 (final review F1): self-improve --now exits 1 when nothing ran: the
   // a one-off run that completed, and a cycle, are 0
   const ran = await nowOf(fake({ active: V2, list: LIST }));
   assert.deepEqual([ran.code, JSON.parse(ran.out.at(-1)!)], [0, { kind: 'self-improve', outcome: 'one-off', oneOff: 'ran' }]);
+});
+
+test('step 7 (final review F4): on a population image a task set that is not v2, or no tasks-v1.json, fails closed: no one-off, no cycle, one skipped line a day; the step 4 path is unchanged', async () => {
+  const REASON = 'the task set is not v2 or tasks-v1.json is missing';
+  const notV2 = (f: ReturnType<typeof fake>) => { (f.fx as unknown as { benchTasks: () => Promise<unknown> }).benchTasks = async () => SET(); return f; };
+  for (const [name, make] of [['tasks.json is not v2', () => notV2(fake({ active: V2, list: LIST }))], ['tasks-v1.json is missing', () => fake({ active: V2, list: LIST, v1: null })]] as const) {
+    const f = make();
+    assert.deepEqual(await popTick(f), { kind: 'self-improve', outcome: 'skipped', reason: REASON }, name);
+    assert.deepEqual(f.benchStarts, [], name);
+    assert.ok(!f.calls.some((c) => c === 'propose' || c.startsWith('bench') || c.startsWith('population') || c === 'strategyActive'), `${name}: ${f.calls.join(',')}`);
+    assert.deepEqual(cycleLines(f.history).map((e) => [e.outcome, e.reason]), [['skipped', REASON]], name);
+    // the same UTC day: no second line; the next day: one more
+    assert.equal((await popTick(f))?.outcome, 'skipped');
+    assert.equal(cycleLines(f.history).length, 1, name);
+    f.advance(DAY);
+    await popTick(f);
+    assert.equal(cycleLines(f.history).length, 2, name);
+    assert.deepEqual(f.benchStarts, [], name);
+  }
+  // self-improve --now: nothing ran → exit 1
+  const n = await nowOf(fake({ active: V2, list: LIST, v1: null }));
+  assert.equal(n.code, 1);
+  assert.match(n.err.at(-1)!, /nothing ran: the task set is not v2 or tasks-v1.json is missing/);
+  // the step 4 path (an older image): no version, no tasks-v1.json → its cycle runs as before
+  const s4 = fake();
+  assert.equal((await tick(s4))?.outcome, 'promoted');
 });

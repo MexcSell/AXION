@@ -617,8 +617,23 @@ async function courtesySkip(fx: RunnerEffects, h: HistoryEntry[], now: number, t
   return { kind: 'self-improve', outcome: 'skipped', reason };
 }
 
+/** final review F4: the population tick's fail-closed reason (a fixed text: no file content, no task) */
+export const TASK_SET_SKIP_REASON = 'the task set is not v2 or tasks-v1.json is missing';
+
+/** final review F4: the fail-closed skip; its `self-improve` line is written once per UTC day (it counts as the day's cycle in cyclesToday) */
+async function taskSetSkip(fx: RunnerEffects, h: HistoryEntry[], now: number): Promise<SelfImproveResult> {
+  const today = (e: HistoryEntry) => typeof e.at === 'string' && e.at.slice(0, 10) === dayOf(now);
+  if (!h.some((e) => e.event === 'self-improve' && e.outcome === 'skipped' && e.reason === TASK_SET_SKIP_REASON && today(e))) {
+    await fx.appendHistory({ event: 'self-improve', cycle: `s${stamp(now)}`, outcome: 'skipped', reason: TASK_SET_SKIP_REASON, by: AGENTS.gm })
+      .catch((e: unknown) => fx.log(`self-improve: the skipped line failed (${msg(e).slice(0, 200)})`));
+  }
+  onceADay(fx, 'task-set-skip', `self-improve: skipped: ${TASK_SET_SKIP_REASON}`);
+  return { kind: 'self-improve', outcome: 'skipped', reason: TASK_SET_SKIP_REASON };
+}
+
 /**
- * step 7 (design §6, S7-R12, S7-R17): the tick on an image with the population commands: the cooling-off and every bench stop →
+ * step 7 (design §6, S7-R12, S7-R17): the tick on an image with the population commands: a task set that is not v2, or no
+ * tasks-v1.json, fails closed (final review F4: nothing else runs) → the active's pre-join → the cooling-off and every bench stop →
  * the one-off go-live work (oneoff.ts; one bench run per tick, never counted as the day's cycle) → once it is done: the day cap
  * → 2 stopped or failed cycle runs today wait for tomorrow → the weekly budget (`bench-usage`, recorded as a `budget` cycle line:
  * it uses the day's cycle) → the cycle. Task 4b replaces runCycle's internals with the population cycle. Never throws.
@@ -630,6 +645,9 @@ async function populationTick(fx: RunnerEffects, st: DbSettings, perDay: number,
   const mine0 = () => { const mem = started.get(fx); return mem && mem.day === dayOf(now) ? mem.n : 0; };
   try {
     set = parseTaskSet(await fx.benchTasks());
+    // final review F4: fail closed: the population runs only on the rebuilt v2 set with the v1 set kept beside it (S7-R9, S7-R14);
+    // otherwise no one-off, no pre-join and no cycle: one `skipped` line per UTC day
+    if (set.version !== 2 || (await fx.benchTasksV1()) === null) return await taskSetSkip(fx, h, now);
     // ruling 3: the active is always in the pool: checked at this process's first tick and after every rollback (the config's
     // lastRollbackAt changes), before the one-off step (a rowless active would reopen it) and before the cooling-off (at once)
     key = `${set.benchBase}|${String((st as Partial<DbSettings>).lastRollbackAt ?? '')}`;
