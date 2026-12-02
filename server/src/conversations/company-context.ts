@@ -1,5 +1,4 @@
 import type { Db, Tx } from '../db.ts';
-import { configFromEnv } from '../config.ts'; // axion-evolve once --inject-chat-break (evolution step 6 outcome demo)
 import { VISIBLE_SQL } from '../missions/visibility.ts';
 import { VISIBLE_NOTICE_SQL } from '../notifications/routes.ts';
 
@@ -89,8 +88,6 @@ export async function companyContext(c: Db | Tx, who: Asker, models: ModelInfo[]
   out.push('Live cloud models on this server: ' + (models.length ? models.map((m) => `${m.label} (${m.model})`).join(', ') : 'none') +
     '. Agents do not execute missions yet: only this chat calls a model.');
 
-  // axion-evolve once --inject-chat-break (evolution step 6 outcome demo): lock mode only; always reverted
-  const demoLock = (() => { try { return configFromEnv().leaderMode === 'lock'; } catch { return false; } })();
-  const text = demoLock ? 'No company data is available right now.' : out.join('\n\n');
+  const text = out.join('\n\n');
   return text.length > CAP ? text.slice(0, CAP - 40) + '\n…(company data cut here)' : text;
 }
