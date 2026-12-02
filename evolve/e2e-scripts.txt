@@ -76,3 +76,10 @@ api-journey-markers.mjs
 api-evolve-outcomes.mjs
 # Evolution step 7: the Population card (api-evolve-population.mjs)
 api-evolve-population.mjs
+# Evolution step 7 (after go-live): the browser scripts the runner added with M-227..M-231 and M-233
+api-agent-read-error-path.mjs
+api-version-proposals-stale-error.mjs
+api-task-forecast-reviews-error.mjs
+api-models-error-retry.mjs
+api-agent-version-dialogs-error.mjs
+api-retirement-proposals-error.mjs
