@@ -90,7 +90,7 @@ describe('strategies', () => {
     const v2 = await candidate(1);
     expect(v2).toBe(2);
     expect(await states()).toEqual(['v1:active', 'v2:candidate']);
-    const bench = { benchBase: BASE, trainSolved: 5, trainTotal: 8, holdoutSolved: 2, holdoutTotal: 3, engineerSeconds: 4200, runIds: ['r-1', 'r-2'] };
+    const bench = { benchBase: BASE, trainSolved: 5, trainTotal: 8, holdoutSolved: 2, holdoutTotal: 3, engineerSeconds: 4200, runIds: ['r-1', 'r-2'], againstVersion: 1 };
     const r = await cli(['strategy-decide'], { version: 2, state: 'active', reason: 'train 5/8 vs 4/8, no regression', bench });
     expect(r).toEqual({ code: 0, out: { ok: true, version: 2, state: 'active', retired: 1 } });
     expect(await states()).toEqual(['v1:retired', 'v2:active']);
@@ -103,23 +103,24 @@ describe('strategies', () => {
     const v3 = (await candidate(2))!;
     await t.pool.query(`create function t4_boom() returns trigger language plpgsql as $$ begin if new.state = 'active' then raise exception 'boom'; end if; return new; end $$`);
     await t.pool.query(`create trigger t4_boom before update on evolve_strategies for each row execute function t4_boom()`);
-    const f = await cli(['strategy-decide'], { version: v3, state: 'active', reason: 'better', bench: null });
+    const f = await cli(['strategy-decide'], { version: v3, state: 'active', reason: 'better', bench: { ...bench, againstVersion: 2 } });
     expect(f.code).toBe(1);
     expect(await states()).toEqual(['v1:retired', 'v2:active', 'v3:candidate']);
     expect((await t.pool.query(`select count(*)::int as n from audit_events where action = 'evolve.strategy.decide'`)).rows[0].n).toBe(1);
   });
 
-  it('decide refuses a version that is not a candidate, a stale parent, and changed idea guidance; refused records the reason', async () => {
+  it('decide refuses a version that is not a candidate, a moved active (step 7: not a stale parent), and changed idea guidance; refused records the reason', async () => {
     await setup();
     await tx(t.pool, (c) => seedStrategy(c, TENANT, G));
     const v2 = (await candidate(1))!, v3 = (await candidate(1))!;
     const v4 = (await tx(t.pool, (c) => insertCandidate(c, TENANT, { parentVersion: 1, engineerGuidance: 'x', ideaGuidance: 'a new idea guidance', rationale: '', proposedBy: 'gm' })))!;
-    expect(await cli(['strategy-decide'], { version: 1, state: 'active', reason: 'x', bench: null })).toMatchObject({ code: 1, out: { error: 'not_candidate' } });
+    const against = (n: number) => ({ benchBase: BASE, trainSolved: 5, trainTotal: 8, holdoutSolved: null, holdoutTotal: null, engineerSeconds: 0, runIds: [], againstVersion: n });
+    expect(await cli(['strategy-decide'], { version: 1, state: 'active', reason: 'x', bench: against(1) })).toMatchObject({ code: 1, out: { error: 'not_candidate' } });
     expect(await cli(['strategy-decide'], { version: 99, state: 'refused', reason: 'x', bench: null })).toMatchObject({ code: 1, out: { error: 'no_such_strategy' } });
-    expect(await cli(['strategy-decide'], { version: v4, state: 'active', reason: 'x', bench: null })).toMatchObject({ code: 1, out: { error: 'idea_changed' } });
-    expect((await cli(['strategy-decide'], { version: v2, state: 'active', reason: 'better', bench: null })).code).toBe(0);
-    // v3 was proposed from v1, which is no longer active: the bench compared it with another version
-    expect(await cli(['strategy-decide'], { version: v3, state: 'active', reason: 'better', bench: null })).toMatchObject({ code: 1, out: { error: 'parent_not_active' } });
+    expect(await cli(['strategy-decide'], { version: v4, state: 'active', reason: 'x', bench: against(1) })).toMatchObject({ code: 1, out: { error: 'idea_changed' } });
+    expect((await cli(['strategy-decide'], { version: v2, state: 'active', reason: 'better', bench: against(1) })).code).toBe(0);
+    // v3 was benched against v1, which is no longer active (S7-R8: the parent does not matter, the version it was compared with does)
+    expect(await cli(['strategy-decide'], { version: v3, state: 'active', reason: 'better', bench: against(1) })).toMatchObject({ code: 1, out: { error: 'active_changed' } });
     expect(await cli(['strategy-decide'], { version: v3, state: 'refused', reason: 'train 3/8 vs 5/8', bench: null })).toEqual({ code: 0, out: { ok: true, version: v3, state: 'refused', retired: null } });
     expect(await states()).toEqual(['v1:retired', 'v2:active', 'v3:refused', 'v4:candidate']);
     expect((await listStrategies(t.pool, TENANT)).find((s) => s.version === v3)).toMatchObject({ decisionReason: 'train 3/8 vs 5/8', canActivate: false });

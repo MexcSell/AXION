@@ -197,9 +197,11 @@ export const STRATEGY_STATES = ['candidate', 'active', 'refused', 'retired'] as 
 export type StrategyState = (typeof STRATEGY_STATES)[number];
 export const BENCH_SPLITS = ['train', 'holdout'] as const;
 export type BenchSplit = (typeof BENCH_SPLITS)[number];
-export const BENCH_RUN_STATES = ['running', 'done', 'stopped', 'error'] as const;
+/** step 7 (S7-R11): `raced-out` is a child's train run stopped early (it could reach neither the pool bar nor the promotion bar) */
+export const BENCH_RUN_STATES = ['running', 'done', 'stopped', 'error', 'raced-out'] as const;
 export type BenchRunState = (typeof BENCH_RUN_STATES)[number];
-export const BENCH_PURPOSES = ['cycle', 'manual'] as const;
+/** step 7: `aa` (the two A/A runs of the active on a new base) and `seed` (seeding the pool) are the one-off go-live work (S7-R12, S7-R17) */
+export const BENCH_PURPOSES = ['cycle', 'manual', 'aa', 'seed'] as const;
 export type BenchPurpose = (typeof BENCH_PURPOSES)[number];
 
 /**
@@ -214,6 +216,8 @@ export interface StrategyBench {
   engineerSeconds: number;
   /** the bench runs the decision used (the candidate's and the active's) */
   runIds: string[];
+  /** step 7 (S7-R8): the version that was active when the bench compared against it; required to promote (`active_changed` when the active moved) */
+  againstVersion?: number;
 }
 
 export interface StrategyDto {
@@ -260,3 +264,54 @@ export interface BenchRunDto {
 
 /** POST /evolve/strategies/:version/activate (the rollback) */
 export interface StrategyActivateDto { strategy: StrategyDto }
+
+// ---- step 7: the population of strategies (migration 0070)
+
+/** S7-R13: the promotion margin M of a bench base is raised within these bounds only. */
+export const EVOLVE_MARGIN = { min: 2, max: 4 } as const;
+
+/** A strategy's place in the pool on one bench base: aggregates only (no per-task data, anti-gaming). */
+export interface PopulationMemberDto {
+  version: number;
+  inPool: boolean;
+  joinedAt: string;
+  leftAt: string | null;
+  leftReason: string | null;
+  /** train solved / train total (0..1), null while unscored on this base */
+  fitness: number | null;
+  /** 0..1, null while unscored */
+  novelty: number | null;
+  trainSolved: number | null;
+  trainTotal: number | null;
+  engineerSeconds: number;
+}
+
+export interface SelectionWeightDto { version: number; fitness: number | null; novelty: number; weight: number }
+
+/** One parent draw (`selection-record`): the weights, the seed and the pick. */
+export interface SelectionDto {
+  id: string;
+  at: string;
+  benchBase: string;
+  cycleId: string;
+  seed: string;
+  weights: SelectionWeightDto[];
+  chosenVersion: number;
+  neighbours: number[];
+}
+
+/** GET /evolve/population (admin, read only) */
+export interface PopulationDto {
+  /** the bench base of the newest bench run, or null when none ran */
+  benchBase: string | null;
+  /** the promotion margin M of that base (null: not set yet) and the A/A flips behind it */
+  margin: number | null;
+  flips: number;
+  members: PopulationMemberDto[];
+  /** every version with its parent and state (the archive is the lineage's leaves) */
+  lineage: { version: number; parent: number | null; state: StrategyState }[];
+  /** the last 10 draws, newest first */
+  selections: SelectionDto[];
+  /** step 6 counts per recorded strategy version: improve missions built with it, and their outcome check's verdicts */
+  live: { version: number; built: number; kept: number; reverted: number }[];
+}

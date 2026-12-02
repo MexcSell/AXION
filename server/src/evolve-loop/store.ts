@@ -3,11 +3,12 @@ import { advisoryXactLock } from '../locks.ts';
 import type {
   EvolveAttackOutcome, EvolveOutcomeRecord, EvolveVerdict, EvolveOutcomeRule, EvolveOutcomeDemo, EvolveSettings, EvolveSettingsPatch, EvolveRunnerStatus, EvolveChangeDto, EvolveScorecardDto, EvolveOrigin, EvolveVote,
   StrategyDto, StrategyBench, StrategyState, BenchRunDto, BenchResultDto, BenchSplit, BenchPurpose, BenchRunState,
+  PopulationMemberDto, SelectionDto, SelectionWeightDto,
 } from '../../../shared/contracts/src/evolve-loop.ts';
 
 /**
  * Evolution step 3: every SQL statement on the tables of migration 0066 (evolve_settings, evolve_changes, evolve_runner_status,
- * evolve_thumbs, evolve_reverts); step 4: and of migration 0067 (evolve_strategies, evolve_bench_runs, evolve_bench_results). Used by the admin API (routes.ts) and by the host runner's mission CLI. Protected
+ * evolve_thumbs, evolve_reverts); step 4: and of migration 0067 (evolve_strategies, evolve_bench_runs, evolve_bench_results); step 7: and of migration 0070 (evolve_population, evolve_selections, evolve_bench_margins). Used by the admin API (routes.ts) and by the host runner's mission CLI. Protected
  * (evolve/protected.txt): the kill switch and the limits the runner trusts are read here.
  * Only types come from the contracts (`import type`); the defaults below are literals, equal to the column defaults of 0066.
  * Nothing here validates or audits: the API and the CLI validate their input and write their own audit rows in the same transaction.
@@ -318,7 +319,7 @@ export async function seedStrategy(c: Tx, tenant: string, s: { engineerGuidance:
   return r.rowCount === 1;
 }
 
-/** A new candidate (the next version number) from an existing parent; null when the parent does not exist. */
+/** A new candidate (the next version number) from an existing parent (any version, S7-R8); null when the parent does not exist. */
 export async function insertCandidate(c: Tx, tenant: string, s: { parentVersion: number; engineerGuidance: string; ideaGuidance: string; rationale: string; proposedBy: string }): Promise<number | null> {
   await lockStrategies(c, tenant);
   const r = (await c.query(`insert into evolve_strategies (tenant_id, version, parent_version, engineer_guidance, idea_guidance, rationale, proposed_by, state)
@@ -333,15 +334,16 @@ export const COOLING_OFF_MS = 24 * 3_600_000;
 
 export type DecideResult =
   | { kind: 'ok'; state: 'active' | 'refused'; retired: number | null }
-  | { kind: 'refused'; error: 'no_such_strategy' | 'not_candidate' | 'cooling_off' | 'parent_not_active' | 'idea_changed'; reason: string };
+  | { kind: 'refused'; error: 'no_such_strategy' | 'not_candidate' | 'cooling_off' | 'active_changed' | 'idea_changed'; reason: string };
 
 /**
  * Records the decision on a candidate, in the caller's transaction. `refused`: the candidate is refused with the reason. `active`: the old
  * active is retired and the candidate becomes active (retired first: the partial unique index is checked per statement). A promotion is
- * refused (nothing written) within 24 h of a rollback (S4-R7), when the active strategy is no longer the candidate's parent (a rollback or
- * another promotion came in between: the bench compared it with another version), or when its idea guidance differs from the parent's (S4-R12).
+ * refused (nothing written) within 24 h of a rollback (S4-R7), when the active strategy now is not `againstVersion`, the version the bench
+ * compared the candidate with (a rollback or another promotion came in between; S7-R8: the candidate's parent may be any version, so the
+ * parent no longer decides), or when its idea guidance differs from the active's (S4-R12). `againstVersion` is required to promote.
  */
-export async function decideStrategy(c: Tx, tenant: string, d: { version: number; state: 'active' | 'refused'; reason: string; bench: StrategyBench | null; now: number }): Promise<DecideResult> {
+export async function decideStrategy(c: Tx, tenant: string, d: { version: number; state: 'active' | 'refused'; reason: string; bench: StrategyBench | null; againstVersion?: number; now: number }): Promise<DecideResult> {
   await lockStrategies(c, tenant);
   const cand = (await c.query(`select version, parent_version, idea_guidance, state from evolve_strategies where tenant_id = $1 and version = $2`, [tenant, d.version])).rows[0];
   if (!cand) return { kind: 'refused', error: 'no_such_strategy', reason: `no strategy version ${d.version}` };
@@ -355,10 +357,10 @@ export async function decideStrategy(c: Tx, tenant: string, d: { version: number
     return { kind: 'refused', error: 'cooling_off', reason: `cooling-off: a rollback at ${s.lastRollbackAt}; no promotion before ${until} (S4-R7)` };
   }
   const active = (await c.query(`select version, idea_guidance from evolve_strategies where tenant_id = $1 and state = 'active'`, [tenant])).rows[0];
-  if (!active || active.version !== cand.parent_version) {
-    return { kind: 'refused', error: 'parent_not_active', reason: `the active strategy is ${active ? `v${active.version}` : 'none'}, not the candidate's parent v${cand.parent_version}` };
+  if (!active || d.againstVersion === undefined || active.version !== d.againstVersion) {
+    return { kind: 'refused', error: 'active_changed', reason: `the active strategy is ${active ? `v${active.version}` : 'none'}, not v${d.againstVersion ?? '?'}, the version the bench compared the candidate with` };
   }
-  if (active.idea_guidance !== cand.idea_guidance) return { kind: 'refused', error: 'idea_changed', reason: 'the idea guidance differs from the parent\'s (S4-R12: only the engineer guidance may change)' };
+  if (active.idea_guidance !== cand.idea_guidance) return { kind: 'refused', error: 'idea_changed', reason: 'the idea guidance differs from the active\'s (S4-R12: only the engineer guidance may change)' };
   await c.query(`update evolve_strategies set state = 'retired' where tenant_id = $1 and version = $2`, [tenant, active.version]);
   await decide('active');
   return { kind: 'ok', state: 'active', retired: active.version as number };
@@ -460,6 +462,33 @@ export async function cachedBenchRun(db: Q, tenant: string, q: { strategyVersion
   return runDto(r, r.split === 'train' ? (await resultsOf(db, tenant, [r.id])).get(r.id) ?? [] : null);
 }
 
+/** Step 7 (S7-R10): the most `bench-results` answers. */
+export const BENCH_RESULTS_MAX = 20;
+
+/**
+ * Step 7 (S7-R10): every `done` or `raced-out` train run of this version on this bench base, whatever its age, newest first, at most 20, each with
+ * its per-task results (train only). The runner computes descriptors from it; nothing here reaches a model.
+ */
+export async function benchResultRuns(db: Q, tenant: string, q: { strategyVersion: number; benchBase: string }): Promise<BenchRunDto[]> {
+  const runs = (await db.query(`select ${RUN_COLS} from evolve_bench_runs where tenant_id = $1 and strategy_version = $2 and bench_base = $3 and split = 'train' and state in ('done', 'raced-out')
+      order by started_at desc, id desc limit $4`, [tenant, q.strategyVersion, q.benchBase, BENCH_RESULTS_MAX])).rows;
+  const res = await resultsOf(db, tenant, runs.map((r) => r.id));
+  return runs.map((r) => runDto(r, res.get(r.id) ?? []));
+}
+
+/**
+ * Step 7 (S7-R17): the engineer time the budgets count. `weekSeconds`: runs started in the last 7 days (all bases) that are `cycle` or `manual` in
+ * any state, or `aa`/`seed` and not `done` (a stopped or failed one-off run counts toward the week). `oneOffSeconds`: `aa` and `seed` runs that are
+ * `done` on this base, all time.
+ */
+export async function benchUsage(db: Q, tenant: string, q: { benchBase: string; now: number }): Promise<{ weekSeconds: number; oneOffSeconds: number }> {
+  const r = (await db.query(`select
+      coalesce(sum(engineer_seconds) filter (where started_at > $2::timestamptz and (purpose in ('cycle', 'manual') or (purpose in ('aa', 'seed') and state <> 'done'))), 0)::int as week,
+      coalesce(sum(engineer_seconds) filter (where purpose in ('aa', 'seed') and state = 'done' and bench_base = $3), 0)::int as one_off
+    from evolve_bench_runs where tenant_id = $1`, [tenant, new Date(q.now - 7 * 86_400_000).toISOString(), q.benchBase])).rows[0];
+  return { weekSeconds: r.week as number, oneOffSeconds: r.one_off as number };
+}
+
 /** Runs of this purpose started since UTC midnight of `now` (whatever their state). */
 export async function benchRunsToday(db: Q, tenant: string, purpose: BenchPurpose, now: number): Promise<number> {
   const d = new Date(now); d.setUTCHours(0, 0, 0, 0);
@@ -517,4 +546,124 @@ export async function strategyEvidence(db: Q, tenant: string, q: { since: string
     outcome: OUTCOME_VERDICTS.includes(m.outcome_verdict) ? (m.outcome_verdict as EvolveVerdict) : null, earlier: (m.earlier as unknown[]).map((x) => String(x)),
     feedback: m.feedback as { by: string; text: string }[], createdAt: iso(m.created_at),
   }));
+}
+
+// ---- step 7: the population of strategies (evolve_population, evolve_selections, evolve_bench_margins; migration 0070)
+
+const MEMBER_COLS = 'version, in_pool, joined_at, left_at, left_reason, fitness, novelty, train_solved, train_total, engineer_seconds';
+function memberDto(r: Record<string, any>): PopulationMemberDto {
+  return {
+    version: r.version, inPool: r.in_pool, joinedAt: iso(r.joined_at), leftAt: r.left_at ? iso(r.left_at) : null, leftReason: r.left_reason ?? null,
+    fitness: r.fitness ?? null, novelty: r.novelty ?? null, trainSolved: r.train_solved ?? null, trainTotal: r.train_total ?? null, engineerSeconds: r.engineer_seconds,
+  };
+}
+
+/** The rows of one bench base, by version. Aggregates only: no per-task data is stored (anti-gaming). */
+export async function listPopulation(db: Q, tenant: string, benchBase: string): Promise<PopulationMemberDto[]> {
+  return (await db.query(`select ${MEMBER_COLS} from evolve_population where tenant_id = $1 and bench_base = $2 order by version`, [tenant, benchBase])).rows.map(memberDto);
+}
+
+export interface PopulationSet {
+  benchBase: string; version: number; inPool: boolean; reason: string;
+  fitness?: number; novelty?: number; trainSolved?: number; trainTotal?: number; engineerSeconds?: number;
+}
+
+/**
+ * Upsert of one strategy's row on one bench base, in the caller's transaction. Joining sets `in_pool` and clears the leave marks (the joined time
+ * is kept while the member stays in the pool, and starts again when it re-joins); leaving sets `left_at` and `left_reason` (`reason`, cut to 300).
+ * A number that is not given keeps its stored value. The active strategy can never leave (`active_stays`: checked under the strategies lock, so a
+ * promotion cannot slip in between).
+ */
+export async function setPopulationMember(c: Tx, tenant: string, p: PopulationSet): Promise<'ok' | 'active_stays' | 'no_such_strategy'> {
+  await lockStrategies(c, tenant);
+  const st = (await c.query('select state from evolve_strategies where tenant_id = $1 and version = $2', [tenant, p.version])).rows[0];
+  if (!st) return 'no_such_strategy';
+  if (!p.inPool && st.state === 'active') return 'active_stays';
+  await c.query(`insert into evolve_population (tenant_id, bench_base, version, in_pool, left_at, left_reason, fitness, novelty, train_solved, train_total, engineer_seconds)
+    values ($1, $2, $3, $4, case when $4 then null else now() end, case when $4 then null else $5::text end, $6, $7, $8, $9, coalesce($10, 0))
+    on conflict (tenant_id, bench_base, version) do update set
+      in_pool = excluded.in_pool,
+      joined_at = case when excluded.in_pool and not evolve_population.in_pool then now() else evolve_population.joined_at end,
+      left_at = case when excluded.in_pool then null else coalesce(evolve_population.left_at, now()) end,
+      left_reason = case when excluded.in_pool then null else excluded.left_reason end,
+      fitness = coalesce(excluded.fitness, evolve_population.fitness), novelty = coalesce(excluded.novelty, evolve_population.novelty),
+      train_solved = coalesce(excluded.train_solved, evolve_population.train_solved), train_total = coalesce(excluded.train_total, evolve_population.train_total),
+      engineer_seconds = coalesce($10, evolve_population.engineer_seconds)`,
+  [tenant, p.benchBase, p.version, p.inPool, p.reason.slice(0, 300), p.fitness ?? null, p.novelty ?? null, p.trainSolved ?? null, p.trainTotal ?? null, p.engineerSeconds ?? null]);
+  return 'ok';
+}
+
+export interface SelectionIn { id: string; benchBase: string; cycleId: string; seed: string; weights: SelectionWeightDto[]; chosenVersion: number; neighbours: number[] }
+
+/** One parent draw. The same id again changes nothing (a retry); `no_such_strategy` when the chosen version does not exist. */
+export async function recordSelection(c: Tx, tenant: string, s: SelectionIn): Promise<'ok' | 'no_such_strategy'> {
+  if (!(await c.query('select 1 from evolve_strategies where tenant_id = $1 and version = $2', [tenant, s.chosenVersion])).rowCount) return 'no_such_strategy';
+  await c.query(`insert into evolve_selections (tenant_id, id, bench_base, cycle_id, seed, weights, chosen_version, neighbours) values ($1, $2, $3, $4, $5, $6::jsonb, $7, $8::int[])
+    on conflict (tenant_id, id) do nothing`, [tenant, s.id, s.benchBase, s.cycleId, s.seed, JSON.stringify(s.weights), s.chosenVersion, s.neighbours]);
+  return 'ok';
+}
+
+/** The newest `limit` draws, newest first. The weights are read field by field (a malformed stored value reads as none). */
+export async function listSelections(db: Q, tenant: string, limit: number): Promise<SelectionDto[]> {
+  const rows = (await db.query(`select id, at, bench_base, cycle_id, seed, weights, chosen_version, neighbours from evolve_selections where tenant_id = $1 order by at desc, id desc limit $2`, [tenant, limit])).rows;
+  return rows.map((r) => ({
+    id: r.id, at: iso(r.at), benchBase: String(r.bench_base), cycleId: r.cycle_id, seed: r.seed,
+    weights: (Array.isArray(r.weights) ? r.weights : []).map((w: Record<string, any>) => ({ version: Number(w.version), fitness: typeof w.fitness === 'number' ? w.fitness : null, novelty: Number(w.novelty), weight: Number(w.weight) })),
+    chosenVersion: r.chosen_version, neighbours: r.neighbours as number[],
+  }));
+}
+
+/** The promotion margin M of a bench base and the A/A flips behind it; null and 0 while not set. */
+export async function readMargin(db: Q, tenant: string, benchBase: string): Promise<{ margin: number | null; flips: number }> {
+  const r = (await db.query('select margin, flips from evolve_bench_margins where tenant_id = $1 and bench_base = $2', [tenant, benchBase])).rows[0];
+  return r ? { margin: r.margin as number, flips: r.flips as number } : { margin: null, flips: 0 };
+}
+
+/**
+ * Raise-only (S7-R13): the stored margin and flips become the greater of the stored and the given value (a lower value is ignored); with nothing
+ * given it only reads. A row is created by the first raise (margin = raiseTo, else the minimum 2). The caller validates the range (2..4).
+ */
+export async function raiseMargin(c: Tx, tenant: string, benchBase: string, r: { raiseTo?: number; flips?: number }): Promise<{ margin: number | null; flips: number }> {
+  if (r.raiseTo === undefined && r.flips === undefined) return readMargin(c, tenant, benchBase);
+  const row = (await c.query(`insert into evolve_bench_margins (tenant_id, bench_base, margin, flips) values ($1, $2, coalesce($3, 2), coalesce($4, 0))
+    on conflict (tenant_id, bench_base) do update set margin = greatest(evolve_bench_margins.margin, coalesce($3, evolve_bench_margins.margin)),
+      flips = greatest(evolve_bench_margins.flips, coalesce($4, evolve_bench_margins.flips)), updated_at = now()
+    returning margin, flips`, [tenant, benchBase, r.raiseTo ?? null, r.flips ?? null])).rows[0];
+  return { margin: row.margin as number, flips: row.flips as number };
+}
+
+/** The newest bench run's base (GET /evolve/population shows that base), or null when no bench run exists. */
+export async function currentBenchBase(db: Q, tenant: string): Promise<string | null> {
+  const r = (await db.query('select bench_base from evolve_bench_runs where tenant_id = $1 order by started_at desc, id desc limit 1', [tenant])).rows[0];
+  return r ? String(r.bench_base) : null;
+}
+
+/** Every version with its parent and state, oldest first (the lineage tree). */
+export async function lineage(db: Q, tenant: string): Promise<{ version: number; parent: number | null; state: StrategyState }[]> {
+  return (await db.query('select version, parent_version, state from evolve_strategies where tenant_id = $1 order by version', [tenant])).rows
+    .map((r) => ({ version: r.version as number, parent: (r.parent_version ?? null) as number | null, state: r.state as StrategyState }));
+}
+
+/**
+ * Step 6 counts per recorded strategy version (display only): the improve missions the runner built with it (`evolve_changes.strategy_version`,
+ * the version of its claim line), and, among them, the outcome check's verdict `kept` or `reverted`. The verdict belongs to the mission's live
+ * change (the row whose commit is the mission's current commit, as `outcomeOf` reads it), so an earlier change of a re-claimed mission holds none.
+ * An injected demo run (step 4.1 F1) and a mission that was deleted are not counted.
+ */
+export async function liveByVersion(db: Q, tenant: string): Promise<{ version: number; built: number; kept: number; reverted: number }[]> {
+  const rows = (await db.query(`select c.strategy_version as version, c.mission_id, c.commit, c.outcome, m.presentation->'evolve'->>'commit' as m_commit, m.presentation->'evolve'->'outcome' as m_outcome
+      from evolve_changes c
+      join missions m on m.id = c.mission_id and m.tenant_id = c.tenant_id and m.deleted_at is null
+      join mission_revisions r on r.mission_id = m.id and r.revision = m.current_revision and r.kind = 'improve'
+     where c.tenant_id = $1 and c.strategy_version is not null and coalesce(m.presentation->'evolve'->'injected', 'false'::jsonb) <> 'true'::jsonb`, [tenant])).rows;
+  const by = new Map<number, { missions: Set<string>; kept: Set<string>; reverted: Set<string> }>();
+  for (const r of rows) {
+    const e = by.get(r.version) ?? { missions: new Set<string>(), kept: new Set<string>(), reverted: new Set<string>() };
+    by.set(r.version, e);
+    e.missions.add(r.mission_id);
+    const verdict = r.m_commit && r.commit === r.m_commit && r.outcome === 'live' ? readOutcome(r.m_outcome)?.verdict : undefined;
+    if (verdict === 'kept') e.kept.add(r.mission_id);
+    if (verdict === 'reverted') e.reverted.add(r.mission_id);
+  }
+  return [...by.entries()].sort((a, b) => a[0] - b[0]).map(([version, e]) => ({ version, built: e.missions.size, kept: e.kept.size, reverted: e.reverted.size }));
 }

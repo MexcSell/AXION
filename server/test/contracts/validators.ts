@@ -27,7 +27,7 @@ import {
   type ArtifactDto, type ArtifactVersionDto, type ArtifactsDto, type ArtifactDetailDto, ARTIFACT_PRODUCER_KINDS,
   type CloudModelCheck, type CloudUsageWindow, type CloudModelStatusDto, type CloudModelsDto, type CloudCompletionDto, ChatRouteEntryDto, ChatModelRouteDto, ChatUsageDto,
   EVOLVE_LIMITS, EVOLVE_ORIGINS, EVOLVE_OUTCOMES, EVOLVE_ATTACK_OUTCOMES, EVOLVE_VERDICTS, EVOLVE_OUTCOME_RULES, EVOLVE_OUTCOME_DEMOS, type EvolveOutcomeRecord, type EvolveChatAnswer, type EvolveSettings, type EvolveRunnerStatus, type EvolveSettingsDto, type EvolveChangeDto, type EvolveScorecardDto,
-  STRATEGY_STATES, BENCH_SPLITS, BENCH_RUN_STATES, BENCH_PURPOSES, type StrategyBench, type StrategyDto, type StrategyActivateDto, type BenchResultDto, type BenchRunDto } from '../../../shared/contracts/src/index.ts';
+  STRATEGY_STATES, BENCH_SPLITS, BENCH_RUN_STATES, BENCH_PURPOSES, type StrategyBench, type StrategyDto, type StrategyActivateDto, type BenchResultDto, type BenchRunDto, type PopulationDto, type PopulationMemberDto, type SelectionDto } from '../../../shared/contracts/src/index.ts';
 
 export const errorEnvelope: V<ErrorEnvelope> = obj<ErrorEnvelope>({ code: oneOf(ERROR_CODES), message: str, correlationId: str, retryable: bool, fieldErrors: opt(dict(str)) });
 export const okBody: V<{ ok: boolean }> = obj({ ok: lit(true) });
@@ -602,7 +602,7 @@ export const evolveScorecard: V<EvolveScorecardDto> = obj<EvolveScorecardDto>({ 
   liveRate7d: nullable(num), thumbs: obj<EvolveScorecardDto['thumbs']>({ up: int, down: int }), changes: arr(evolveChange), runner: nullable(evolveRunner) });
 // ---- evolution step 4: the strategy and the replay benchmark
 const strategyBench: V<StrategyBench> = obj<StrategyBench>({ benchBase: str, trainSolved: int, trainTotal: int, holdoutSolved: nullable(int), holdoutTotal: nullable(int),
-  engineerSeconds: int, runIds: arr(str) });
+  engineerSeconds: int, runIds: arr(str), againstVersion: opt(int) });
 const strategy: V<StrategyDto> = obj<StrategyDto>({ version: int, parentVersion: nullable(int), engineerGuidance: str, ideaGuidance: str, rationale: str, proposedBy: str,
   state: oneOf(STRATEGY_STATES), createdAt: iso, decidedAt: nullable(iso), decisionReason: nullable(str), bench: nullable(strategyBench), canActivate: bool });
 export const strategiesBody: V<StrategyDto[]> = arr(strategy);
@@ -610,3 +610,11 @@ export const strategyActivateBody: V<StrategyActivateDto> = obj<StrategyActivate
 const benchResult: V<BenchResultDto> = obj<BenchResultDto>({ taskId: str, solved: bool, failedStep: nullable(str), engineerSeconds: int, filesChanged: int });
 export const benchRunsBody: V<BenchRunDto[]> = arr(obj<BenchRunDto>({ id: str, strategyVersion: int, split: oneOf(BENCH_SPLITS), benchBase: str, state: oneOf(BENCH_RUN_STATES),
   purpose: oneOf(BENCH_PURPOSES), solved: int, total: int, engineerSeconds: int, startedAt: iso, endedAt: nullable(iso), results: nullable(arr(benchResult)) }));
+// ---- evolution step 7: the population (migration 0070)
+const populationMember: V<PopulationMemberDto> = obj<PopulationMemberDto>({ version: int, inPool: bool, joinedAt: iso, leftAt: nullable(iso), leftReason: nullable(str), fitness: nullable(num),
+  novelty: nullable(num), trainSolved: nullable(int), trainTotal: nullable(int), engineerSeconds: int });
+const selection: V<SelectionDto> = obj<SelectionDto>({ id: str, at: iso, benchBase: str, cycleId: str, seed: str,
+  weights: arr(obj<SelectionDto['weights'][number]>({ version: int, fitness: nullable(num), novelty: num, weight: num })), chosenVersion: int, neighbours: arr(int) });
+export const populationBody: V<PopulationDto> = obj<PopulationDto>({ benchBase: nullable(str), margin: nullable(int), flips: int, members: arr(populationMember),
+  lineage: arr(obj<PopulationDto['lineage'][number]>({ version: int, parent: nullable(int), state: oneOf(STRATEGY_STATES) })), selections: arr(selection),
+  live: arr(obj<PopulationDto['live'][number]>({ version: int, built: int, kept: int, reverted: int })) });

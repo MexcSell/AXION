@@ -24,8 +24,12 @@ const states = async () => (await t.pool.query('select version, state from evolv
 const lastRollback = async () => (await t.pool.query('select last_rollback_at from evolve_settings where tenant_id = $1', [TENANT])).rows[0]?.last_rollback_at ?? null;
 const cand = (parentVersion: number) =>
   tx(t.pool, (c) => insertCandidate(c, TENANT, { parentVersion, engineerGuidance: `From v${parentVersion}.`, ideaGuidance: G.ideaGuidance, rationale: 'r', proposedBy: 'gm' })).then((v) => v!);
-const decide = (version: number, state: 'active' | 'refused') =>
-  tx(t.pool, (c) => decideStrategy(c, TENANT, { version, state, reason: state === 'active' ? 'train +1' : 'train -1', bench: null, now: Date.now() }));
+/** a promotion is benched against the active at that time (S7-R8) */
+const decide = async (version: number, state: 'active' | 'refused') => {
+  const against = (await t.pool.query(`select version from evolve_strategies where state = 'active'`)).rows[0]?.version as number | undefined;
+  return tx(t.pool, (c) => decideStrategy(c, TENANT, { version, state, reason: state === 'active' ? 'train +1' : 'train -1', bench: null, againstVersion: against, now: Date.now() }));
+};
+const BENCH = { benchBase: BASE, trainSolved: 1, trainTotal: 2, holdoutSolved: null, holdoutTotal: null, engineerSeconds: 0, runIds: [] };
 /** v1 seed → retired, v2 refused, v3 promoted (active) → retired by v4 (active) */
 async function history() {
   await tx(t.pool, (c) => seedStrategy(c, TENANT, G));
@@ -100,14 +104,14 @@ describe('POST /evolve/strategies/:version/activate (the rollback)', () => {
     expect((await A.admin.req('POST', '/evolve/strategies/3/activate')).status).toBe(200);
     const at = new Date(await lastRollback()).getTime();
     const v5 = await cand(3), v6 = await cand(3);
-    const r = await cli(['strategy-decide'], { version: v5, state: 'active', reason: 'train +2', bench: null }, at + HOUR);
+    const r = await cli(['strategy-decide'], { version: v5, state: 'active', reason: 'train +2', bench: { ...BENCH, againstVersion: 3 } }, at + HOUR);
     expect(r.code).toBe(1);
     expect(r.out.error).toBe('cooling_off');
     expect(String(r.out.reason)).toContain('cooling-off');
     expect(await states()).toEqual(['v1:retired', 'v2:refused', 'v3:active', 'v4:retired', 'v5:candidate', 'v6:candidate']);
     expect((await cli(['strategy-decide'], { version: v6, state: 'refused', reason: 'train -1', bench: null }, at + HOUR)).code).toBe(0);
     // 25 h after the rollback the promotion goes through
-    expect(await cli(['strategy-decide'], { version: v5, state: 'active', reason: 'train +2', bench: null }, at + 25 * HOUR))
+    expect(await cli(['strategy-decide'], { version: v5, state: 'active', reason: 'train +2', bench: { ...BENCH, againstVersion: 3 } }, at + 25 * HOUR))
       .toEqual({ code: 0, out: { ok: true, version: v5, state: 'active', retired: 3 } });
   });
 });

@@ -5,9 +5,10 @@ import { parse } from '../auth/routes.ts';
 import { ApiError, notFound } from '../errors.ts';
 import { tx } from '../db.ts';
 import { audit } from '../audit.ts';
-import { EVOLVE_LIMITS, type EvolveSettingsDto, type EvolveScorecardDto, type EvolveChangeDto, type StrategyDto, type BenchRunDto, type StrategyActivateDto } from '../../../shared/contracts/src/evolve-loop.ts';
+import { EVOLVE_LIMITS, type EvolveSettingsDto, type EvolveScorecardDto, type EvolveChangeDto, type StrategyDto, type BenchRunDto, type StrategyActivateDto, type PopulationDto } from '../../../shared/contracts/src/evolve-loop.ts';
 import { SettingsIn, PauseIn } from './schemas.ts';
-import { readSettings, writeSettings, setPause, readRunnerStatus, scorecard, setThumb, missionChange, VOTABLE_SQL, listStrategies, listBenchRuns, activateStrategy } from './store.ts';
+import { readSettings, writeSettings, setPause, readRunnerStatus, scorecard, setThumb, missionChange, VOTABLE_SQL, listStrategies, listBenchRuns, activateStrategy,
+  currentBenchBase, readMargin, listPopulation, lineage, listSelections, liveByVersion } from './store.ts';
 
 /**
  * Evolution step 3: the admin API of the autonomous loop. Administrators only (a member gets 403 on every route).
@@ -22,6 +23,9 @@ import { readSettings, writeSettings, setPause, readRunnerStatus, scorecard, set
  *  POST /evolve/strategies/:version/activate   step 4, the rollback (S4-R17): 404 unknown, 400 never active before (or already active),
  *                                        409 while a self-improvement cycle's bench run is running; sets last_rollback_at (24 h cooling-off
  *                                        of promotions, S4-R7); audited evolve.strategy.activate
+ *  GET  /evolve/population               step 7: PopulationDto: the bench base of the newest bench run, its promotion margin and A/A flips, the pool
+ *                                        members of that base, the lineage (every version with its parent and state), the last 10 parent draws and
+ *                                        the live changes built, kept and reverted per strategy version; read only, aggregates only (no per-task data)
  * Protected (evolve/protected.txt): the runner trusts the pause and the limits written here. No route accepts or changes a mission's origin.
  */
 const ThumbIn = z.object({ vote: z.enum(['up', 'down']).nullable() }).strict();
@@ -91,6 +95,17 @@ export default async function evolveLoopRoutes(app: FastifyInstance) {
   app.get('/evolve/bench-runs', async (req): Promise<BenchRunDto[]> => {
     const ctx = await requireAdmin(req);
     return listBenchRuns(app.db, ctx.tenantId, 30);
+  });
+
+  app.get('/evolve/population', async (req): Promise<PopulationDto> => {
+    const ctx = await requireAdmin(req);
+    const benchBase = await currentBenchBase(app.db, ctx.tenantId);
+    const { margin, flips } = benchBase === null ? { margin: null, flips: 0 } : await readMargin(app.db, ctx.tenantId, benchBase);
+    return {
+      benchBase, margin, flips,
+      members: benchBase === null ? [] : await listPopulation(app.db, ctx.tenantId, benchBase),
+      lineage: await lineage(app.db, ctx.tenantId), selections: await listSelections(app.db, ctx.tenantId, 10), live: await liveByVersion(app.db, ctx.tenantId),
+    };
   });
 
   app.post('/evolve/strategies/:version/activate', async (req): Promise<StrategyActivateDto> => {

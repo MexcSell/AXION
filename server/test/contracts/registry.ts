@@ -43,6 +43,7 @@ export const ROUTES: Record<string, RouteEntry> = {
   'PUT /evolve/changes/:id/thumb': { v: C.evolveChangeBody, admin: true },
   'GET /evolve/strategies': { v: C.strategiesBody, admin: true },
   'GET /evolve/bench-runs': { v: C.benchRunsBody, admin: true },
+  'GET /evolve/population': { v: C.populationBody, admin: true },
   'POST /evolve/strategies/:version/activate': { v: C.strategyActivateBody, admin: true },
   'GET /channels/:key/messages': { v: C.messagePage },
   'GET /channels/admin/:userId/messages': { v: C.messagePage },

@@ -85,8 +85,8 @@ function realMissions(bodies: { cmd: string; body: unknown; code: number; out: u
     async config() {
       const r = await call(['config']);
       if (r.code !== 0) throw new Error(`evolve-missions config: exit ${r.code} ${JSON.stringify(r.out)}`);
-      // the CLI's output has exactly the host CliConfig's keys
-      expect(Object.keys(r.out).sort()).toEqual(['queuedIdeas', 'revertRequests', 'settings']);
+      // the CLI's output has exactly the host CliConfig's keys (step 7: population, the C6 capability flag)
+      expect(Object.keys(r.out).sort()).toEqual(['population', 'queuedIdeas', 'revertRequests', 'settings']);
       return r.out as unknown as CliConfig;
     },
     async sync(p) {
@@ -473,7 +473,7 @@ describe('the runner loop through the real mission CLI (M12: bodies and schemas 
     expect(r.kind === 'change' && r.outcome.outcome, JSON.stringify(f.bodies.filter((b) => b.code !== 0))).toBe('live');
     expect(f.bodies.filter((b) => b.code !== 0)).toEqual([]);
     const cfg = f.bodies.find((b) => b.cmd === 'config')!;
-    expect(cfg.out).toMatchObject({ settings: null, revertRequests: [], queuedIdeas: 0 });
+    expect(cfg.out).toMatchObject({ settings: null, revertRequests: [], queuedIdeas: 0, population: true });
     const sync = f.bodies.filter((b) => b.cmd === 'sync');
     expect(sync).toHaveLength(1);
     expect(sync[0].out).toEqual({ ok: true, upserted: 1, skipped: 0 });

@@ -86,7 +86,7 @@ describe('halted and the Settings pause', () => {
 
 describe('config', () => {
   it('config: null settings without a row; revertRequests from a down vote; queuedIdeas counts only unclaimed idea missions', async () => {
-    expect(await cli(['config'])).toEqual({ code: 0, out: { settings: null, revertRequests: [], queuedIdeas: 0 } });
+    expect(await cli(['config'])).toEqual({ code: 0, out: { settings: null, revertRequests: [], queuedIdeas: 0, population: true } });
     // a resume also writes a row (with the defaults): from then on the settings are reported
     expect((await A.admin.req('POST', '/evolve/pause', { paused: false })).status).toBe(200);
     const c1 = ok(await cli(['config']));

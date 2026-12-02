@@ -46,20 +46,23 @@
  *   strategy-active                → {strategy: StrategyDto | null}
  *   strategy-list                  → {strategies: StrategyDto[]}   every version, newest first (at most 500)
  *   strategy-seed      stdin {engineerGuidance, ideaGuidance} → {ok:true, seeded: boolean}   v1 active, proposed_by 'seed', only while no row exists
- *   strategy-candidate stdin {parentVersion, engineerGuidance, ideaGuidance, rationale} → {version} | exit 1 {error:'no_such_parent'}
+ *   strategy-candidate stdin {parentVersion, engineerGuidance, ideaGuidance, rationale} → {version} | exit 1 {error:'no_such_parent'}   (step 7: any existing version may be the parent)
  *                                    proposed_by 'gm', state candidate. Each slot is cut to 4,000 characters (rationale too); NUL or a lone
  *                                    surrogate is exit 2. Not redacted here: the runner redacts before it writes (C2, capGuidance)
  *   strategy-decide    stdin {version, state:'active'|'refused', reason, bench: StrategyBench|null} → {ok:true, version, state, retired: <old active>|null}
  *                                    active: the old active → retired and the candidate → active, in one transaction. Exit 1, nothing written:
- *                                    {error:'no_such_strategy'|'not_candidate'|'cooling_off'|'parent_not_active'|'idea_changed', reason}
+ *                                    {error:'no_such_strategy'|'not_candidate'|'cooling_off'|'active_changed'|'idea_changed', reason}
  *                                    (cooling_off: a rollback less than 24 h ago, the reason starts "cooling-off:"; a refusal is never blocked)
+ *                                    step 7 (S7-R8): `bench.againstVersion` (the active at bench time) is required to promote (exit 2 without it);
+ *                                    active_changed when the active now is another version; idea_changed compares with the ACTIVE's idea guidance
+ *                                    (the step 4 error parent_not_active is gone: the parent may be any version)
  *   strategy-activate  stdin {version, by?: <admin username>} → {ok:true, strategy, retired} | exit 1 {error:'no_such_strategy'|'already_active'|
  *                                    'never_active'|'bench_running'}   the rollback, the same rule as POST /evolve/strategies/:version/activate
  *                                    (default by: the first approved admin); audited "set from the host by Claude Code"
- *   bench-start        stdin {id, strategyVersion, split, benchBase, purpose} → {ok:true, id} | exit 1 {error:'run_exists'|'no_such_strategy'} |
+ *   bench-start        stdin {id, strategyVersion, split, benchBase, purpose: cycle|manual|aa|seed (step 7)} → {ok:true, id} | exit 1 {error:'run_exists'|'no_such_strategy'} |
  *                                    {error:'cap', count}   (a third manual run of the UTC day; S4-R11)
  *   bench-result       stdin {runId, taskId, solved, failedStep, engineerSeconds, filesChanged} → {ok:true} | exit 1 {error:'no_such_run'|'run_not_running'}
- *   bench-end          stdin {runId, state:'done'|'stopped'|'error', solved, total, engineerSeconds} → {ok:true} | exit 1 (as bench-result)
+ *   bench-end          stdin {runId, state:'done'|'stopped'|'error'|'raced-out' (step 7), solved, total, engineerSeconds} → {ok:true} | exit 1 (as bench-result)
  *   bench-cached       stdin {strategyVersion, split, benchBase, maxAgeDays? (1..7, default 7)} → {run: BenchRunDto | null}   per-task results for a train run only (holdout: results null)
  *                                    the newest `done` run that ended within maxAgeDays
  *   bench-count-today  stdin {purpose} → {count}   runs of that purpose started since UTC midnight, whatever their state
@@ -87,6 +90,23 @@
  *                                    (texts at most EVOLVE_CHAT_BOUNDS: question 300, answer 600, why 200, persona 40; one over is exit 2, so the runner clips first)
  *   strategy-evidence               each mission gains outcome: kept|reverted|skipped|error|null
  *
+ * Step 7 (a population of strategies; migration 0070). Strict JSON on stdin like step 4; the runner uses these only when `config` answers
+ * `population: true` (C6: an older image has none of them):
+ *   config                          also answers population: true
+ *   bench-results      stdin {strategyVersion, benchBase, split:'train'} → {runs: BenchRunDto[]}   every `done` and `raced-out` run of that version on
+ *                                    that base, any age, newest first, at most 20, with the per-task results (S7-R10; bench-cached is unchanged: `done` only)
+ *   bench-usage        stdin {benchBase} → {weekSeconds, oneOffSeconds}   (S7-R17) weekSeconds: engineer seconds of runs started in the last 7 days (all
+ *                                    bases) that are cycle|manual in any state, or aa|seed not done; oneOffSeconds: aa|seed runs that are done on that base
+ *   population-list    stdin {benchBase} → {members: PopulationMemberDto[]}   {version, inPool, joinedAt, leftAt, leftReason, fitness, novelty,
+ *                                    trainSolved, trainTotal, engineerSeconds}; aggregates only (anti-gaming: never a descriptor or a per-task result)
+ *   population-set     stdin {benchBase, version, inPool, reason (≤ 300), fitness? (0..1), novelty? (0..1), trainSolved?, trainTotal?, engineerSeconds?}
+ *                                    → {ok:true} | exit 1 {error:'active_stays'|'no_such_strategy'}   upsert; leaving sets left_at and left_reason; the
+ *                                    active strategy can never leave
+ *   selection-record   stdin {id, benchBase, cycleId, seed, weights: [{version, fitness|null, novelty, weight}] (≤ 5), chosenVersion, neighbours: int[] (≤ 2)}
+ *                                    → {ok:true} | exit 1 {error:'no_such_strategy'}   one parent draw; the same id again changes nothing
+ *   bench-margin       stdin {benchBase, raiseTo? (2..4), flips?} → {margin: number|null, flips}   raise-only (a lower value is ignored); no raiseTo
+ *                                    and no flips only reads
+ *
  * Texts from the runner and the agents are stored verbatim (never interpreted), cut to fixed lengths (see CAPS). Every write takes the
  * mission row lock first (`select … for update`) and merges into the row it read; state changes use system actions only.
  * Strings are cut on a code-point boundary (never between the halves of a surrogate pair); NUL and lone surrogates are refused (exit 2),
@@ -110,9 +130,9 @@ import { readEffectiveHalt } from '../jobs/run-halts.ts';
 import { normalizeName } from '../auth/names.ts';
 import { readSettings, writeSettings, setPause, upsertChanges, writeRunnerStatus, revertRequests, recordRevert, revertMission, type ChangeRow,
   activeStrategy, listStrategies, seedStrategy, insertCandidate, decideStrategy, activateStrategy, startBenchRun, recordBenchResult, endBenchRun, cachedBenchRun,
-  benchRunsToday, strategyEvidence } from '../evolve-loop/store.ts';
+  benchRunsToday, strategyEvidence, benchResultRuns, benchUsage, listPopulation, setPopulationMember, recordSelection, raiseMargin } from '../evolve-loop/store.ts';
 import { SettingsIn, PauseReason } from '../evolve-loop/schemas.ts';
-import { EVOLVE_OUTCOMES, EVOLVE_ORIGINS, EVOLVE_ATTACK_OUTCOMES, EVOLVE_PAUSE_REASON_MAX, STRATEGY_SLOT_MAX, BENCH_SPLITS, BENCH_PURPOSES, EVOLVE_VERDICTS, EVOLVE_OUTCOME_RULES,
+import { EVOLVE_OUTCOMES, EVOLVE_ORIGINS, EVOLVE_ATTACK_OUTCOMES, EVOLVE_PAUSE_REASON_MAX, STRATEGY_SLOT_MAX, BENCH_SPLITS, BENCH_PURPOSES, BENCH_RUN_STATES, EVOLVE_MARGIN, EVOLVE_VERDICTS, EVOLVE_OUTCOME_RULES,
   EVOLVE_OUTCOME_DEMOS, EVOLVE_REVERT_WHY, EVOLVE_CHAT_BOUNDS, EVOLVE_OUTCOME_BOUNDS, type EvolveRunnerStatus, type EvolveSettings, type EvolveRevertWhy, type StrategyBench } from '../../../shared/contracts/src/evolve-loop.ts';
 import type { EvolveInfo, EvolveState, IdeaInfo } from '../../../web/src/data/types.ts';
 
@@ -582,7 +602,8 @@ async function config(io: CliIo) {
        and (not (m.presentation ? 'evolve') or m.presentation->'evolve'->>'state' = 'queued')
        and m.presentation->'staffing'->>'stage' = 'working'`, [TENANT])).rows[0].n as number;
   // readSettings gives the defaults with updatedAt null when no row exists (a stored row always has its time)
-  return { settings: s.updatedAt === null ? null : s, revertRequests: await revertRequests(io.pool, TENANT, 5), queuedIdeas: queued };
+  // step 7 (C6): `population: true` tells the runner these commands exist (it runs the step 4 cycle unchanged against an image without it)
+  return { settings: s.updatedAt === null ? null : s, revertRequests: await revertRequests(io.pool, TENANT, 5), queuedIdeas: queued, population: true };
 }
 
 /** What the GM's idea call may see (C1): run halts and the improve missions' titles and states; no mission text, no member data. */
@@ -661,19 +682,37 @@ const CandidateIn = z.object({ parentVersion: version, engineerGuidance: slot, i
 const count = z.number().int().min(0).max(100_000);
 const BenchIn = z.object({
   benchBase, trainSolved: count, trainTotal: count, holdoutSolved: count.nullable(), holdoutTotal: count.nullable(),
-  engineerSeconds: z.number().int().min(0).max(2 ** 31 - 1), runIds: z.array(runId).max(8),
+  engineerSeconds: z.number().int().min(0).max(2 ** 31 - 1), runIds: z.array(runId).max(8), againstVersion: version.optional(),
 }).strict() satisfies z.ZodType<StrategyBench>;
-const DecideIn = z.object({ version, state: z.enum(['active', 'refused']), reason: line(600), bench: BenchIn.nullable() }).strict();
+// step 7 (S7-R8): a promotion names the version the bench compared the candidate with (`bench.againstVersion`)
+const DecideIn = z.object({ version, state: z.enum(['active', 'refused']), reason: line(600), bench: BenchIn.nullable() }).strict()
+  .refine((b) => b.state !== 'active' || b.bench?.againstVersion !== undefined, { message: 'a promotion needs bench.againstVersion', path: ['bench', 'againstVersion'] });
 const ActivateIn = z.object({ version, by: z.string().min(1).max(80).refine(storable).optional() }).strict();
 const BenchStartIn = z.object({ id: runId, strategyVersion: version, split: z.enum(BENCH_SPLITS), benchBase, purpose: z.enum(BENCH_PURPOSES) }).strict();
 const BenchResultIn = z.object({
   runId, taskId: z.string().regex(/^[A-Za-z0-9][A-Za-z0-9_.-]{0,79}$/, 'a task id'), solved: z.boolean(), failedStep: cut(CAPS.short).nullable(),
   engineerSeconds: z.number().int().min(0).max(2 ** 31 - 1), filesChanged: z.number().int().min(0).max(100_000),
 }).strict();
-const BenchEndIn = z.object({ runId, state: z.enum(['done', 'stopped', 'error']), solved: count, total: count, engineerSeconds: z.number().int().min(0).max(2 ** 31 - 1) }).strict()
+const BenchEndIn = z.object({ runId, state: z.enum(BENCH_RUN_STATES).exclude(['running']), solved: count, total: count, engineerSeconds: z.number().int().min(0).max(2 ** 31 - 1) }).strict()
   .refine((b) => b.solved <= b.total, 'solved is more than total');
 const CachedIn = z.object({ strategyVersion: version, split: z.enum(BENCH_SPLITS), benchBase, maxAgeDays: z.number().int().min(1).max(BENCH_CACHE_DAYS).optional() }).strict();
 const PurposeIn = z.object({ purpose: z.enum(BENCH_PURPOSES) }).strict();
+// step 7: the population commands
+const frac = z.number().min(0).max(1);
+/** a text of 1..n characters that is refused (not cut) when longer: the runner clips first, as for the chat texts */
+const plain = (n: number) => z.string().min(1).max(n).refine(storable, 'contains NUL or a lone surrogate (cannot be stored)');
+const ResultsIn = z.object({ strategyVersion: version, benchBase, split: z.literal('train') }).strict();
+const UsageIn = z.object({ benchBase }).strict();
+const PopulationSetIn = z.object({
+  benchBase, version, inPool: z.boolean(), reason: plain(300), fitness: frac.optional(), novelty: frac.optional(), trainSolved: count.optional(), trainTotal: count.optional(),
+  engineerSeconds: z.number().int().min(0).max(2 ** 31 - 1).optional(),
+}).strict().refine((b) => b.trainSolved === undefined || b.trainTotal === undefined || b.trainSolved <= b.trainTotal, 'trainSolved is more than trainTotal');
+const SelectionIn = z.object({
+  id: runId, benchBase, cycleId: plain(80), seed: plain(80),
+  weights: z.array(z.object({ version, fitness: frac.nullable(), novelty: frac, weight: z.number().min(0).max(1000) }).strict()).max(5), chosenVersion: version,
+  neighbours: z.array(version).max(2),
+}).strict();
+const MarginIn = z.object({ benchBase, raiseTo: z.number().int().min(EVOLVE_MARGIN.min).max(EVOLVE_MARGIN.max).optional(), flips: z.number().int().min(0).max(1000).optional() }).strict();
 const EvidenceIn = z.object({
   since: z.string().max(40).refine((x) => Number.isFinite(Date.parse(x)), 'an ISO time'),
   excludeMissions: z.array(z.string().regex(/^M-\d{1,9}$/)).max(CAPS.list), limit: z.number().int().min(1).max(30).optional(),
@@ -701,7 +740,7 @@ async function strategyCandidate(io: CliIo) {
 async function strategyDecide(io: CliIo) {
   const b = await readJson(io, DecideIn);
   return tx(io.pool, async (c) => {
-    const r = await decideStrategy(c, TENANT, { ...b, now: io.now?.() ?? Date.now() });
+    const r = await decideStrategy(c, TENANT, { ...b, againstVersion: b.bench?.againstVersion, now: io.now?.() ?? Date.now() });
     if (r.kind === 'refused') throw refuse({ error: r.error, reason: r.reason });
     await audit(c, { tenantId: TENANT, actor: ACTOR, action: 'evolve.strategy.decide', subject: `strategy-v${b.version}`, result: 'ok', correlationId: `evolve-strategy-${b.version}`,
       detail: { state: r.state, retired: r.retired, bench: b.bench } });
@@ -759,6 +798,37 @@ async function evidence(io: CliIo) {
   return { missions: await strategyEvidence(io.pool, TENANT, { since: new Date(b.since).toISOString(), exclude: b.excludeMissions, limit: b.limit ?? 30 }) };
 }
 
+// ---- evolution step 7: the population
+
+async function benchResults(io: CliIo) {
+  const b = await readJson(io, ResultsIn);
+  return { runs: await benchResultRuns(io.pool, TENANT, b) };
+}
+async function benchUsageCmd(io: CliIo) {
+  const b = await readJson(io, UsageIn);
+  return benchUsage(io.pool, TENANT, { benchBase: b.benchBase, now: io.now?.() ?? Date.now() });
+}
+async function populationList(io: CliIo) {
+  const b = await readJson(io, UsageIn);
+  return { members: await listPopulation(io.pool, TENANT, b.benchBase) };
+}
+async function populationSet(io: CliIo) {
+  const b = await readJson(io, PopulationSetIn);
+  const r = await tx(io.pool, (c) => setPopulationMember(c, TENANT, b));
+  if (r !== 'ok') throw refuse({ error: r });
+  return { ok: true };
+}
+async function selectionRecord(io: CliIo) {
+  const b = await readJson(io, SelectionIn);
+  const r = await tx(io.pool, (c) => recordSelection(c, TENANT, b));
+  if (r !== 'ok') throw refuse({ error: r });
+  return { ok: true };
+}
+async function benchMargin(io: CliIo) {
+  const b = await readJson(io, MarginIn);
+  return tx(io.pool, (c) => raiseMargin(c, TENANT, b.benchBase, b));
+}
+
 // ---- evolution step 6: the outcome record of a live change, the chat alert
 
 const OutcomeIn = z.object({ commit: sha, outcome: EVOLVE_SHAPE.outcome }).strict();
@@ -798,10 +868,11 @@ async function chatAlert(io: CliIo) {
 const COMMANDS = 'halted | recover | next | progress <id> | finish <id> | approved <id> | file --owner <name> --text <text> | file --origin idea | '
   + 'file --origin revert --of <id> --commit <sha> (--by <user id> | --by-system evolve-outcome [--why broken|slower|console|chat|demo]) | config | signals | sync | settings-pause [--by <admin>] | settings-resume [--by <admin>] | settings-set [--by <admin>] | '
   + 'claimable | strategy-active | strategy-list | strategy-seed | strategy-candidate | strategy-decide | strategy-activate | bench-start | bench-result | bench-end | '
-  + 'bench-cached | bench-count-today | strategy-evidence | outcome <id> | chat-alert';
+  + 'bench-cached | bench-count-today | strategy-evidence | outcome <id> | chat-alert | '
+  + 'bench-results | bench-usage | population-list | population-set | selection-record | bench-margin';
 /** step 4: the commands that read one JSON object on stdin */
 const STEP4_STDIN = ['strategy-seed', 'strategy-candidate', 'strategy-decide', 'strategy-activate', 'bench-start', 'bench-result', 'bench-end', 'bench-cached',
-  'bench-count-today', 'strategy-evidence', 'outcome', 'chat-alert'];
+  'bench-count-today', 'strategy-evidence', 'outcome', 'chat-alert', 'bench-results', 'bench-usage', 'population-list', 'population-set', 'selection-record', 'bench-margin'];
 /** the commands that read one JSON object on stdin */
 export const readsStdin = (argv: string[]) => ['progress', 'finish', 'sync', 'settings-pause', 'settings-set', ...STEP4_STDIN].includes(argv[0])
   || (argv[0] === 'file' && flag(argv, '--origin') === 'idea');
@@ -839,6 +910,12 @@ export async function runCli(argv: string[], io: CliIo): Promise<CliResult> {
     else if (cmd === 'strategy-evidence') out = await evidence(io);
     else if (cmd === 'outcome') out = await outcome(argv, io);
     else if (cmd === 'chat-alert') out = await chatAlert(io);
+    else if (cmd === 'bench-results') out = await benchResults(io);
+    else if (cmd === 'bench-usage') out = await benchUsageCmd(io);
+    else if (cmd === 'population-list') out = await populationList(io);
+    else if (cmd === 'population-set') out = await populationSet(io);
+    else if (cmd === 'selection-record') out = await selectionRecord(io);
+    else if (cmd === 'bench-margin') out = await benchMargin(io);
     else throw usage(`commands: ${COMMANDS}`);
     return { code: 0, out };
   } catch (e) {

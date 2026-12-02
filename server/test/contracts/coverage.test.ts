@@ -34,7 +34,7 @@ import { insertMissionRefs } from '../c83-refs.ts';
 import { saveTrajectory } from '../../src/trajectory/recorder.ts';
 import { TRAJECTORIES } from '../phaseA/trajectory-fixtures.ts';
 import { runFixture } from '../phaseA/trajectory-executor.ts';
-import { upsertChanges, writeRunnerStatus, recordRevert, seedStrategy, insertCandidate, decideStrategy, startBenchRun, recordBenchResult, endBenchRun } from '../../src/evolve-loop/store.ts';
+import { upsertChanges, writeRunnerStatus, recordRevert, seedStrategy, insertCandidate, decideStrategy, startBenchRun, recordBenchResult, endBenchRun, setPopulationMember, raiseMargin, recordSelection } from '../../src/evolve-loop/store.ts';
 const ST = { baseline: 'No change: keep the current chart as it is.', expectedCost: 'No added cost is expected in this test.' }; // c64: every proposal states a baseline and its expected cost
 
 /**
@@ -694,11 +694,21 @@ describe('API coverage run', () => {
           await startBenchRun(c, 't-1', { id: `cov-${v}-holdout`, strategyVersion: v, split: 'holdout', benchBase: base, purpose: 'cycle' });
           await recordBenchResult(c, 't-1', { runId: `cov-${v}-holdout`, taskId: 'T-9', solved: true, failedStep: null, engineerSeconds: 100, filesChanged: 1 });
           await endBenchRun(c, 't-1', { runId: `cov-${v}-holdout`, state: 'done', solved: 1, total: 1, engineerSeconds: 100 });
-          await decideStrategy(c, 't-1', { version: v, state: 'active', reason: 'train +1, no regression', bench: bench([`cov-${v}-train`, `cov-${v}-holdout`]), now: Date.now() });
+          await decideStrategy(c, 't-1', { version: v, state: 'active', reason: 'train +1, no regression', bench: { ...bench([`cov-${v}-train`, `cov-${v}-holdout`]), againstVersion: parent }, againstVersion: parent, now: Date.now() });
         });
       }
       await call(admin, 'GET', '/evolve/strategies', '/evolve/strategies');
       await call(admin, 'GET', '/evolve/bench-runs', '/evolve/bench-runs');
+      // step 7: the population (a member row, a margin and a draw on the newest run's base)
+      await tx(t.app.db, async (c) => {
+        await setPopulationMember(c, 't-1', { benchBase: base, version: 2, inPool: true, reason: 'seeded', fitness: 0.5, novelty: 0.5, trainSolved: 1, trainTotal: 2, engineerSeconds: 500 });
+        await setPopulationMember(c, 't-1', { benchBase: base, version: 1, inPool: false, reason: 'lowest score' });
+        await raiseMargin(c, 't-1', base, { raiseTo: 3, flips: 1 });
+        // live counts: the changes of step 3's block, recorded as built with strategy v2
+        await c.query(`update evolve_changes set strategy_version = 2 where tenant_id = 't-1' and mission_id is not null`);
+        await recordSelection(c, 't-1', { id: 'cov-sel-1', benchBase: base, cycleId: 'cov-cycle', seed: 'cov-cycle', weights: [{ version: 2, fitness: 0.5, novelty: 0.5, weight: 1 }], chosenVersion: 2, neighbours: [1] });
+      });
+      await call(admin, 'GET', '/evolve/population', '/evolve/population');
       await call(admin, 'POST', '/evolve/strategies/:version/activate', '/evolve/strategies/2/activate');
       // lastRollbackAt is set now, in every settings answer
       await call(admin, 'PUT', '/evolve/settings', '/evolve/settings', { body: { selfImproveEnabled: true, benchCyclesPerDay: 2 } });

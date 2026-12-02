@@ -53,7 +53,7 @@ describe('strategy-seed, strategy-active, strategy-list, strategy-candidate', ()
     expect(await cli(['strategy-activate'], { version: v2 })).toEqual({ code: 1, out: { error: 'never_active' } });
     expect(await cli(['strategy-activate'], { version: 1 })).toEqual({ code: 1, out: { error: 'already_active' } });
     expect(await cli(['strategy-activate'], { version: 9 })).toEqual({ code: 1, out: { error: 'no_such_strategy' } });
-    ok(await cli(['strategy-decide'], { version: v2, state: 'active', reason: 'better', bench: null }));
+    ok(await cli(['strategy-decide'], { version: v2, state: 'active', reason: 'better', bench: { benchBase: BASE, trainSolved: 1, trainTotal: 2, holdoutSolved: null, holdoutTotal: null, engineerSeconds: 0, runIds: [], againstVersion: 1 } }));
     expect((await cli(['strategy-activate'], { version: 1, by: 'Nobody' })).code).toBe(2);
     const r = ok(await cli(['strategy-activate'], { version: 1, by: 'Luca' }));
     expect(r).toMatchObject({ ok: true, retired: v2, strategy: { version: 1, state: 'active' } });
@@ -195,7 +195,7 @@ describe('claimable, config, settings-set, sync', () => {
     expect((await cli(['settings-set'], { lastRollbackAt: null })).code).toBe(2);
     ok(await cli(['settings-set'], { selfImproveEnabled: true, benchCyclesPerDay: 2 }));
     const c = ok(await cli(['config']));
-    expect(Object.keys(c).sort()).toEqual(['queuedIdeas', 'revertRequests', 'settings']);
+    expect(Object.keys(c).sort()).toEqual(['population', 'queuedIdeas', 'revertRequests', 'settings']); // step 7 added population: true
     expect(c.settings).toMatchObject({ selfImproveEnabled: true, benchCyclesPerDay: 2, lastRollbackAt: null });
   });
 
@@ -209,7 +209,7 @@ describe('claimable, config, settings-set, sync', () => {
   });
 
   it('readsStdin: every step 4 command with a JSON body reads stdin; claimable, strategy-active and strategy-list do not', async () => {
-    for (const c of ['strategy-seed', 'strategy-candidate', 'strategy-decide', 'strategy-activate', 'bench-start', 'bench-result', 'bench-end', 'bench-cached', 'bench-count-today', 'strategy-evidence']) {
+    for (const c of ['strategy-seed', 'strategy-candidate', 'strategy-decide', 'strategy-activate', 'bench-start', 'bench-result', 'bench-end', 'bench-cached', 'bench-count-today', 'strategy-evidence', 'bench-results', 'bench-usage', 'population-list', 'population-set', 'selection-record', 'bench-margin']) {
       expect(readsStdin([c]), c).toBe(true);
     }
     for (const c of ['claimable', 'strategy-active', 'strategy-list', 'config', 'halted']) expect(readsStdin([c]), c).toBe(false);
