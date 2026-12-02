@@ -374,9 +374,10 @@ function fakeRunner(plan: Plan = {}) {
     async injectDefect() { throw new Error('not in this test'); },
     async restoreLine() { throw new Error('not in this test'); },
     // ---- step 4 (Task 5): the bench (git, the Guard and the trees are fakes; the CLI is real) ----
-    async benchTasks() { return { benchBase: BASE, built: '2026-11-29T00:00:00Z', tasks: plan.benchTasks ?? [], skipped: [], dropTests: [] }; },
-    // step 7 (S7-R9): no tasks-v1.json in this fake
-    async benchTasksV1() { return null; },
+    // step 7 (S7-R14; final review F4): the rebuilt v2 set, and a tasks-v1.json beside it (here the same tasks, so the forbidden names and
+    // the evidence start do not move); the step 4 path ignores both, the population path needs both (it fails closed without)
+    async benchTasks() { return { benchBase: BASE, built: '2026-11-29T00:00:00Z', tasks: plan.benchTasks ?? [], skipped: [], dropTests: [], version: 2 }; },
+    async benchTasksV1() { return { benchBase: BASE, built: '2026-11-29T00:00:00Z', tasks: plan.benchTasks ?? [], skipped: [], dropTests: [] }; },
     async benchPrepare(o) { attemptNow = 1; return { changeDir: `/bench/${o.run}/${o.task}`, sha: shaOf(7) }; },
     async benchJudgeCommit() { return shaOf(8); },
     async guardTest(ref, scripts, serverTests) {
