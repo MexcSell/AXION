@@ -7,12 +7,12 @@
   console / chat drop >= 1.0 → `reverted` (a revert mission files itself). Daily chat check on live. Persona A/B cap 4/day;
   brake: > 4 errors in the last 8 turns the outcome check off. Settings › Evolution: outcome check **on**, chat check **on**.
 - Exit checks 1-6 passed (slowdown reverted M-209→M-210; M-216 kept; chat break reverted M-214→M-215 drop 2.22; switch;
-  safety; 2 h watch 120/120, M-216..M-218 kept). Exit fixes S6-R19 (gm-chat +750 ms), S6-R20 (chat break lock mode only),
+  safety; 2 h watch 120/120, M-216..M-219 kept). Exit fixes S6-R19 (gm-chat +750 ms), S6-R20 (chat break lock mode only),
   S6-R21 (grounded persona questions, roster facts, rubric). F-1 done by the runner as M-217.
 - Demos: `axion-evolve file --owner admin --text …` first, then `once --inject-slowdown|--inject-chat-break` (exit 5 = nothing queued).
 - Server vitest on this host: always `--maxWorkers=4` (role axion 45 connections, shared with live).
 - **Open for the owner:** TOKEN1 carries live chat AND all runner model work (weekly limit hit 2026-12-02 00:00Z): second
-  account, lower cap, or accept. Audit anchors not scheduled since 2026-11-24. GM context holds only the newest 40 missions.
+  account, lower cap, or accept. Audit anchors not scheduled since 2026-11-24. GM context holds only the newest 40 missions. Regression list lacks the 5 scripts of M-214..M-219 (step 7 first commit, needs install).
 - Ledger: `/home/luca/AXION-s6/.superpowers/sdd/2026-12-01-step6-plan/progress.md`. Next: step 7 (population of strategies + novelty
   archive), prep notes `.superpowers/sdd/step7-prep/notes.md`.
 

@@ -77,7 +77,8 @@ Everything on: ideas, the outcome check, the daily chat check, the attacker, sel
 From 05:57Z to 07:57Z a probe asked live for its health once a minute (`step6-evidence/watch-probe.log`).
 
 - **Live stayed up:** 120 of 120 probes got 200 from both the front and the slot API. Live moved from `be199ab5` through
-  `d1575767`, `a12c3dbb` and `8148b995`, and every switch went through without a failed probe.
+  `d1575767`, `a12c3dbb` and `8148b995` with no failed probe across those three switches (M-219's switch at 07:56:36Z came
+  after the last probe at 07:56:15Z; its own Guard watch passed).
 - **What the runner did on its own:**
 
 | Mission | What | Proof / attacker | Live | Outcome (worst journey) |
@@ -90,7 +91,7 @@ From 05:57Z to 07:57Z a probe asked live for its health once a minute (`step6-ev
 
 - **Nothing went wrong:** no rollback, no failed deploy, rolled back in a row 0, no anti-churn block, no pause, the brake
   stayed off (0 errors in the last 8 measurements), and every measurement copy was cleaned up (no container, network or volume
-  left). 7 of the 48 changes allowed today were used.
+  left). 8 changes went live today (UTC); the runner's daily count stood at 6 of 48.
 - I read every agent commit before merging (M-216 to M-219): none touches a protected path; each adds its own browser script.
 
 ## Rulings I made on your behalf (each: what it costs if wrong)
@@ -106,12 +107,17 @@ From 05:57Z to 07:57Z a probe asked live for its health once a minute (`step6-ev
 
 ## Open (follow-ups)
 
-- **F-1 is done** (M-217, during the watch): the GM-chat journey's "sent" marker no longer matches the pending bubble, so a
-  change that breaks chat posting now fails the journey (`reverted`) instead of timing out as `error`. The file is not protected,
+- **F-1 is done** (M-217, during the watch): the GM-chat journey's "sent" marker no longer matches the pending bubble. Before,
+  a change that broke chat posting still passed the journey (the pending bubble carried the marker), so it was `kept`. Now a
+  failed send removes the bubble, the journey's wait for the marker times out, the journey fails, and rule 1 reverts it. The file is not protected,
   so the runner built it, proved it with a browser script, and the Guard shipped it; no install was needed.
 - **GM miscounts missions.** The GM's company data holds only the newest 40 missions, so asked "how many missions are open or
   finished" it said 23 completed and 14 failed; the truth is 52 and 22. A good first request for the runner.
 - **Audit anchors** were last written on 2026-11-24 and cover only row 1: anchoring is a manual command (`audit:anchor`) and
   nothing runs it. The chain itself verifies.
 - **TOKEN1 capacity** (I4): a second account for the runner, a lower daily cap, or accept.
+- **Regression list:** the browser scripts the runner added after the last install (`api-chat-sent-pending.mjs`, which guards
+  F-1, `api-missions-success-error.mjs`, `help-chunk-error.mjs`, `api-skill-compare-stale.mjs`, `api-missions-empty-icon-hidden.mjs`)
+  are not yet in `evolve/e2e-scripts.txt`, so later changes are not checked against them. The list is protected; it goes in with
+  the next install (step 7's first commit).
 - Minors parked in the ledger: M39–M46 (see `.superpowers/sdd/2026-12-01-step6-plan/progress.md`).
