@@ -9,6 +9,7 @@
 //    lineage with one edge per child (v2 refused: a faded leaf), the last draw with the chosen version marked and the seed in mono, M and the
 //    flips, no "saturated" note; three ? helps; no entry animation under reduced motion; the page still fits 1440×900 with the full scorecard;
 //  - a mocked worst case (5 in the pool, an archive, a long lineage, live counts, a saturated margin): the "Show all" toggle adds the archive,
+//    a decided version without a pool row reads "not in the pool" in its tooltip (a candidate: "not scored on this bench base"),
 //    every child keeps exactly one edge, and nothing in the card is clipped or scrolls at 1440×900;
 //  - a failed read: role=alert with Retry; no read before the click; the Retry click itself re-reads and the card recovers;
 //  - a 403 (the server's answer for anyone but an administrator): no switch, no card, no alert; a real member gets 403 and sees neither;
@@ -160,6 +161,10 @@ try {
   await all.click();
   const w1 = await edgeCheck().catch((e) => ({ ok: false, err: String(e) }));
   check('Wide: Show all shows all 11 versions with 10 edges, one per child', w1.ok && w1.nodes === 11 && w1.edges === 10 && (await all.getAttribute('aria-pressed')) === 'true', JSON.stringify(w1));
+  // final review F3: a decided version with no population row is "not in the pool"; "not scored on this bench base" only when nothing is known (a candidate)
+  const tip = async (v) => ((await lineage.locator(`[data-node="${v}"] > title`).first().textContent({ timeout: 2000 }).catch(() => '')) ?? '');
+  check('Wide: the tooltip of a refused version with no pool row (v8) says "not in the pool", never "not scored"', /not in the pool/.test(await tip(8)) && !/not scored/.test(await tip(8)), await tip(8));
+  check('Wide: the tooltip of a candidate with no pool row (v11) says "not scored on this bench base"', /not scored on this bench base/.test(await tip(11)), await tip(11));
   check('Wide: refused versions out of the pool are faded (v2, v8, v9, v10), a refused pool member is not (v5)', (await lineage.locator('[data-faded]').evaluateAll((ns) => ns.map((n) => n.getAttribute('data-node')).sort().join(','))) === '10,2,8,9' && (await lineage.locator('[data-node="5"][data-faded]').count()) === 0,
     await lineage.locator('[data-faded]').evaluateAll((ns) => ns.map((n) => n.getAttribute('data-node')).join(',')).catch(() => ''));
   check('Wide: saturated note (margin 4 > 3 unsolved of the active)', /saturated/i.test(await text(card.locator('[data-population-saturated]'))) && /4/.test(await text(card.locator('[data-population-saturated]'))) && /3 unsolved/.test(await text(card.locator('[data-population-saturated]'))), await text(card.locator('[data-population-saturated]')));
