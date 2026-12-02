@@ -60,6 +60,7 @@ api-reassign-capabilities-retry.mjs
 api-mentoring-error-scope.mjs
 api-approval-quality-window-error.mjs
 api-missions-empty-add-title.mjs
+api-missions-empty-add-describedby.mjs
 
 # Evolution step 6: the journey markers the outcome check measures (api-journey-markers.mjs) and the Outcome section of Settings › Evolution
 api-journey-markers.mjs
