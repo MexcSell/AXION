@@ -8,9 +8,10 @@ import { lintMigration } from './migration-lint.ts';
 import { runCli } from '../src/cli/evolve-missions.ts';
 import {
   seedStrategy, insertCandidate, decideStrategy, startBenchRun, recordBenchResult, endBenchRun, cachedBenchRun, benchResultRuns, benchUsage, listPopulation, setPopulationMember,
-  readMargin, raiseMargin, recordSelection, listSelections, liveByVersion,
+  readMargin, raiseMargin, recordSelection, listSelections, liveByVersion, activateStrategy,
 } from '../src/evolve-loop/store.ts';
 import { EVOLVE_MARGIN } from '../../shared/contracts/src/evolve-loop.ts';
+import type { BenchPurpose } from '../../shared/contracts/src/evolve-loop.ts';
 
 // Evolution step 7, task 2: migration 0070 and the population store.
 const MIG = join(dirname(fileURLToPath(import.meta.url)), '..', 'migrations');
@@ -236,6 +237,27 @@ describe('population', () => {
     expect(first).toMatchObject({ cycle_id: 'cycle-0', seed: 'cycle-0', weights, chosen_version: v2, neighbours: [1] });
     expect(last[0]).toMatchObject({ benchBase: BASE, cycleId: 'cycle-11', seed: 'cycle-11', chosenVersion: 1, neighbours: [], weights });
     expect(await cli(['selection-record'], { id: 'sel-x', benchBase: BASE, cycleId: 'c', seed: 's', weights, chosenVersion: 99, neighbours: [] })).toEqual({ code: 1, out: { error: 'no_such_strategy' } });
+  });
+});
+
+describe('rollback busy guard (final review F5)', () => {
+  it('a running aa or seed run blocks a rollback like a cycle run; a manual one or one older than 12 h does not', async () => {
+    await setup();
+    await tx(t.pool, (c) => seedStrategy(c, TENANT, G));
+    const v2 = await cand(1);
+    await tx(t.pool, (c) => decideStrategy(c, TENANT, { version: v2, state: 'active', reason: 'better', bench: null, againstVersion: 1, now: Date.now() }));
+    const activate = () => tx(t.pool, (c) => activateStrategy(c, TENANT, 1, { name: 'Luca' }));
+    for (const purpose of ['aa', 'seed', 'cycle']) {
+      await tx(t.pool, (c) => startBenchRun(c, TENANT, { id: `busy-${purpose}`, strategyVersion: v2, split: 'train', benchBase: BASE, purpose: purpose as BenchPurpose }));
+      expect((await activate()).kind, purpose).toBe('busy');
+      expect(await states()).toEqual(['v1:retired', `v${v2}:active`]);
+      await tx(t.pool, (c) => endBenchRun(c, TENANT, { runId: `busy-${purpose}`, state: 'stopped', solved: 0, total: 0, engineerSeconds: 0 }));
+    }
+    await tx(t.pool, (c) => startBenchRun(c, TENANT, { id: 'busy-old-aa', strategyVersion: v2, split: 'train', benchBase: BASE, purpose: 'aa' }));
+    await t.pool.query(`update evolve_bench_runs set started_at = now() - interval '13 hours' where id = 'busy-old-aa'`);
+    await tx(t.pool, (c) => startBenchRun(c, TENANT, { id: 'busy-manual', strategyVersion: v2, split: 'train', benchBase: BASE, purpose: 'manual' }));
+    expect((await activate()).kind).toBe('ok');
+    expect(await states()).toEqual(['v1:active', `v${v2}:retired`]);
   });
 });
 

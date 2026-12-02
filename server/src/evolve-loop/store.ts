@@ -366,7 +366,7 @@ export async function decideStrategy(c: Tx, tenant: string, d: { version: number
   return { kind: 'ok', state: 'active', retired: active.version as number };
 }
 
-/** A cycle's bench run started less than this long ago and still `running` blocks a rollback (an older one was left behind by a crash). */
+/** A self-improvement bench run (cycle, aa, seed) started less than this long ago and still `running` blocks a rollback (an older one was left behind by a crash). */
 export const BENCH_RUNNING_MAX_MS = 12 * 3_600_000;
 
 export type ActivateResult = { kind: 'ok'; retired: number | null; strategy: StrategyDto } | { kind: 'unknown' | 'never_active' | 'already_active' | 'busy' };
@@ -374,7 +374,7 @@ export type ActivateResult = { kind: 'ok'; retired: number | null; strategy: Str
 /**
  * The rollback (S4-R17), in the caller's transaction: only to a version that was active before (`canActivate`). The current active is
  * retired and the target becomes active; `last_rollback_at` is set (it starts the 24 h cooling-off of promotions; settings' updated_by and
- * updated_at are left alone). `busy` while a self-improvement cycle's bench run is `running` (C9). The caller audits.
+ * updated_at are left alone). `busy` while a self-improvement bench run (a cycle's, or step 7's one-off `aa`/`seed`) is `running` (C9). The caller audits.
  */
 export async function activateStrategy(c: Tx, tenant: string, version: number, by: { name: string }): Promise<ActivateResult> {
   await lockStrategies(c, tenant);
@@ -382,7 +382,7 @@ export async function activateStrategy(c: Tx, tenant: string, version: number, b
   if (!t) return { kind: 'unknown' };
   if (t.state === 'active') return { kind: 'already_active' };
   if (!canActivate(t)) return { kind: 'never_active' };
-  const busy = (await c.query(`select 1 from evolve_bench_runs where tenant_id = $1 and purpose = 'cycle' and state = 'running' and started_at > now() - make_interval(secs => $2) limit 1`,
+  const busy = (await c.query(`select 1 from evolve_bench_runs where tenant_id = $1 and purpose in ('cycle', 'aa', 'seed') and state = 'running' and started_at > now() - make_interval(secs => $2) limit 1`,
     [tenant, BENCH_RUNNING_MAX_MS / 1000])).rowCount;
   if (busy) return { kind: 'busy' };
   const old = (await c.query(`update evolve_strategies set state = 'retired' where tenant_id = $1 and state = 'active' returning version`, [tenant])).rows[0];
