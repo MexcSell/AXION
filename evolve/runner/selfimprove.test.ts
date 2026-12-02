@@ -966,22 +966,22 @@ test('step 7: one-off: A/A twice, then the margin, then seeding, one run per tic
   // the margin right after the second A/A run: 1 flip → M = max(2, 1) = 2, sent with the flips (raise-only)
   assert.deepEqual(f.marginCalls, [{ benchBase: BASE, raiseTo: 2, flips: 1 }]);
   assert.equal(f.popSets.length, 0, 'the active joins the pool last');
-  // seeding, newest first: v3, then v1 (v4 is a candidate, v2 the active)
+  // seeding (final review F2): the versions that were ever active first (v1), then the refused ones (v3); v4 is a candidate, v2 the active
   assert.deepEqual(await popTick(f), { kind: 'self-improve', outcome: 'one-off', oneOff: 'ran' });
-  assert.deepEqual(starts().slice(2), ['v3:train:seed']);
-  assert.deepEqual(f.popSets.map((p) => [p.version, p.inPool, p.fitness, p.trainSolved, p.trainTotal, p.engineerSeconds]), [[3, true, 0.5, 1, 2, 120]]);
+  assert.deepEqual(starts().slice(2), ['v1:train:seed']);
+  assert.deepEqual(f.popSets.map((p) => [p.version, p.inPool, p.fitness, p.trainSolved, p.trainTotal, p.engineerSeconds]), [[1, true, 0.5, 1, 2, 120]]);
   assert.deepEqual(await popTick(f), { kind: 'self-improve', outcome: 'one-off', oneOff: 'ran' });
-  assert.deepEqual(starts().slice(3), ['v1:train:seed']);
+  assert.deepEqual(starts().slice(3), ['v3:train:seed']);
   // the active's holdout, then the active joins with its merged A/A result (both train tasks solved in either run)
   assert.deepEqual(await popTick(f), { kind: 'self-improve', outcome: 'one-off', oneOff: 'ran' });
   assert.deepEqual(starts().slice(4), ['v2:holdout:seed']);
-  assert.deepEqual(f.popSets.map((p) => [p.version, p.fitness, p.trainSolved, p.trainTotal, p.engineerSeconds]), [[3, 0.5, 1, 2, 120], [1, 0.5, 1, 2, 120], [2, 1, 2, 2, 120]]);
+  assert.deepEqual(f.popSets.map((p) => [p.version, p.fitness, p.trainSolved, p.trainTotal, p.engineerSeconds]), [[1, 0.5, 1, 2, 120], [3, 0.5, 1, 2, 120], [2, 1, 2, 2, 120]]);
   for (const p of f.popSets) {
     assert.ok(p.inPool && typeof p.novelty === 'number' && p.novelty >= 0 && p.novelty <= 1, JSON.stringify(p));
     assert.ok(p.reason.length >= 1 && p.reason.length <= 300 && !FORBIDDEN_TEXT.some((x) => p.reason.includes(x)), p.reason);
   }
   // the one-off lines: margin, two joins, the active's join, done; no task id; no self-improve line (P7: not the day's cycle)
-  assert.deepEqual(popLines(f.history).map((e) => [e.outcome, e.version ?? null]), [['margin', 2], ['joined', 3], ['joined', 1], ['joined', 2], ['done', null]]);
+  assert.deepEqual(popLines(f.history).map((e) => [e.outcome, e.version ?? null]), [['margin', 2], ['joined', 1], ['joined', 3], ['joined', 2], ['done', null]]);
   assert.deepEqual([popLines(f.history)[0].margin, popLines(f.history)[0].flips], [2, 1]);
   assert.ok(!FORBIDDEN_TEXT.some((x) => JSON.stringify(popLines(f.history)).includes(x)));
   assert.equal(cycleLines(f.history).length, 0);
@@ -1010,15 +1010,15 @@ test('step 7: one-off continues after a restart: A/A run 1 done (CLI state and h
   assert.equal(await oneOffStep(f.fx, SET()), 'ran');
   assert.deepEqual(f.benchStarts.map((b) => [b.strategyVersion, b.split, b.purpose]), [[2, 'train', 'aa']]);
   assert.deepEqual(f.marginCalls, [{ benchBase: BASE, raiseTo: 2, flips: 0 }]);
-  // a fresh process with the margin set: the next missing item is v3's seed run
+  // a fresh process with the margin set: the next missing item is v1's seed run (final review F2: ever active first)
   const g = fake({ active: V2, list: LIST, runs: f.runs, margin: f.margin });
   assert.equal(await oneOffStep(g.fx, SET()), 'ran');
-  assert.deepEqual(g.benchStarts.map((b) => [b.strategyVersion, b.purpose]), [[3, 'seed']]);
-  // a version that already has a complete train run on the base joins without a new run (v1: an old cycle run)
-  const h = fake({ active: V2, list: LIST, runs: [...g.runs, runRow({ id: 'b20261128090000-cccccc', v: 1, purpose: 'cycle', solved: ['t148'] })], margin: f.margin, members: g.members, storeCached: true });
+  assert.deepEqual(g.benchStarts.map((b) => [b.strategyVersion, b.purpose]), [[1, 'seed']]);
+  // a version that already has a complete train run on the base joins without a new run (v3: an old cycle run)
+  const h = fake({ active: V2, list: LIST, runs: [...g.runs, runRow({ id: 'b20261128090000-cccccc', v: 3, purpose: 'cycle', solved: ['t148'] })], margin: f.margin, members: g.members, storeCached: true });
   assert.equal(await oneOffStep(h.fx, SET()), 'ran');
-  assert.deepEqual(h.benchStarts.map((b) => [b.strategyVersion, b.split, b.purpose]), [[2, 'holdout', 'seed']], 'v1 joined from its earlier run; the holdout is the next run');
-  assert.deepEqual(h.popSets.map((p) => [p.version, p.fitness]), [[1, 0.5], [2, 1]]);
+  assert.deepEqual(h.benchStarts.map((b) => [b.strategyVersion, b.split, b.purpose]), [[2, 'holdout', 'seed']], 'v3 joined from its earlier run; the holdout is the next run');
+  assert.deepEqual(h.popSets.map((p) => [p.version, p.fitness]), [[3, 0.5], [2, 1]]);
   // a rollback during the A/A runs: completion is read for the CURRENT active (v1): v2's A/A runs never count as v1's
   const r = fake({ active: { ...ACTIVE, version: 1 }, list: LIST.map((x) => (x.version === 1 ? { ...x, state: 'active' } : x.version === 2 ? { ...x, state: 'retired' } : x)), runs: [done] });
   assert.equal(await oneOffStep(r.fx, SET()), 'ran');
@@ -1731,4 +1731,16 @@ test('step 7 (final review I1): when the one-off goes over in this process, the 
   assert.equal(await popTick(f), null, 'the day\'s cycle is used');
   assert.ok(f.members.some((m) => m.version === 1 && m.inPool), JSON.stringify(f.popSets.map((p) => [p.version, p.reason])));
   assert.deepEqual(f.benchStarts.map((b) => [b.strategyVersion, b.split, b.purpose]), [[1, 'holdout', 'seed']]);
+});
+
+test('step 7 (final review F2): seeding takes the versions that were ever active first (v1 always), then the refused ones, newest first within each, at most 3', async () => {
+  // two refused versions newer than v3: the old newest-first order would seed v6, v5, v3 and never v1
+  const list = [row(6, 'refused', 'Name the risk of each change in one line before you write it.'), row(5, 'refused', 'Keep the diff under fifty lines and explain any larger one.'), ...LIST];
+  const f = fake({ active: V2, list, margin: { margin: 2, flips: 0 }, runs: AA2(), storeCached: true });
+  for (let i = 0; i < 3; i++) assert.equal(await oneOffStep(f.fx, SET()), 'ran');
+  assert.deepEqual(f.benchStarts.map((b) => `v${b.strategyVersion}:${b.purpose}`), ['v1:seed', 'v6:seed', 'v5:seed']);
+  // then the active's holdout and its join: v3 (the oldest refused) and v4 (a candidate) stay out
+  assert.equal(await oneOffStep(f.fx, SET()), 'ran');
+  assert.deepEqual(f.benchStarts.map((b) => `v${b.strategyVersion}:${b.split}`).slice(3), ['v2:holdout']);
+  assert.deepEqual(f.popSets.map((p) => p.version), [1, 6, 5, 2]);
 });

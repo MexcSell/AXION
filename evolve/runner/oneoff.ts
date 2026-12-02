@@ -1,8 +1,9 @@
 // Evolution step 7 (Task 4a, design §5.2, §5.5, §6; rulings S7-R12, S7-R13, S7-R17, S7-R19): the one-off go-live work on a new bench
 // base, one bench run per idle tick, before any population cycle:
 //   the active's two A/A runs (train, purpose `aa`) → the promotion margin M = nextMargin(flips) (`bench-margin`, raise-only) →
-//   seeding (purpose `seed`): a train run of every version in `strategy-list` that is not a candidate and not the active, newest
-//   first, at most 3, each joining the pool (`population-set`) → one holdout run of the active → the active joins the pool with
+//   seeding (purpose `seed`): a train run of every version in `strategy-list` that is not a candidate and not the active, at most 3:
+//   the versions that were ever active first (v1 always), then the refused ones, newest first within each (final review F2), each
+//   joining the pool (`population-set`) → one holdout run of the active → the active joins the pool with
 //   its merged A/A result (the last write: the one-off work is over once the margin is set and the active is a pool member).
 // Completion is read from the mission CLI on every call (`bench-margin`, `population-list`, `bench-results`, `bench-cached`),
 // never from runner-history, so a restart continues with the next missing item and never repeats a completed one.
@@ -358,7 +359,11 @@ export async function oneOffStep(fx: RunnerEffects, set: BenchTaskSet): Promise<
     };
     let started = false;
     const onStart = () => { started = true; };
-    const targets = list.filter((s) => s.state !== 'candidate' && s.version !== active.version).sort((a, b) => b.version - a.version).slice(0, 3);
+    // final review F2: the versions that were ever active (any state but candidate and refused: the seed v1, retired ones) first, then
+    // the refused ones; newest first within each group; never the active; at most 3 (so v1 is always seeded, however many refusals)
+    const everActive = (x: { state: string }) => x.state !== 'candidate' && x.state !== 'refused';
+    const targets = list.filter((s) => s.state !== 'candidate' && s.version !== active.version)
+      .sort((a, b) => Number(everActive(b)) - Number(everActive(a)) || b.version - a.version).slice(0, 3);
 
     // ---- the A/A's margin, once both runs exist (a failed write waits: never a third A/A run) ----
     if (margin.margin === null && aa.length >= 2 && !(await writeMargin(flips(perTaskOf(aa[0]), perTaskOf(aa[1]))))) return 'skipped';
@@ -387,7 +392,7 @@ export async function oneOffStep(fx: RunnerEffects, set: BenchTaskSet): Promise<
       return 'ran';
     }
 
-    // ---- seeding: the train runs (newest first, at most 3); a version with a complete train run here joins without a new run ----
+    // ---- seeding: the train runs (ever active first, then refused; newest first in each; at most 3); a version with a complete train run here joins without a new run ----
     for (const t of targets) {
       if (has(t.version)) continue;
       const rs = await runsOf(t.version);
