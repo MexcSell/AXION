@@ -465,9 +465,18 @@ function MessageDetails({ close, props }: DialogComponentProps<{ message: { id: 
   const msg = props.message;
   if (!msg) return <Missing close={close} />;
   const name = (id: string) => (id.startsWith('human:') ? 'User · HUMAN' : AGENT_BY_ID[id]?.name ?? id);
+  // claim the copy only once the clipboard accepted it; a missing clipboard (TypeError) or a refused write asks the user to copy by hand
+  const copy = async (text: string, done: string, fallback: string) => {
+    try {
+      await navigator.clipboard.writeText(text);
+      toast({ tone: 'success', title: done });
+    } catch {
+      toast({ tone: 'info', title: fallback });
+    }
+  };
   return (
     <Modal title="Message details" icon={Info} dialogId="DL-16" onClose={close}
-      footer={<><button className="btn" onClick={() => { navigator.clipboard?.writeText(msg.text); toast({ tone: 'success', title: 'Copied' }); }}><Copy size={14} />Copy</button><button className="btn" onClick={() => { navigator.clipboard?.writeText(msg.id); toast({ tone: 'success', title: 'Trace ID copied' }); }}>Copy trace</button><button className="btn primary" onClick={close}>Close</button></>}>
+      footer={<><button className="btn" onClick={() => void copy(msg.text, 'Copied', 'Select the message text to copy it')}><Copy size={14} />Copy</button><button className="btn" onClick={() => void copy(msg.id, 'Trace ID copied', 'Select the message ID to copy it')}>Copy trace</button><button className="btn primary" onClick={close}>Close</button></>}>
       <dl className="kv">
         <dt>Author</dt><dd>{name(msg.from)}</dd><dt>Recipient</dt><dd>{name(msg.to)}</dd><dt>Kind</dt><dd style={{ textTransform: 'uppercase' }}>{msg.kind}</dd>
         <dt>Time</dt><dd>{clock(msg.agoMin, msg.ts)}</dd><dt>Task</dt><dd className="mono">{msg.taskId ?? '—'}</dd><dt>Reply to</dt><dd className="mono">{msg.replyTo ?? '—'}</dd><dt>Message ID</dt><dd className="mono">{msg.id}</dd>
