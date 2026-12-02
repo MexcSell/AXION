@@ -139,6 +139,8 @@ export type OneOffResult = 'done' | 'ran' | 'stopped' | 'skipped';
 
 /** the bases whose one-off work this runner saw done (in memory: after a restart it is read again from the CLI) */
 const doneBases = new WeakMap<RunnerEffects, Set<string>>();
+/** the one-off runs of this process that did not complete, per UTC day and purpose (a run whose bench-end threw has no end line) */
+const notDoneToday = new WeakMap<RunnerEffects, Map<string, number>>();
 /** a purpose waiting for the next UTC day (S7-R12), so a waiting tick reads no CLI */
 const waitingDay = new WeakMap<RunnerEffects, { base: string; day: string }>();
 
@@ -261,20 +263,25 @@ export async function oneOffStep(fx: RunnerEffects, set: BenchTaskSet): Promise<
     };
     /** S7-R12: a purpose with 2 stopped or failed runs today waits for the next day */
     const waits = (p: BenchPurpose): boolean => {
-      const n = stoppedToday(h, p, fx.now());
+      // runner-history's count, or this process's own when larger (a run whose end line is missing still counts)
+      const n = Math.max(stoppedToday(h, p, fx.now()), notDoneToday.get(fx)?.get(`${dayOf(fx.now())}:${p}`) ?? 0);
       if (n < POPULATION.stoppedPerPurposePerDay) return false;
       waitingDay.set(fx, { base, day: dayOf(fx.now()) });
       onceADay(fx, `one-off-wait-${p}`, `one-off ${base.slice(0, 12)}: waits for tomorrow: ${n} ${p} runs stopped or failed today (at most ${POPULATION.stoppedPerPurposePerDay} per purpose, S7-R12)`);
       return true;
     };
-    const notDone = (what: string, r: BenchOutcome): OneOffResult => {
+    const notDone = (what: string, r: BenchOutcome, p: BenchPurpose): OneOffResult => {
+      const m = notDoneToday.get(fx) ?? new Map<string, number>();
+      notDoneToday.set(fx, m);
+      const k = `${dayOf(fx.now())}:${p}`;
+      m.set(k, (m.get(k) ?? 0) + 1);
       log(`${what} ${r.kind === 'error' ? `failed: ${r.text}` : r.kind}; it runs again in a later idle tick`);
       return 'stopped';
     };
     const targets = list.filter((s) => s.state !== 'candidate' && s.version !== active.version).sort((a, b) => b.version - a.version).slice(0, 3);
 
-    // ---- the A/A's margin, once both runs exist ----
-    if (margin.margin === null && aa.length >= 2) await writeMargin(flips(perTaskOf(aa[0]), perTaskOf(aa[1])));
+    // ---- the A/A's margin, once both runs exist (a failed write waits: never a third A/A run) ----
+    if (margin.margin === null && aa.length >= 2 && !(await writeMargin(flips(perTaskOf(aa[0]), perTaskOf(aa[1]))))) return 'skipped';
 
     // ---- the one-off cap (S7-R17): the work ends as it is ----
     if (over !== null) {
@@ -295,7 +302,7 @@ export async function oneOffStep(fx: RunnerEffects, set: BenchTaskSet): Promise<
     if (margin.margin === null) {
       if (waits('aa')) return 'skipped';
       const r = await runBench(fx, { strategy: active, split: 'train', purpose: 'aa' });
-      if (r.kind !== 'done') return notDone(`the active v${active.version}'s A/A run ${aa.length + 1}`, r);
+      if (r.kind !== 'done') return notDone(`the active v${active.version}'s A/A run ${aa.length + 1}`, r, 'aa');
       if (aa.length === 1) await writeMargin(flips(perTaskOf(aa[0]), r.perTask));
       return 'ran';
     }
@@ -310,7 +317,7 @@ export async function oneOffStep(fx: RunnerEffects, set: BenchTaskSet): Promise<
       }
       if (waits('seed')) return 'skipped';
       const r = await runBench(fx, { strategy: { version: t.version, engineerGuidance: t.engineerGuidance }, split: 'train', purpose: 'seed' });
-      if (r.kind !== 'done') return notDone(`the seeding run of v${t.version}`, r);
+      if (r.kind !== 'done') return notDone(`the seeding run of v${t.version}`, r, 'seed');
       const score: Score = { perTask: r.perTask, behaviour: new Map(), engineerSeconds: r.engineerSeconds, how: 'its seeding run' };
       // the run's per-task outcomes for the behaviour (read back: runBench returns solved/unsolved only)
       cache.delete(t.version);
@@ -325,12 +332,13 @@ export async function oneOffStep(fx: RunnerEffects, set: BenchTaskSet): Promise<
     let ran = false;
     if (holdoutTotal > 0) {
       let cached = null;
-      try { cached = await fx.missions.benchCached({ strategyVersion: active.version, split: 'holdout', benchBase: base, maxAgeDays: 7 }); } catch (e) { log(`bench-cached failed (${msg(e).slice(0, 160)})`); }
+      // an unreadable cache waits for the next tick: never a second holdout run because a read failed
+      try { cached = await fx.missions.benchCached({ strategyVersion: active.version, split: 'holdout', benchBase: base, maxAgeDays: 7 }); } catch (e) { log(`bench-cached failed (${msg(e).slice(0, 160)}); tried again at the next call`); return 'skipped'; }
       const have = cached !== null && cached.state === 'done' && cached.strategyVersion === active.version && cached.benchBase === base && cached.split === 'holdout' && cached.total === holdoutTotal;
       if (!have) {
         if (waits('seed')) return 'skipped';
         const r = await runBench(fx, { strategy: active, split: 'holdout', purpose: 'seed' });
-        if (r.kind !== 'done') return notDone(`the active v${active.version}'s holdout run`, r);
+        if (r.kind !== 'done') return notDone(`the active v${active.version}'s holdout run`, r, 'seed');
         ran = true;
       }
     }

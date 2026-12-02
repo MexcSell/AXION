@@ -12,7 +12,7 @@ import {
   preScreen, proposeDryRun, proposerDrops, proposerPrompt, regressions, screenPrompt, scrubber, selfImproveTick, trainCheck,
 } from './selfimprove.ts';
 import type { EvidenceMission, StrategyBench } from './selfimprove.ts';
-import { courtesyOf, oneOffStep } from './selfimprove.ts';
+import { courtesyOf, oneOffStep, stoppedToday } from './selfimprove.ts';
 import { COURTESY_REASON } from './oneoff.ts';
 import type { PopulationMember, PopulationSetBody } from './oneoff.ts';
 import { isQuotaError } from './limits.ts';
@@ -1143,4 +1143,37 @@ test('step 7: population false in config runs the step 4 cycle unchanged (none o
   const g = fake();
   assert.equal((await selfImproveTick(g.fx, HOST_LIMITS, { ...cfgOf(settings()), population: false }))?.outcome, 'promoted');
   assert.ok(!g.calls.some((c) => /^(benchResults|benchUsage|populationList|populationSet|benchMargin)/.test(c)));
+});
+
+test('step 7: a failed CLI call never means another run: a bench-margin write that throws after two A/A runs, an unreadable holdout cache, a failing bench-usage; an A/A run whose bench-end threw still counts toward the 2 a day', async () => {
+  const aa1 = runRow({ id: 'b20261129080000-aaaaaa', v: 2, purpose: 'aa', at: NOW - 2 * 3_600_000 });
+  const aa2 = runRow({ id: 'b20261129090000-bbbbbb', v: 2, purpose: 'aa' });
+  // two A/A runs, the margin write throws: no third A/A run, skipped (never throws)
+  const f = fake({ active: V2, list: LIST, runs: [aa1, aa2] });
+  (f.fx.missions as unknown as { benchMargin: (q: { raiseTo?: number }) => Promise<unknown> }).benchMargin = async (q) => {
+    if (q.raiseTo !== undefined) throw new Error('exit 2');
+    return { margin: null, flips: 0 };
+  };
+  assert.equal(await oneOffStep(f.fx, SET()), 'skipped');
+  assert.deepEqual(f.benchStarts, []);
+  assert.ok(f.logs.some((l) => /bench-margin failed/.test(l)));
+  // every train seed done, the holdout cache unreadable: no holdout run
+  const g = fake({ active: V2, list: LIST, runs: [aa1, aa2], margin: { margin: 2, flips: 0 }, members: [MEMBER(3), MEMBER(1)] });
+  (g.fx.missions as unknown as { benchCached: () => Promise<never> }).benchCached = async () => { throw new Error('exit 1'); };
+  assert.equal(await oneOffStep(g.fx, SET()), 'skipped');
+  assert.deepEqual(g.benchStarts, []);
+  assert.deepEqual(g.popSets, []);
+  // the one-off done, bench-usage throws: the tick does not start the cycle (null, never throws)
+  const u = fake({ active: V2, list: LIST, margin: { margin: 2, flips: 0 }, members: [MEMBER(2)] });
+  (u.fx.missions as unknown as { benchUsage: () => Promise<never> }).benchUsage = async () => { throw new Error('exit 1'); };
+  assert.equal(await popTick(u), null);
+  assert.ok(!u.calls.includes('propose'));
+  // A/A runs whose bench-end throws (no end line): this process counts them; after 2 the A/A waits for tomorrow
+  const e = fake({ active: V2, list: LIST });
+  (e.fx.missions as unknown as { benchEnd: () => Promise<never> }).benchEnd = async () => { throw new Error('docker gone'); };
+  assert.equal(await oneOffStep(e.fx, SET()), 'stopped');
+  assert.equal(await oneOffStep(e.fx, SET()), 'stopped');
+  assert.equal(stoppedToday(e.history, 'aa', NOW), 0, 'no end line in runner-history');
+  assert.equal(await oneOffStep(e.fx, SET()), 'skipped');
+  assert.equal(e.benchStarts.length, 2);
 });
