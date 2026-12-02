@@ -501,3 +501,93 @@ test('step 6 (S6-P14): measure runs under runner.lock, prints the verdict JSON, 
   (f.fx as { lockFree: boolean }).lockFree = false;
   assert.equal(await main(['measure', C], deps), 4);
 });
+
+// ---- step 7 (Task 4b): axion-evolve population and self-improve --now ----
+
+const BASE7 = 'b'.repeat(40);
+const TASKS7 = { benchBase: BASE7, built: '2026-12-01T00:00:00.000Z', version: 2, dropTests: [], skipped: [],
+  tasks: ['t1', 't2', 't3', 't4'].map((id, i) => ({ id, missions: [`M-${i + 1}`], request: `Rebuild ${id}.`, revertPatch: 'diff --git a/x b/x\n',
+    judgeTests: [`web/scripts/api-${id}.mjs`], judgeFiles: { [`web/scripts/api-${id}.mjs`]: '// judge\n' }, hiddenTests: [], split: i < 3 ? 'train' : 'holdout' })) };
+const SETTINGS7 = { changesPerDay: 12, wallMinutes: 45, engineerMinutes: 30, rollbacksToPause: 2, ideasEnabled: false, paused: false, pauseReason: null,
+  updatedAt: '2026-11-27T00:00:00Z', updatedBy: 'u-1', selfImproveEnabled: true, benchCyclesPerDay: 1, lastRollbackAt: null };
+const run7 = (id: string, v: number, state: string) => ({ id, strategyVersion: v, split: 'train', benchBase: BASE7, state, purpose: 'cycle', solved: 1, total: 3, engineerSeconds: 60,
+  startedAt: '2026-11-27T08:00:00.000Z', endedAt: '2026-11-27T08:10:00.000Z', results: [] });
+
+function popFx(o: { population?: boolean; history?: HistoryEntry[]; settings?: Record<string, unknown> } = {}) {
+  const f = fakeFx({ config: () => ({ settings: { ...SETTINGS7, ...(o.settings ?? {}) }, revertRequests: [], queuedIdeas: 0, ...(o.population === false ? {} : { population: true }) }) });
+  const calls: string[] = [];
+  for (const e of o.history ?? []) f.hist.push(e);
+  Object.assign(f.fx.missions, {
+    async benchMargin() { calls.push('benchMargin'); return { margin: 3, flips: 2 }; },
+    async populationList() {
+      calls.push('populationList');
+      return [
+        { version: 2, inPool: true, joinedAt: '2026-11-20T10:00:00.000Z', leftAt: null, leftReason: null, fitness: 2 / 3, novelty: 0.4216, trainSolved: 2, trainTotal: 3, engineerSeconds: 120 },
+        { version: 5, inPool: true, joinedAt: '2026-11-26T10:00:00.000Z', leftAt: null, leftReason: null, fitness: 1 / 3, novelty: 0.9, trainSolved: 1, trainTotal: 3, engineerSeconds: 90 },
+        { version: 4, inPool: false, joinedAt: '2026-11-21T10:00:00.000Z', leftAt: '2026-11-26T10:00:00.000Z', leftReason: 'left', fitness: 0, novelty: 0.5, trainSolved: 0, trainTotal: 3, engineerSeconds: 30 },
+      ];
+    },
+    async strategyActive() { return { version: 2, engineerGuidance: 'g', ideaGuidance: 'i' }; },
+    async strategyList() { calls.push('strategyList'); return [6, 5, 4, 3, 2, 1].map((version) => ({ version, engineerGuidance: 'g', ideaGuidance: 'i', state: version === 2 ? 'active' : 'refused' })); },
+    async benchResults(q: { strategyVersion: number }) {
+      calls.push(`benchResults:v${q.strategyVersion}`);
+      // v2, v4, v5 have done runs; v6 a raced-out run (archive too); v3 and v1 none on this base
+      return q.strategyVersion === 6 ? [run7('b20261127080000-aaaaaa', 6, 'raced-out')] : [2, 4, 5].includes(q.strategyVersion) ? [run7(`b20261127080000-${q.strategyVersion}aaaaa`, q.strategyVersion, 'done')] : [];
+    },
+  });
+  Object.assign(f.fx, { async benchTasks() { return TASKS7; }, async secrets() { return ['a-secret-of-twelve-chars']; } });
+  return { ...f, calls };
+}
+
+test('step 7: parseArgs population and self-improve --now', () => {
+  assert.deepEqual(parseArgs(['population']), { cmd: 'population' });
+  assert.deepEqual(parseArgs(['self-improve', '--now']), { cmd: 'self-improve', now: true });
+  assert.deepEqual(parseArgs(['self-improve', '--on']), { cmd: 'self-improve', on: true });
+  for (const bad of [['population', 'x'], ['self-improve', '--now', '--on'], ['self-improve']]) assert.throws(() => parseArgs(bad), UsageError, bad.join(' '));
+  assert.match(USAGE, /axion-evolve population/);
+  assert.match(USAGE, /self-improve --now/);
+});
+
+test('step 7: population prints the pool (base, margin and flips, members with fitness x/N, novelty and joined, the archive count, the last draw)', async () => {
+  const draw: HistoryEntry = { at: '2026-11-27T09:00:00.000Z', event: 'self-improve', cycle: 's20261127090000', outcome: 'refused',
+    selection: { versions: [2, 5], weights: [0.62, 0.38], seed: 's20261127090000', chosen: 5 } };
+  const f = popFx({ history: [{ at: '2026-11-26T09:00:00.000Z', event: 'self-improve', cycle: 's20261126090000', outcome: 'refused', selection: { versions: [2], weights: [1], seed: 's20261126090000', chosen: 2 } }, draw] });
+  const out: string[] = [];
+  const err: string[] = [];
+  const deps = { env: { AXION_GUARD_ROOT: '/nonexistent-root' }, out: (s: string) => out.push(s), err: (s: string) => err.push(s), effects: () => f.fx, noSignals: true };
+  assert.equal(await main(['population'], deps), 0, err.join('\n'));
+  const text = out.join('\n');
+  assert.match(text, new RegExp(`bench base: ${BASE7}`));
+  assert.match(text, /margin: 3 \(A\/A flips 2\)/);
+  assert.match(text, /pool \(2 of 5\):/);
+  assert.match(text, /v2 \(active\)\s+fitness 2\/3\s+novelty 0\.42\s+joined 2026-11-20T10:00:00\.000Z/);
+  assert.match(text, /v5\s+fitness 1\/3\s+novelty 0\.90\s+joined 2026-11-26T10:00:00\.000Z/);
+  assert.ok(!/v4 .*fitness/.test(text), 'a member that left is not in the pool list');
+  assert.match(text, /archive: 4 strategies with a train run on this base/);
+  assert.match(text, /last draw: 2026-11-27T09:00:00\.000Z \(cycle s20261127090000, seed s20261127090000\): v5 chosen; weights v2 0\.62, v5 0\.38/);
+  // an older live image (no population: true in config): refused, no population command sent
+  const g = popFx({ population: false });
+  assert.equal(await main(['population'], { ...deps, effects: () => g.fx }), 1);
+  assert.match(err.at(-1)!, /older than step 7/);
+  assert.deepEqual(g.calls, []);
+});
+
+test('step 7: self-improve --now refuses over the day cap (and when self-improvement is off) with the reason; nothing runs', async () => {
+  const today: HistoryEntry = { at: '2026-11-27T09:00:00.000Z', event: 'self-improve', cycle: 's20261127090000', outcome: 'refused' };
+  const f = popFx({ history: [today] });
+  (f.fx as unknown as { lockFree: boolean }).lockFree = true;
+  const out: string[] = [];
+  const err: string[] = [];
+  const deps = { env: { AXION_GUARD_ROOT: '/nonexistent-root' }, out: (s: string) => out.push(s), err: (s: string) => err.push(s), effects: () => f.fx, noSignals: true };
+  assert.equal(await main(['self-improve', '--now'], deps), 1);
+  assert.match(err.at(-1)!, /refused: 1 self-improvement cycle today already \(at most 1 per UTC day\)/);
+  assert.deepEqual(f.calls, []);
+  assert.equal(f.hist.length, 1, 'no history line');
+  const off = popFx({ settings: { selfImproveEnabled: false } });
+  (off.fx as unknown as { lockFree: boolean }).lockFree = true;
+  assert.equal(await main(['self-improve', '--now'], { ...deps, effects: () => off.fx }), 1);
+  assert.match(err.at(-1)!, /refused: self-improvement is off/);
+  // the lock held: busy
+  const busy = popFx();
+  assert.equal(await main(['self-improve', '--now'], { ...deps, effects: () => busy.fx }), 4);
+});

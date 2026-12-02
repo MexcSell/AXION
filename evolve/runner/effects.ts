@@ -779,7 +779,9 @@ export function makeEffects(o: EffectsOptions): RunnerEffects {
     },
     strategyDecide: (d) => benchWrite('strategy-decide', { version: d.version, state: d.state, reason: d.reason, bench: d.bench === null ? null : {
       benchBase: d.bench.benchBase, trainSolved: d.bench.trainSolved, trainTotal: d.bench.trainTotal, holdoutSolved: d.bench.holdoutSolved,
-      holdoutTotal: d.bench.holdoutTotal, engineerSeconds: d.bench.engineerSeconds, runIds: [...d.bench.runIds] } }),
+      holdoutTotal: d.bench.holdoutTotal, engineerSeconds: d.bench.engineerSeconds, runIds: [...d.bench.runIds],
+      // step 7 (S7-R8): only when given (the population cycle, to an image with population: true); an older image's strict schema has no such key
+      ...(d.bench.againstVersion !== undefined ? { againstVersion: d.bench.againstVersion } : {}) } }),
     async strategyActivate(a) {
       // no `by`: the CLI acts as the first approved administrator (audited "set from the host by Claude Code")
       const { code, out } = await cli('strategy-activate', [], JSON.stringify({ version: a.version }));

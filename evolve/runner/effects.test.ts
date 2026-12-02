@@ -1096,6 +1096,10 @@ test('mission CLI step 4 (Task 6): strategy-evidence, -candidate, -decide, -acti
   const bench = { benchBase: 'b'.repeat(40), trainSolved: 2, trainTotal: 7, holdoutSolved: 1, holdoutTotal: 3, engineerSeconds: 600, runIds: ['b20261129100000-abcdef'] };
   assert.deepEqual(await w.fx.missions.strategyDecide({ version: 4, state: 'refused', reason: 'refused: x', bench }), { ok: true });
   assert.deepEqual(last(), { argv: ['strategy-decide'], body: { version: 4, state: 'refused', reason: 'refused: x', bench } });
+  assert.ok(!('againstVersion' in (last() as unknown as { body: { bench: object } }).body.bench), 'no againstVersion key when none is given (an older image\'s strict schema)');
+  // step 7 (S7-R8): bench.againstVersion is forwarded when given
+  assert.deepEqual(await w.fx.missions.strategyDecide({ version: 4, state: 'active', reason: 'promoted: x', bench: { ...bench, againstVersion: 3 } }), { ok: true });
+  assert.deepEqual(last(), { argv: ['strategy-decide'], body: { version: 4, state: 'active', reason: 'promoted: x', bench: { ...bench, againstVersion: 3 } } });
   answers['strategy-decide'] = { code: 1, stdout: '{"error":"cooling_off","reason":"cooling-off: …"}\n' };
   assert.deepEqual(await w.fx.missions.strategyDecide({ version: 4, state: 'active', reason: 'promoted', bench: null }), { ok: false, refusal: { error: 'cooling_off', reason: 'cooling-off: …' } });
   assert.equal(last().body.bench, null);

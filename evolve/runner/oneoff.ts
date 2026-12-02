@@ -100,6 +100,22 @@ export function courtesyOf(h: HistoryEntry[], now: number): string | null {
 /** the courtesy line's reason: never a quota text itself (isQuotaError false, no "usage limit was reached"), so it cannot extend the courtesy */
 export const COURTESY_REASON = 'quota courtesy: Claude 1 hit its limit less than 24 h ago; no self-improvement bench run until a day has passed (live chat recovers first)';
 
+/**
+ * 4a review M3: a log line that repeats every idle tick (a broken CLI) is written again only when its text changes or an hour has
+ * passed (per key)
+ */
+const quietLogged = new WeakMap<RunnerEffects, Map<string, { text: string; at: number }>>();
+export const QUIET_LOG_MS = 3_600_000;
+export function quietLog(fx: RunnerEffects, key: string, text: string): void {
+  const m = quietLogged.get(fx) ?? new Map<string, { text: string; at: number }>();
+  quietLogged.set(fx, m);
+  const last = m.get(key);
+  const now = fx.now();
+  if (last && last.text === text && now - last.at < QUIET_LOG_MS) return;
+  m.set(key, { text, at: now });
+  fx.log(text);
+}
+
 /** one log line per key per UTC day (the tick runs every 30 s; a waiting state must not flood the journal) */
 const logged = new WeakMap<RunnerEffects, Map<string, string>>();
 export function onceADay(fx: RunnerEffects, key: string, text: string): void {
@@ -113,25 +129,44 @@ export function onceADay(fx: RunnerEffects, key: string, text: string): void {
 
 // ---- scores (aggregates out of per-task results; nothing here leaves the runner but counts, flips and the novelty) ----
 
-type Score = { perTask: Map<string, boolean>; behaviour: Map<string, TaskOutcome>; engineerSeconds: number; how: string };
+export type Score = { perTask: Map<string, boolean>; behaviour: Map<string, TaskOutcome>; engineerSeconds: number; how: string };
 
-const perTaskOf = (r: BenchRunRow): Map<string, boolean> => new Map((r.results ?? []).map((x) => [x.taskId, x.solved]));
-const behaviourOfRun = (r: BenchRunRow): Map<string, TaskOutcome> => new Map((r.results ?? []).map((x) => [x.taskId, outcomeOf(x)]));
-const scoreOfRun = (r: BenchRunRow, how: string): Score => ({ perTask: perTaskOf(r), behaviour: behaviourOfRun(r), engineerSeconds: r.engineerSeconds, how });
+export const perTaskOf = (r: BenchRunRow): Map<string, boolean> => new Map((r.results ?? []).map((x) => [x.taskId, x.solved]));
+export const behaviourOfRun = (r: BenchRunRow): Map<string, TaskOutcome> => new Map((r.results ?? []).map((x) => [x.taskId, outcomeOf(x)]));
+export const scoreOfRun = (r: BenchRunRow, how: string): Score => ({ perTask: perTaskOf(r), behaviour: behaviourOfRun(r), engineerSeconds: r.engineerSeconds, how });
 
 /** S7-R13: the active's train result is the merge of its two A/A runs (solved in either); the behaviour: solved, else the newer run's outcome */
-function scoreOfAA(newer: BenchRunRow, older: BenchRunRow): Score {
+export function scoreOfAA(newer: BenchRunRow, older: BenchRunRow): Score {
   const perTask = mergeAA(perTaskOf(newer), perTaskOf(older));
   const nb = behaviourOfRun(newer);
   const behaviour = new Map<string, TaskOutcome>([...perTask].map(([id, ok]) => [id, ok ? 'solved' : nb.get(id) ?? 'other']));
   return { perTask, behaviour, engineerSeconds: Math.round((newer.engineerSeconds + older.engineerSeconds) / 2), how: 'its two A/A runs merged' };
 }
 
-const sameIds = (r: BenchRunRow, ids: string[]): boolean => {
+export const sameIds = (r: BenchRunRow, ids: string[]): boolean => {
   if (!r.results || r.results.length !== ids.length) return false;
   const got = r.results.map((x) => x.taskId).sort();
   return got.every((x, i) => x === ids[i]);
 };
+
+/** the complete train runs (done, every train task judged) of `version` among `runs`, newest first */
+export function completeRuns(runs: BenchRunRow[], version: number, base: string, trainIds: string[]): BenchRunRow[] {
+  return membersOf(runs, base).filter((r) => r.strategyVersion === version && r.split === 'train' && r.state === 'done' && sameIds(r, trainIds))
+    .sort((a, b) => Date.parse(b.startedAt) - Date.parse(a.startedAt));
+}
+
+/**
+ * a strategy's train result on a base from its complete runs (newest first): for the active (S7-R13, S7-R19) its two A/A runs merged,
+ * else its one A/A run, else its newest done train run; for any other version its newest done train run. null without one.
+ */
+export function trainScoreOf(complete: BenchRunRow[], active: boolean): Score | null {
+  if (active) {
+    const aa = complete.filter((r) => r.purpose === 'aa').slice(0, 2);
+    if (aa.length >= 2) return scoreOfAA(aa[0], aa[1]);
+    if (aa.length === 1) return scoreOfRun(aa[0], 'its one A/A run');
+  }
+  return complete.length > 0 ? scoreOfRun(complete[0], active ? 'its newest done train run' : 'its train run') : null;
+}
 
 // ---- the one-off step ----
 
@@ -168,6 +203,8 @@ export async function oneOffStep(fx: RunnerEffects, set: BenchTaskSet): Promise<
   const secrets = await fx.secrets().catch(() => [] as string[]);
   const red = (s: string) => storable(secrets.length ? redactSecrets(s, secrets) : s);
   const log = (m: string) => fx.log(`one-off ${base.slice(0, 12)}: ${red(m).slice(0, 400)}`);
+  /** 4a review M3: a line that may repeat every idle tick (a broken CLI, a missing active) is written at most hourly while unchanged */
+  const quiet = (key: string, m: string) => quietLog(fx, `one-off:${key}`, `one-off ${base.slice(0, 12)}: ${red(m).slice(0, 400)}`);
   const line = (e: Omit<HistoryEntry, 'at' | 'event' | 'base'>) => fx.appendHistory({ event: 'population', base, ...e })
     .catch((x: unknown) => log(`the history line failed (${msg(x).slice(0, 160)})`));
   const markDone = () => { const s = doneBases.get(fx) ?? new Set<string>(); s.add(base); doneBases.set(fx, s); };
@@ -175,9 +212,9 @@ export async function oneOffStep(fx: RunnerEffects, set: BenchTaskSet): Promise<
   const holdoutTotal = set.tasks.filter((t) => t.split === 'holdout').length;
   const N = trainIds.length;
   try {
-    if (N === 0) { log('the task set has no train task; nothing to do'); return 'skipped'; }
+    if (N === 0) { quiet('no-train', 'the task set has no train task; nothing to do'); return 'skipped'; }
     const activeRaw = await fx.missions.strategyActive();
-    if (!activeRaw) { log('the database holds no active strategy'); return 'skipped'; }
+    if (!activeRaw) { quiet('no-active', 'the database holds no active strategy'); return 'skipped'; }
     const active = { version: activeRaw.version, engineerGuidance: activeRaw.engineerGuidance };
     let margin = await fx.missions.benchMargin({ benchBase: base });
     const members = await fx.missions.populationList({ benchBase: base });
@@ -194,26 +231,25 @@ export async function oneOffStep(fx: RunnerEffects, set: BenchTaskSet): Promise<
     const runsOf = async (v: number): Promise<BenchRunRow[]> => {
       const hit = cache.get(v);
       if (hit) return hit;
-      const rs = membersOf(await fx.missions.benchResults({ strategyVersion: v, benchBase: base, split: 'train' }), base)
-        .filter((r) => r.strategyVersion === v && r.split === 'train' && r.state === 'done' && sameIds(r, trainIds))
-        .sort((a, b) => Date.parse(b.startedAt) - Date.parse(a.startedAt));
+      const rs = completeRuns(await fx.missions.benchResults({ strategyVersion: v, benchBase: base, split: 'train' }), v, base, trainIds);
       cache.set(v, rs);
       return rs;
     };
     const activeRuns = await runsOf(active.version);
     const aa = activeRuns.filter((r) => r.purpose === 'aa').slice(0, 2);
-    const activeScore = (): Score | null => (aa.length >= 2 ? scoreOfAA(aa[0], aa[1]) : aa.length === 1 ? scoreOfRun(aa[0], 'its one A/A run')
-      : activeRuns.length > 0 ? scoreOfRun(activeRuns[0], 'its newest done train run') : null);
+    const activeScore = (): Score | null => trainScoreOf(activeRuns, true);
 
     /** the margin from the two A/A runs' flips (raise-only, S7-R13), or M = 3 when the cap ended the A/A (S7-R17) */
     const writeMargin = async (f: number | null): Promise<boolean> => {
       const raiseTo = f === null ? 3 : nextMargin(f, margin.margin);
       try {
         margin = await fx.missions.benchMargin({ benchBase: base, raiseTo, flips: f ?? 0 });
-      } catch (e) { log(`bench-margin failed (${msg(e).slice(0, 200)}); tried again at the next call`); return false; }
-      await line({ outcome: 'margin', version: active.version, margin: margin.margin ?? raiseTo, flips: f ?? 0,
+      } catch (e) { quiet('margin', `bench-margin failed (${msg(e).slice(0, 200)}); tried again at the next call`); return false; }
+      // 4a review M2: a write answered with no margin did not take: a failure (never a margin line, never the seeding)
+      if (margin.margin === null) { quiet('margin', 'bench-margin answered no margin after the write; tried again at the next call'); return false; }
+      await line({ outcome: 'margin', version: active.version, margin: margin.margin, flips: f ?? 0,
         reason: f === null ? 'the one-off cap ended the A/A: M = 3 (S7-R17)' : `${f} of ${N} train tasks flipped between the two A/A runs: M = ${raiseTo}` });
-      log(`the margin is ${margin.margin ?? raiseTo} (${f === null ? 'the cap ended the A/A' : `${f} flips`})`);
+      log(`the margin is ${margin.margin} (${f === null ? 'the cap ended the A/A' : `${f} flips`})`);
       return true;
     };
 
@@ -250,7 +286,7 @@ export async function oneOffStep(fx: RunnerEffects, set: BenchTaskSet): Promise<
         if (nv !== null) body.novelty = nv;
       }
       const w = await fx.missions.populationSet(body);
-      if (!w.ok) { log(`population-set v${version} was refused (${w.refusal.error})`); return false; }
+      if (!w.ok) { quiet(`join-${version}`, `population-set v${version} was refused (${w.refusal.error})`); return false; }
       members.push({ version, inPool: true, joinedAt: new Date(fx.now()).toISOString(), leftAt: null, leftReason: null, fitness: body.fitness ?? null,
         novelty: body.novelty ?? null, trainSolved: body.trainSolved ?? null, trainTotal: body.trainTotal ?? null, engineerSeconds: body.engineerSeconds ?? 0 });
       await line({ outcome: 'joined', version, ...(solved !== undefined ? { solved, total: N } : {}), reason: body.reason });
@@ -270,14 +306,22 @@ export async function oneOffStep(fx: RunnerEffects, set: BenchTaskSet): Promise<
       onceADay(fx, `one-off-wait-${p}`, `one-off ${base.slice(0, 12)}: waits for tomorrow: ${n} ${p} runs stopped or failed today (at most ${POPULATION.stoppedPerPurposePerDay} per purpose, S7-R12)`);
       return true;
     };
-    const notDone = (what: string, r: BenchOutcome, p: BenchPurpose): OneOffResult => {
+    /** the run's outcome when it did not complete; `started`: its start line was written (M1: a run that never started never counts) */
+    const notDone = (what: string, r: BenchOutcome, p: BenchPurpose, started: boolean): OneOffResult => {
+      if (!started) {
+        quiet(`not-started-${p}`, `${what} did not start (${r.kind}); it runs in a later idle tick`);
+        return 'skipped';
+      }
       const m = notDoneToday.get(fx) ?? new Map<string, number>();
       notDoneToday.set(fx, m);
       const k = `${dayOf(fx.now())}:${p}`;
       m.set(k, (m.get(k) ?? 0) + 1);
-      log(`${what} ${r.kind === 'error' ? `failed: ${r.text}` : r.kind}; it runs again in a later idle tick`);
+      // M6: never the error text (it can name a task); the bench's own lines carry it
+      log(`${what} ${r.kind === 'error' ? 'failed (see the bench run\'s lines)' : r.kind}; it runs again in a later idle tick`);
       return 'stopped';
     };
+    let started = false;
+    const onStart = () => { started = true; };
     const targets = list.filter((s) => s.state !== 'candidate' && s.version !== active.version).sort((a, b) => b.version - a.version).slice(0, 3);
 
     // ---- the A/A's margin, once both runs exist (a failed write waits: never a third A/A run) ----
@@ -301,8 +345,8 @@ export async function oneOffStep(fx: RunnerEffects, set: BenchTaskSet): Promise<
     // ---- the A/A: two train runs of the active (purpose aa) ----
     if (margin.margin === null) {
       if (waits('aa')) return 'skipped';
-      const r = await runBench(fx, { strategy: active, split: 'train', purpose: 'aa' });
-      if (r.kind !== 'done') return notDone(`the active v${active.version}'s A/A run ${aa.length + 1}`, r, 'aa');
+      const r = await runBench(fx, { strategy: active, split: 'train', purpose: 'aa', onStart });
+      if (r.kind !== 'done') return notDone(`the active v${active.version}'s A/A run ${aa.length + 1}`, r, 'aa', started);
       if (aa.length === 1) await writeMargin(flips(perTaskOf(aa[0]), r.perTask));
       return 'ran';
     }
@@ -316,8 +360,8 @@ export async function oneOffStep(fx: RunnerEffects, set: BenchTaskSet): Promise<
         continue;
       }
       if (waits('seed')) return 'skipped';
-      const r = await runBench(fx, { strategy: { version: t.version, engineerGuidance: t.engineerGuidance }, split: 'train', purpose: 'seed' });
-      if (r.kind !== 'done') return notDone(`the seeding run of v${t.version}`, r, 'seed');
+      const r = await runBench(fx, { strategy: { version: t.version, engineerGuidance: t.engineerGuidance }, split: 'train', purpose: 'seed', onStart });
+      if (r.kind !== 'done') return notDone(`the seeding run of v${t.version}`, r, 'seed', started);
       const score: Score = { perTask: r.perTask, behaviour: new Map(), engineerSeconds: r.engineerSeconds, how: 'its seeding run' };
       // the run's per-task outcomes for the behaviour (read back: runBench returns solved/unsolved only)
       cache.delete(t.version);
@@ -333,12 +377,12 @@ export async function oneOffStep(fx: RunnerEffects, set: BenchTaskSet): Promise<
     if (holdoutTotal > 0) {
       let cached = null;
       // an unreadable cache waits for the next tick: never a second holdout run because a read failed
-      try { cached = await fx.missions.benchCached({ strategyVersion: active.version, split: 'holdout', benchBase: base, maxAgeDays: 7 }); } catch (e) { log(`bench-cached failed (${msg(e).slice(0, 160)}); tried again at the next call`); return 'skipped'; }
+      try { cached = await fx.missions.benchCached({ strategyVersion: active.version, split: 'holdout', benchBase: base, maxAgeDays: 7 }); } catch (e) { quiet('cached', `bench-cached failed (${msg(e).slice(0, 160)}); tried again at the next call`); return 'skipped'; }
       const have = cached !== null && cached.state === 'done' && cached.strategyVersion === active.version && cached.benchBase === base && cached.split === 'holdout' && cached.total === holdoutTotal;
       if (!have) {
         if (waits('seed')) return 'skipped';
-        const r = await runBench(fx, { strategy: active, split: 'holdout', purpose: 'seed' });
-        if (r.kind !== 'done') return notDone(`the active v${active.version}'s holdout run`, r, 'seed');
+        const r = await runBench(fx, { strategy: active, split: 'holdout', purpose: 'seed', onStart });
+        if (r.kind !== 'done') return notDone(`the active v${active.version}'s holdout run`, r, 'seed', started);
         ran = true;
       }
     }
@@ -348,7 +392,7 @@ export async function oneOffStep(fx: RunnerEffects, set: BenchTaskSet): Promise<
     markDone();
     return ran ? 'ran' : 'done';
   } catch (e) {
-    log(`not finished: ${msg(e).slice(0, 300)}; tried again at the next idle tick`);
+    quiet('not-finished', `not finished: ${msg(e).slice(0, 300)}; tried again at the next idle tick`);
     return 'skipped';
   }
 }

@@ -681,6 +681,26 @@ test('step 7: racing ends raced-out and records it (bench-end raced-out with the
   // no race: never raced out
   const i = fakeBench({ tasks, guard: (t) => ({ kind: 'ok', results: new Map([[`web/scripts/api-${t}.mjs`, false]]) }) });
   assert.equal((await runBench(i.fx, { strategy: STRATEGY, split: 'train', purpose: 'cycle' })).kind, 'done');
+  // 4a review M5: a race applies only to a child's train run (purpose cycle): never to aa, seed or manual runs, never to a holdout
+  for (const purpose of ['aa', 'seed', 'manual'] as const) {
+    const j = fakeBench({ tasks, guard: (t) => ({ kind: 'ok', results: new Map([[`web/scripts/api-${t}.mjs`, false]]) }) });
+    assert.equal((await runBench(j.fx, { strategy: STRATEGY, split: 'train', purpose, race: { trainTotal: 4, activeSolved: 4 } })).kind, 'done', purpose);
+  }
+});
+
+test('4a review M1: runBench reports a start through onStart once its start line is written (a run stopped before that never started)', async () => {
+  let started: string[] = [];
+  const g = fakeBench({ settings: () => ({ selfImproveEnabled: false }) });
+  assert.deepEqual(await runBench(g.fx, { strategy: STRATEGY, split: 'train', purpose: 'cycle', onStart: (run) => { started.push(run); } }), { kind: 'stopped' });
+  assert.deepEqual(started, []);
+  const f = fakeBench({});
+  assert.equal((await runBench(f.fx, { strategy: STRATEGY, split: 'train', purpose: 'cycle', onStart: (run) => { started.push(run); } })).kind, 'done');
+  assert.equal(started.length, 1);
+  assert.equal(started[0], (f.calls.find((c) => c.cmd === 'bench-start')!.body as { id: string }).id);
+  started = [];
+  const h = fakeBench({ countToday: 2 });
+  await runBench(h.fx, { strategy: STRATEGY, split: 'train', purpose: 'manual', onStart: (run) => { started.push(run); } });
+  assert.deepEqual(started, [], 'the manual cap refuses before any start line');
 });
 
 test('step 7: aa and seed stop like cycle when self-improvement is off (stopped, never done); they never take the manual cap', async () => {

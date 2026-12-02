@@ -38,6 +38,11 @@
 //                                         cooling-off (no promotion). Exit 0 done, 1 refused
 //   axion-evolve self-improve --on | --off   step 4 (Task 6): Settings › Evolution self-improvement on/off from the host (the
 //                                         mission CLI's settings-set, as the first approved administrator); prints the stored settings
+//   axion-evolve self-improve --now       step 7 (Task 4b, §5.7): one self-improvement tick now under runner.lock (the one-off work or the
+//                                         cycle, as an idle tick would run it) when the switch is on and the day's cap allows (it counts
+//                                         toward it); else prints why. Prints the result as one JSON line. Exit 0 ran, 1 refused/error/nothing ran, 4 busy
+//   axion-evolve population               step 7 (Task 4b): the bench base, the promotion margin and its A/A flips, the pool (version,
+//                                         fitness x/N, novelty, joined), the archive count and the last draw (runner-history); reads only
 //   axion-evolve attacker --on | --off    step 5: Settings › Evolution's Attacker on/off from the host (the mission CLI's settings-set,
 //                                         as the first approved administrator; only when the live image knows the switch, C6); --on
 //                                         also starts the brake's window afresh (D4); prints the stored settings
@@ -79,8 +84,9 @@ import type { Limits } from './limits.ts';
 import { blockedAreas } from './churn.ts';
 import type { RunnerPaths } from './config.ts';
 import { capGuidance, SEED_STRATEGY } from './strategy.ts';
-import { closeLeftoverBenchRuns, runBench } from './bench.ts';
-import { proposeDryRun } from './selfimprove.ts';
+import { benchStopReason, closeLeftoverBenchRuns, parseTaskSet, runBench } from './bench.ts';
+import { coolingOff, cyclesPerDay, cyclesToday, proposeDryRun, selfImproveTick } from './selfimprove.ts';
+import type { HistoryEntry } from './loop.ts';
 import { ATTACKER_OFF, ATTACKER_ON, attackerState } from './attack.ts';
 import type { BenchOutcome, BenchSplit } from './bench.ts';
 import { chatCheckTick, manualMeasure, outcomeState, personaRunsLeft } from './outcome-tick.ts';
@@ -108,6 +114,8 @@ export const USAGE = `usage: axion-evolve <command>
   axion-evolve strategy propose --dry-run   (one GM strategy proposal and screen; nothing written; prints one JSON line)
   axion-evolve strategy rollback <v>    (make an earlier active version active again; 24 h without promotion)
   axion-evolve self-improve --on | --off   (Settings › Evolution: the self-improvement cycle on or off)
+  axion-evolve self-improve --now       (one self-improvement tick now, when the day's cap allows; prints one JSON line)
+  axion-evolve population               (the bench base, the margin, the pool, the archive count and the last draw)
   axion-evolve attacker --on | --off    (Settings › Evolution: the Attacker on or off)
   axion-evolve outcomes --on | --off    (Settings › Evolution: the outcome check on or off)
   axion-evolve chat-check --on | --off | --now   (Settings › Evolution: the daily chat check on or off; --now runs it at once)
@@ -120,7 +128,7 @@ export type Command =
   | { cmd: 'status' } | { cmd: 'pause'; reason: string; settings?: true } | { cmd: 'resume'; settings?: true } | { cmd: 'sweep' }
   | { cmd: 'file'; owner: string; text: string } | { cmd: 'ideas'; mode: 'dry-run' | 'on' | 'off' }
   | { cmd: 'strategy'; action: 'status' } | { cmd: 'strategy'; action: 'propose' } | { cmd: 'strategy'; action: 'rollback'; version: number }
-  | { cmd: 'self-improve'; on: boolean }
+  | { cmd: 'self-improve'; on: boolean } | { cmd: 'self-improve'; now: true } | { cmd: 'population' }
   | { cmd: 'attacker'; on: boolean }
   | { cmd: 'outcomes'; on: boolean } | { cmd: 'chat-check'; mode: 'on' | 'off' | 'now' }
   | { cmd: 'measure'; cand: string; base?: string; personas: boolean }
@@ -191,8 +199,10 @@ export function parseArgs(argv: string[]): Command {
       }
       throw new UsageError('strategy takes status, propose --dry-run or rollback <version>');
     case 'self-improve':
-      if (rest.length !== 1 || (rest[0] !== '--on' && rest[0] !== '--off')) throw new UsageError('self-improve takes exactly one of --on, --off');
+      if (rest.length === 1 && rest[0] === '--now') return { cmd: 'self-improve', now: true };
+      if (rest.length !== 1 || (rest[0] !== '--on' && rest[0] !== '--off')) throw new UsageError('self-improve takes exactly one of --on, --off, --now');
       return { cmd: 'self-improve', on: rest[0] === '--on' };
+    case 'population': none(); return { cmd: 'population' };
     case 'attacker':
       if (rest.length !== 1 || (rest[0] !== '--on' && rest[0] !== '--off')) throw new UsageError('attacker takes exactly one of --on, --off');
       return { cmd: 'attacker', on: rest[0] === '--on' };
@@ -292,6 +302,84 @@ async function strategyStatus(fx: RunnerEffects): Promise<{ code: number; text: 
     ...slot('idea guidance', capGuidance(s.ideaGuidance, secrets))].join('\n') };
 }
 
+/**
+ * `axion-evolve population` (step 7): reads only. The pool and the margin from the mission CLI (aggregates only, never a
+ * descriptor), the archive count from bench-results (every listed version with a train run on the base, done or raced-out), the
+ * last draw from runner-history (its `selection` field). An image without the population commands (C6) is refused.
+ */
+async function populationText(fx: RunnerEffects): Promise<{ code: number; text: string }> {
+  const cfg = await fx.missions.config();
+  if (cfg.population !== true) return { code: 1, text: 'axion-evolve population: the live image is older than step 7 (its config does not report population: true); nothing to show' };
+  const set = parseTaskSet(await fx.benchTasks());
+  const base = set.benchBase;
+  const N = set.tasks.filter((t) => t.split === 'train').length;
+  const m = await fx.missions.benchMargin({ benchBase: base });
+  const rows = await fx.missions.populationList({ benchBase: base });
+  const list = await fx.missions.strategyList();
+  const active = list.find((s) => s.state === 'active')?.version ?? null;
+  let archive = 0;
+  for (const s of list) {
+    const runs = await fx.missions.benchResults({ strategyVersion: s.version, benchBase: base, split: 'train' });
+    if (runs.some((r) => r.benchBase === base && r.strategyVersion === s.version && (r.state === 'done' || r.state === 'raced-out'))) archive++;
+  }
+  const pool = rows.filter((r) => r.inPool).sort((a, b) => a.version - b.version);
+  const h: HistoryEntry[] = await fx.readHistory().catch(() => [] as HistoryEntry[]);
+  const last = [...h].reverse().find((e) => e.event === 'self-improve' && e.selection);
+  const sel = last?.selection;
+  const lines = [
+    `bench base: ${base} (task set v${set.version ?? 1}, built ${set.built || 'unknown'}; ${N} train tasks)`,
+    `margin: ${m.margin === null ? 'not set yet (the one-off work is not done)' : `${m.margin} (A/A flips ${m.flips})`}`,
+    `pool (${pool.length} of 5):`,
+    ...(pool.length === 0 ? ['  (empty)'] : pool.map((r) => `  v${r.version}${r.version === active ? ' (active)' : ''}  fitness ${r.trainSolved === null || r.trainTotal === null ? '?' : `${r.trainSolved}/${r.trainTotal}`}`
+      + `  novelty ${r.novelty === null ? '?' : r.novelty.toFixed(2)}  joined ${r.joinedAt}`)),
+    `archive: ${archive} strategies with a train run on this base`,
+    sel ? `last draw: ${last!.at} (cycle ${last!.cycle ?? '?'}, seed ${sel.seed}): v${sel.chosen} chosen; weights ${sel.versions.map((v, i) => `v${v} ${(sel.weights[i] ?? 0).toFixed(2)}`).join(', ')}`
+      : 'last draw: none yet',
+  ];
+  return { code: 0, text: lines.join('\n') };
+}
+
+/**
+ * `axion-evolve self-improve --now` (step 7, §5.7): one self-improvement tick now, under runner.lock, as an idle tick runs it (the
+ * one-off work while it is open, else the cycle), when the switch is on and the day's cap allows (it counts toward the cap).
+ * Refused otherwise, with the reason. Prints the result as one JSON line.
+ */
+async function selfImproveNow(fx: RunnerEffects, out: (s: string) => void, err: (s: string) => void): Promise<number> {
+  const release = await fx.lock();
+  if (!release) { err('axion-evolve self-improve --now: the runner lock is held (a change or an approve is running); try again later'); return 4; }
+  try {
+    const cfg = await fx.missions.config();
+    const st = cfg.settings;
+    const refuse = (why: string) => { err(`axion-evolve self-improve --now: refused: ${why}`); return 1; };
+    if (!st || (st as { selfImproveEnabled?: unknown }).selfImproveEnabled !== true) return refuse('self-improvement is off (axion-evolve self-improve --on)');
+    if (st.paused) return refuse(`paused in Settings › Evolution (${String(st.pauseReason ?? 'no reason given').slice(0, 160)})`);
+    const perDay = cyclesPerDay(st);
+    const n = cyclesToday(await fx.readHistory(), fx.now());
+    if (perDay <= 0) return refuse('no self-improvement cycle is allowed per day (benchCyclesPerDay 0)');
+    if (n >= perDay) return refuse(`${n} self-improvement cycle${n === 1 ? '' : 's'} today already (at most ${perDay} per UTC day)`);
+    const cool = coolingOff((st as { lastRollbackAt?: unknown }).lastRollbackAt, fx.now());
+    if (cool !== null) return refuse(`cooling-off: ${cool}`);
+    // what an earlier runner left (M14, C8), as before a manual bench run
+    const k = await fx.killWorkers();
+    if (k.length) err(`axion-evolve self-improve --now: removed leftover containers ${k.join(', ')}`);
+    await closeLeftoverBenchRuns(fx);
+    await fx.benchRemove();
+    const r = await selfImproveTick(fx, effectiveLimits(st), cfg);
+    if (r === null) {
+      const why = (await benchStopReason(fx)) ?? 'see the runner log (the day cap, the one-off work or a stop)';
+      err(`axion-evolve self-improve --now: nothing ran: ${why}`);
+      return 1;
+    }
+    out(JSON.stringify(r));
+    return r.outcome === 'error' ? 1 : 0;
+  } catch (e) {
+    const sec = await fx.secrets().catch(() => [] as string[]);
+    const m = e instanceof Error ? e.message : String(e);
+    err(`axion-evolve self-improve --now: ${sec.length ? redactSecrets(m, sec).slice(0, 500) : 'failed (details withheld: the secrets to redact them with cannot be read)'}`);
+    return 1;
+  } finally { await release(); }
+}
+
 /** the bench command's JSON line: per-task results for a train run only (C9: holdout shows aggregates only) */
 export function benchLine(r: BenchOutcome, split: BenchSplit, version: number): Record<string, unknown> {
   if (r.kind !== 'done') return { strategy: version, split, ...r };
@@ -335,7 +423,7 @@ export async function main(argv: string[], deps: MainDeps = {}): Promise<number>
     : makeEffects({ paths, stopping: stopping_, signal: ac.signal, prefix: env.AXION_GUARD_PREFIX?.trim() || 'axion' });
   // the idea dry run runs Workshop containers (TOKEN1) too: a stop signal removes them
   if ((c.cmd === 'run' || c.cmd === 'once' || c.cmd === 'approve' || c.cmd === 'bench' || (c.cmd === 'ideas' && c.mode === 'dry-run')
-    || (c.cmd === 'strategy' && c.action === 'propose')) && !deps.noSignals) {
+    || (c.cmd === 'strategy' && c.action === 'propose') || (c.cmd === 'self-improve' && 'now' in c)) && !deps.noSignals) {
     let seen = 0;
     const stop = (sig: string) => {
       if (++seen > 1) { err(`axion-evolve: ${sig} again: exiting now (a running Guard deploy goes on by itself)`); (deps.exit ?? process.exit)(130); return; }
@@ -504,7 +592,13 @@ export async function main(argv: string[], deps: MainDeps = {}): Promise<number>
       (r.code === 0 ? out : err)(r.text);
       return r.code;
     }
+    case 'population': {
+      const r = await populationText(fx);
+      (r.code === 0 ? out : err)(r.text);
+      return r.code;
+    }
     case 'self-improve': {
+      if ('now' in c) return selfImproveNow(fx, out, err);
       await fx.missions.settingsSet({ selfImproveEnabled: c.on });
       const st = (await fx.missions.config()).settings;
       out(`axion-evolve: self-improvement ${c.on ? 'on' : 'off'} in Settings › Evolution; stored settings: ${JSON.stringify(st)}`);

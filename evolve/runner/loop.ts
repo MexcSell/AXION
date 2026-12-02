@@ -265,8 +265,9 @@ export type HistoryEntry = {
     /**
      * step 7 (oneoff.ts): the one-off go-live work on a bench base (`base`): the margin from the A/A runs (outcome margin, `margin`,
      * `flips`), a pool join (outcome joined, `version`, the aggregate counts), its end at the one-off cap (outcome ended) and its
-     * completion (outcome done); and the quota courtesy skip of a self-improvement tick (outcome courtesy, once per UTC day). Never
-     * counted as a cycle (P7), never a per-task result
+     * completion (outcome done); and the quota courtesy skip of a self-improvement tick (outcome courtesy, once per UTC day).
+     * Task 4b (popcycle.ts): a cycle's pool changes (outcome joined or left, `version`, `cycle`). Never counted as a cycle (P7),
+     * never a per-task result
      */
     | 'population';
   /** step 7, on a population line: the promotion margin M and the A/A flips behind it */
@@ -313,6 +314,11 @@ export type HistoryEntry = {
   cycle?: string; evidenceSha256?: string; evidenceBytes?: number; removedPaths?: string[]; version?: number; scores?: CycleScores;
   /** step 4 (S4-R30, I4), on self-improve lines: the proposer tree's text files in which a forbidden name was rewritten to [task] */
   scrubbedFiles?: number;
+  /**
+   * step 7 (§5.4 step 1), on a population cycle's self-improve lines: the parent draw: the pool's versions, their weights (same
+   * order), the seed (the cycle id) and the chosen version. Nothing else (no fitness, novelty or per-task data)
+   */
+  selection?: { versions: number[]; weights: number[]; seed: string; chosen: number };
 };
 export type GuardStep = { step: string; event: 'start' | 'end'; ok?: boolean; detail?: string };
 export type GuardResult = { outcome: string; failedStep?: string; reason?: string; image?: string; hits?: string[]; base?: string };

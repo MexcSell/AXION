@@ -311,8 +311,13 @@ export type BenchDeadline = { at: number; reason: string };
 /** step 7 (S7-R16): race a child's train run against the active's train score (racedOut after each task) */
 export type BenchRace = { trainTotal: number; activeSolved: number };
 export type BenchRunOptions = { strategy: { version: number; engineerGuidance: string }; split: BenchSplit; purpose: BenchPurpose; deadline?: BenchDeadline;
-  /** step 7: only for a child's train run (never aa or seed: those are full scores) */
-  race?: BenchRace };
+  /** step 7: only for a child's train run (never aa or seed: those are full scores); ignored unless split train and purpose cycle */
+  race?: BenchRace;
+  /**
+   * step 7 (4a review M1): called once the run's start line is in runner-history (a run stopped before that never started: no
+   * start line, no run row, and it never counts toward the 2 stopped runs a day of S7-R12)
+   */
+  onStart?: (run: string) => void };
 
 /**
  * One bench run of `o.split` with `o.strategy`'s engineer guidance. Never throws. `done` only when every task of the split
@@ -370,6 +375,9 @@ async function benchRun(fx: RunnerEffects, o: BenchRunOptions): Promise<BenchOut
   };
 
   await hist({ outcome: 'start', split: o.split, purpose: o.purpose, strategyVersion: o.strategy.version, reason: `${tasks.length} tasks on ${set.benchBase.slice(0, 12)}` });
+  o.onStart?.(run);
+  // 4a review M5: a race applies to a child's train run only (purpose cycle); aa, seed and manual runs are full scores
+  const race = o.split === 'train' && o.purpose === 'cycle' ? o.race : undefined;
   try {
     const s = await fx.missions.benchStart({ id: run, strategyVersion: o.strategy.version, split: o.split, benchBase: set.benchBase, purpose: o.purpose });
     if (!s.ok) {
@@ -409,12 +417,12 @@ async function benchRun(fx: RunnerEffects, o: BenchRunOptions): Promise<BenchOut
       perTask.set(t.id, r.solved);
       // step 7 (S7-R16): a raced child stops once the bar is out of reach (the reason holds counts only, never a task id)
       const remaining = tasks.length - totals.total;
-      if (o.race && remaining > 0 && racedOut(totals.solved, remaining, o.race.trainTotal, o.race.activeSolved)) {
-        const bar = Math.min(Math.ceil(0.5 * o.race.trainTotal), o.race.activeSolved - 2);
-        if (!(await end('raced-out', `raced out: ${totals.solved} solved with ${remaining} left can no longer reach ${bar} of ${o.race.trainTotal}`))) {
+      if (race && remaining > 0 && racedOut(totals.solved, remaining, race.trainTotal, race.activeSolved)) {
+        const bar = Math.min(Math.ceil(0.5 * race.trainTotal), race.activeSolved - 2);
+        if (!(await end('raced-out', `raced out: ${totals.solved} solved with ${remaining} left can no longer reach ${bar} of ${race.trainTotal}`))) {
           return { kind: 'error', text: 'bench-end raced-out failed; the run is not used' };
         }
-        return { kind: 'raced-out', solved: totals.solved, total: o.race.trainTotal, engineerSeconds: Math.round(totals.seconds), perTask, run };
+        return { kind: 'raced-out', solved: totals.solved, total: race.trainTotal, engineerSeconds: Math.round(totals.seconds), perTask, run };
       }
     }
     if (!(await end('done', `${totals.solved} of ${totals.total} solved`))) return { kind: 'error', text: 'bench-end done failed; the run is not used' };

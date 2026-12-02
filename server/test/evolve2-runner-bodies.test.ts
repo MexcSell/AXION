@@ -968,45 +968,65 @@ describe('step 4 (Task 6): the self-improvement cycle through the real mission C
     return { kind: 'ok', results: new Map([[`web/scripts/api-${tk}.mjs`, v !== 1 || tk === 't1']]) };
   };
 
-  it('promote, rollback, and a cooling-off at the decision: every body (evidence, candidate, bench, decide with its bench, activate) is accepted', async () => {
+  // step 7 (Task 4b, S7-R8): this image's strategy-decide needs bench.againstVersion to promote, which only the population path
+  // sends (an older image's strict schema refuses the key, so the step 4 path never sends it: C6). Promote, rollback and the
+  // cooling-off at the decision therefore run here on the population path, the one this image takes (config population: true).
+  it('promote, rollback, and a cooling-off at the decision (the population path): every body (one-off, draw, evidence, candidate, bench, decide with againstVersion, pool, activate) is accepted', async () => {
     await cli(['strategy-seed'], { engineerGuidance: 'Small diffs.', ideaGuidance: 'Small ideas.' });
     await cli(['settings-set'], { selfImproveEnabled: true, benchCyclesPerDay: 2 });
-    const plan: Parameters<typeof fakeRunner>[0] = { benchTasks: [task('t1', 'train'), task('t2', 'train'), task('t3', 'holdout')] };
+    const texts = ['Read the callers of what you change first; keep the diff to the fewest files.', 'Plan the change as a short list first, then run the typecheck after every file you touch.'];
+    let proposals = 0;
+    const plan: Parameters<typeof fakeRunner>[0] = { benchTasks: [task('t1', 'train'), task('t2', 'train'), task('t4', 'train'), task('t3', 'holdout')],
+      propose: () => ({ ok: true, text: JSON.stringify({ engineerGuidance: texts[proposals++ % texts.length], rationale: 'typecheck failures' }), timedOut: false }) };
     const f = fakeRunner(plan);
     plan.guardTest = byVersion(f);
-    // the step 4 cycle as an older image runs it (C6: no population; the step 7 path is the one-off test below)
-    const cfg = step4(await f.fx.missions.config());
-    expect(cfg.settings?.selfImproveEnabled).toBe(true);
-    const r = await selfImproveTick(f.fx, HOST_LIMITS, cfg);
+    const cfg = await f.fx.missions.config();
+    expect(cfg.population).toBe(true);
+    // the one-off work first (A/A twice, the margin, the active's holdout, the pool), one run per tick, never the day's cycle
+    const oneOff: unknown[] = [];
+    let r = await selfImproveTick(f.fx, HOST_LIMITS, cfg);
+    for (let i = 0; i < 6 && r?.outcome === 'one-off'; i++) { oneOff.push(r.oneOff); r = await selfImproveTick(f.fx, HOST_LIMITS, cfg); }
+    expect(oneOff).toEqual(['ran', 'ran', 'ran']);
+    // then the cycle: v1 (1 of 3 on train) is the only pool member; the child solves 3 of 3: 2 wins, 0 losses ≥ M 2 → promoted
     expect(r, JSON.stringify(f.bodies.filter((b) => b.code !== 0))).toEqual({ kind: 'self-improve', outcome: 'promoted', version: 2 });
     expect(f.bodies.filter((b) => b.code !== 0)).toEqual([]);
-    expect(f.bodies.find((b) => b.cmd === 'strategy-evidence')?.body).toEqual({ since: '2026-11-29T00:00:00.000Z', excludeMissions: ['M-1', 'M-2', 'M-3', 'M-141', 'M-145', 'M-146', 'M-173'], limit: 30 });
+    expect(f.bodies.find((b) => b.cmd === 'strategy-evidence')?.body).toEqual({ since: '2026-11-29T00:00:00.000Z', excludeMissions: ['M-1', 'M-2', 'M-3', 'M-4', 'M-141', 'M-145', 'M-146', 'M-173'], limit: 30 });
+    expect(f.bodies.find((b) => b.cmd === 'selection-record')?.body).toMatchObject({ benchBase: BASE, chosenVersion: 1, neighbours: [], weights: [{ version: 1, fitness: 1 / 3 }] });
+    const decide = f.bodies.filter((b) => b.cmd === 'strategy-decide').at(-1)!.body as { state: string; bench: { againstVersion?: number } };
+    expect([decide.state, decide.bench.againstVersion]).toEqual(['active', 1]);
     expect(await strategies()).toEqual([{ version: 1, state: 'retired', parent_version: null, proposed_by: 'seed' }, { version: 2, state: 'active', parent_version: 1, proposed_by: 'gm' }]);
     const runs = (await t.pool.query('select strategy_version, split, state, purpose, solved, total from evolve_bench_runs order by started_at, id')).rows;
     expect(runs).toEqual([
-      { strategy_version: 2, split: 'train', state: 'done', purpose: 'cycle', solved: 2, total: 2 }, { strategy_version: 1, split: 'train', state: 'done', purpose: 'cycle', solved: 1, total: 2 },
-      { strategy_version: 2, split: 'holdout', state: 'done', purpose: 'cycle', solved: 1, total: 1 }, { strategy_version: 1, split: 'holdout', state: 'done', purpose: 'cycle', solved: 0, total: 1 }]);
+      { strategy_version: 1, split: 'train', state: 'done', purpose: 'aa', solved: 1, total: 3 }, { strategy_version: 1, split: 'train', state: 'done', purpose: 'aa', solved: 1, total: 3 },
+      { strategy_version: 1, split: 'holdout', state: 'done', purpose: 'seed', solved: 0, total: 1 },
+      { strategy_version: 2, split: 'train', state: 'done', purpose: 'cycle', solved: 3, total: 3 }, { strategy_version: 2, split: 'holdout', state: 'done', purpose: 'cycle', solved: 1, total: 1 }]);
     const v2 = (await f.fx.missions.strategyList()).find((s) => s.version === 2)!;
-    expect(v2.bench).toEqual({ trainSolved: 2, trainTotal: 2, holdoutSolved: 1, holdoutTotal: 1, engineerSeconds: 0 });
-    expect(v2.decisionReason).toMatch(/^promoted: train 2 vs 1/);
-    // the rollback (strategy rollback 1): v1 active again; the next tick's trigger sees the cooling-off and does nothing
+    expect(v2.bench).toMatchObject({ trainSolved: 3, trainTotal: 3, holdoutSolved: 1, holdoutTotal: 1, engineerSeconds: 0 });
+    expect(v2.decisionReason).toMatch(/^promoted: 2 wins, 0 losses, holdout 1 vs 0/);
+    // the promoted child joined the pool as the active; the old active stays
+    const pool = async () => ((await cli(['population-list'], { benchBase: BASE })).members as { version: number; inPool: boolean }[]).map((m) => [m.version, m.inPool]);
+    expect(await pool()).toEqual([[1, true], [2, true]]);
+    // the rollback (strategy rollback 1): v1 active again; the next tick's trigger sees the cooling-off: no run, no candidate, no decision
     expect(await f.fx.missions.strategyActivate({ version: 1 })).toEqual({ ok: true, version: 1, retired: 2 });
-    const cooled = step4(await f.fx.missions.config());
+    const cooled = await f.fx.missions.config();
     expect(typeof cooled.settings?.lastRollbackAt).toBe('string');
     const before = f.bodies.length;
     expect(await selfImproveTick(f.fx, HOST_LIMITS, cooled)).toBeNull();
-    expect(f.bodies.slice(before).filter((b) => b.cmd.startsWith('strategy-') || b.cmd.startsWith('bench-'))).toEqual([]);
+    expect(f.bodies.slice(before).filter((b) => ['bench-start', 'strategy-candidate', 'strategy-decide', 'strategy-evidence', 'population-set'].includes(b.cmd))).toEqual([]);
     // a rollback the cycle did not see (its config read before it): the CLI refuses the promotion (cooling_off) → skipped, the
-    // candidate refused; v1's scores are the cached ones (bench-cached, the same base, within 7 days)
+    // candidate refused; the active's train result is its A/A runs (never re-run) and its holdout the cached one
     f.advance(60_000);
     const raced = await selfImproveTick(f.fx, HOST_LIMITS, cfg);
     expect(raced, JSON.stringify(f.bodies.filter((b) => b.code !== 0 && b.cmd !== 'strategy-decide'))).toEqual({ kind: 'self-improve', outcome: 'skipped', version: 3 });
     expect(f.bodies.filter((b) => b.code !== 0).map((b) => [b.cmd, (b.out as { error?: string }).error])).toEqual([['strategy-decide', 'cooling_off']]);
-    expect(await strategies()).toMatchObject([{ version: 1, state: 'active' }, { version: 2, state: 'retired' }, { version: 3, state: 'refused', parent_version: 1 }]);
-    expect((await t.pool.query('select count(*)::int as n from evolve_bench_runs where strategy_version = 1')).rows[0].n).toBe(2);
+    const chosen = (f.bodies.filter((b) => b.cmd === 'selection-record').at(-1)!.body as { chosenVersion: number }).chosenVersion;
+    expect(await strategies()).toMatchObject([{ version: 1, state: 'active' }, { version: 2, state: 'retired' }, { version: 3, state: 'refused', parent_version: chosen }]);
+    expect((await t.pool.query('select count(*)::int as n from evolve_bench_runs where strategy_version = 1')).rows[0].n).toBe(3);
     const lines = f.history.filter((h) => h.event === 'self-improve');
     expect(lines.map((h) => h.outcome)).toEqual(['start', 'promoted', 'start', 'skipped']);
-    expect(lines.every((h) => /^[0-9a-f]{64}$/.test(String(h.evidenceSha256)) && typeof h.evidenceBytes === 'number')).toBe(true);
+    expect(lines.every((h) => /^[0-9a-f]{64}$/.test(String(h.evidenceSha256)) && typeof h.evidenceBytes === 'number' && Array.isArray(h.selection?.versions))).toBe(true);
+    const sel = (await t.pool.query('select chosen_version from evolve_selections order by at')).rows.map((x) => x.chosen_version);
+    expect(sel).toEqual([1, chosen]);
   });
 
   it('step 4.1 (F1): an --inject-failure run\'s bodies (evolve.injected) are accepted; strategy-evidence leaves its mission out even with no exclude list', async () => {
