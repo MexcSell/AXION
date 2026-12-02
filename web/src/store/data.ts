@@ -260,16 +260,23 @@ async function apiDelete(id: string) {
 async function apiDecide(id: string, decision: 'approved' | 'denied', reason = '') {
   const a = useData.getState().approvals.find((x) => x.id === id) as ServerApproval | undefined;
   if (!a || a.canDecide !== true) return false;
+  let ok = false, err: unknown;
   try {
     await api('POST', `/approvals/${id}/decision`, { decision, digest: a.digest, reason });
     useData.setState(s => ({ approvalDecisions: { ...s.approvalDecisions, [id]: decision }, lastEventAt: Date.now() }));
-    return true;
-  } catch (e) {
-    await say('Decision not recorded', e);
-    return false;
-  } finally {
-    await Promise.all([refreshApprovals(), refreshMission(a.missionId)]).catch(() => undefined);
-  }
+    ok = true;
+  } catch (e) { err = e; }
+  await rereadApprovalsOrWarn(a.missionId, ok ? 'Approvals not re-read' : 'Decision not recorded', ok ? undefined : err);
+  return ok;
+}
+
+const APPROVALS_NOT_REREAD = 'The approval list or the mission could not be re-read, so the approval or mission shown may be out of date.';
+/** After a decision: re-read the approvals and the mission. If that fails, say so and offer a Retry (as rereadOrWarn does for missions). */
+async function rereadApprovalsOrWarn(missionId: string, title: string, e?: unknown) {
+  const failed = await Promise.all([refreshApprovals(), refreshMission(missionId)]).then(() => false, () => true);
+  if (!failed) { if (e !== undefined) await say(title, e); return; }
+  const { toast } = await import('@/store/ui');
+  toast({ tone: 'error', title, body: e !== undefined ? `${failMsg(e)} ${APPROVALS_NOT_REREAD}` : APPROVALS_NOT_REREAD, action: { label: 'Retry', run: () => { void rereadApprovalsOrWarn(missionId, 'Approvals not re-read'); } } });
 }
 
 /** Can this account see the mission? Owners see theirs, everyone sees shared ones, administrators see all (owner update u1). */
