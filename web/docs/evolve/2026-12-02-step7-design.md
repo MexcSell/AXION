@@ -248,3 +248,38 @@ Built to the owner's taste: reference-exact, polished, fits one screen, shared P
   account is busy.
 - **S7-R7** Task set v2 replaces v1 for all decisions; v1's scores stay readable for history only. Cost: the step 4 history is
   not comparable with the new numbers.
+
+## 10. Builder check: answers (controller rulings; they override the sections above where they differ)
+
+- **S7-R8 (promotion with a non-active parent, §5.6):** the server's `parent_not_active` rule becomes "the active strategy
+  now is the version the child was compared with". `strategy-decide`'s bench gains `againstVersion` (the active at bench
+  time); the store refuses `active` with `active_changed` when it differs, and still refuses `idea_changed` when the child's
+  `idea_guidance` differs from the **active's**. `strategy-candidate` accepts any pool member as the parent. Protected server
+  change; the step 7 go-live approval covers it.
+- **S7-R9 (evidence window, §5.4 step 3):** the proposer's evidence keeps the **v1 task set's `built`** as its `since`, and
+  excludes every mission of **both** task sets (tasks and skipped). It is thin at first (mostly failed, rejected and refused
+  work, plus missions after B7); the parent and neighbour texts carry the rest. The v1 set stays in the repo as
+  `evolve/bench/tasks-v1.json` (protected, read only); `forbiddenOf` takes the union of both sets.
+- **S7-R10 (where descriptors come from, §5.3):** a new mission-CLI read `bench-results` {version, benchBase, split:'train'}
+  returns every `done` (and `raced-out`) run of that version on that base with its per-task outcomes, with no age limit. The
+  runner computes descriptors, fitness and novelty from it at each cycle; **no descriptor is stored** and none is sent to a
+  model. `evolve_population` stores only aggregates (fitness, novelty, counts). The **archive** = every strategy with any
+  train run on the base, complete or raced-out. The distance between two strategies uses behaviour + text only when both
+  have a complete train result; otherwise it is the text distance alone. The near-duplicate refusal is text-only, against
+  the whole archive.
+- **S7-R11 (racing and states, §5.4 step 5, §5.7):** racing stops a child's train run when `solved + remaining < ceil(0.5 ×
+  train total)` (it can then reach neither pool route nor promotion). A raced-out child never joins the pool. Migration
+  0070 (expand-only, using the c80 lint exception: `DROP CONSTRAINT x` followed by re-adding `CHECK x` on the same table)
+  widens `evolve_bench_runs.state` with `raced-out` and `purpose` with `aa` and `seed`. `bench-end` accepts `raced-out`;
+  `bench-cached` still returns only `done` (an older image reading the table ignores the new values: pinned by a test).
+  `aa` and `seed` runs obey the self-improvement switch and the stop reasons like `cycle`, never the manual cap.
+- **S7-R12 (interruption and budget, §6):** no per-task resume. A stopped run is started again from the beginning in a later
+  idle tick; its engineer time **counts** toward the budget. After 2 stopped runs of the same purpose in one UTC day, that
+  purpose waits for the next day. The one-off go-live work (A/A and seeding) sits **outside** the weekly 240 minutes, with its
+  own cap of 150 engineer-minutes per bench base.
+- **S7-R13 (A/A and M, §5.2):** the active's train result on the new base is the merge of its two A/A runs: a task counts as
+  solved when it was solved in either run (this favours the active, so a child must beat its better day). `M = min(4,
+  max(2, flips))`, raise-only per bench base, stored by `bench-margin`. When `M` is more than the active's unsolved train
+  tasks, no promotion is possible; the page and the report say "saturated" with the numbers.
+- **S7-R14 (old task set, §5.1):** `evolve/bench/tasks.json` becomes the v2 set; v1 moves to `tasks-v1.json` unchanged.
+  Bench runs use only `tasks.json`.
