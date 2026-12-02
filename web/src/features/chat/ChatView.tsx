@@ -71,7 +71,7 @@ export const ChatBubble = memo(function ChatBubble({ m, right, compact, missionI
     </motion.div>
   );
   return (
-    <motion.div className={cx('bubble-row', right ? 'right' : 'left', human && 'human')} data-journey={right && human ? 'chat-sent' : undefined} layout initial={enter ? { opacity: 0, y: 10, scale: .98 } : false} animate={{ opacity: 1, y: 0, scale: 1 }} transition={{ duration: .25 }}>
+    <motion.div className={cx('bubble-row', right ? 'right' : 'left', human && 'human')} data-journey={right && human && !m.pending ? 'chat-sent' : undefined /* only once the server accepted it, never while 'sending' */} layout initial={enter ? { opacity: 0, y: 10, scale: .98 } : false} animate={{ opacity: 1, y: 0, scale: 1 }} transition={{ duration: .25 }}>
       {!right && (au.kind === 'agent' ? <RobotAvatar role={au.agent.role} size={28} /> : au.kind === 'human' ? <UserAvatar account={au.account} name={au.name} size={28} /> : <span className="bubble-sys"><Info size={14} /></span>)}
       <div className={cx('bubble', `k-${m.kind}`, compact && 'compact')}>
         <div className="bubble-meta">
