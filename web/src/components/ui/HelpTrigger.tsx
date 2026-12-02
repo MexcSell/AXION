@@ -4,15 +4,16 @@ import { BookOpen, Lightbulb, Lock, Sparkles, Keyboard, Cog, X, PanelRightOpen }
 import { openDialog } from '@/store/ui';
 import { Link } from 'react-router-dom';
 import type { HelpEntry } from '@/help/registry';
-import { LOADING_HELP, loadHelp, useHelpRegistry } from '@/help/load';
+import { HELP_FAILED_TEXT, LOADING_HELP, useHelpError, useHelpRegistry, warmHelp } from '@/help/load';
 import { Tip } from './Tip';
 
 /** The universal "?" (spec §9.1). Opens an anchored popover with What / Why / How / Example / Permission. */
 export function HelpTrigger({ k, entry, label, tipSide, tabIndex }: { k?: string; entry?: HelpEntry; label?: string; tipSide?: 'top' | 'bottom' | 'left' | 'right'; /** -1 takes it out of the Tab order where a composite widget offers the same help elsewhere */ tabIndex?: number }) {
   const reg = useHelpRegistry();
+  const failed = useHelpError();
   const e = entry ?? (reg ? reg.getHelp(k ?? '') : LOADING_HELP);
   const title = entry || reg ? e.title : 'this topic'; // before the help text loads: not "Help: Help"
-  const warm = () => { void loadHelp(); };
+  const warm = warmHelp;
   return (
     <P.Root>
       <Tip label={label ?? `Help: ${title}`} side={tipSide}>
@@ -29,7 +30,7 @@ export function HelpTrigger({ k, entry, label, tipSide, tabIndex }: { k?: string
             {k && <P.Close className="icon-btn xs" aria-label="Open help in side drawer" title="Open in drawer" onClick={() => openDialog('help-drawer', { k })}><PanelRightOpen size={13} /></P.Close>}
             <P.Close className="icon-btn xs" aria-label="Close help"><X size={13} /></P.Close>
           </div>
-          <HelpScroll><HelpBody e={e} /></HelpScroll>
+          <HelpScroll>{!entry && !reg && failed ? <HelpLoadError /> : <HelpBody e={e} />}</HelpScroll>
           <P.Arrow width={12} height={6} style={{ fill: 'var(--border-strong)' }} />
         </P.Content>
       </P.Portal>
@@ -51,6 +52,16 @@ function HelpScroll({ children }: { children: React.ReactNode }) {
     return () => ro?.disconnect();
   }, []);
   return <div ref={ref} className="help-pop-body" {...(scrolls ? { tabIndex: 0, role: 'region', 'aria-label': 'Help text' } : {})}>{children}</div>;
+}
+
+/** Shown instead of "Loading the help text…" when the help chunk failed to load; Retry loads it again. */
+export function HelpLoadError() {
+  return (
+    <div role="alert" className="col" data-help-error style={{ gap: 8, fontSize: 13, lineHeight: 1.5 }}>
+      <p style={{ color: 'var(--text-2)' }}>{HELP_FAILED_TEXT}</p>
+      <div><button type="button" className="btn sm" data-help-retry onClick={warmHelp}>Retry</button></div>
+    </div>
+  );
 }
 
 export function HelpBody({ e }: { e: HelpEntry }) {

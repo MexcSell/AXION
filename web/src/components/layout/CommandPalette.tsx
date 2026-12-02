@@ -15,7 +15,7 @@ import { channelId } from '@/store/chat';
 import { useChannelList, useChannels } from '@/api/chat';
 import { useCloudModels } from '@/api/cloudModel';
 import { useVisibleNotices } from '@/data/useNotices';
-import { loadHelp, useHelpRegistry } from '@/help/load';
+import { loadHelp, useHelpError, useHelpRegistry, warmHelp } from '@/help/load';
 import { useSettings } from '@/store/settings';
 import { AGENTS, AGENT_BY_ID } from '@/data/agents';
 
@@ -28,7 +28,8 @@ export function CommandPalette() {
   const setOpen = useUI((s) => s.setPalette);
   const nav = useNavigate();
   const helpReg = useHelpRegistry();
-  useEffect(() => { if (open) void loadHelp(); }, [open]);
+  const helpFailed = useHelpError();
+  useEffect(() => { if (open) warmHelp(); }, [open]);
   const missions = useVisibleMissions();
   const me = useMe();
   const accounts = useAuth((s) => s.accounts);
@@ -153,6 +154,12 @@ export function CommandPalette() {
               <input ref={inputRef} className="palette-input" placeholder="Search everything: commands, screens, missions, agents, models, users, notifications, help…" value={q} onChange={(e) => setQ(e.target.value)}
                 role="combobox" aria-expanded="true" aria-controls="palette-list" aria-activedescendant={results[at] ? 'pc-' + results[at].id : undefined} />
             </div>
+            {!helpReg && helpFailed && (
+              <div className="row" role="status" data-palette-help-error style={{ padding: '6px 14px', fontSize: 12, color: 'var(--text-dim)', gap: 8, borderBottom: '1px solid var(--border-soft)' }}>
+                <span>Help results are unavailable: the help text could not be loaded.</span>
+                <button type="button" className="btn sm" style={{ marginLeft: 'auto' }} onKeyDown={(e) => { if (e.key === 'Enter') e.stopPropagation(); }} onClick={() => { warmHelp(); inputRef.current?.focus(); }}>Retry</button>
+              </div>
+            )}
             <div className="palette-list" id="palette-list" role="listbox" ref={listRef}>
               {results.length === 0 && <div className="empty" style={{ padding: 24 }}>No matches for “{q}”.</div>}
               {results.map((c, i) => {
