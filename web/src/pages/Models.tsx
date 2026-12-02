@@ -37,7 +37,7 @@ export function useModelsSection(active = true) {
 }
 
 function ModelView({ cloud, playground, openProviders }: { cloud: CloudModelsRead; playground: boolean; openProviders: () => void }) {
-  if (cloud.error) return <div role="alert" className="subpanel warn">{cloud.error}</div>;
+  if (cloud.error) return <div role="alert" className="subpanel warn" data-cloud-models-error>{cloud.error} <button type="button" className="btn sm" data-cloud-models-retry onClick={cloud.refresh}>Retry</button></div>;
   if (!cloud.data) return <div className="subpanel dim" role="status">Loading configured models…</div>;
   const { data } = cloud;
   if (!data.models.length) return <div data-testid="live-cloud-none"><EmptyState icon={Cloud} title="No configured models" body="Configure a Claude token slot on the server and restart the API to add a model." /></div>;

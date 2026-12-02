@@ -96,6 +96,11 @@ const useInstTick = create<{ n: number }>(() => ({ n: 0 }));
 export const bumpInstances = () => useInstTick.setState((s) => ({ n: s.n + 1 }));
 
 interface Read<T> { data: T | null; error: string | null; retry: () => void }
+/** What a read shows for `path`: its data and error only when they were read for that path. After the path changes
+ *  (another agent), the previous path's data and error are both hidden until the new read answers. */
+export function readForPath<T>(st: { path: string | null; data: T | null; error: string | null }, path: string | null): { data: T | null; error: string | null } {
+  return st.path === path ? { data: st.data, error: st.error } : { data: null, error: null };
+}
 /** GET `path`, again when any of `deps` changes. A failed read keeps the last data and says so (never shown as empty). */
 function useRead<T>(path: string | null, pick: (r: any) => T, deps: unknown[], load: (p: string) => Promise<unknown> = (p) => api<unknown>('GET', p)): Read<T> { // eslint-disable-line @typescript-eslint/no-explicit-any
   const [st, setSt] = useState<{ path: string | null; data: T | null; error: string | null }>({ path, data: null, error: null });
@@ -107,7 +112,7 @@ function useRead<T>(path: string | null, pick: (r: any) => T, deps: unknown[], l
       .catch((e) => { if (live) setSt((x) => ({ path, data: x.path === path ? x.data : null, error: e instanceof ApiFailure ? e.message : 'Something went wrong.' })); });
     return () => { live = false; };
   }, [path, manual, ...deps]); // eslint-disable-line react-hooks/exhaustive-deps
-  return { data: st.path === path ? st.data : null, error: st.error, retry: () => setManual((n) => n + 1) };
+  return { ...readForPath(st, path), retry: () => setManual((n) => n + 1) };
 }
 const isApiMode = () => isApi();
 
