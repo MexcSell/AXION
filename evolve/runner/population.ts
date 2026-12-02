@@ -49,9 +49,9 @@ export function outcomeOf(r: { solved: boolean; failedStep: string | null }): Ta
   return 'other';
 }
 
-/** S7-R15: the set of distinct words of a text: normalized, lower-cased, punctuation (not hyphens) turned into a space */
+/** S7-R15: the set of distinct words of a text: normalized, lower-cased, punctuation (not hyphens) turned into a space; a token of hyphens only (a bullet) is not a word */
 export function wordSet(text: string): Set<string> {
-  const words = normalize(text).toLowerCase().replace(/[^\p{L}\p{N}\s-]/gu, ' ').split(/\s+/).filter(Boolean);
+  const words = normalize(text).toLowerCase().replace(/[^\p{L}\p{N}\s-]/gu, ' ').split(/\s+/).filter((w) => w !== '' && !/^-+$/.test(w));
   return new Set(words);
 }
 

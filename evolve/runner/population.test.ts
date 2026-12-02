@@ -51,6 +51,11 @@ test('wordSet: case, spacing and punctuation do not matter', () => {
   assert.ok(wordSet('Ünïcode 42').has('42'));
 });
 
+test('wordSet: a bare hyphen bullet is not a word', () => {
+  assert.deepEqual([...wordSet('- fail-before\n-- check -')].sort(), ['check', 'fail-before']);
+  assert.equal(wordSet('- -- ---').size, 0);
+});
+
 test('the live calibration: made-up texts with a hand-computed word-set distance', () => {
   const a = wordSet('Make one small change to the code, and run the tests.');
   const b = wordSet('Make ONE small change and add a test for it!');
