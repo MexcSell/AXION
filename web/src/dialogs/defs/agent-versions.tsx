@@ -72,7 +72,9 @@ function AgentVersionPropose({ close, props }: DialogComponentProps<{ agentId?: 
     : diff.skillsAdded.length === 1 && !diff.skillsRemoved.length ? `${a.name}: add ${diff.skillsAdded[0]}`
     : `${a.name}: ${[diff.skillsAdded.length + diff.toolsAdded.length && `+${diff.skillsAdded.length + diff.toolsAdded.length}`, diff.skillsRemoved.length + diff.toolsRemoved.length && `−${diff.skillsRemoved.length + diff.toolsRemoved.length}`, diff.model && 'model'].filter(Boolean).join(' ')}`;
   const moved = api_ && base && opened.current && base.versionId !== opened.current; // someone changed the agent while this was open
-  const err = !api_ ? 'Version proposals are stored on the server' : !base || !cand ? 'Loading the active version…' : !diff?.changed ? 'Change the model, a skill or a tool' : !hypothesis.trim() ? 'Say why it should be better (hypothesis)' : '';
+  // the read failed and nothing was loaded: say so instead of "loading" beside the error alert (Retry is the way out)
+  const notLoaded = api_ && !!detail.error && !detail.data;
+  const err = !api_ ? 'Version proposals are stored on the server' : notLoaded ? 'The active version could not be read' : !base || !cand ? 'Loading the active version…' : !diff?.changed ? 'Change the model, a skill or a tool' : !hypothesis.trim() ? 'Say why it should be better (hypothesis)' : '';
   const set = (p: Partial<VersionConfig>) => { setSrvErr(null); setCand((c) => (c ? { ...c, ...p } : c)); };
   const submit = async () => {
     if (err || busy || !cand || !opened.current) return;
@@ -93,7 +95,7 @@ function AgentVersionPropose({ close, props }: DialogComponentProps<{ agentId?: 
             <RobotAvatar role={a.role} size={44} faceMode="face" />
             <div style={{ minWidth: 0 }}><b>{a.name}</b><div className="dim" style={{ fontSize: 12 }}>{ROLES[a.role]?.label ?? a.role} · {a.dept}</div></div>
             <span className="spacer" />
-            {base ? <Chip hue={225} size="sm" className="mono" title="The active version this proposal starts from">from {base.label}</Chip> : <span role="status"><Chip hue={38} size="sm">loading…</Chip></span>}
+            {base ? <Chip hue={225} size="sm" className="mono" title="The active version this proposal starts from">from {base.label}</Chip> : <span role="status"><Chip hue={38} size="sm">{notLoaded ? 'not loaded' : 'loading…'}</Chip></span>}
           </div>
           {!api_ && <div className="oa-banner"><Info size={15} /><span>Version proposals are stored on the server. In demo mode this dialog only shows the editor.</span></div>}
           {detail.error && <div className="oa-banner" role="alert"><ShieldAlert size={15} /><span>The active version could not be read: {detail.error}</span><button className="btn sm" onClick={detail.retry}>Retry</button></div>}
@@ -106,7 +108,7 @@ function AgentVersionPropose({ close, props }: DialogComponentProps<{ agentId?: 
         </div>
         <div className="col" style={{ gap: 12 }}>
           <div className="row" style={{ gap: 8 }}><div className="section-label" style={{ margin: 0 }}>Before → after</div>{base && <Chip hue={225} size="sm" className="mono">{base.label}</Chip>}<ArrowRight size={12} className="dim" aria-hidden /><Chip hue={290} size="sm">candidate</Chip><HelpTrigger k="agent.version.diff" /></div>
-          <div data-dialog-diff>{diff ? <VersionDiffView d={diff} empty="No change yet: edit the model, a skill or a tool." /> : <span className="dim" style={{ fontSize: 12.5 }} role="status">Loading…</span>}</div>
+          <div data-dialog-diff>{diff ? <VersionDiffView d={diff} empty="No change yet: edit the model, a skill or a tool." /> : <span className="dim" style={{ fontSize: 12.5 }} role="status">{notLoaded ? 'not loaded' : 'Loading…'}</span>}</div>
           <NoEvaluation />
           <Field label="Hypothesis" htmlFor="vp-hyp" required hint="Why should the candidate be better? Shown to the administrator who decides."><textarea id="vp-hyp" data-autofocus className="textarea" rows={3} maxLength={2000} value={hypothesis} onChange={(e) => { setSrvErr(null); setHypothesis(e.target.value); }} placeholder="e.g. Fewer review rounds on frontend tasks." /></Field>
           <Field label="Title" htmlFor="vp-title" hint={`Optional. Default: “${autoTitle}”`}><input id="vp-title" className="input" value={title} maxLength={120} onChange={(e) => setTitle(e.target.value)} placeholder={autoTitle} /></Field>
@@ -133,7 +135,7 @@ function AgentRollback({ close, props }: DialogComponentProps<{ agentId?: string
   const [srvErr, setSrvErr] = useState<string | null>(null);
   const submitKey = useRef(newKey());
   const diff = active && target ? versionDiff(active, target) : null;
-  const err = !api_ ? 'Rollbacks happen on the server' : !detail.data ? 'Loading versions…' : !target ? 'Choose a version in the Versions list' : target.id === active?.id ? 'This version is already active' : !why.trim() ? 'Give the reason (it is audited)' : '';
+  const err = !api_ ? 'Rollbacks happen on the server' : !detail.data ? (detail.error ? 'The versions could not be read' : 'Loading versions…') : !target ? 'Choose a version in the Versions list' : target.id === active?.id ? 'This version is already active' : !why.trim() ? 'Give the reason (it is audited)' : '';
   const submit = async () => {
     if (err || busy || !target) return;
     setBusy(true); setSrvErr(null);
