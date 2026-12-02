@@ -73,12 +73,27 @@ export function allApprovals(missions: Mission[], decisions: Record<string, 'app
 /* ------------------------------------------------------------ api mode (Stage 5) */
 type ServerMission = Mission & { rowVersion: number; serverStatus: string };
 type ServerApproval = Approval & { digest: string; state: string };
-const say = async (title: string, e: unknown) => { const { toast } = await import('@/store/ui'); toast({ tone: 'error', title, body: e instanceof ApiFailure ? e.message : 'Something went wrong. Try again.' }); };
+const failMsg = (e: unknown) => (e instanceof ApiFailure ? e.message : 'Something went wrong. Try again.');
+const say = async (title: string, e: unknown) => { const { toast } = await import('@/store/ui'); toast({ tone: 'error', title, body: failMsg(e) }); };
+const NOT_REREAD = 'The latest state of the mission could not be re-read, so the mission shown may be out of date.';
+/**
+ * After a failed mission change: re-read the mission. If that read fails too, the toast says the copy shown may be
+ * out of date and offers a Retry that re-reads again (instead of silently keeping a possibly stale copy).
+ */
+async function rereadOrWarn(id: string, title: string, e?: unknown) {
+  const failed = await refreshMission(id).then(() => false, () => true);
+  if (!failed) { if (e !== undefined) await say(title, e); return; }
+  const { toast } = await import('@/store/ui');
+  toast({ tone: 'error', title, body: e !== undefined ? `${failMsg(e)} ${NOT_REREAD}` : NOT_REREAD, action: { label: 'Retry', run: () => { void rereadOrWarn(id, 'Mission not re-read'); } } });
+}
 // review I7: a response that is older than what we hold (syncVersion = the server's row_version) is ignored,
 // and a per-id request generation lets drop() cancel refreshes that were already in flight.
 const gen = new Map<string, number>();
 const bump = (id: string) => { const g = (gen.get(id) ?? 0) + 1; gen.set(id, g); return g; };
 let snapGen = 0;
+// Same idea for the approvals and notifications lists: only the newest request (refresh or snapshot) may save its answer.
+let approvalsGen = 0;
+let noticesGen = 0;
 type Synced = Mission & { syncVersion?: number };
 const put = (m: Mission) => useData.setState((s) => {
   const i = s.missions.findIndex((x) => x.id === m.id);
@@ -107,6 +122,7 @@ export async function confirmMissionGone(id: string): Promise<boolean> {
 /** Full snapshot: after sign-in, after every (re)connect of the event stream, or after a gap. */
 export async function loadSnapshot() {
   const mine = ++snapGen;
+  const apGen = ++approvalsGen, ntGen = ++noticesGen;
   const [ms, ap, nt] = await Promise.all([
     api<{ missions: ServerMission[] }>('GET', '/missions'),
     api<{ approvals: ServerApproval[] }>('GET', '/approvals'),
@@ -119,9 +135,12 @@ export async function loadSnapshot() {
   if (mine !== snapGen) return; // a newer snapshot was started meanwhile
   useData.setState((s) => ({
     missions: ms.missions.filter(m => !m.demo), loaded: true, loadError: '', lastEventAt: Date.now(),
-    ...approvalsState(ap.approvals),
-    serverNotices: nt.notifications,
-    readNotifications: { ...s.readNotifications, ...Object.fromEntries(nt.read.map((i) => [i, true as const])) },
+    // a refresh started after this snapshot holds newer approvals / notifications: keep those
+    ...(apGen === approvalsGen ? approvalsState(ap.approvals) : {}),
+    ...(ntGen === noticesGen ? {
+      serverNotices: nt.notifications,
+      readNotifications: { ...s.readNotifications, ...Object.fromEntries(nt.read.map((i) => [i, true as const])) },
+    } : {}),
   }));
 }
 function approvalsState(list: ServerApproval[]) {
@@ -139,7 +158,12 @@ export async function refreshMission(id: string): Promise<'ok' | 'gone' | 'stale
     throw e;
   }
 }
-export async function refreshApprovals() { useData.setState(approvalsState((await api<{ approvals: ServerApproval[] }>('GET', '/approvals')).approvals)); }
+export async function refreshApprovals() {
+  const mine = ++approvalsGen;
+  const r = await api<{ approvals: ServerApproval[] }>('GET', '/approvals');
+  if (mine !== approvalsGen) return; // a newer refresh or snapshot was started meanwhile
+  useData.setState(approvalsState(r.approvals));
+}
 async function acknowledge(ids: string[]) {
   if (!ids.length) return;
   const user = useAuth.getState().server;
@@ -153,7 +177,9 @@ async function acknowledge(ids: string[]) {
   } catch (e) { await say('Could not acknowledge notifications', e); }
 }
 export async function refreshNotices() {
+  const mine = ++noticesGen;
   const nt = await api<{ notifications: Notice[]; read: string[] }>('GET', '/notifications');
+  if (mine !== noticesGen) return; // a newer refresh or snapshot was started meanwhile
   useData.setState((s) => ({ serverNotices: nt.notifications, readNotifications: { ...s.readNotifications, ...Object.fromEntries(nt.read.map((i) => [i, true as const])) } }));
 }
 export function clearServerData() { useData.setState({ missions: [], approvals: [], serverNotices: [], approvalDecisions: {}, readNotifications: {}, loaded: false, loadError: '', connection: 'off' }); }
@@ -199,8 +225,7 @@ async function apiUpdateMission(id: string, patch: Partial<Mission>) {
     }
   } catch (e) {
     bump(id); useData.setState((s) => ({ missions: s.missions.map((x) => (x.id === id ? before : x)) }));
-    await refreshMission(id).catch(() => undefined);
-    await say('Not saved', e);
+    await rereadOrWarn(id, 'Not saved', e);
   }
 }
 
@@ -210,8 +235,7 @@ async function apiAction(id: string, action: string, body: Record<string, unknow
   catch (e) {
     // review I1: restore the state from before the optimistic change, then re-read the truth
     if (before) { bump(id); useData.setState((s) => ({ missions: s.missions.map((x) => (x.id === id ? before : x)) })); }
-    await refreshMission(id).catch(() => undefined);
-    await say('Not changed', e);
+    await rereadOrWarn(id, 'Not changed', e);
   }
 }
 
@@ -236,16 +260,23 @@ async function apiDelete(id: string) {
 async function apiDecide(id: string, decision: 'approved' | 'denied', reason = '') {
   const a = useData.getState().approvals.find((x) => x.id === id) as ServerApproval | undefined;
   if (!a || a.canDecide !== true) return false;
+  let ok = false, err: unknown;
   try {
     await api('POST', `/approvals/${id}/decision`, { decision, digest: a.digest, reason });
     useData.setState(s => ({ approvalDecisions: { ...s.approvalDecisions, [id]: decision }, lastEventAt: Date.now() }));
-    return true;
-  } catch (e) {
-    await say('Decision not recorded', e);
-    return false;
-  } finally {
-    await Promise.all([refreshApprovals(), refreshMission(a.missionId)]).catch(() => undefined);
-  }
+    ok = true;
+  } catch (e) { err = e; }
+  await rereadApprovalsOrWarn(a.missionId, ok ? 'Approvals not re-read' : 'Decision not recorded', ok ? undefined : err);
+  return ok;
+}
+
+const APPROVALS_NOT_REREAD = 'The approval list or the mission could not be re-read, so the approval or mission shown may be out of date.';
+/** After a decision: re-read the approvals and the mission. If that fails, say so and offer a Retry (as rereadOrWarn does for missions). */
+async function rereadApprovalsOrWarn(missionId: string, title: string, e?: unknown) {
+  const failed = await Promise.all([refreshApprovals(), refreshMission(missionId)]).then(() => false, () => true);
+  if (!failed) { if (e !== undefined) await say(title, e); return; }
+  const { toast } = await import('@/store/ui');
+  toast({ tone: 'error', title, body: e !== undefined ? `${failMsg(e)} ${APPROVALS_NOT_REREAD}` : APPROVALS_NOT_REREAD, action: { label: 'Retry', run: () => { void rereadApprovalsOrWarn(missionId, 'Approvals not re-read'); } } });
 }
 
 /** Can this account see the mission? Owners see theirs, everyone sees shared ones, administrators see all (owner update u1). */
