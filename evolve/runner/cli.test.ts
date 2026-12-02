@@ -7,6 +7,8 @@ import type { OutcomeRecord } from './outcome.ts';
 import type { HistoryEntry, RunnerEffects } from './loop.ts';
 import { SEED_STRATEGY } from './strategy.ts';
 import { HOST_LIMITS } from './limits.ts';
+import { isQuotaError } from './limits.ts';
+import { courtesyOf } from './oneoff.ts';
 
 test('parseArgs: the commands; run takes nothing (never --inject-failure); once takes only --inject-failure', () => {
   assert.deepEqual(parseArgs(['run']), { cmd: 'run' });
@@ -570,6 +572,28 @@ test('step 7: population prints the pool (base, margin and flips, members with f
   assert.equal(await main(['population'], { ...deps, effects: () => g.fx }), 1);
   assert.match(err.at(-1)!, /older than step 7/);
   assert.deepEqual(g.calls, []);
+});
+
+test('S7-R22: self-improve --clear-courtesy writes one population/courtesy-cleared line (no quota text) and ends the courtesy', async () => {
+  assert.deepEqual(parseArgs(['self-improve', '--clear-courtesy']), { cmd: 'self-improve', clearCourtesy: true });
+  assert.throws(() => parseArgs(['self-improve', '--clear-courtesy', '--now']), UsageError);
+  assert.match(USAGE, /self-improve --clear-courtesy/);
+  const T = Date.parse('2026-11-27T01:00:00Z'); // the fake stamps every appended line 2026-11-27T00:00:00Z
+  const quota: HistoryEntry = { at: '2026-11-26T23:00:00.000Z', event: 'idea', outcome: 'quota', reason: "Claude 1's usage limit was reached" };
+  const f = popFx({ history: [quota] });
+  const out: string[] = [];
+  const err: string[] = [];
+  const deps = { env: { AXION_GUARD_ROOT: '/nonexistent-root' }, out: (s: string) => out.push(s), err: (s: string) => err.push(s), effects: () => f.fx, noSignals: true };
+  assert.ok(courtesyOf(f.hist, T), 'the courtesy holds before');
+  assert.equal(await main(['self-improve', '--clear-courtesy'], deps), 0);
+  assert.equal(f.hist.length, 2);
+  const line = f.hist[1];
+  assert.equal(line.event, 'population');
+  assert.equal(line.outcome, 'courtesy-cleared');
+  assert.ok(!isQuotaError(String(line.reason)) && !/usage limit was reached/i.test(String(line.reason)), String(line.reason));
+  assert.deepEqual(f.calls, [], 'no mission CLI call');
+  assert.match(out.at(-1)!, /ended the quota courtesy early/);
+  assert.equal(courtesyOf(f.hist, T), null, 'the courtesy is over');
 });
 
 test('step 7: self-improve --now refuses over the day cap (and when self-improvement is off) with the reason; nothing runs', async () => {

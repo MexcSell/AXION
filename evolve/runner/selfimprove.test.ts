@@ -13,7 +13,7 @@ import {
 } from './selfimprove.ts';
 import type { EvidenceMission, StrategyBench } from './selfimprove.ts';
 import { courtesyOf, oneOffStep, stoppedToday } from './selfimprove.ts';
-import { COURTESY_REASON } from './oneoff.ts';
+import { COURTESY_CLEARED, COURTESY_CLEARED_REASON, COURTESY_REASON } from './oneoff.ts';
 import type { PopulationMember, PopulationSetBody, SelectionBody } from './oneoff.ts';
 import { isQuotaError } from './limits.ts';
 import { drawParent, quotaCourtesy } from './population.ts';
@@ -1158,6 +1158,16 @@ test('step 7: a quota error 2 h ago skips the tick with the courtesy reason (run
   assert.ok(courtesyOf([{ at: new Date(NOW - 3_600_000).toISOString(), event: 'idea', outcome: 'quota', reason: 'x' }], NOW));
   assert.ok(courtesyOf([{ at: new Date(NOW - 3_600_000).toISOString(), event: 'note', reason: 'Claude AI usage limit reached|1764700000' }], NOW));
   assert.equal(courtesyOf([{ at: new Date(NOW - 3_600_000).toISOString(), event: 'note', reason: 'quota pause ended' }], NOW), null);
+  // S7-R22: the owner's courtesy-cleared line ends it; a quota line after it starts it again; the line alone never holds it
+  const q = (h: number): HistoryEntry => ({ at: new Date(NOW - h * 3_600_000).toISOString(), event: 'idea', outcome: 'quota', reason: 'x' });
+  const cleared = (h: number): HistoryEntry => ({ at: new Date(NOW - h * 3_600_000).toISOString(), event: 'population', outcome: COURTESY_CLEARED, reason: COURTESY_CLEARED_REASON });
+  assert.ok(!isQuotaError(COURTESY_CLEARED_REASON) && !/usage limit was reached/i.test(COURTESY_CLEARED_REASON));
+  assert.equal(courtesyOf([q(3), cleared(2)], NOW), null);
+  assert.equal(courtesyOf([cleared(2), q(3)], NOW), null, 'order in the file does not matter, only the times');
+  assert.ok(courtesyOf([q(3), cleared(2), q(1)], NOW), 'a later quota line re-arms it');
+  assert.equal(courtesyOf([cleared(1)], NOW), null);
+  const requeue: HistoryEntry = { at: new Date(NOW - 3 * 3_600_000).toISOString(), event: 'end', mission: 'M-9', outcome: 'requeued', reason: "Claude 1's usage limit was reached" };
+  assert.equal(courtesyOf([requeue, cleared(2)], NOW), null, 'the runner phrasings are cleared too');
   // off, paused or no cycles: no line at all
   const off = fake({ history: [requeued] });
   assert.equal(await selfImproveTick(off.fx, HOST_LIMITS, popCfg(settings({ selfImproveEnabled: false }))), null);

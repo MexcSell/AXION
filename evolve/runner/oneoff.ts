@@ -85,9 +85,12 @@ const RUNNER_QUOTA = /usage limit was reached/i;
  * quotaCourtesy (the CLI's and the API's own error texts), plus the lines the runner writes itself: an idea line with outcome
  * `quota`, a requeued change, any reason with "usage limit was reached". The newest such text, or null. The courtesy's own
  * `population` lines never count (they would extend it forever).
+ * S7-R22: the owner may end it early (`axion-evolve self-improve --clear-courtesy` writes a `population` line with outcome
+ * `courtesy-cleared`): quota lines at or before the newest such line no longer count; a later quota line starts it again.
  */
 export function courtesyOf(h: HistoryEntry[], now: number): string | null {
-  const lines = h.filter((e) => e.event !== 'population');
+  const cleared = h.reduce((m, e) => (e.event === 'population' && e.outcome === COURTESY_CLEARED && Number.isFinite(Date.parse(e.at)) ? Math.max(m, Date.parse(e.at)) : m), -Infinity);
+  const lines = h.filter((e) => e.event !== 'population' && !(Date.parse(e.at) <= cleared));
   const known = quotaCourtesy(lines, now);
   if (known !== null) return known;
   let best: { at: number; text: string } | null = null;
@@ -99,6 +102,10 @@ export function courtesyOf(h: HistoryEntry[], now: number): string | null {
   }
   return best ? best.text : null;
 }
+
+/** S7-R22: the outcome of the owner's line that ends the courtesy early, and its fixed reason (no quota text, so it cannot extend it) */
+export const COURTESY_CLEARED = 'courtesy-cleared';
+export const COURTESY_CLEARED_REASON = 'the owner ended the quota courtesy early (axion-evolve self-improve --clear-courtesy); a new limit error starts it again';
 
 /** the courtesy line's reason: never a quota text itself (isQuotaError false, no "usage limit was reached"), so it cannot extend the courtesy */
 export const COURTESY_REASON = 'quota courtesy: Claude 1 hit its limit less than 24 h ago; no self-improvement bench run until a day has passed (live chat recovers first)';

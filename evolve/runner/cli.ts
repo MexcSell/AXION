@@ -41,6 +41,8 @@
 //   axion-evolve self-improve --now       step 7 (Task 4b, §5.7): one self-improvement tick now under runner.lock (the one-off work or the
 //                                         cycle, as an idle tick would run it) when the switch is on and the day's cap allows (it counts
 //                                         toward it); else prints why. Prints the result as one JSON line. Exit 0 ran, 1 refused/error/nothing ran, 4 busy
+//   axion-evolve self-improve --clear-courtesy   S7-R22: the owner ends the 24 h quota courtesy now (one runner-history line,
+//                                         population/courtesy-cleared); a later usage-limit error starts it again. Exit 0
 //   axion-evolve population               step 7 (Task 4b): the bench base, the promotion margin and its A/A flips, the pool (version,
 //                                         fitness x/N, novelty, joined), the archive count and the last draw (runner-history); reads only
 //   axion-evolve attacker --on | --off    step 5: Settings › Evolution's Attacker on/off from the host (the mission CLI's settings-set,
@@ -86,6 +88,7 @@ import type { RunnerPaths } from './config.ts';
 import { capGuidance, SEED_STRATEGY } from './strategy.ts';
 import { benchStopReason, closeLeftoverBenchRuns, parseTaskSet, runBench } from './bench.ts';
 import { coolingOff, cyclesPerDay, cyclesToday, proposeDryRun, selfImproveTick } from './selfimprove.ts';
+import { COURTESY_CLEARED, COURTESY_CLEARED_REASON } from './oneoff.ts';
 import type { HistoryEntry } from './loop.ts';
 import { ATTACKER_OFF, ATTACKER_ON, attackerState } from './attack.ts';
 import type { BenchOutcome, BenchSplit } from './bench.ts';
@@ -115,6 +118,7 @@ export const USAGE = `usage: axion-evolve <command>
   axion-evolve strategy rollback <v>    (make an earlier active version active again; 24 h without promotion)
   axion-evolve self-improve --on | --off   (Settings › Evolution: the self-improvement cycle on or off)
   axion-evolve self-improve --now       (one self-improvement tick now, when the day's cap allows; prints one JSON line)
+  axion-evolve self-improve --clear-courtesy   (end the 24 h wait after a usage-limit error now; a new error starts it again)
   axion-evolve population               (the bench base, the margin, the pool, the archive count and the last draw)
   axion-evolve attacker --on | --off    (Settings › Evolution: the Attacker on or off)
   axion-evolve outcomes --on | --off    (Settings › Evolution: the outcome check on or off)
@@ -128,7 +132,7 @@ export type Command =
   | { cmd: 'status' } | { cmd: 'pause'; reason: string; settings?: true } | { cmd: 'resume'; settings?: true } | { cmd: 'sweep' }
   | { cmd: 'file'; owner: string; text: string } | { cmd: 'ideas'; mode: 'dry-run' | 'on' | 'off' }
   | { cmd: 'strategy'; action: 'status' } | { cmd: 'strategy'; action: 'propose' } | { cmd: 'strategy'; action: 'rollback'; version: number }
-  | { cmd: 'self-improve'; on: boolean } | { cmd: 'self-improve'; now: true } | { cmd: 'population' }
+  | { cmd: 'self-improve'; on: boolean } | { cmd: 'self-improve'; now: true } | { cmd: 'self-improve'; clearCourtesy: true } | { cmd: 'population' }
   | { cmd: 'attacker'; on: boolean }
   | { cmd: 'outcomes'; on: boolean } | { cmd: 'chat-check'; mode: 'on' | 'off' | 'now' }
   | { cmd: 'measure'; cand: string; base?: string; personas: boolean }
@@ -200,7 +204,8 @@ export function parseArgs(argv: string[]): Command {
       throw new UsageError('strategy takes status, propose --dry-run or rollback <version>');
     case 'self-improve':
       if (rest.length === 1 && rest[0] === '--now') return { cmd: 'self-improve', now: true };
-      if (rest.length !== 1 || (rest[0] !== '--on' && rest[0] !== '--off')) throw new UsageError('self-improve takes exactly one of --on, --off, --now');
+      if (rest.length === 1 && rest[0] === '--clear-courtesy') return { cmd: 'self-improve', clearCourtesy: true };
+      if (rest.length !== 1 || (rest[0] !== '--on' && rest[0] !== '--off')) throw new UsageError('self-improve takes exactly one of --on, --off, --now, --clear-courtesy');
       return { cmd: 'self-improve', on: rest[0] === '--on' };
     case 'population': none(); return { cmd: 'population' };
     case 'attacker':
@@ -603,6 +608,11 @@ export async function main(argv: string[], deps: MainDeps = {}): Promise<number>
     }
     case 'self-improve': {
       if ('now' in c) return selfImproveNow(fx, out, err);
+      if ('clearCourtesy' in c) {
+        await fx.appendHistory({ event: 'population', outcome: COURTESY_CLEARED, reason: COURTESY_CLEARED_REASON });
+        out(`axion-evolve: ${COURTESY_CLEARED_REASON}`);
+        return 0;
+      }
       await fx.missions.settingsSet({ selfImproveEnabled: c.on });
       const st = (await fx.missions.config()).settings;
       out(`axion-evolve: self-improvement ${c.on ? 'on' : 'off'} in Settings › Evolution; stored settings: ${JSON.stringify(st)}`);
