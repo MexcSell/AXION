@@ -4,11 +4,11 @@ import { Accessibility, AlertTriangle, BookOpen, Bug, Copy, LifeBuoy, Palette, S
 import type { DialogComponentProps } from '@/dialogs/DialogHost';
 import { Modal } from '@/components/ui/Modal';
 import { Field, Segmented, SwitchRow } from '@/components/ui/Form';
-import { HelpBody } from '@/components/ui/HelpTrigger';
+import { HelpBody, HelpLoadError } from '@/components/ui/HelpTrigger';
 import { Chip } from '@/components/ui/Chips';
 import { AppearanceControls } from '@/components/settings/AppearanceControls';
 import { FaceControls, FacePreview, RoleGallery, SynthNote } from '@/components/settings/FaceEditor';
-import { LOADING_HELP, loadHelp, useHelpRegistry } from '@/help/load';
+import { LOADING_HELP, useHelpError, useHelpRegistry, warmHelp } from '@/help/load';
 import { useSettings, type TextScale } from '@/store/settings';
 import { toast } from '@/store/ui';
 import type { RoleKey } from '@/data/types';
@@ -80,12 +80,14 @@ function AccessibilityPrefs({ close }: DialogComponentProps) {
 /* DL-62 */
 function HelpDrawer({ close, props }: DialogComponentProps<{ k?: string }>) {
   const reg = useHelpRegistry();
-  if (!reg) void loadHelp();
+  const failed = useHelpError();
+  // after a failure the drawer waits for Retry instead of asking again on every render
+  if (!reg && !failed) warmHelp();
   const e = reg ? reg.getHelp(props.k ?? '') : LOADING_HELP;
   return (
     <Modal drawer title={e.title} icon={LifeBuoy} size="md" dialogId="DL-62" sub={props.k ? <span className="mono">{props.k}</span> : undefined} onClose={close}
       footer={<><button className="btn" data-autofocus onClick={close}>Dismiss</button><Link className="btn primary" to="/help?tab=guides" onClick={close}><BookOpen size={14} />Open guides</Link></>}>
-      <HelpBody e={e} />
+      {!reg && failed ? <HelpLoadError /> : <HelpBody e={e} />}
     </Modal>
   );
 }
