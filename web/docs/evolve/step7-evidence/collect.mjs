@@ -18,9 +18,9 @@ h('Check 2 and 3: the one-off work (population lines, A/A and seed bench runs)')
 for (const e of hist.filter((x) => x.event === 'population' && x.cycle === undefined))
   out.push(`- ${e.at} ${e.outcome} ${JSON.stringify(pick(e, ['version', 'margin', 'flips', 'solved', 'total', 'fitness', 'novelty']))} ${String(e.reason ?? '').slice(0, 200)}`);
 h('Bench runs (all purposes)');
-for (const e of hist.filter((x) => x.event === 'bench' && x.outcome !== 'solved' && x.outcome !== 'failed'))
+for (const e of hist.filter((x) => x.event === 'bench' && x.outcome !== 'solved' && x.outcome !== 'unsolved'))
   out.push(`- ${e.at} ${JSON.stringify(pick(e, ['run', 'purpose', 'version', 'split', 'outcome', 'solved', 'total', 'seconds']))} ${String(e.reason ?? '').slice(0, 160)}`);
-const perTask = hist.filter((x) => x.event === 'bench' && (x.outcome === 'solved' || x.outcome === 'failed'));
+const perTask = hist.filter((x) => x.event === 'bench' && (x.outcome === 'solved' || x.outcome === 'unsolved'));
 out.push(`\nPer-task bench lines: ${perTask.length} (solved ${perTask.filter((x) => x.outcome === 'solved').length}).`);
 
 h('Check 4 and 5: cycles (self-improve and cycle population lines)');
