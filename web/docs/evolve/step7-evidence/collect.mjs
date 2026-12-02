@@ -27,6 +27,9 @@ h('Check 4 and 5: cycles (self-improve and cycle population lines)');
 for (const e of hist.filter((x) => x.event === 'self-improve' || (x.event === 'population' && x.cycle !== undefined)))
   out.push(`- ${e.at} ${e.event} ${e.outcome ?? ''} ${JSON.stringify(pick(e, ['cycle', 'version', 'parent', 'seed', 'weights', 'neighbours', 'evidenceSha256', 'evidenceBytes', 'selection', 'removedPaths', 'scores']))} ${String(e.reason ?? '').slice(0, 240)}`);
 
+h('Check 4: the recorded draws (evolve_selections, read-only)');
+out.push('```', sh('sudo', ['-u', 'postgres', 'psql', '-d', 'axion', '-Atc', `select cycle_id, chosen_version, neighbours, (select string_agg(format('v%s f=%s n=%s w=%s', w->>'version', round((w->>'fitness')::numeric, 2), round((w->>'novelty')::numeric, 2), round((w->>'weight')::numeric, 2)), '; ') from jsonb_array_elements(weights) w) from evolve_selections where at >= '${SINCE}' order by at`]), '```');
+
 h('Check 5 and the pool now');
 out.push('```', sh('axion-evolve', ['population']), '```');
 
@@ -44,6 +47,11 @@ for (const s of switched) {
 }
 const benchLike = switched.filter((s) => !/^evolve\(M-|^merge|^docs|^evolve\(\d/.test(git('log', '-1', '--format=%s', s)));
 out.push(`- Switched commits that are not a mission/merge commit: ${benchLike.length ? benchLike.join(', ') + ' (CHECK)' : 'none'}`);
+
+const cyc = hist.filter((x) => x.event === 'bench' && x.outcome === 'done' && hist.some((y) => y.run === x.run && y.outcome === 'start' && y.purpose === 'cycle'));
+out.push(`- Engineer minutes of cycle bench runs since ${SINCE}: ${Math.round(cyc.reduce((a, x) => a + (x.seconds ?? 0), 0) / 60)} (weekly cap 240; the one-off has its own 150)`);
+const oneOff = hist.filter((x) => x.event === 'bench' && x.outcome === 'done' && hist.some((y) => y.run === x.run && y.outcome === 'start' && (y.purpose === 'aa' || (y.purpose === 'seed' && y.split === 'train'))));
+out.push(`- Engineer minutes of the one-off's A/A and seed train runs: ${Math.round(oneOff.reduce((a, x) => a + (x.seconds ?? 0), 0) / 60)} (cap 150)`);
 
 h('Check 7: the normal loop');
 const ends = hist.filter((x) => x.event === 'end');
