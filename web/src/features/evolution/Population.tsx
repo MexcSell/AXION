@@ -185,8 +185,10 @@ export function PopulationCard({ data, error, loading, onRetry }: { data: Popula
   const sat = data ? saturation(data) : null;
   const active = data?.lineage.find((l) => l.state === 'active')?.version ?? null;
   const pool = data ? data.members.filter((m) => m.inPool).sort((a, b) => (a.version === active ? -1 : b.version === active ? 1 : a.version - b.version)) : [];
-  const empty = !!data && data.members.length === 0 && data.selections.length === 0;
-  const last = data?.selections[0];
+  // the draws on this bench base only (the API lists the last 10 of any base; the pool is per base, so an older base's draw is not this pool's)
+  const draws = data ? data.selections.filter((s) => s.benchBase === data.benchBase) : [];
+  const empty = !!data && data.members.length === 0 && draws.length === 0;
+  const last = draws[0];
   return (
     <motion.div className="evo-strat-col evo-pop" aria-label="Population" data-population="" data-population-ready={data ? '' : undefined}
       initial={reduce ? false : { opacity: 0, y: 6 }} animate={{ opacity: 1, y: 0 }} transition={reduce ? { duration: 0 } : { duration: .3 }}>

@@ -173,6 +173,13 @@ try {
   await all.click();
   check('Wide: Show all toggles back to the pool view', (await all.getAttribute('aria-pressed')) === 'false' && (await lineage.locator('[data-node]').count()) === w0.nodes);
   await p.unroute(popRe).catch(() => {});
+  // a draw recorded on an older bench base is not this pool's draw (the API lists the last 10 draws of any base)
+  const oldBase = { ...wide, selections: wide.selections.map((s) => ({ ...s, benchBase: 'd'.repeat(40) })) };
+  await p.route(popRe, (route) => (route.request().method() === 'GET' ? route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(oldBase) }) : route.continue()));
+  await goto('/evolve?tab=scorecard');
+  await openPopulation();
+  check('Other base: a draw of another bench base is not shown as the last draw', await until(async () => (await ready.count()) === 1, 10000) && (await draw.getAttribute('data-chosen', { timeout: 2000 }).catch(() => 'x')) === null && /No draw yet/.test(await text(draw)), await text(draw));
+  await p.unroute(popRe).catch(() => {});
 
   // 3. a failed read: role=alert with Retry; the Retry click itself re-reads (the failure holds until then)
   let mode = 'fail', failed = 0, after = 0;
