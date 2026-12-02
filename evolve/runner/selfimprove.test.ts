@@ -1168,6 +1168,9 @@ test('step 7: a quota error 2 h ago skips the tick with the courtesy reason (run
   assert.equal(courtesyOf([cleared(1)], NOW), null);
   const requeue: HistoryEntry = { at: new Date(NOW - 3 * 3_600_000).toISOString(), event: 'end', mission: 'M-9', outcome: 'requeued', reason: "Claude 1's usage limit was reached" };
   assert.equal(courtesyOf([requeue, cleared(2)], NOW), null, 'the runner phrasings are cleared too');
+  // an unparsable `at` never throws: a garbage quota line is ignored as before; a garbage cleared line clears nothing
+  assert.equal(courtesyOf([{ at: 'garbage', event: 'idea', outcome: 'quota', reason: 'x' }, cleared(1)], NOW), null);
+  assert.ok(courtesyOf([{ at: 'garbage', event: 'population', outcome: COURTESY_CLEARED, reason: COURTESY_CLEARED_REASON }, q(1)], NOW));
   // off, paused or no cycles: no line at all
   const off = fake({ history: [requeued] });
   assert.equal(await selfImproveTick(off.fx, HOST_LIMITS, popCfg(settings({ selfImproveEnabled: false }))), null);

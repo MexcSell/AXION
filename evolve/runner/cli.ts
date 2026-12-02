@@ -42,7 +42,7 @@
 //                                         cycle, as an idle tick would run it) when the switch is on and the day's cap allows (it counts
 //                                         toward it); else prints why. Prints the result as one JSON line. Exit 0 ran, 1 refused/error/nothing ran, 4 busy
 //   axion-evolve self-improve --clear-courtesy   S7-R22: the owner ends the 24 h quota courtesy now (one runner-history line,
-//                                         population/courtesy-cleared); a later usage-limit error starts it again. Exit 0
+//                                         population/courtesy-cleared); a later usage-limit error starts it again. Exit 0 (prints the reason)
 //   axion-evolve population               step 7 (Task 4b): the bench base, the promotion margin and its A/A flips, the pool (version,
 //                                         fitness x/N, novelty, joined), the archive count and the last draw (runner-history); reads only
 //   axion-evolve attacker --on | --off    step 5: Settings › Evolution's Attacker on/off from the host (the mission CLI's settings-set,

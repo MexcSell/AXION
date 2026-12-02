@@ -265,7 +265,8 @@ export type HistoryEntry = {
     /**
      * step 7 (oneoff.ts): the one-off go-live work on a bench base (`base`): the margin from the A/A runs (outcome margin, `margin`,
      * `flips`), a pool join (outcome joined, `version`, the aggregate counts), its end at the one-off cap (outcome ended) and its
-     * completion (outcome done); and the quota courtesy skip of a self-improvement tick (outcome courtesy, once per UTC day).
+     * completion (outcome done); and the quota courtesy skip of a self-improvement tick (outcome courtesy, once per UTC day), and the owner's line that ends it early
+     * (outcome courtesy-cleared, S7-R22, `axion-evolve self-improve --clear-courtesy`).
      * Task 4b (popcycle.ts): a cycle's pool changes (outcome joined or left, `version`, `cycle`). Never counted as a cycle (P7),
      * never a per-task result
      */
