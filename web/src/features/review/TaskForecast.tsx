@@ -57,6 +57,8 @@ export function TaskForecast({ taskId, rv, canceled }: { taskId: string; rv: Rev
   }
   if (reviewed) return <div data-forecast="closed">{head}<span className="dim" style={{ fontSize: 12.5 }}>You made no forecast before the first review, so there is nothing to score. A forecast can only be made before it.</span></div>;
   if (canceled) return <div data-forecast="closed">{head}<span className="dim" style={{ fontSize: 12.5 }}>This task was canceled, so it takes no new forecast.</span></div>;
+  // the control stays hidden until the reviews load: whether a forecast is still allowed depends on them
+  if (!rv.data && rv.error) return <div data-forecast="reviews-error">{head}<div className="oa-banner" role="alert"><ShieldAlert size={15} /><span>Reviews not loaded: {rv.error}</span><button className="btn sm" onClick={rv.retry}>Retry</button></div></div>;
   if (!rv.data) return <div data-forecast="wait">{head}<LiveStatus className="dim" style={{ fontSize: 12.5 }}>Reading the reviews…</LiveStatus></div>;
 
   const submit = async () => {
