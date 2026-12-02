@@ -27,7 +27,7 @@ import type { Strategy } from './strategy.ts';
 import { jsonObjects } from './prompts.ts';
 import type { WorkshopRun } from './workshop.ts';
 import { budgetCheck, POPULATION } from './population.ts';
-import { COURTESY_REASON, courtesyOf, onceADay, oneOffKnown, oneOffStep, stoppedToday } from './oneoff.ts';
+import { COURTESY_REASON, courtesyOf, isUsageLimitReason, onceADay, oneOffKnown, oneOffStep, stoppedToday } from './oneoff.ts';
 import type { OneOffResult } from './oneoff.ts';
 import { activeJoinsPool, afterScreen, beforeProposal, nearDuplicateReason } from './popcycle.ts';
 import type { Draw, PopCycleCtx } from './popcycle.ts';
@@ -514,20 +514,30 @@ export type CycleScores = { candidate: AggScore | null; active: AggScore | null;
 const dayOf = (t: number) => new Date(t).toISOString().slice(0, 10);
 
 /**
- * P7: the cycles of the UTC day of `now` in runner-history: distinct cycle ids of `self-improve` lines, whatever the outcome. A
+ * P7: the cycles of the UTC day of `now` in runner-history: distinct cycle ids of `self-improve` lines, whatever the outcome (but S7-R23 below). A
  * cycle belongs to the day it started (its id s<yyyymmddhhmmss>): one that ends after midnight never counts for the next day.
  */
 export function cyclesToday(h: HistoryEntry[], now: number): number {
   const day = dayOf(now).replace(/-/g, '');
-  const ids = new Set<string>();
+  const lines = new Map<string, HistoryEntry[]>();
   let loose = 0;
   for (const e of h) {
     if (e.event !== 'self-improve') continue;
     const m = typeof e.cycle === 'string' ? /^s(\d{8})\d{6}$/.exec(e.cycle) : null;
-    if (m) { if (m[1] === day) ids.add(e.cycle!); continue; }
+    if (m) { if (m[1] === day) lines.set(e.cycle!, [...(lines.get(e.cycle!) ?? []), e]); continue; }
     if (typeof e.at === 'string' && e.at.slice(0, 10).replace(/-/g, '') === day) loose++;
   }
-  return ids.size + loose;
+  return [...lines.values()].filter((ls) => !refusedByTheAccount(ls)).length + loose;
+}
+
+/**
+ * S7-R23: a cycle the account's usage limit refused before any benchmark work (its lines are exactly its `start` and one
+ * `error` whose reason is a usage-limit text) does not take the day's slot: it cost no engineer time. Any other cycle counts,
+ * whatever its outcome.
+ */
+function refusedByTheAccount(ls: HistoryEntry[]): boolean {
+  return ls.length === 2 && ls.some((e) => e.outcome === 'start')
+    && ls.some((e) => e.outcome === 'error' && isUsageLimitReason(String(e.reason ?? '')));
 }
 
 /** the cycles allowed per UTC day: the stored benchCyclesPerDay min()'d with the ceiling; absent or not an integer (an older image) = 0 */

@@ -613,6 +613,17 @@ test('the trigger: off, absent step 4 fields, the day cap, a pause, a claimable 
   assert.equal(cyclesToday(h, NOW), 1);
   assert.equal(cyclesToday(h.slice(0, 2), NOW), 0, 'the cycle of the day before never takes today\'s slot');
   assert.equal(cyclesToday(h.slice(0, 2), Date.parse('2026-11-28T23:59:00Z')), 1);
+  // S7-R23: a cycle the usage limit refused before any bench work (start + one quota error) takes no slot; any other cycle does
+  const q = (cycle: string, at: string, outcome: string, reason?: string) => ({ at, event: 'self-improve' as const, cycle, outcome, ...(reason ? { reason } : {}) });
+  const refused = [q('s20261129000023', '2026-11-29T00:00:27Z', 'start'), q('s20261129000023', '2026-11-29T00:00:28Z', 'error', "Claude 1's usage limit was reached (the GM's strategy proposal)")];
+  assert.equal(cyclesToday([...h, ...refused], NOW), 1, 'the refused cycle is free');
+  assert.equal(cyclesToday(refused, NOW), 0);
+  assert.equal(cyclesToday([refused[0], { ...refused[1], reason: 'the proposal was not JSON' }], NOW), 1, 'another error counts');
+  assert.equal(cyclesToday([...refused, q('s20261129000023', '2026-11-29T00:20:00Z', 'refused')], NOW), 1, 'a cycle with more lines than start + error counts');
+  assert.equal(cyclesToday([refused[1]], NOW), 1, 'an error line alone (its start lost) counts');
+  const cleared = { at: '2026-11-29T00:01:00Z', event: 'population' as const, outcome: COURTESY_CLEARED, reason: COURTESY_CLEARED_REASON };
+  assert.equal((await tick(fake({ history: [...h, ...refused, cleared] }), settings({ benchCyclesPerDay: 2 })))?.outcome, 'promoted', 'the refused cycle leaves the second slot (the courtesy cleared by the owner)');
+  assert.equal(await tick(fake({ history: [...h, ...refused, cleared] })), null, 'one a day: the earlier cycle still takes the one slot');
   assert.equal(await tick(fake({ history: h })), null);
   const two = fake({ history: h });
   assert.equal((await tick(two, settings({ benchCyclesPerDay: 2 })))?.outcome, 'promoted');

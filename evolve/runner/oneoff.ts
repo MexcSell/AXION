@@ -23,6 +23,7 @@ import type { BenchOutcome, BenchPurpose, BenchRunRow, BenchTaskSet } from './be
 import type { HistoryEntry, RunnerEffects, WriteResult } from './loop.ts';
 import { redactSecrets } from './gates.ts';
 import { storable } from './loop.ts';
+import { isQuotaError } from './limits.ts';
 
 // ---- the mission CLI's population commands (MissionCli extends these; effects.ts; only to an image with `population: true`) ----
 
@@ -79,6 +80,8 @@ export function stoppedToday(h: HistoryEntry[], purpose: BenchPurpose, now: numb
 
 /** the runner's own words for Claude 1's usage limit (loop.ts, bench.ts, ideas.ts, selfimprove.ts), which QUOTA_PATTERNS does not match */
 const RUNNER_QUOTA = /usage limit was reached/i;
+/** S7-R23: a usage-limit text in a runner line's reason: the CLI's and the API's own words (QUOTA_PATTERNS) or the runner's */
+export const isUsageLimitReason = (text: string): boolean => isQuotaError(text) || RUNNER_QUOTA.test(text);
 
 /**
  * S7-R6: the quota courtesy: no self-improvement bench run within 24 h of a usage-limit error on the account. population.ts's
