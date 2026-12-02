@@ -1425,7 +1425,14 @@ test('the outcome demos: each anchor is in today\'s file exactly once; the patch
   assert.match(slow, /setTimeout\(resolve, 1500\)/);
   assert.ok(!/health|auth\/hello|process\.env/.test(slow.split('\n').filter((l) => !app.includes(l)).join('\n')), 'never the health or hello routes; never the environment');
   assert.equal(ctx.split(CHAT_BREAK_ANCHOR).length, 2);
-  assert.match(injectChatBreakPatch(ctx), /const text = 'No company data is available right now\.';/);
+  // S6-R20: the break is lock mode only (the Guard's boot, slots and measure copies; never the checks' server tests, which assert the
+  // company data and rejected the unconditional break 3 of 3 times on 2026-12-01, M-211); it reads the mode through configFromEnv
+  const brk = injectChatBreakPatch(ctx);
+  assert.match(brk, /^import \{ configFromEnv \} from '\.\.\/config\.ts';/m);
+  assert.match(brk, /configFromEnv\(\)\.leaderMode === 'lock'/);
+  assert.match(brk, /\? 'No company data is available right now\.' : out\.join\('\\n\\n'\)/);
+  assert.ok(!/process\.env|process\?\.env|from 'node:process'/.test(brk.split('\n').filter((l) => !ctx.includes(l)).join('\n')), 'never the environment directly');
+  assert.ok(!ctx.includes("from '../config.ts'"), 'company-context.ts does not import config today (the import anchor would double)');
 });
 
 test('injectSlowdown / injectChatBreak: a commit on the engineer\'s commit changing only the demo\'s file; a symlinked file is refused', { skip: !isRoot && 'needs root (chown)' }, async () => {

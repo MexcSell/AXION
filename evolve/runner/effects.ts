@@ -351,15 +351,31 @@ export function injectSlowdownPatch(src: string): string {
 
 /** the line of server/src/conversations/company-context.ts (companyContext) the chat break replaces; it must appear exactly once */
 export const CHAT_BREAK_ANCHOR = "  const text = out.join('\\n\\n');\n";
+/** the file's first import line; the chat break adds its config import after it; it must appear exactly once */
+export const CHAT_BREAK_IMPORT_ANCHOR = "import type { Db, Tx } from '../db.ts';\n";
 const CHAT_BREAK_MARK = 'axion-evolve once --inject-chat-break';
-/** the GM gets no company data: the personas' grounded answers fail, so the chat score must drop (S6-R11); always reverted */
-export const CHAT_BREAK_LINE = `  const text = 'No company data is available right now.'; // ${CHAT_BREAK_MARK} (evolution step 6 outcome demo): always reverted\n`;
+/**
+ * The GM gets no company data, so the personas' grounded answers fail and the chat score must drop (S6-R11); always reverted.
+ * S6-R20: only in lock mode (AXION_LEADER=lock: the Guard's boot, slots and measure copies; never the checks' server tests), like the
+ * slowdown. Unconditional, the break was caught by server/test/chat-responder.test.ts (it asserts the company data) and the Guard
+ * rejected it 3 of 3 times (M-211, 2026-12-01), so it never reached the personas. The mode is read through configFromEnv (company-context.ts
+ * has no cfg in scope); never process.env in the patch itself (a gate flag). A config that cannot be read counts as not lock (no break).
+ */
+export const CHAT_BREAK_IMPORT = `import { configFromEnv } from '../config.ts'; // ${CHAT_BREAK_MARK} (evolution step 6 outcome demo)\n`;
+export const CHAT_BREAK_LINE = [
+  `  // ${CHAT_BREAK_MARK} (evolution step 6 outcome demo): lock mode only; always reverted`,
+  "  const demoLock = (() => { try { return configFromEnv().leaderMode === 'lock'; } catch { return false; } })();",
+  "  const text = demoLock ? 'No company data is available right now.' : out.join('\\n\\n');",
+  '',
+].join('\n');
 
 export function injectChatBreakPatch(src: string): string {
   if (src.includes(CHAT_BREAK_MARK)) throw new Error('inject-chat-break: company-context.ts already carries the chat break');
   const n = src.split(CHAT_BREAK_ANCHOR).length - 1;
   if (n !== 1) throw new Error(`inject-chat-break: the anchor ${JSON.stringify(CHAT_BREAK_ANCHOR.trim())} appears ${n} times in server/src/conversations/company-context.ts (needs exactly 1)`);
-  return src.replace(CHAT_BREAK_ANCHOR, CHAT_BREAK_LINE);
+  const m = src.split(CHAT_BREAK_IMPORT_ANCHOR).length - 1;
+  if (m !== 1) throw new Error(`inject-chat-break: the import anchor ${JSON.stringify(CHAT_BREAK_IMPORT_ANCHOR.trim())} appears ${m} times in server/src/conversations/company-context.ts (needs exactly 1)`);
+  return src.replace(CHAT_BREAK_IMPORT_ANCHOR, CHAT_BREAK_IMPORT_ANCHOR + CHAT_BREAK_IMPORT).replace(CHAT_BREAK_ANCHOR, CHAT_BREAK_LINE);
 }
 
 // ---- step 6 (S6-R12): the journey markers of a tree ----

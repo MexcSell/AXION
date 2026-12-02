@@ -99,7 +99,7 @@ export function attackerState(cfg: Pick<CliConfig, 'settings'> | null): { suppor
 /** why the attack is skipped for an attempt, or null (spec §4.1, S5-R9, C10); checked in this order */
 export function attackSkip(o: { enabled: boolean; revert: boolean; demo: boolean; held: boolean; files: { status: string; path: string }[] }): string | null {
   if (o.revert) return 'a revert is not attacked';
-  if (o.demo) return 'an injected demo run (--inject-failure or --inject-vacuous) is not attacked';
+  if (o.demo) return 'an injected demo run (once --inject-*) is not attacked';
   // S5-R9 (C10): protected paths or flags: the change goes to the owner unattacked (approve runs no attacker either)
   if (o.held) return 'a change held for the owner\'s approval is not attacked';
   if (classifyChange(o.files).product.length === 0) return 'a test-only change (no product file) is not attacked';
