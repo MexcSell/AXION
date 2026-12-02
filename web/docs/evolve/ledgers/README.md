@@ -1,0 +1,13 @@
+# Evolution ledgers (archived 2026-12-02)
+
+Copies of the working ledgers from `.superpowers/sdd/` (git-ignored), kept here so they survive a clean checkout.
+
+- `2026-12-01-step6-plan/`: step 6 (outcome metrics and simulated users). `progress.md` holds every ruling and parked finding.
+- `2026-12-02-step7-plan/`: step 7 (strategy population and novelty archive). `progress.md` holds rulings S7-R1..R21,
+  go-live (X `ff8057ee`, 2026-12-02 13:02Z) and the parked findings; `final-findings.md` and `final-fix-report.md` hold the final review.
+- `step7-prep/`: notes taken before the step 7 design.
+
+The review diffs were left out: each is `git diff <base>..<head>` for the range in its file name.
+
+Status at archive time: step 7 is live, but its exit check, report, merge to main and `release_1.4.0` tag are not done.
+The owner halted development and paused the runner at 2026-12-02 15:23:40Z.
