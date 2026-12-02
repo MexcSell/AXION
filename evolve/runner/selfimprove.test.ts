@@ -1575,3 +1575,51 @@ test('step 7: a rollback during the seeding does not end the one-off early: the 
   assert.deepEqual(f.popSets.map((p) => [p.version, /^one-off/.test(p.reason)]), [[2, true], [1, true]]);
   assert.deepEqual(f.benchStarts.map((b) => [b.strategyVersion, b.split, b.purpose]), [[1, 'holdout', 'seed']]);
 });
+
+// ---- S7-R21 (controller ruling): the pool never exceeds 5; the cap wins over the 3-day protection when the active must join ----
+
+test('step 7 (S7-R21): a promotion into a full pool of young members evicts the lowest non-active (pool stays 5)', async () => {
+  const f = popFake({ pool: [1, 2, 3, 6, 7], joined: { 1: DAY, 2: DAY, 3: DAY, 6: DAY, 7: DAY }, seeded: { 3: T(1, 2), 1: T(1), 6: T(1, 2, 3, 4, 5), 7: T(1, 2, 3, 4) } });
+  assert.equal((await popTick(f))?.outcome, 'promoted');
+  const left = f.popSets.filter((p) => !p.inPool);
+  assert.equal(left.length, 1, JSON.stringify(f.popSets.map((p) => [p.version, p.inPool])));
+  assert.notEqual(left[0].version, 2, 'the old active stays');
+  assert.match(left[0].reason, /pool cap/);
+  assert.equal(f.members.filter((m) => m.inPool).length, 5);
+  assert.ok(f.members.some((m) => m.version === childOf(f) && m.inPool));
+  // the lowest f + λn of the non-active members left: v1 (1 of 6) and v3 (2 of 6) are the candidates; v6, v7 are far ahead
+  assert.ok([1, 3].includes(left[0].version));
+});
+
+test('step 7 (S7-R21): a rollback target joining a full pool keeps the pool at 5 (the tick\'s pre-join, even in the cooling-off)', async () => {
+  const texts = { ...TXT, 8: 'Write the smallest test that shows the bug before touching the code.' };
+  const list = [8, 7, 6, 3, 2, 1].map((v) => row(v, v === 1 ? 'active' : v === 2 ? 'retired' : 'refused', texts[v]));
+  const runs = [popRun({ id: 'b20261128080000-aaaaa1', v: 2, purpose: 'aa', solved: T(1, 2, 3) }), popRun({ id: 'b20261128090000-aaaaa2', v: 2, purpose: 'aa', solved: T(1, 2, 3) })];
+  const members = [2, 3, 6, 7, 8].map((v, i) => ({ ...prow(v, DAY), fitness: [0.5, 0.3, 0.8, 0.1, 0.6][i], novelty: 0.4 }));
+  const f = popFake({ active: { version: 1, engineerGuidance: TXT[1], ideaGuidance: SEED_STRATEGY.ideaGuidance }, list, runs, members, texts });
+  assert.equal(await popTick(f, settings({ lastRollbackAt: new Date(NOW - 3_600_000).toISOString() })), null);
+  assert.deepEqual(f.popSets.map((p) => [p.version, p.inPool]), [[7, false], [1, true]], 'v7 (lowest stored f + λn) leaves for the cap; v1 joins');
+  assert.match(f.popSets[0].reason, /pool cap/);
+  assert.equal(f.members.filter((m) => m.inPool).length, 5);
+});
+
+test('step 7: self-improve --now under the day cap runs one tick\'s self-improvement (the population cycle) and prints its result', async () => {
+  const f = popFake();
+  const fx = f.fx as unknown as Record<string, unknown> & { missions: Record<string, unknown> };
+  const cfg0 = fx.missions.config as () => Promise<CliConfig>;
+  fx.missions.config = async () => ({ ...(await cfg0()), population: true });
+  let locks = 0;
+  fx.lock = async () => { locks++; return async () => { locks--; }; };
+  fx.killWorkers = async () => [];
+  fx.holdsLock = () => true;
+  const out: string[] = [];
+  const err: string[] = [];
+  const code = await main(['self-improve', '--now'], { env: { AXION_GUARD_ROOT: '/nonexistent-root' }, effects: () => f.fx, out: (s) => out.push(s), err: (s) => err.push(s), noSignals: true });
+  assert.equal(code, 0, err.join('\n'));
+  assert.deepEqual(JSON.parse(out.at(-1)!), { kind: 'self-improve', outcome: 'promoted', version: childOf(f) });
+  assert.deepEqual(cycleLines(f.history).map((e) => e.outcome), ['start', 'promoted']);
+  assert.equal(locks, 0, 'the lock is released');
+  // the day's cycle is used now: a second --now is refused with the reason
+  assert.equal(await main(['self-improve', '--now'], { env: { AXION_GUARD_ROOT: '/nonexistent-root' }, effects: () => f.fx, out: (s) => out.push(s), err: (s) => err.push(s), noSignals: true }), 1);
+  assert.match(err.at(-1)!, /1 self-improvement cycle today already/);
+});

@@ -149,21 +149,40 @@ export type PopCycleCtx<R = unknown> = {
 const line = (fx: RunnerEffects, ctx: PopCycleCtx, e: Omit<HistoryEntry, 'at' | 'event' | 'base'>) => fx.appendHistory({ event: 'population', base: ctx.set.benchBase, cycle: ctx.cycle, ...e })
   .catch((x: unknown) => ctx.log(`the population line failed (${ctx.red(msg(x)).slice(0, 160)})`));
 
+type PoolEntry = { version: number; fitness: number | null; novelty: number; active: boolean; joinedAt: number; engineerSeconds?: number | null };
+
 /**
- * §5.5: while the pool (`except` left out) holds more than `max` members, the member evictee() picks leaves it (never the active,
- * never one under 3 days old; population-set inPool false). Returns the versions that left, and whether the pool is now at most
- * `max` (false: nobody else may leave, or a leave was refused).
+ * who leaves a pool that must shrink: evictee() (never the active, never one under 3 days old); with `cap` (S7-R21: the active
+ * must join or the pool is over P) and nobody eligible, the lowest f + λn of the non-active members whatever its age. null: nobody.
  */
-async function trimPool(fx: RunnerEffects, ctx: PopCycleCtx, pop: Population, max: number, why: string, except?: number): Promise<{ left: number[]; ok: boolean }> {
+export function leaver(pool: PoolEntry[], now: number, cap: boolean): { version: number; byCap: boolean } | null {
+  const ev = evictee(pool, now);
+  if (ev !== null) return { version: ev, byCap: false };
+  if (!cap) return null;
+  const any = evictee(pool.map((p) => ({ ...p, joinedAt: Number.NEGATIVE_INFINITY })), now);
+  return any === null ? null : { version: any, byCap: true };
+}
+
+const leaveReason = (why: string, score: number, byCap: boolean) => byCap
+  ? `left the pool (${why}; pool cap of ${POPULATION.poolMax}, S7-R21): the lowest fitness + ${POPULATION.lambda} × novelty (${score.toFixed(2)}) of the non-active members, whatever their time in the pool`
+  : `left the pool (${why}): the lowest fitness + ${POPULATION.lambda} × novelty (${score.toFixed(2)}) of the members at least ${POPULATION.evictProtectMs / 86_400_000} days in the pool`;
+
+/**
+ * §5.5: while the pool (`except` left out) holds more than `max` members, the member leaver() picks leaves it (population-set
+ * inPool false); `cap` (S7-R21) lets the cap win over the 3-day protection (never over the active). Returns the versions that left,
+ * and whether the pool is now at most `max` (false: nobody else may leave, or a leave was refused).
+ */
+async function trimPool(fx: RunnerEffects, ctx: PopCycleCtx, pop: Population, max: number, why: string, except?: number, cap = false): Promise<{ left: number[]; ok: boolean }> {
   const left: number[] = [];
   const now = fx.now();
   for (;;) {
     const pool = pop.members.filter((x) => x.inPool && x.version !== except);
     if (pool.length <= max) return { left, ok: true };
-    const ev = evictee(pool.map((x) => ({ version: x.version, fitness: x.fitness, novelty: pop.novelty.get(x.version) ?? 0, active: x.active, joinedAt: x.joinedAt ?? now, engineerSeconds: x.engineerSeconds })), now);
-    if (ev === null) return { left, ok: false };
+    const l = leaver(pool.map((x) => ({ version: x.version, fitness: x.fitness, novelty: pop.novelty.get(x.version) ?? 0, active: x.active, joinedAt: x.joinedAt ?? now, engineerSeconds: x.engineerSeconds })), now, cap);
+    if (l === null) return { left, ok: false };
+    const ev = l.version;
     const sc = pop.members.find((x) => x.version === ev)!;
-    const reason = ctx.red(`left the pool (${why}): the lowest fitness + ${POPULATION.lambda} × novelty (${((sc.fitness ?? 0) + POPULATION.lambda * (pop.novelty.get(ev) ?? 0)).toFixed(2)}) of the members at least ${POPULATION.evictProtectMs / 86_400_000} days in the pool`).slice(0, 300);
+    const reason = ctx.red(leaveReason(why, (sc.fitness ?? 0) + POPULATION.lambda * (pop.novelty.get(ev) ?? 0), l.byCap)).slice(0, 300);
     const w = await fx.missions.populationSet({ benchBase: ctx.set.benchBase, version: ev, inPool: false, reason });
     if (!w.ok) { ctx.log(`v${ev} could not leave the pool (${w.refusal.error})`); return { left, ok: false }; }
     sc.inPool = false;
@@ -176,14 +195,15 @@ async function trimPool(fx: RunnerEffects, ctx: PopCycleCtx, pop: Population, ma
 /**
  * A member joins the pool (population-set inPool true with its aggregates). A full pool (P = 5) first loses the members evictee()
  * picks (never the active, never one under 3 days old). When nobody may leave: `force` (the active: a promoted child or a rollback
- * target, which is always a member) joins anyway, the pool holding one more until a member may leave (the next cycle trims it);
- * otherwise the join is refused ("pool full", S7-R18). The member and the pool in `pop` are updated.
+ * target, which is always a member) makes the lowest non-active member leave whatever its age (the pool cap, S7-R21); otherwise
+ * the join is refused ("pool full", S7-R18). The member and the pool in `pop` are updated.
  */
 export async function joinPool(fx: RunnerEffects, ctx: PopCycleCtx, pop: Population, version: number, reason: string, force: boolean)
   : Promise<{ joined: boolean; left?: number; why: string }> {
   const base = ctx.set.benchBase;
   const now = fx.now();
-  const t = await trimPool(fx, ctx, pop, POPULATION.poolMax - 1, `for v${version}`, version);
+  // S7-R21: the active (force) joins a full pool by the cap: a non-active member leaves whatever its age
+  const t = await trimPool(fx, ctx, pop, POPULATION.poolMax - 1, `for v${version}`, version, force);
   const left = t.left.at(-1);
   if (!t.ok) {
     const size = pop.members.filter((x) => x.inPool && x.version !== version).length;
@@ -245,6 +265,20 @@ export async function activeJoinsPool(fx: RunnerEffects, set: BenchTaskSet): Pro
     let over = false;
     for (const r of rows) if ((await completeOf(r.version)).filter((x) => x.purpose === 'aa').length >= 2) { over = true; break; }
     if (!over) return true;
+    // S7-R21: the pool never exceeds P: a full pool loses members (stored f + λn; the cap wins over the 3-day protection) first
+    const now = fx.now();
+    const inPool = rows.filter((r) => r.inPool && r.version !== active.version);
+    while (inPool.length >= POPULATION.poolMax) {
+      const l = leaver(inPool.map((r) => ({ version: r.version, fitness: r.fitness, novelty: r.novelty ?? 0, active: false, joinedAt: Date.parse(r.joinedAt), engineerSeconds: r.engineerSeconds })), now, true);
+      if (l === null) break;
+      const r = inPool.find((x) => x.version === l.version)!;
+      const reason = leaveReason(`for the active v${active.version}`, (r.fitness ?? 0) + POPULATION.lambda * (r.novelty ?? 0), l.byCap).slice(0, 300);
+      const w = await fx.missions.populationSet({ benchBase: base, version: l.version, inPool: false, reason });
+      if (!w.ok) { quietLog(fx, 'active-join-leave', `population: v${l.version} could not leave the pool for the active (${w.refusal.error})`); return false; }
+      inPool.splice(inPool.indexOf(r), 1);
+      await fx.appendHistory({ event: 'population', base, outcome: 'left', version: l.version, reason })
+        .catch((e: unknown) => fx.log(`population: the left line failed (${msg(e).slice(0, 160)})`));
+    }
     const complete = await completeOf(active.version);
     const sc = trainScoreOf(complete, true);
     const solved = sc ? trainIds.filter((id) => sc.perTask.get(id) === true).length : null;
@@ -314,7 +348,7 @@ export async function beforeProposal<R>(fx: RunnerEffects, ctx: PopCycleCtx<R>):
     return { ended: await ctx.end('benched', reason) };
   }
   // a pool over P (a rollback target or a promoted child joined a full pool) shrinks back first, when a member may leave
-  const trimmed = await trimPool(fx, ctx, pop, POPULATION.poolMax, 'the pool holds more than ' + POPULATION.poolMax);
+  const trimmed = await trimPool(fx, ctx, pop, POPULATION.poolMax, 'the pool holds more than ' + POPULATION.poolMax, undefined, true);
   if (!trimmed.ok) ctx.log(`the pool holds ${pop.members.filter((x) => x.inPool).length} members and none may leave yet; the draw is over all of them`);
   await rewriteStored(fx, ctx, pop);
   // ---- the draw (§5.4 step 1): weights ∝ (f + λn)², the active at least 10%, the seed is the cycle id ----
