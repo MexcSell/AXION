@@ -1744,3 +1744,35 @@ test('step 7 (final review F2): seeding takes the versions that were ever active
   assert.deepEqual(f.benchStarts.map((b) => `v${b.strategyVersion}:${b.split}`).slice(3), ['v2:holdout']);
   assert.deepEqual(f.popSets.map((p) => p.version), [1, 6, 5, 2]);
 });
+
+/** `axion-evolve self-improve --now` through main on a population image: the exit code, the printed JSON line and the error lines */
+async function nowOf(f: ReturnType<typeof fake>): Promise<{ code: number; out: string[]; err: string[] }> {
+  const fx = f.fx as unknown as Record<string, unknown> & { missions: Record<string, unknown> };
+  const cfg0 = fx.missions.config as () => Promise<CliConfig>;
+  fx.missions.config = async () => ({ ...(await cfg0()), population: true });
+  fx.lock = async () => async () => {};
+  fx.killWorkers = async () => [];
+  fx.holdsLock = () => true;
+  const out: string[] = [];
+  const err: string[] = [];
+  const code = await main(['self-improve', '--now'], { env: { AXION_GUARD_ROOT: '/nonexistent-root' }, effects: () => f.fx, out: (s) => out.push(s), err: (s) => err.push(s), noSignals: true });
+  return { code, out, err };
+}
+
+test('step 7 (final review F1): self-improve --now exits 1 when nothing ran: the courtesy skip, the budget, a one-off tick that was skipped; it still prints the result', async () => {
+  const requeued: HistoryEntry = { at: new Date(NOW - 2 * 3_600_000).toISOString(), event: 'end', mission: 'M-9', outcome: 'requeued', reason: 'Claude 1\'s usage limit was reached (the engineer, M-9 attempt 1).' };
+  const courtesy = await nowOf(fake({ active: V2, list: LIST, history: [requeued] }));
+  assert.equal(courtesy.code, 1, courtesy.err.join('\n'));
+  assert.equal(JSON.parse(courtesy.out.at(-1)!).outcome, 'skipped');
+  assert.match(courtesy.err.at(-1)!, /nothing ran/);
+  const budget = await nowOf(fake({ active: V2, list: LIST, margin: { margin: 2, flips: 0 }, members: [MEMBER(2)], usage: () => ({ weekSeconds: 241 * 60, oneOffSeconds: 100 * 60 }), runs: AA2() }));
+  assert.equal(budget.code, 1);
+  assert.equal(JSON.parse(budget.out.at(-1)!).outcome, 'budget');
+  assert.match(budget.err.at(-1)!, /nothing ran/);
+  const skipped = await nowOf(fake({ active: null, list: LIST }));
+  assert.equal(skipped.code, 1);
+  assert.deepEqual(JSON.parse(skipped.out.at(-1)!), { kind: 'self-improve', outcome: 'one-off', oneOff: 'skipped' });
+  // a one-off run that completed, and a cycle, are 0
+  const ran = await nowOf(fake({ active: V2, list: LIST }));
+  assert.deepEqual([ran.code, JSON.parse(ran.out.at(-1)!)], [0, { kind: 'self-improve', outcome: 'one-off', oneOff: 'ran' }]);
+});

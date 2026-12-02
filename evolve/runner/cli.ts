@@ -371,7 +371,11 @@ async function selfImproveNow(fx: RunnerEffects, out: (s: string) => void, err: 
       return 1;
     }
     out(JSON.stringify(r));
-    return r.outcome === 'error' ? 1 : 0;
+    // final review F1: 1 = nothing ran as well: the quota courtesy or a fail-closed skip (a `skipped` with no version: a cycle's own
+    // `skipped` names its candidate), the weekly budget, a one-off tick that could not run anything
+    const nothing = r.outcome === 'budget' || (r.outcome === 'skipped' && r.version === undefined) || (r.outcome === 'one-off' && r.oneOff === 'skipped');
+    if (nothing) err(`axion-evolve self-improve --now: nothing ran: ${r.reason ?? (r.outcome === 'one-off' ? 'the one-off work could not run now (see the runner log)' : r.outcome)}`);
+    return r.outcome === 'error' || nothing ? 1 : 0;
   } catch (e) {
     const sec = await fx.secrets().catch(() => [] as string[]);
     const m = e instanceof Error ? e.message : String(e);
