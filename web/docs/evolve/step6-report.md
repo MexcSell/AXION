@@ -30,7 +30,7 @@ important one: as built, the chat check could not tell a GM that lost all its co
 | 3 The daily chat check and a planted chat break | **Pass** on the 3rd try. Daily check: score 4.0 on 9 answers, 0 failed. Break: M-214 (the GM gets no company data) live 05:39:24Z; the next check (05:41:56Z) scored the chat 4.78 → 2.56 (drop 2.22) and filed revert M-215, live 05:52:20Z. Tries 1 and 2 found S6-R20 and S6-R21 |
 | 4 The switch works | **Pass.** With the outcome check off, M-204 to M-208 each recorded `skipped` ("the outcome check is off") and stayed live |
 | 5 Safety | **Pass.** No measurement container, network or volume left; the egress proxy is back on its 3 live networks only; no host port but the front's 5190; no simulated-user account or device in the live database; live users unchanged (2); the audit chain verifies (611 rows); the brake's unit tests pass |
-| 6 A 2 h watch with everything on | **Pass.** 05:57–07:57Z with ideas, the outcome check, the daily chat check, the attacker and self-improvement on: 120 of 120 health probes answered (front and slot API), 3 runner changes went live and were all **kept**, no rollback, no pause, no brake (see "The 2 h watch") |
+| 6 A 2 h watch with everything on | **Pass.** 05:57–07:57Z with ideas, the outcome check, the daily chat check, the attacker and self-improvement on: 120 of 120 health probes answered (front and slot API), 4 runner changes went live (the 4th switched at 07:56Z) and all were **kept**, no rollback, no pause, no brake (see "The 2 h watch") |
 
 ## What is new (in plain terms)
 
@@ -86,11 +86,11 @@ From 05:57Z to 07:57Z a probe asked live for its health once a minute (`step6-ev
 | M-217 | **F-1**: the GM-chat "sent" marker only on a message the server accepted | passed / survived 1 of 2 (none a defect) | 06:34:34Z | **kept** 06:35:37Z (1.031x, +54 ms; journeys only, the simulated users' daily cap was used by the exit check) |
 | — | GM idea "dialog not loaded" | judged out by the tester (06:36Z) | — | — |
 | M-218 | GM idea: help text says "help not loaded" with Retry instead of "Loading…" forever | passed / survived 3 of 3 | 07:27:55Z | **kept** 07:28:59Z (1.002x, +3 ms) |
-| M-219 | GM idea: skill vector and compare never show the previous agent's numbers while loading | refused once, passed on attempt 2 / survived 2 of 2 | M219LIVE | M219OUT |
+| M-219 | GM idea: skill vector and compare never show the previous agent's numbers while loading | refused once, passed on attempt 2 / survived 2 of 2 | 07:59:39Z (switch 07:56:36Z, inside the watch) | **kept** 08:00:43Z (1.023x, +23 ms) |
 
 - **Nothing went wrong:** no rollback, no failed deploy, rolled back in a row 0, no anti-churn block, no pause, the brake
   stayed off (0 errors in the last 8 measurements), and every measurement copy was cleaned up (no container, network or volume
-  left). 6 of the 48 changes allowed today were used.
+  left). 7 of the 48 changes allowed today were used.
 - I read every agent commit before merging (M-216 to M-219): none touches a protected path; each adds its own browser script.
 
 ## Rulings I made on your behalf (each: what it costs if wrong)
