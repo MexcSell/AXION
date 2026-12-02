@@ -645,17 +645,17 @@ export async function lineage(db: Q, tenant: string): Promise<{ version: number;
 }
 
 /**
- * Step 6 counts per recorded strategy version (display only): the improve missions the runner built with it (`evolve_changes.strategy_version`,
- * the version of its claim line), and, among them, the outcome check's verdict `kept` or `reverted`. The verdict belongs to the mission's live
- * change (the row whose commit is the mission's current commit, as `outcomeOf` reads it), so an earlier change of a re-claimed mission holds none.
- * An injected demo run (step 4.1 F1) and a mission that was deleted are not counted.
+ * Counts per recorded strategy version (display only): `built` = the improve missions whose change went live under it (`evolve_changes.strategy_version`,
+ * the version of the runner's claim line; a rejected or rolled-back change is not counted), and, among them, the step 6 outcome check's verdict `kept`
+ * or `reverted`. The verdict belongs to the mission's live change (the row whose commit is the mission's current commit, as `outcomeOf` reads it), so
+ * an earlier live change of a re-claimed mission holds none. An injected demo run (step 4.1 F1) and a mission that was deleted are not counted.
  */
 export async function liveByVersion(db: Q, tenant: string): Promise<{ version: number; built: number; kept: number; reverted: number }[]> {
   const rows = (await db.query(`select c.strategy_version as version, c.mission_id, c.commit, c.outcome, m.presentation->'evolve'->>'commit' as m_commit, m.presentation->'evolve'->'outcome' as m_outcome
       from evolve_changes c
       join missions m on m.id = c.mission_id and m.tenant_id = c.tenant_id and m.deleted_at is null
       join mission_revisions r on r.mission_id = m.id and r.revision = m.current_revision and r.kind = 'improve'
-     where c.tenant_id = $1 and c.strategy_version is not null and coalesce(m.presentation->'evolve'->'injected', 'false'::jsonb) <> 'true'::jsonb`, [tenant])).rows;
+     where c.tenant_id = $1 and c.strategy_version is not null and c.outcome = 'live' and coalesce(m.presentation->'evolve'->'injected', 'false'::jsonb) <> 'true'::jsonb`, [tenant])).rows;
   const by = new Map<number, { missions: Set<string>; kept: Set<string>; reverted: Set<string> }>();
   for (const r of rows) {
     const e = by.get(r.version) ?? { missions: new Set<string>(), kept: new Set<string>(), reverted: new Set<string>() };

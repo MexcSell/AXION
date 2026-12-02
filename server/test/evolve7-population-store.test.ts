@@ -314,7 +314,7 @@ describe('strategy-decide with a non-active parent (S7-R8)', () => {
 });
 
 describe('live counts per strategy version', () => {
-  it('counts improve missions by their recorded version and the outcome check\'s verdict (built, kept, reverted)', async () => {
+  it('counts the live improve missions by their recorded version and the outcome check\'s verdict (built, kept, reverted)', async () => {
     const A = await setup();
     const ids: string[] = [];
     for (let i = 0; i < 5; i++) ids.push(((await cli(['file', '--owner', 'Luca', '--text', `Change number ${i}.`])).out as { id: string }).id);
@@ -330,12 +330,12 @@ describe('live counts per strategy version', () => {
       const row = (commit: string, mission: string, version: number | null, outcome = 'live') =>
         c.query(`insert into evolve_changes (tenant_id, commit, outcome_at, outcome, mission_id, strategy_version) values ($1, $2, now(), $3, $4, $5)`, [TENANT, commit, outcome, mission, version]);
       await row(sha('1'), ids[0], 1); await row(sha('2'), ids[1], 1); await row(sha('3'), ids[2], 2); await row(sha('4'), ids[3], 2); await row(sha('5'), ids[4], 2);
-      // a rejected change of ids[0] under v2 (a re-claim): built with v2, but it holds no verdict (the verdict belongs to the live change)
+      // a rejected change of ids[0] under v2 (a re-claim) is not a live change: it counts nowhere
       await c.query(`insert into evolve_changes (tenant_id, commit, outcome_at, outcome, mission_id, strategy_version) values ($1, $2, now() - interval '1 hour', 'rejected', $3, 2)`, [TENANT, sha('9'), ids[0]]);
       // a change with no recorded version, and one whose mission does not exist, are not counted
       await row(sha('6'), ids[0], null); await row(sha('7'), 'M-9999', 2);
     });
-    expect(await liveByVersion(t.pool, TENANT)).toEqual([{ version: 1, built: 2, kept: 1, reverted: 1 }, { version: 2, built: 3, kept: 0, reverted: 0 }]);
+    expect(await liveByVersion(t.pool, TENANT)).toEqual([{ version: 1, built: 2, kept: 1, reverted: 1 }, { version: 2, built: 2, kept: 0, reverted: 0 }]);
     void A;
   });
 });
