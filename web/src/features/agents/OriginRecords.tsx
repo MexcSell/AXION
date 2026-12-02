@@ -82,6 +82,9 @@ export function RetirementStrip({ admin }: { admin: boolean }) {
   const [busy, setBusy] = useState<string | null>(null);
   const d = r.data;
   const none = !api_ || !d || d.dataState === 'none';
+  // a failed read is not "no proposals": say so (with Retry) instead of showing the normal empty strip
+  const failed = api_ && !d && !!r.error;
+  const state = failed ? 'error' : api_ && !d ? 'loading' : none ? 'none' : String(d?.proposals.length ?? 0);
   const act = async (id: string, name: string, kind: 'retire' | 'keep', detail: string) => {
     if (busy) return;
     setBusy(id);
@@ -91,7 +94,7 @@ export function RetirementStrip({ admin }: { admin: boolean }) {
   };
   if (api_ && !admin) return null; // proposals are for administrators, who decide
   return (
-    <div className="subpanel glass-card" style={{ padding: '8px 12px' }} data-retirement={none ? 'none' : String(d?.proposals.length ?? 0)}>
+    <div className="subpanel glass-card" style={{ padding: '8px 12px' }} data-retirement={state}>
       <div className="row wrap" style={{ gap: 8 }}>
         <Archive size={15} aria-hidden />
         <b style={{ fontSize: 13 }}>Retirement proposals</b>
@@ -101,6 +104,11 @@ export function RetirementStrip({ admin }: { admin: boolean }) {
         <span className="spacer" />
         <HelpTrigger k="skills.retirement" />
       </div>
+      {failed && (
+        <LiveStatus kind="error" className="oa-banner" style={{ marginTop: 6 }} data-retirement-error="">
+          <AlertOctagon size={14} /><span>Retirement proposals not loaded: {r.error}</span>
+          <button type="button" className="btn sm" data-retirement-retry="" aria-label="Retry loading the retirement proposals" onClick={r.retry}>Retry</button>
+        </LiveStatus>)}
       {!none && d && d.proposals.length > 0 && (
         <ul className="col" style={{ gap: 4, margin: '6px 0 0', padding: 0, listStyle: 'none' }} aria-label="Retirement proposals">
           {d.proposals.map((p) => (
