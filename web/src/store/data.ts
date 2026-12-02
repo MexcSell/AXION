@@ -73,7 +73,19 @@ export function allApprovals(missions: Mission[], decisions: Record<string, 'app
 /* ------------------------------------------------------------ api mode (Stage 5) */
 type ServerMission = Mission & { rowVersion: number; serverStatus: string };
 type ServerApproval = Approval & { digest: string; state: string };
-const say = async (title: string, e: unknown) => { const { toast } = await import('@/store/ui'); toast({ tone: 'error', title, body: e instanceof ApiFailure ? e.message : 'Something went wrong. Try again.' }); };
+const failMsg = (e: unknown) => (e instanceof ApiFailure ? e.message : 'Something went wrong. Try again.');
+const say = async (title: string, e: unknown) => { const { toast } = await import('@/store/ui'); toast({ tone: 'error', title, body: failMsg(e) }); };
+const NOT_REREAD = 'The latest state of the mission could not be re-read, so the mission shown may be out of date.';
+/**
+ * After a failed mission change: re-read the mission. If that read fails too, the toast says the copy shown may be
+ * out of date and offers a Retry that re-reads again (instead of silently keeping a possibly stale copy).
+ */
+async function rereadOrWarn(id: string, title: string, e?: unknown) {
+  const failed = await refreshMission(id).then(() => false, () => true);
+  if (!failed) { if (e !== undefined) await say(title, e); return; }
+  const { toast } = await import('@/store/ui');
+  toast({ tone: 'error', title, body: e !== undefined ? `${failMsg(e)} ${NOT_REREAD}` : NOT_REREAD, action: { label: 'Retry', run: () => { void rereadOrWarn(id, 'Mission not re-read'); } } });
+}
 // review I7: a response that is older than what we hold (syncVersion = the server's row_version) is ignored,
 // and a per-id request generation lets drop() cancel refreshes that were already in flight.
 const gen = new Map<string, number>();
@@ -213,8 +225,7 @@ async function apiUpdateMission(id: string, patch: Partial<Mission>) {
     }
   } catch (e) {
     bump(id); useData.setState((s) => ({ missions: s.missions.map((x) => (x.id === id ? before : x)) }));
-    await refreshMission(id).catch(() => undefined);
-    await say('Not saved', e);
+    await rereadOrWarn(id, 'Not saved', e);
   }
 }
 
@@ -224,8 +235,7 @@ async function apiAction(id: string, action: string, body: Record<string, unknow
   catch (e) {
     // review I1: restore the state from before the optimistic change, then re-read the truth
     if (before) { bump(id); useData.setState((s) => ({ missions: s.missions.map((x) => (x.id === id ? before : x)) })); }
-    await refreshMission(id).catch(() => undefined);
-    await say('Not changed', e);
+    await rereadOrWarn(id, 'Not changed', e);
   }
 }
 
