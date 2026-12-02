@@ -70,3 +70,5 @@ api-skill-compare-stale.mjs
 # Evolution step 6: the journey markers the outcome check measures (api-journey-markers.mjs) and the Outcome section of Settings › Evolution
 api-journey-markers.mjs
 api-evolve-outcomes.mjs
+# Evolution step 7: the Population card (api-evolve-population.mjs)
+api-evolve-population.mjs

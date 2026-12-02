@@ -1,5 +1,11 @@
 # Improvement loop state (resume from here)
 
+## Evolution step 7 (a population of strategies with a novelty archive): IN PROGRESS on `evolve-step7` (worktree /home/luca/AXION-s6)
+- Design `web/docs/evolve/2026-12-02-step7-design.md` (S7-R1..R21), plan `web/docs/evolve/2026-12-02-step7-plan.md`, ledger
+  `.superpowers/sdd/2026-12-02-step7-plan/progress.md`. Built: population.ts, server 0070 + CLI + GET /evolve/population, task set v2
+  builder (dry run on dc96671c: 20 tasks, 14 train / 6 holdout, all 7 hard missions), runner one-off work and population cycle,
+  the Population card. Next: whole-branch review, trial, B7 + B7+1 (tasks.json), owner go-live, exit check.
+
 ## Evolution step 6 (outcome metrics and simulated users): live 2026-12-01 06:52Z (`b8e39881`), exit fixes live 2026-12-02 05:25Z (`2f30bfd2`), report `web/docs/evolve/step6-report.md`
 - After each engineer change goes live the runner measures new vs old on two copies of the live DB (from the Guard's pre-switch
   backup): 7 browser journeys x3 interleaved; for chat changes 3 simulated users (owner/member/newcomer, 3 set questions each)
