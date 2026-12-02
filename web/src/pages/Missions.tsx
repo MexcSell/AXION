@@ -342,8 +342,8 @@ function MissionList({ missions, list, selected, onSelect, filter, setFilter, q,
           <div className="oa-banner" role="alert" data-missions-error><AlertTriangle size={15} /><span>Missions not loaded: {loadError}</span><button className="btn sm" onClick={() => void loadSnapshot().catch(() => undefined)}>Retry</button></div>
         ) : list.length === 0 && (
           <EmptyState icon={Inbox} title={q ? 'No missions match' : `No ${filter.toLowerCase()} missions`}
-            body={filter === 'Archived' ? 'Archived missions appear here with their retention date.' : scope === 'shared' ? 'Nobody has shared a mission in this filter yet.' : 'Write what you want done and attach files. The General Manager staffs it.'}
-            action={<button className="btn primary" title="Write what you want done; the General Manager staffs it" onClick={() => openDialog('mission-create')}><Plus size={15} />Add Mission</button>} />
+            body={<span id="missions-empty-body">{filter === 'Archived' ? 'Archived missions appear here with their retention date.' : scope === 'shared' ? 'Nobody has shared a mission in this filter yet.' : 'Write what you want done and attach files. The General Manager staffs it.'}</span>}
+            action={<button className="btn primary" aria-describedby="missions-empty-body" title="Write what you want done; the General Manager staffs it" onClick={() => openDialog('mission-create')}><Plus size={15} />Add Mission</button>} />
         )}
       </div>
     </motion.aside>
