@@ -258,3 +258,72 @@
 .evo-chat-more:hover { background: var(--panel-3, rgba(255, 255, 255, .06)); }
 .evo-chat-more:focus-visible { outline: 2px solid var(--accent-2); outline-offset: 1px; }
 .evo-chat-answer.open .evo-chat-q, .evo-chat-answer.open .evo-chat-a, .evo-chat-answer.open .evo-chat-why { display: block; -webkit-line-clamp: unset; overflow: visible; }
+
+/* Evolution step 7 (Task 5): the Population card of the Strategy section. The header switch (Versions | Population) stays inside the header's
+   line height, so the section is no taller; the card takes the place of the history and the bench runs in the same fixed-height row:
+   pool chips | lineage tree | last draw */
+.evo-pop-switch { display: inline-flex; margin-block: -5px; }
+.evo-pop-switch .segmented { padding: 2px; }
+.evo-pop-switch .seg-btn { height: 21px; padding: 0 9px; font-size: 11.5px; }
+.evo-pop-count { display: inline-grid; place-items: center; min-width: 16px; height: 15px; padding: 0 4px; border-radius: 8px; font-size: 10.5px; background: rgba(255, 255, 255, .12); }
+.evo-pop-satdot { width: 7px; height: 7px; border-radius: 50%; background: var(--warn); box-shadow: 0 0 8px rgba(var(--warn-rgb), .8); }
+.evo-pop { grid-column: 2 / -1; }
+@media (max-width: 1100px) { .evo-pop { grid-column: 1 / -1; } }
+.evo-pop-sub, .evo-pop-base { font-size: 12px; font-weight: 400; white-space: nowrap; }
+.evo-pop-base code { font: 11.5px var(--font-mono, ui-monospace, monospace); }
+.evo-pop-sat { --h: 38; height: 20px; font-size: 11.5px; box-shadow: 0 0 10px rgba(var(--warn-rgb), .28); }
+.evo-pop-body { flex: 1; min-height: 0; display: grid; grid-template-columns: minmax(0, 1.3fr) minmax(0, 1fr) minmax(0, .95fr); gap: 12px; }
+.evo-pop-zone { min-width: 0; min-height: 0; display: flex; flex-direction: column; gap: 5px; overflow: auto; }
+.evo-pop-zone + .evo-pop-zone { padding-left: 12px; border-left: 1px solid var(--border-soft); }
+.evo-pop-zh { display: flex; align-items: center; gap: 5px; min-height: 18px; font-size: 11px; font-weight: 700; letter-spacing: .06em; text-transform: uppercase; color: var(--text-muted); }
+.evo-pop-zh svg { color: var(--info); flex: none; }
+.evo-pop-zh .tnum { letter-spacing: 0; color: var(--text-2); }
+.evo-pop-zh .help-btn, .evo-pop-zh .evo-chat-more { text-transform: none; letter-spacing: 0; }
+.evo-pop-when { margin-left: auto; font-size: 11px; font-weight: 500; letter-spacing: 0; text-transform: none; }
+.evo-pop-none { font-size: 12.5px; }
+.evo-pop-empty { flex: 1; display: flex; align-items: center; gap: 12px; padding: 6px 4px; font-size: 13px; }
+.evo-pop-empty .dim { font-size: 12px; margin-top: 2px; }
+.evo-pop-empty svg { flex: none; color: var(--good); filter: drop-shadow(0 0 6px rgba(var(--good-rgb), .5)); }
+
+/* pool chips: two per line, two lines each (crown · version · fitness with its bar · novelty / the live counts) */
+.evo-pop-chips { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 4px 5px; align-content: start; }
+.evo-pop-chip { min-width: 0; display: grid; gap: 0; padding: 2px 8px; border-radius: 8px; font-size: 12px;
+  color: var(--text); background: hsl(var(--h) 90% 60% / var(--chip-bg-a)); border: 1px solid hsl(var(--h) 90% 62% / var(--chip-border-a)); }
+.evo-pop-chip.active { border-color: rgba(var(--good-rgb), .55); box-shadow: 0 0 12px rgba(var(--good-rgb), .18), inset 0 0 10px rgba(var(--good-rgb), .06); }
+.evo-pop-chip-l1 { display: flex; align-items: center; gap: 7px; min-width: 0; height: 18px; white-space: nowrap; }
+.evo-pop-chip-l1 b { font-weight: 800; color: hsl(var(--h) 100% var(--chip-l)); }
+.evo-pop-crown { color: #f6c445; filter: drop-shadow(0 0 4px rgba(246, 196, 69, .7)); flex: none; }
+.evo-pop-fit { display: inline-flex; align-items: center; gap: 5px; flex: 1; min-width: 0; }
+.evo-pop-fit .evo-ratio-bar { min-width: 14px; height: 3px; }
+.evo-pop-nov { display: inline-flex; align-items: center; gap: 3px; color: hsl(265 80% 74%); }
+.evo-pop-live { font-size: 10.5px; line-height: 13px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+
+/* the lineage tree: the svg keeps its natural size and shrinks (never grows) to the box */
+.evo-pop-tree-box { position: relative; flex: 1; min-height: 0; }
+.evo-pop-tree { position: absolute; inset: 0; margin: auto; max-width: 100%; max-height: 100%; overflow: visible; }
+.evo-pop-edge { fill: none; stroke: hsl(205 70% 62% / .75); stroke-width: 1.4; }
+.evo-pop-edge.faded { stroke: var(--text-muted); stroke-opacity: .45; stroke-dasharray: 3 3; }
+.evo-pop-arrow { fill: hsl(205 70% 62% / .85); }
+.evo-pop-node rect { fill: hsl(var(--h) 80% 55% / .12); stroke: hsl(var(--h) 80% 62% / .55); stroke-width: 1; }
+.evo-pop-node text { fill: var(--text-2); font-size: 10.5px; font-weight: 700; font-variant-numeric: tabular-nums; }
+.evo-pop-node.pool rect { fill: hsl(var(--h) 80% 55% / .22); stroke: hsl(var(--h) 85% 64%); stroke-width: 1.4; filter: drop-shadow(0 0 4px hsl(var(--h) 90% 60% / .45)); }
+.evo-pop-node.pool text { fill: var(--text); }
+.evo-pop-node.faded { opacity: .45; }
+.evo-pop-node.faded rect { stroke-dasharray: 3 2; fill: transparent; }
+.evo-pop-node:hover rect { stroke-width: 2; }
+
+/* the last draw: a thin stacked bar (the pick bright, the rest dim), the shares, the pick, the seed */
+.evo-pop-draw { display: grid; gap: 6px; align-content: start; min-width: 0; font-size: 12px; }
+.evo-pop-bar { display: flex; gap: 2px; height: 8px; border-radius: 5px; overflow: hidden; background: var(--panel-3, rgba(255, 255, 255, .06)); }
+.evo-pop-bar i { display: block; height: 100%; transform-origin: left; background: hsl(var(--h) 70% 58% / .35); }
+.evo-pop-bar i.on { background: hsl(var(--h) 85% 60%); box-shadow: 0 0 10px hsl(var(--h) 90% 60% / .8); }
+.evo-pop-shares { list-style: none; margin: 0; padding: 0; display: flex; flex-wrap: wrap; gap: 2px 9px; font-size: 11.5px; color: var(--text-muted); }
+.evo-pop-shares li { display: inline-flex; align-items: center; gap: 4px; white-space: nowrap; }
+.evo-pop-shares li > i { width: 7px; height: 7px; border-radius: 2px; background: hsl(var(--h) 70% 58% / .5); }
+.evo-pop-shares li.on { color: var(--text); font-weight: 700; }
+.evo-pop-shares li.on > i { background: hsl(var(--h) 85% 60%); box-shadow: 0 0 6px hsl(var(--h) 90% 60% / .8); }
+.evo-pop-shares li.on svg { color: var(--good); }
+.evo-pop-pick { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.evo-pop-seed { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.evo-pop-seed code { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; padding: 1px 6px; border-radius: 6px; border: 1px solid var(--border-soft); background: var(--panel);
+  font: 11.5px var(--font-mono, ui-monospace, monospace); color: var(--text-2); }

@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from 'react';
-import type { BenchRunDto, EvolveChangeDto, EvolveScorecardDto, EvolveSettingsDto, EvolveSettingsPatch, EvolveVote, StrategyActivateDto, StrategyDto } from '@contracts';
-import { api } from '@/api/client';
+import type { BenchRunDto, EvolveChangeDto, EvolveScorecardDto, EvolveSettingsDto, EvolveSettingsPatch, EvolveVote, PopulationDto, StrategyActivateDto, StrategyDto } from '@contracts';
+import { api, ApiFailure } from '@/api/client';
 import { plainError } from '@/lib/plainError';
 import { mergeVote } from './Scorecard';
 
@@ -67,6 +67,29 @@ export function useEvolveStrategy() {
     Promise.all([api<StrategyDto[]>('GET', '/evolve/strategies'), api<BenchRunDto[]>('GET', '/evolve/bench-runs')])
       .then(([s, r]) => { if (live) setSt({ data: { strategies: s, runs: r }, error: null, loading: false }); })
       .catch((e) => { if (live) setSt((x) => ({ data: x.data, error: plainError(e), loading: false })); });
+    return () => { live = false; };
+  }, [n]);
+  return { ...st, refresh: useCallback(() => setN((x) => x + 1), []) };
+}
+
+/**
+ * Step 7 (Task 5): GET /evolve/population for the Population card (the pool, the lineage, the last draws, the live counts per version).
+ * Loaded with the Strategy section, not when the card opens, so the switch can name the pool size. `forbidden`: the server answered 403
+ * (anyone but an administrator): the card and its switch are not shown at all, and no error either.
+ */
+export function useEvolvePopulation() {
+  const [n, setN] = useState(0);
+  const [st, setSt] = useState<Loaded<PopulationDto> & { loading: boolean; forbidden: boolean }>({ data: null, error: null, loading: true, forbidden: false });
+  useEffect(() => {
+    let live = true;
+    setSt((x) => ({ ...x, error: null, loading: true }));
+    api<PopulationDto>('GET', '/evolve/population')
+      .then((d) => { if (live) setSt({ data: d, error: null, loading: false, forbidden: false }); })
+      .catch((e) => {
+        if (!live) return;
+        if (e instanceof ApiFailure && e.status === 403) setSt({ data: null, error: null, loading: false, forbidden: true });
+        else setSt((x) => ({ ...x, error: plainError(e), loading: false }));
+      });
     return () => { live = false; };
   }, [n]);
   return { ...st, refresh: useCallback(() => setN((x) => x + 1), []) };

@@ -1,12 +1,15 @@
 import { motion, useReducedMotion } from 'motion/react';
 import { useId, useState, type ReactNode } from 'react';
-import { Compass, History, FlaskConical, ChevronDown, ChevronUp, RefreshCw, RotateCcw, ArrowRight, Loader2, ShieldAlert, Sprout, Bot, User } from 'lucide-react';
+import { Compass, History, FlaskConical, ChevronDown, ChevronUp, RefreshCw, RotateCcw, ArrowRight, Loader2, ShieldAlert, Sprout, Bot, User, Dna } from 'lucide-react';
 import { HelpTrigger } from '@/components/ui/HelpTrigger';
+import { Segmented } from '@/components/ui/Form';
 import { LiveStatus } from '@/components/ui/LiveStatus';
 import { Modal } from '@/components/ui/Modal';
 import { cx } from '@/lib/format';
 import type { BenchRunDto, BenchSplit, StrategyDto, StrategyState } from '@contracts';
 import { fmtDuration } from './Scorecard';
+import { useEvolvePopulation } from './api';
+import { PopulationCard, saturation } from './Population';
 
 /**
  * Evolution step 4 (Task 7): the Strategy section of the Evolution page (the active guidance, its history, the last bench runs) and the
@@ -182,28 +185,51 @@ function RunsList({ runs }: { runs: BenchRunDto[] }) {
   );
 }
 
-/** The Strategy section of the Evolution page (Scorecard tab). Fits under the scorecard at 1440×900; the history scrolls inside its card. */
+/**
+ * The Strategy section of the Evolution page (Scorecard tab). Fits under the scorecard at 1440×900; the history scrolls inside its card.
+ * Step 7 (Task 5): a "Versions | Population" switch in the header shows the Population card in the place of the history and the bench runs,
+ * at the same fixed height (the page has no room for another row at 1440×900). Versions is the default. The population loads with the
+ * section; a 403 (anyone but an administrator) hides the switch.
+ */
 export function StrategyPanel({ data, error, loading, onRetry }: { data: { strategies: StrategyDto[]; runs: BenchRunDto[] } | null; error: string | null; loading: boolean; onRetry: () => void }) {
   const active = data?.strategies.find((s) => s.state === 'active') ?? null;
+  const pop = useEvolvePopulation();
+  const [view, setView] = useState<'versions' | 'population'>('versions');
+  const showPop = view === 'population' && !pop.forbidden;
+  const poolSize = pop.data ? pop.data.members.filter((m) => m.inPool).length : null;
+  const saturated = pop.data ? saturation(pop.data)?.saturated === true : false;
   return (
-    <section className="subpanel evo-card evo-strategy" aria-label="Strategy" data-strategy="">
+    <section className="subpanel evo-card evo-strategy" aria-label="Strategy" data-strategy="" data-view={showPop ? 'population' : 'versions'}>
       <div className="row evo-card-h">
         <Compass size={15} className="info" aria-hidden /><b>Strategy</b><HelpTrigger k="evolve.strategy" />
         {data && <span className="dim evo-strat-sub">{active ? `v${active.version} is in use · ${data.strategies.length} version${data.strategies.length === 1 ? '' : 's'}` : 'no active version'}</span>}
         <span className="spacer" />
         {data && error && <LoadState error={error} loading={loading} onRetry={onRetry} what="the latest strategies" />}
+        {!pop.forbidden && (
+          <span className="evo-pop-switch" data-population-switch="">
+            <Segmented size="sm" ariaLabel="Strategy view" value={showPop ? 'population' : 'versions'} onChange={setView} options={[
+              { key: 'versions', label: <><History size={12} aria-hidden />Versions</>, title: 'The version in use, its history and the last bench runs' },
+              { key: 'population', title: 'The pool of strategies, their lineage and the last parent draw', label: <><Dna size={12} aria-hidden />Population{poolSize != null && <span className="evo-pop-count tnum">{poolSize}</span>}
+                {saturated && <span className="evo-pop-satdot" data-population-saturated-dot="" title="Saturated: no promotion is possible"><span className="sr-only">saturated</span></span>}</> },
+            ]} />
+          </span>
+        )}
       </div>
       {!data ? <LoadState error={error} loading={loading} onRetry={onRetry} what="the strategies" /> : (
         <div className="evo-strat-grid">
           <ActiveCard s={active} />
-          <div className="evo-strat-col" aria-label="History">
-            <div className="row evo-strat-h"><History size={13} className="info" aria-hidden /><span>History</span><HelpTrigger k="evolve.strategy.history" /></div>
-            <HistoryTable list={data.strategies} runs={data.runs} />
-          </div>
-          <div className="evo-strat-col" aria-label="Bench runs">
-            <div className="row evo-strat-h"><FlaskConical size={13} className="info" aria-hidden /><span>Last {RECENT_RUNS} bench runs</span><HelpTrigger k="evolve.strategy.bench" /></div>
-            <RunsList runs={data.runs} />
-          </div>
+          {showPop ? <PopulationCard data={pop.data} error={pop.error} loading={pop.loading} onRetry={pop.refresh} /> : (
+            <>
+              <div className="evo-strat-col" aria-label="History">
+                <div className="row evo-strat-h"><History size={13} className="info" aria-hidden /><span>History</span><HelpTrigger k="evolve.strategy.history" /></div>
+                <HistoryTable list={data.strategies} runs={data.runs} />
+              </div>
+              <div className="evo-strat-col" aria-label="Bench runs">
+                <div className="row evo-strat-h"><FlaskConical size={13} className="info" aria-hidden /><span>Last {RECENT_RUNS} bench runs</span><HelpTrigger k="evolve.strategy.bench" /></div>
+                <RunsList runs={data.runs} />
+              </div>
+            </>
+          )}
         </div>
       )}
     </section>

@@ -11,8 +11,11 @@
  *  - the pool: v1 (the active, fitness 7/12, novelty 0.62) and v3 (fitness 9/12, novelty 0.41); v2 left the pool ("near duplicate of v1");
  *  - the promotion margin 3 with 2 A/A flips (evolve_bench_margins);
  *  - one parent draw (evolve_selections: id e2e-selection-1, seed e2e-cycle-1, weights for v1 and v3, v3 chosen, v1 as the neighbour).
+ * Step 7 Task 5 (web/scripts/api-evolve-population.mjs): the argument `saturated` gives the active v1 a pool row of 10/12 instead of 7/12, so the
+ * margin 3 is more than its 2 unsolved train tasks (S7-R13: no promotion is possible, the page says "saturated"). Without it nothing changes.
  * Earlier strategy, bench and population rows of the tenant are removed first, so a rerun gives the same picture. evolve_settings is not touched.
- * Prints one JSON line: { tenant, versions, runs, guidanceMarker, population: { benchBase, pool, left, margin, flips, selectionId, seed, chosen } }.
+ * Prints one JSON line: { tenant, versions, runs, guidanceMarker, population: { benchBase, pool, left, margin, flips, selectionId, seed, chosen,
+ * activeSolved, activeTotal, saturated } }.
  */
 import { makePool } from '../db.ts';
 import { isE2eDatabaseUrl } from './e2e-url.ts';
@@ -25,6 +28,8 @@ const pool = makePool(url, undefined, 1);
 const c = await pool.connect();
 const ago = (h: number) => new Date(Date.now() - h * 3600_000).toISOString();
 const base = 'b'.repeat(40);
+const SATURATED = process.argv.slice(2).includes('saturated');
+const v1Solved = SATURATED ? 10 : 7;
 try {
   await c.query('begin');
   await c.query('delete from evolve_selections where tenant_id = $1', [TENANT]);
@@ -61,7 +66,7 @@ try {
   // step 7: the pool on the runs' bench base (aggregates only), the margin and one draw
   const member = `insert into evolve_population (tenant_id, bench_base, version, in_pool, joined_at, left_at, left_reason, fitness, novelty, train_solved, train_total, engineer_seconds)
     values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)`;
-  await c.query(member, [TENANT, base, 1, true, ago(100), null, null, 7 / 12, 0.62, 7, 12, 1860]);
+  await c.query(member, [TENANT, base, 1, true, ago(100), null, null, v1Solved / 12, 0.62, v1Solved, 12, 1860]);
   await c.query(member, [TENANT, base, 3, true, ago(49), null, null, 9 / 12, 0.41, 9, 12, 1500]);
   await c.query(member, [TENANT, base, 2, false, ago(79), ago(60), 'near duplicate of v1', 7 / 12, 0.05, 7, 12, 2400]);
   await c.query('insert into evolve_bench_margins (tenant_id, bench_base, margin, flips) values ($1, $2, 3, 2)', [TENANT, base]);
@@ -70,7 +75,8 @@ try {
     [TENANT, 'e2e-selection-1', ago(3), base, 'e2e-cycle-1', 'e2e-cycle-1', JSON.stringify(weights), 3, [1]]);
   await c.query('commit');
   console.log(JSON.stringify({ tenant: TENANT, versions: [1, 2, 3], runs: runs.map((r) => r[0]), guidanceMarker: MARKER,
-    population: { benchBase: base, pool: [1, 3], left: [2], margin: 3, flips: 2, selectionId: 'e2e-selection-1', seed: 'e2e-cycle-1', chosen: 3 } }));
+    population: { benchBase: base, pool: [1, 3], left: [2], margin: 3, flips: 2, selectionId: 'e2e-selection-1', seed: 'e2e-cycle-1', chosen: 3,
+      activeSolved: v1Solved, activeTotal: 12, saturated: SATURATED } }));
 } catch (e) {
   await c.query('rollback').catch(() => undefined);
   throw e;
