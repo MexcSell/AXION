@@ -462,6 +462,7 @@ function fake(s: Partial<Script> = {}) {
     async baseWithTests(base, cand, paths) { calls.push(`baseWithTests:${paths.join(',')}`); assert.equal(base, s.liveSha ?? BASE); return `p${cand.slice(1)}`; },
     async injectVacuous(o) { calls.push('injectVacuous'); assert.equal(o.parent, shaOf(attemptNow)); assert.equal(o.mission, 'M-1'); return 'v'.repeat(40); },
     // ---- step 4 (Task 5): the bench (the loop's tests never bench: the cycle tests end at the screen) ----
+    async benchTasksV1() { return null; },
     async benchTasks() {
       return { benchBase: BASE, built: '2026-11-26T00:00:00.000Z', skipped: [], dropTests: [], tasks: [
         { id: 't148', missions: ['M-148'], request: 'Rebuild it.', revertPatch: 'diff --git a/web/src/x.ts b/web/src/x.ts\n', judgeTests: ['web/scripts/api-x.mjs'], judgeFiles: { 'web/scripts/api-x.mjs': '//\n' }, hiddenTests: [], split: 'train' }] };

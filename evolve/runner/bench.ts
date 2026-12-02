@@ -57,6 +57,8 @@ export type BenchTask = {
   split: BenchSplit;
 };
 export type BenchTaskSet = { benchBase: string; built: string; tasks: BenchTask[]; skipped: { mission: string; why: string }[];
+  /** step 7 (S7-R14): 2 on the rebuilt set (tasks.json from step 7 on); absent = version 1 (tasks-v1.json) */
+  version?: 2;
   /** S4-R26: every candidate's test files at build time (the build judged trees without them); never in any bench tree */
   dropTests: string[] };
 
@@ -122,6 +124,7 @@ export function parseTaskSet(v: unknown): BenchTaskSet {
   const bad = (why: string): never => { throw new Error(`evolve/bench/tasks.json: ${why}`); };
   if (!isRec(v)) return bad('not an object');
   if (!isStr(v.benchBase) || !/^[0-9a-f]{40}$/.test(v.benchBase)) bad('benchBase is not a 40-hex commit');
+  if (v.version !== undefined && v.version !== 1 && v.version !== 2) bad('version is neither 1 nor 2');
   if (!Array.isArray(v.tasks)) bad('tasks is not a list');
   const ids = new Set<string>();
   const tasks = (v.tasks as unknown[]).map((t, i): BenchTask => {
@@ -148,7 +151,7 @@ export function parseTaskSet(v: unknown): BenchTaskSet {
   const drop = v.dropTests ?? [];
   if (!Array.isArray(drop) || !drop.every((p) => isStr(p) && fileKind(p) === 'test')) bad('dropTests');
   judgeArgs(drop as string[]);
-  return { benchBase: v.benchBase as string, built: isStr(v.built) ? v.built : '', tasks, skipped, dropTests: [...(drop as string[])] };
+  return { benchBase: v.benchBase as string, built: isStr(v.built) ? v.built : '', tasks, skipped, dropTests: [...(drop as string[])], ...(v.version === 2 ? { version: 2 as const } : {}) };
 }
 
 // ---- what the bench needs from the mission CLI and the host (effects.ts; MissionCli and RunnerEffects extend these) ----

@@ -518,6 +518,8 @@ export type EffectsOptions = {
   maxDiffBytes?: number;
   /** step 4 (Task 5), tests: the task set instead of the installed copy's evolve/bench/tasks.json */
   benchTasksFile?: string | URL;
+  /** step 7: tasks-v1.json (default: evolve/bench/tasks-v1.json next to the runner) */
+  benchTasksV1File?: string | URL;
 };
 
 export function makeEffects(o: EffectsOptions): RunnerEffects {
@@ -1838,6 +1840,15 @@ export function makeEffects(o: EffectsOptions): RunnerEffects {
     async benchTasks() {
       const file = o.benchTasksFile ?? new URL('../bench/tasks.json', import.meta.url);
       return JSON.parse(await readFile(file, 'utf8')) as unknown;
+    },
+    async benchTasksV1() {
+      const file = o.benchTasksV1File ?? new URL('../bench/tasks-v1.json', import.meta.url);
+      let text: string;
+      try { text = await readFile(file, 'utf8'); } catch (e) {
+        if ((e as NodeJS.ErrnoException).code === 'ENOENT') return null;
+        throw e;
+      }
+      return JSON.parse(text) as unknown;
     },
     async benchPrepare({ run, task, base, revertPatch, drop }) {
       if (!RUN_ID_RE.test(run) || !TASK_ID_RE.test(task)) throw new Error(`invalid bench run or task id ${JSON.stringify(`${run}/${task}`).slice(0, 120)}`);

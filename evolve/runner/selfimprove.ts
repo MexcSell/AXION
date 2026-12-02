@@ -117,6 +117,16 @@ export function forbiddenOf(set: BenchTaskSet): Forbidden {
   return { missions: [...missions].sort(), taskIds: set.tasks.map((t) => t.id).sort(), paths: benchDropList(set) };
 }
 
+/**
+ * step 7 (S7-R9): what the proposer must never see when two task sets exist (the v2 set and the v1 set kept in
+ * tasks-v1.json): the union of forbiddenOf over every set, each list sorted and without repeats
+ */
+export function forbiddenUnion(sets: BenchTaskSet[]): Forbidden {
+  const fs = sets.map(forbiddenOf);
+  const un = (pick: (f: Forbidden) => string[]) => [...new Set(fs.flatMap(pick))].sort();
+  return { missions: un((f) => f.missions), taskIds: un((f) => f.taskIds), paths: un((f) => f.paths) };
+}
+
 const esc = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 /** every format character (zero-width, soft hyphen, bidi controls, word joiners, BOM) and every control character but \n and \t (M4) */
 const INVISIBLE = /[\p{Cf}]|[^\P{Cc}\n\t]/gu;
@@ -591,7 +601,13 @@ async function runCycle(fx: RunnerEffects, o: { dryRun: boolean }): Promise<Cycl
     try { set = parseTaskSet(await fx.benchTasks()); } catch (e) { return await end('error', `no usable task set: ${msg(e).slice(0, 300)}`); }
     const since = Date.parse(set.built);
     if (!Number.isFinite(since)) return await end('error', 'the task set has no build time (built): the evidence cannot be limited to missions after it');
-    const forbidden = forbiddenOf(set);
+    // step 7 (S7-R9): the v1 task set (tasks-v1.json) stays out of the proposer's sight too; a file that is there and unusable fails closed
+    let v1: BenchTaskSet | null = null;
+    try {
+      const raw = await fx.benchTasksV1();
+      if (raw !== null && raw !== undefined) v1 = parseTaskSet(raw);
+    } catch (e) { return await end('error', `no usable v1 task set: ${msg(e).slice(0, 300)}`); }
+    const forbidden = forbiddenUnion(v1 ? [set, v1] : [set]);
     // ---- the active strategy (the DB's: a fallback is no parent) ----
     let activeRaw: Strategy | null;
     try { activeRaw = await fx.missions.strategyActive(); } catch (e) { return await end('error', `the active strategy cannot be read (${msg(e).slice(0, 200)})`); }

@@ -25,6 +25,13 @@
 // test fails on the reverted tree, and every kept judge test passes on B. Every skipped mission is written with why.
 // `dropTests` (every candidate's tests) is written too: the bench drops it from every tree. The split: 70% train, 30% holdout,
 // by a seeded shuffle (seed 0x5eed4) of the task ids in sorted order. The refs are deleted afterwards.
+//
+// Step 7 (S7-R20, design §5.1): `--from-went-live <went-live.jsonl> --history <runner-history.jsonl> [--max 20]` builds the v2 set
+// (`version: 2`): the candidates are every mission of the went-live record from M-161 on, minus the injected demos (a history line
+// with `injected`, KNOWN_INJECTED_MISSIONS), the reverts (origin `revert`, or a went-live commit whose subject starts `Revert` or
+// contains `injected`), plus CANDIDATES. The same three rules and stacking. More than --max tasks qualify: the "hard" missions
+// (a runner-history line with attempt >= 2, or a proof line refused) are kept first, then the seeded shuffle fills up to --max;
+// the split is stratified (the hard tasks and the others are each split 70/30). A task left out by --max is written to `skipped`.
 
 import { spawn, spawnSync } from 'node:child_process';
 import { mkdtempSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
@@ -33,6 +40,7 @@ import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { BENCH_DROP_PATHS, fileKind, judgeArgs, TASK_ID_RE } from '../runner/bench.ts';
 import { parseTestEnd } from '../runner/proof.ts';
+import { KNOWN_INJECTED_MISSIONS } from '../runner/selfimprove.ts';
 import type { BenchTask, BenchTaskSet } from '../runner/bench.ts';
 
 /** the candidate missions (spec §6.3) */
@@ -131,6 +139,106 @@ export function splitOf(ids: string[], seed = SPLIT_SEED): Map<string, 'train' |
   return new Map(order.map((id, i) => [id, i < train ? 'train' : 'holdout']));
 }
 
+/** the split of the step 7 set (S7-R20): the hard tasks and the others each split 70/30, so both splits get hard tasks */
+export function splitStratified(ids: string[], hard: ReadonlySet<string>, seed = SPLIT_SEED): Map<string, 'train' | 'holdout'> {
+  const uniq = [...new Set(ids)];
+  return new Map([...splitOf(uniq.filter((i) => hard.has(i)), seed), ...splitOf(uniq.filter((i) => !hard.has(i)), seed)]);
+}
+
+/** a task is hard when any of its missions is (a stack of missions) */
+const isHardTask = (t: { missions: string[] }, hard: ReadonlySet<string>) => t.missions.some((m) => hard.has(m));
+
+/**
+ * S7-R20: at most `max` tasks. More than that: the hard tasks first, then the rest by the seeded shuffle (of the ids in sorted
+ * order, so the same tasks give the same pick whatever order they arrive in); more hard tasks than `max`: the shuffle cuts them.
+ * The result is sorted by id.
+ */
+export function selectTasks<T extends { id: string; missions: string[] }>(tasks: T[], o: { max: number; hard: ReadonlySet<string>; seed?: number }): T[] {
+  if (tasks.length <= o.max) return [...tasks].sort((a, b) => a.id.localeCompare(b.id));
+  const shuffled = (xs: T[]): T[] => {
+    const byId = new Map(xs.map((t) => [t.id, t]));
+    const order = [...byId.keys()].sort();
+    const rnd = prng(o.seed ?? SPLIT_SEED);
+    for (let i = order.length - 1; i > 0; i--) {
+      const j = Math.floor(rnd() * (i + 1));
+      [order[i], order[j]] = [order[j], order[i]];
+    }
+    return order.map((id) => byId.get(id)!);
+  };
+  const hard = shuffled(tasks.filter((t) => isHardTask(t, o.hard))).slice(0, o.max);
+  const rest = shuffled(tasks.filter((t) => !isHardTask(t, o.hard))).slice(0, o.max - hard.length);
+  return [...hard, ...rest].sort((a, b) => a.id.localeCompare(b.id));
+}
+
+/** every well-formed JSON object line of a .jsonl text (a torn or foreign line is skipped) */
+function jsonLines(text: string): Record<string, unknown>[] {
+  const out: Record<string, unknown>[] = [];
+  for (const l of text.split('\n')) {
+    if (l.trim() === '') continue;
+    try {
+      const v = JSON.parse(l) as unknown;
+      if (v && typeof v === 'object' && !Array.isArray(v)) out.push(v as Record<string, unknown>);
+    } catch { /* a torn line */ }
+  }
+  return out;
+}
+const MISSION_RE = /^M-\d{1,9}$/;
+
+export type WentLiveEntry = { mission: string; commit: string; origin?: string };
+/** went-live.jsonl: the newest line of each mission ({mission, commit, …}); lines without a mission id and a commit are skipped */
+export function parseWentLive(text: string): WentLiveEntry[] {
+  const by = new Map<string, WentLiveEntry>();
+  for (const r of jsonLines(text)) {
+    if (typeof r.mission !== 'string' || !MISSION_RE.test(r.mission) || typeof r.commit !== 'string' || r.commit === '') continue;
+    by.set(r.mission, { mission: r.mission, commit: r.commit, ...(typeof r.origin === 'string' ? { origin: r.origin } : {}) });
+  }
+  return [...by.values()];
+}
+
+/**
+ * runner-history.jsonl: the injected demo missions (a line with `injected` true or a kind string), the hard missions (S7-R20: a
+ * line with `attempt` >= 2, or a `proof` event whose outcome is `refused`) and the missions filed as reverts (origin `revert`)
+ */
+export function historyFacts(text: string): { injected: Set<string>; hard: Set<string>; revert: Set<string> } {
+  const injected = new Set<string>();
+  const hard = new Set<string>();
+  const revert = new Set<string>();
+  for (const r of jsonLines(text)) {
+    if (typeof r.mission !== 'string' || !MISSION_RE.test(r.mission)) continue;
+    if (r.injected === true || (typeof r.injected === 'string' && r.injected !== '')) injected.add(r.mission);
+    if ((typeof r.attempt === 'number' && r.attempt >= 2) || (r.event === 'proof' && r.outcome === 'refused')) hard.add(r.mission);
+    if (r.origin === 'revert') revert.add(r.mission);
+  }
+  return { injected, hard, revert };
+}
+
+/**
+ * S7 §5.1: the candidate missions from the went-live record: M-<from> and later, minus injected demos (history `injected`,
+ * KNOWN_INJECTED_MISSIONS), reverts (origin `revert`, in the went-live line or the history) and a went-live commit whose
+ * `subjects` entry starts with `Revert` or contains `injected` (a commit not in `subjects` is no exclusion); plus `extra`
+ * (CANDIDATES), which are never excluded. In mission-number order.
+ */
+export function selectCandidates(o: { wentLive: WentLiveEntry[]; subjects: Record<string, string> | ReadonlyMap<string, string>; injected?: Iterable<string>; revert?: Iterable<string>; from?: number; extra?: readonly string[] }): { missions: string[]; excluded: { mission: string; why: string }[] } {
+  const injected = new Set([...KNOWN_INJECTED_MISSIONS, ...(o.injected ?? [])]);
+  const revert = new Set(o.revert ?? []);
+  const subjectOf = (c: string): string | undefined => (o.subjects instanceof Map ? o.subjects.get(c) : (Object.hasOwn(o.subjects, c) ? (o.subjects as Record<string, string>)[c] : undefined));
+  const from = o.from ?? 161;
+  const keep = new Set<string>();
+  const excluded: { mission: string; why: string }[] = [];
+  for (const e of o.wentLive) {
+    if (missionNo(e.mission) < from) continue;
+    const subject = subjectOf(e.commit) ?? '';
+    const why = injected.has(e.mission) ? 'an injected demo run'
+      : e.origin === 'revert' || revert.has(e.mission) ? 'a revert mission'
+        : /^Revert/.test(subject) ? 'its went-live commit is a Revert'
+          : /injected/i.test(subject) ? 'its went-live commit is an injected demo' : null;
+    if (why) excluded.push({ mission: e.mission, why }); else keep.add(e.mission);
+  }
+  for (const m of o.extra ?? CANDIDATES) keep.add(m);
+  const sort = (a: string, b: string) => missionNo(a) - missionNo(b);
+  return { missions: [...keep].sort(sort), excluded: excluded.sort((a, b) => sort(a.mission, b.mission)) };
+}
+
 type Prepared = { mission: string; pos: number; commits: { sha: string; parent: string; product: string[] }[]; product: string[]; tests: string[]; request: string };
 type Pending = { id: string; missions: string[]; request: string; tree: string; revertPatch: string; judge: string[] };
 type Revert = { ok: true; tree: string; patch: string } | { ok: false; why: string; conflicts: string[] };
@@ -197,6 +305,12 @@ export type BuildOptions = {
   requests: Record<string, string>;
   judge: JudgeRun;
   missions?: string[];
+  /** step 7: 2 writes `version: 2` */
+  version?: 2;
+  /** step 7 (S7-R20): at most this many tasks (hard first, then the seeded shuffle); the split is stratified by `hard` */
+  max?: number;
+  /** step 7 (S7-R20): the hard missions (a task is hard when any of its missions is) */
+  hard?: ReadonlySet<string>;
   log?: (m: string) => void;
   now?: () => number;
 };
@@ -333,12 +447,22 @@ export async function buildTasks(o: BuildOptions): Promise<BenchTaskSet> {
       git.run(['update-ref', '-d', `refs/heads/${baseRef}`]);
     }
   }
-  const split = splitOf(tasks.map((t) => t.id));
+  // ---- step 7 (S7-R20): over --max: the hard tasks first, then the seeded shuffle; the left-out ones are skipped with why ----
+  const hard = o.hard ?? new Set<string>();
+  let kept = tasks;
+  if (o.max !== undefined) {
+    kept = selectTasks(tasks, { max: o.max, hard });
+    const keptIds = new Set(kept.map((t) => t.id));
+    for (const t of tasks) if (!keptIds.has(t.id)) skip(t.missions, `left out: more than --max ${o.max} tasks qualify (the hard missions first, then the seeded shuffle)`);
+  }
+  const hardIds = new Set(kept.filter((t) => isHardTask(t, hard)).map((t) => t.id));
+  const split = o.hard ? splitStratified(kept.map((t) => t.id), hardIds) : splitOf(kept.map((t) => t.id));
   const out: BenchTaskSet = {
+    ...(o.version === 2 ? { version: 2 as const } : {}),
     benchBase: base,
     dropTests: dropAll,
     built: new Date(o.now?.() ?? Date.now()).toISOString(),
-    tasks: tasks.sort((a, b) => a.id.localeCompare(b.id)).map((t) => ({ ...t, split: split.get(t.id)! })),
+    tasks: kept.sort((a, b) => a.id.localeCompare(b.id)).map((t) => ({ ...t, split: split.get(t.id)! })),
     skipped: skipped.sort((a, b) => missionNo(a.mission) - missionNo(b.mission)),
   };
   return out;
@@ -389,9 +513,9 @@ export function guardJudge(o: { guardCli: string; root: string; prefix: string; 
 
 export class UsageError extends Error {}
 
-export function parseArgs(argv: string[]): { repo: string; base: string; requests: string; out: string; missions?: string[]; guardCli?: string } {
+export function parseArgs(argv: string[]): { repo: string; base: string; requests: string; out: string; missions?: string[]; guardCli?: string; fromWentLive?: string; history?: string; max: number } {
   const o: Record<string, string> = {};
-  const keys = ['--repo', '--base', '--requests', '--out', '--missions', '--guard-cli'];
+  const keys = ['--repo', '--base', '--requests', '--out', '--missions', '--guard-cli', '--from-went-live', '--history', '--max'];
   for (let i = 0; i < argv.length; i += 2) {
     const k = argv[i];
     if (!keys.includes(k) || argv[i + 1] === undefined || k in o) throw new UsageError(`unknown or repeated option ${JSON.stringify(k)}`);
@@ -401,11 +525,17 @@ export function parseArgs(argv: string[]): { repo: string; base: string; request
   if (!/^[0-9a-f]{40}$/.test(o['--base'])) throw new UsageError('--base must be a full 40-hex commit id');
   const missions = o['--missions']?.split(',').map((s) => s.trim()).filter(Boolean);
   if (missions && !missions.every((m) => /^M-\d{1,9}$/.test(m))) throw new UsageError('--missions takes M-<n>,M-<n>,…');
-  return { repo: o['--repo'], base: o['--base'], requests: o['--requests'], out: o['--out'], ...(missions ? { missions } : {}), ...(o['--guard-cli'] ? { guardCli: o['--guard-cli'] } : {}) };
+  if (o['--from-went-live'] !== undefined && missions) throw new UsageError('--from-went-live and --missions are exclusive');
+  if (o['--from-went-live'] !== undefined && o['--history'] === undefined) throw new UsageError('--from-went-live needs --history (the injected and the hard missions come from it)');
+  if (o['--from-went-live'] === undefined && (o['--history'] !== undefined || o['--max'] !== undefined)) throw new UsageError('--history and --max belong to --from-went-live');
+  const max = o['--max'] === undefined ? 20 : Number(o['--max']);
+  if (!Number.isInteger(max) || max < 1 || max > 200) throw new UsageError('--max must be an integer from 1 to 200');
+  return { repo: o['--repo'], base: o['--base'], requests: o['--requests'], out: o['--out'], max, ...(missions ? { missions } : {}), ...(o['--guard-cli'] ? { guardCli: o['--guard-cli'] } : {}),
+    ...(o['--from-went-live'] !== undefined ? { fromWentLive: o['--from-went-live'], history: o['--history'] } : {}) };
 }
 
 export const USAGE = 'usage: AXION_GUARD_ROOT=<trial root> AXION_GUARD_PREFIX=<trial prefix> node evolve/bench/build-tasks.ts --repo <trial root>/repo.git --base <40-hex> '
-  + '--requests <requests.json> --out <tasks.json> [--missions M-1,M-2,…] [--guard-cli <evolve/guard/cli.ts>]';
+  + '--requests <requests.json> --out <tasks.json> [--missions M-1,M-2,…] [--guard-cli <evolve/guard/cli.ts>]\n       or, step 7: … --from-went-live <went-live.jsonl> --history <runner-history.jsonl> [--max 20] (instead of --missions)';
 
 export async function main(argv: string[], env: Record<string, string | undefined> = process.env): Promise<number> {
   let a: ReturnType<typeof parseArgs>;
@@ -439,10 +569,38 @@ export async function main(argv: string[], env: Record<string, string | undefine
   }
   const guardCli = a.guardCli ?? join(dirname(fileURLToPath(import.meta.url)), '..', 'guard', 'cli.ts');
   const log = (m: string) => { process.stderr.write(`build-tasks: ${m}\n`); };
-  const set = await buildTasks({ repo: a.repo, base: a.base, requests, judge: guardJudge({ guardCli, root, prefix, log }), log, ...(a.missions ? { missions: a.missions } : {}) });
+  let missions = a.missions;
+  let hard: Set<string> | undefined;
+  if (a.fromWentLive !== undefined && a.history !== undefined) {
+    // step 7: the candidates from the went-live record; the commit subjects are read here with git (the pure selection takes them as data)
+    let wl: WentLiveEntry[];
+    let facts: ReturnType<typeof historyFacts>;
+    try {
+      wl = parseWentLive(readFileSync(a.fromWentLive, 'utf8'));
+      facts = historyFacts(readFileSync(a.history, 'utf8'));
+    } catch (e) {
+      process.stderr.write(`build-tasks: ${e instanceof Error ? e.message : String(e)}\n`);
+      return 2;
+    }
+    const g = gitOf(a.repo);
+    const subjects = new Map<string, string>();
+    for (const e of wl) {
+      if (!/^[0-9a-f]{7,40}$/.test(e.commit)) continue;
+      const r = g.run(['log', '-1', '--format=%s', e.commit, '--']);
+      if (r.code === 0) subjects.set(e.commit, firstLine(r.stdout));
+    }
+    const sel = selectCandidates({ wentLive: wl, subjects, injected: facts.injected, revert: facts.revert });
+    for (const x of sel.excluded) log(`${x.mission}: not a candidate: ${x.why}`);
+    missions = sel.missions;
+    hard = facts.hard;
+    log(`${missions.length} candidates; ${[...hard].filter((m) => missions!.includes(m)).length} hard`);
+  }
+  const set = await buildTasks({ repo: a.repo, base: a.base, requests, judge: guardJudge({ guardCli, root, prefix, log }), log, ...(missions ? { missions } : {}),
+    ...(hard ? { version: 2 as const, max: a.max, hard } : {}) });
   writeFileSync(a.out, `${JSON.stringify(set, null, 1)}\n`);
   const train = set.tasks.filter((t) => t.split === 'train').length;
-  process.stdout.write(`${JSON.stringify({ out: a.out, benchBase: set.benchBase, tasks: set.tasks.length, train, holdout: set.tasks.length - train, skipped: set.skipped.length })}\n`);
+  const hardTasks = hard ? set.tasks.filter((t) => t.missions.some((m) => hard!.has(m))).map((t) => t.id) : [];
+  process.stdout.write(`${JSON.stringify({ out: a.out, benchBase: set.benchBase, tasks: set.tasks.length, train, holdout: set.tasks.length - train, skipped: set.skipped.length, ...(hard ? { hard: hardTasks } : {}) })}\n`);
   return 0;
 }
 

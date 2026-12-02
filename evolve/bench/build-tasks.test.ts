@@ -7,7 +7,7 @@ import { mkdtempSync, mkdirSync, readFileSync, writeFileSync, chmodSync } from '
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
-import { buildTasks, main, missionCommits, splitOf, TRAIN_SHARE } from './build-tasks.ts';
+import { buildTasks, CANDIDATES, historyFacts, main, missionCommits, parseArgs, parseWentLive, selectCandidates, selectTasks, splitOf, splitStratified, TRAIN_SHARE } from './build-tasks.ts';
 import type { JudgeRun } from './build-tasks.ts';
 import { fileKind, parseTaskSet } from '../runner/bench.ts';
 
@@ -253,6 +253,153 @@ test('the split is stable: 70/30 by the seeded shuffle of the sorted ids, whatev
   assert.deepEqual(one.tasks.map((t) => [t.id, t.split]), two.tasks.map((t) => [t.id, t.split]));
 });
 
+// ---- step 7 (Task 3): the v2 builder: candidates from went-live.jsonl, hard missions first, the stratified split ----
+
+const WL = [
+  { at: '2026-11-20T00:00:00.000Z', mission: 'M-150', commit: 'c150' },
+  { at: '2026-11-30T00:00:00.000Z', mission: 'M-161', commit: 'c161' },
+  { at: '2026-12-01T00:00:00.000Z', mission: 'M-162', commit: 'c162' },
+  { at: '2026-12-01T01:00:00.000Z', mission: 'M-163', commit: 'c163' },
+  { at: '2026-12-01T02:00:00.000Z', mission: 'M-164', commit: 'c164' },
+  { at: '2026-12-01T03:00:00.000Z', mission: 'M-165', commit: 'c165', origin: 'revert' },
+  { at: '2026-12-01T04:00:00.000Z', mission: 'M-166', commit: 'c166' },
+  { at: '2026-12-01T05:00:00.000Z', mission: 'M-167', commit: 'c167' },
+];
+const jsonl = (rows: unknown[]) => `${rows.map((r) => JSON.stringify(r)).join('\n')}\n`;
+
+test('went-live candidates skip reverts and injected demos', () => {
+  const h = historyFacts(jsonl([
+    { mission: 'M-162', event: 'claim', attempt: 1, injected: true },
+    { mission: 'M-163', event: 'end', attempt: 1, injected: 'vacuous' },
+    { mission: 'M-167', event: 'claim', attempt: 1 },
+  ]));
+  assert.deepEqual([...h.injected].sort(), ['M-162', 'M-163']);
+  const wl = parseWentLive(`${jsonl(WL)}{"torn`);
+  assert.equal(wl.length, WL.length, 'a torn last line is ignored');
+  const r = selectCandidates({
+    wentLive: wl, injected: h.injected, extra: [],
+    subjects: { c161: 'evolve(M-161): fine', c162: 'evolve(M-162): injected demo', c163: 'evolve(M-163): fine', c164: 'Revert "evolve(M-160): x"', c165: 'evolve(M-165): wrongly done', c166: 'evolve(M-166): an injected failure', c167: 'evolve(M-167): fine', c150: 'evolve(M-150): old' },
+  });
+  // M-150 is before M-161; M-162 and M-163 injected (history, true or a kind); M-164 subject Revert; M-165 origin revert;
+  // M-166 subject contains "injected"
+  assert.deepEqual(r.missions, ['M-161', 'M-167']);
+  assert.deepEqual(r.excluded.map((e) => e.mission), ['M-162', 'M-163', 'M-164', 'M-165', 'M-166']);
+  // the step 4 candidates are added; a mission in both is listed once; no subject (not in the repo) is no exclusion
+  const r2 = selectCandidates({ wentLive: wl, injected: h.injected, subjects: {} });
+  assert.ok(CANDIDATES.every((m) => r2.missions.includes(m)));
+  assert.equal(new Set(r2.missions).size, r2.missions.length);
+  assert.ok(!r2.missions.includes('M-162') && r2.missions.includes('M-161') && r2.missions.includes('M-164'), 'no subject known: only the history and the origin exclude');
+  assert.ok(!r2.missions.includes('M-165'), 'origin revert');
+  // the newest went-live line of a mission names its commit; a known injected mission (KNOWN_INJECTED_MISSIONS) is out too
+  const again = parseWentLive(jsonl([{ mission: 'M-170', commit: 'old' }, { mission: 'M-173', commit: 'k' }, { mission: 'M-170', commit: 'new' }]));
+  assert.deepEqual(again.map((e) => [e.mission, e.commit]).sort(), [['M-170', 'new'], ['M-173', 'k']]);
+  assert.deepEqual(selectCandidates({ wentLive: again, injected: new Set(), subjects: {}, extra: [] }).missions, ['M-170']);
+});
+
+test('historyFacts: hard = an attempt of 2 or more, or a refused proof (S7-R20)', () => {
+  const h = historyFacts(jsonl([
+    { mission: 'M-200', event: 'claim', attempt: 1 },
+    { mission: 'M-200', event: 'proof', attempt: 1, outcome: 'refused' },
+    { mission: 'M-204', event: 'claim', attempt: 2 },
+    { mission: 'M-205', event: 'proof', attempt: 1, outcome: 'passed' },
+    { mission: 'M-206', event: 'deploy', outcome: 'refused' },
+    { mission: 'M-207', event: 'proof', attempt: 1 },
+    { mission: 'bad', event: 'claim', attempt: 3 },
+  ]) + '{"torn');
+  assert.deepEqual([...h.hard].sort(), ['M-200', 'M-204']);
+});
+
+const fakeTasks = (n: number) => Array.from({ length: n }, (_, i) => ({ id: `t${200 + i}`, missions: [`M-${200 + i}`] }));
+
+test('more than max tasks keeps hard missions first, then the seeded shuffle, deterministic', () => {
+  const tasks = fakeTasks(30);
+  const hard = new Set(['M-203', 'M-210', 'M-229']);
+  const a = selectTasks(tasks, { max: 20, hard });
+  const b = selectTasks([...tasks].reverse(), { max: 20, hard });
+  assert.equal(a.length, 20);
+  assert.deepEqual(a.map((t) => t.id), b.map((t) => t.id), 'whatever the order they arrive in');
+  for (const m of hard) assert.ok(a.some((t) => t.missions[0] === m), `${m} (hard) is kept`);
+  assert.deepEqual(a.map((t) => t.id), [...a.map((t) => t.id)].sort());
+  // the fill is the seeded shuffle, not the first 17 by id
+  assert.notDeepEqual(a.filter((t) => !hard.has(t.missions[0])).map((t) => t.id), fakeTasks(30).filter((t) => !hard.has(t.missions[0])).slice(0, 17).map((t) => t.id));
+  // no more than max: everything stays; more hard than max: the hard ones are cut by the shuffle
+  assert.equal(selectTasks(fakeTasks(12), { max: 20, hard }).length, 12);
+  const allHard = new Set(tasks.map((t) => t.missions[0]));
+  assert.equal(selectTasks(tasks, { max: 20, hard: allHard }).length, 20);
+  // a stack is hard when any of its missions is
+  const stack = [{ id: 't1-2', missions: ['M-1', 'M-2'] }, ...fakeTasks(25)];
+  assert.ok(selectTasks(stack, { max: 20, hard: new Set(['M-2']) }).some((t) => t.id === 't1-2'));
+});
+
+test('the split is stratified: hard tasks land in both splits', () => {
+  const ids = Array.from({ length: 20 }, (_, i) => `t${i + 1}`);
+  const hard = ['t3', 't7', 't11', 't15', 't19'];
+  const s = splitStratified(ids, new Set(hard));
+  assert.equal(s.size, 20);
+  const of = (xs: string[], sp: string) => xs.filter((x) => s.get(x) === sp).length;
+  assert.equal(of(hard, 'train'), Math.round(5 * TRAIN_SHARE));
+  assert.equal(of(hard, 'holdout'), 5 - Math.round(5 * TRAIN_SHARE));
+  const rest = ids.filter((x) => !hard.includes(x));
+  assert.equal(of(rest, 'train'), Math.round(15 * TRAIN_SHARE));
+  assert.deepEqual([...splitStratified([...ids].reverse(), new Set(hard)).entries()].sort(), [...s.entries()].sort());
+  // two hard tasks: one in each split; no hard task: the plain split
+  const two = splitStratified(ids, new Set(['t1', 't2']));
+  assert.deepEqual([two.get('t1'), two.get('t2')].sort(), ['holdout', 'train']);
+  assert.deepEqual([...splitStratified(ids, new Set()).entries()].sort(), [...splitOf(ids).entries()].sort());
+});
+
+test('buildTasks with hard missions and max: keeps hard first, stratified split, version 2', async () => {
+  const f = fixture();
+  const base0: Record<string, string> = {};
+  for (let i = 1; i <= 6; i++) base0[`web/src/f${i}.ts`] = lines('export const v = 0;');
+  f.commit('base', base0);
+  const missions = Array.from({ length: 6 }, (_, i) => `M-${300 + i}`);
+  missions.forEach((m, i) => f.commit(`evolve(${m}): feature ${i + 1}`, { [`web/src/f${i + 1}.ts`]: lines(`export const FEAT${i + 1} = 1;`), [`web/scripts/api-f${i + 1}.mjs`]: lines(`// needs web/src/f${i + 1}.ts FEAT${i + 1}`) }));
+  const base = git(f.repo, ['rev-parse', 'HEAD']);
+  const requests = Object.fromEntries(missions.map((m) => [m, `Add ${m}.`]));
+  const o = { repo: f.repo, base, requests, judge: fakeJudge(f.repo), missions, log: () => {} };
+  const all = await buildTasks(o);
+  assert.equal(all.version, undefined, 'the step 4 build writes no version');
+  assert.equal(all.tasks.length, 6);
+  const hard = new Set(['M-301', 'M-304']);
+  const v2 = await buildTasks({ ...o, version: 2, max: 4, hard });
+  assert.equal(v2.version, 2);
+  assert.equal(v2.tasks.length, 4);
+  for (const m of hard) assert.ok(v2.tasks.some((t) => t.missions.includes(m)), `${m} is kept`);
+  assert.deepEqual(v2.tasks.filter((t) => t.missions.some((m) => hard.has(m))).map((t) => t.split).sort(), ['holdout', 'train'], 'hard tasks in both splits');
+  assert.equal(v2.tasks.filter((t) => t.split === 'train').length, 2, '2 hard: 1+1; 2 others: 1+1');
+  const again = await buildTasks({ ...o, version: 2, max: 4, hard });
+  assert.deepEqual(again.tasks.map((t) => [t.id, t.split]), v2.tasks.map((t) => [t.id, t.split]));
+  // a task cut by max says so in skipped
+  assert.equal(v2.skipped.filter((x) => /max/.test(x.why)).length, 2);
+  parseTaskSet(JSON.parse(JSON.stringify(v2)));
+});
+
+test('parseTaskSet accepts version 2 and a v1 file', () => {
+  const v1raw = JSON.parse(readFileSync(new URL('./tasks-v1.json', import.meta.url), 'utf8')) as Record<string, unknown>;
+  assert.equal(v1raw.version, undefined);
+  const v1 = parseTaskSet(v1raw);
+  assert.equal(v1.version, undefined, 'absent = version 1');
+  assert.ok(v1.tasks.length > 0);
+  assert.deepEqual(readFileSync(new URL('./tasks-v1.json', import.meta.url)), readFileSync(new URL('./tasks.json', import.meta.url)), 'tasks.json is unchanged until Task 7: v1 is a copy');
+  assert.equal(parseTaskSet({ ...v1raw, version: 2 }).version, 2);
+  assert.equal(parseTaskSet({ ...v1raw, version: 1 }).version, undefined);
+  assert.throws(() => parseTaskSet({ ...v1raw, version: 3 }), /version/);
+  assert.throws(() => parseTaskSet({ ...v1raw, version: '2' }), /version/);
+});
+
+test('parseArgs: --from-went-live needs --history and excludes --missions; --max is a positive integer', () => {
+  const base = ['--repo', 'r', '--base', 'a'.repeat(40), '--requests', 'q', '--out', 'o'];
+  const p = parseArgs([...base, '--from-went-live', 'w.jsonl', '--history', 'h.jsonl', '--max', '12']);
+  assert.deepEqual([p.fromWentLive, p.history, p.max], ['w.jsonl', 'h.jsonl', 12]);
+  assert.equal(parseArgs([...base, '--from-went-live', 'w', '--history', 'h']).max, 20);
+  assert.throws(() => parseArgs([...base, '--from-went-live', 'w']), /--history/);
+  assert.throws(() => parseArgs([...base, '--history', 'h']), /--from-went-live/);
+  assert.throws(() => parseArgs([...base, '--from-went-live', 'w', '--history', 'h', '--missions', 'M-1']), /--missions/);
+  assert.throws(() => parseArgs([...base, '--from-went-live', 'w', '--history', 'h', '--max', '0']), /--max/);
+  assert.equal(parseArgs([...base, '--missions', 'M-1']).fromWentLive, undefined);
+});
+
 /** a fake `axion-guard test` CLI (P3): judges like fakeJudge, writes the `test` end event to <root>/history.jsonl, prints nothing useful */
 const FAKE_GUARD = `
 import { spawnSync } from 'node:child_process';
@@ -304,4 +451,32 @@ test('main: the trial Guard CLI (results from its history, never its stdout); th
   assert.equal(await main(args, { AXION_GUARD_ROOT: root }), 2);
   assert.equal(await main(args, { ...env, AXION_GUARD_PREFIX: 'axion' }), 2);
   assert.equal(await main(args, { ...env, AXION_GUARD_PREFIX: 'Axion T' }), 2);
+});
+
+test('main --from-went-live: candidates from the record (subjects read with git), hard first, version 2', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'bench-trial-'));
+  const f = fixture(join(root, 'repo.git'));
+  const base0: Record<string, string> = {};
+  for (let i = 1; i <= 5; i++) base0[`web/src/g${i}.ts`] = lines('export const v = 0;');
+  f.commit('base', base0);
+  const shas = [1, 2, 3, 4, 5].map((i) => f.commit(`evolve(M-${500 + i}): ${i === 4 ? 'injected demo' : 'feature'} ${i}`,
+    { [`web/src/g${i}.ts`]: lines(`export const G${i} = 1;`), [`web/scripts/api-g${i}.mjs`]: lines(`// needs web/src/g${i}.ts G${i}`) }));
+  const base = git(f.repo, ['rev-parse', 'HEAD']);
+  const wl = join(root, 'went-live.jsonl');
+  writeFileSync(wl, jsonl(shas.map((c, i) => ({ at: '2026-12-01T00:00:00.000Z', mission: `M-${501 + i}`, commit: c }))));
+  const hist = join(root, 'runner-history.jsonl');
+  writeFileSync(hist, jsonl([{ mission: 'M-502', event: 'claim', attempt: 2 }, { mission: 'M-505', event: 'claim', attempt: 1, injected: true }]));
+  const guardCli = join(root, 'fake-guard.mjs');
+  writeFileSync(guardCli, FAKE_GUARD);
+  const req = join(root, 'requests.json');
+  writeFileSync(req, JSON.stringify(Object.fromEntries([1, 2, 3, 4, 5].map((i) => [`M-${500 + i}`, `Add ${i}.`]))));
+  const out = join(root, 'tasks.json');
+  const args = ['--repo', f.repo, '--base', base, '--requests', req, '--out', out, '--from-went-live', wl, '--history', hist, '--max', '2', '--guard-cli', guardCli];
+  assert.equal(await main(args, { AXION_GUARD_ROOT: root, AXION_GUARD_PREFIX: 'axion-t5' }), 0);
+  const set = parseTaskSet(JSON.parse(readFileSync(out, 'utf8')));
+  assert.equal(set.version, 2);
+  assert.equal(set.tasks.length, 2);
+  assert.ok(set.tasks.some((t) => t.missions[0] === 'M-502'), 'the hard mission is kept');
+  assert.ok(!set.tasks.some((t) => ['M-504', 'M-505'].includes(t.missions[0])), 'an injected mission and a commit that says injected are no candidates');
+  assert.deepEqual(set.tasks.map((t) => t.split), ['train', 'train'], 'one hard and one other task: each stratum of one rounds to train');
 });

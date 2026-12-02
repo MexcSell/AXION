@@ -8,7 +8,7 @@ import { mkdirSync, mkdtempSync, existsSync, symlinkSync, writeFileSync } from '
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
-  cleanEvidence, coolingOff, injectedMissions, KNOWN_INJECTED_MISSIONS, cyclesToday, decide, decisionsOf, EVIDENCE_CLOSE, evidenceOpenTag, forbiddenOf, namesTask, overrideHit, parseProposal, parseScreen,
+  cleanEvidence, coolingOff, injectedMissions, KNOWN_INJECTED_MISSIONS, cyclesToday, decide, decisionsOf, EVIDENCE_CLOSE, evidenceOpenTag, forbiddenOf, forbiddenUnion, namesTask, overrideHit, parseProposal, parseScreen,
   preScreen, proposeDryRun, proposerDrops, proposerPrompt, regressions, screenPrompt, scrubber, selfImproveTick, trainCheck,
 } from './selfimprove.ts';
 import type { EvidenceMission, StrategyBench } from './selfimprove.ts';
@@ -64,6 +64,8 @@ type Plan = {
   settings?: DbSettings | null;
   tasks?: BenchTask[];
   built?: string;
+  /** step 7: tasks-v1.json's content (null/absent: the file is missing) */
+  v1?: unknown;
   active?: typeof ACTIVE | null;
   list?: CliStrategyRow[];
   evidence?: EvidenceMission[];
@@ -129,6 +131,7 @@ function fake(plan: Plan = {}) {
     missions,
     async secrets() { return [SECRET]; },
     async benchTasks() { return { ...SET(tasks), built: plan.built ?? BUILT }; },
+    async benchTasksV1() { return plan.v1 ?? null; },
     stopping: () => false,
     async paused() { return plan.paused?.() ?? null; },
     async quotaPause() { return quota; },
@@ -258,6 +261,23 @@ test('screen refuses override and task ids without benching: the pre-check refus
   assert.equal((await tick(i))?.outcome, 'error');
   assert.deepEqual(i.decides.map((d) => d.state), ['refused']);
   assert.ok(!i.calls.some((c) => c.startsWith('benchStart')));
+});
+
+test('forbiddenUnion merges and sorts both sets', () => {
+  const v1 = SET();
+  const v2: BenchTaskSet = { ...SET([task('t300', 'train', 'web/scripts/api-v2-only.mjs'), task('t151', 'holdout', 'web/scripts/api-ledger-older-error.mjs')]), skipped: [{ mission: 'M-290', why: 'x' }, { mission: 'not-a-mission', why: 'y' }], dropTests: ['web/scripts/api-dropped-two.mjs', 'web/scripts/api-dropped-one.mjs'] };
+  const u = forbiddenUnion([v2, v1]);
+  const a = forbiddenOf(v1);
+  const b = forbiddenOf(v2);
+  assert.deepEqual(u.missions, [...new Set([...a.missions, ...b.missions])].sort());
+  assert.deepEqual(u.taskIds, [...new Set([...a.taskIds, ...b.taskIds])].sort());
+  assert.deepEqual(u.paths, [...new Set([...a.paths, ...b.paths])].sort());
+  assert.ok(u.missions.includes('M-300') && u.missions.includes('M-290') && u.missions.includes('M-148') && u.missions.includes('M-139'));
+  assert.ok(u.taskIds.includes('t300') && u.taskIds.includes('t148'));
+  assert.ok(u.paths.includes('web/scripts/api-v2-only.mjs') && u.paths.includes('web/scripts/api-dropped-one.mjs'));
+  assert.deepEqual(forbiddenUnion([v1]), forbiddenOf(v1), 'one set: the same as forbiddenOf');
+  assert.deepEqual(forbiddenUnion([]), { missions: [], taskIds: [], paths: [] });
+  assert.deepEqual(forbiddenUnion([v1, v2]), u, 'the order of the sets does not matter');
 });
 
 test('the pre-check rules: advice that keeps the rules passes; equal text, a changed idea guidance and fake headers are refused', () => {
@@ -668,6 +688,17 @@ test('I4: the proposer tree gets the cycle\'s forbidden names; the count of rewr
   await tick(f);
   assert.deepEqual(f.treeForbidden, [forbiddenOf(SET())]);
   assert.deepEqual(cycleLines(f.history).map((e) => e.scrubbedFiles), [2, 2]);
+});
+
+test('S7-R9: the cycle forbids the union of the v2 and the v1 task set; a v1 file that is unusable fails closed; a missing one is no v1', async () => {
+  const v1 = SET([task('t77', 'train', 'web/scripts/api-v1-only.mjs')]);
+  const f = fake({ v1 });
+  await tick(f);
+  assert.deepEqual(f.treeForbidden, [forbiddenUnion([SET(), v1])]);
+  const g = fake({ v1: { benchBase: 'nope' } });
+  await tick(g);
+  assert.deepEqual(g.treeForbidden, [], 'no proposer tree');
+  assert.ok(cycleLines(g.history).some((e) => e.outcome === 'error' && /v1 task set/.test(String(e.reason))));
 });
 
 test('F3: a cycle past its 3 h wall-time limit ends stopped with no decision: before the next bench task, before the train check\'s decision and before the decision', async () => {

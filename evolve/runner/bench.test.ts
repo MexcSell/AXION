@@ -86,6 +86,7 @@ function fakeBench(plan: Plan = {}) {
   const fx = {
     missions,
     async secrets() { return [SECRET]; },
+    async benchTasksV1() { return null; },
     async benchTasks() { return { benchBase: BASE, built: 'x', tasks, skipped: [], dropTests: ['web/scripts/api-skipped.mjs'] }; },
     async killWorkers() { calls.push({ cmd: 'kill-workers' }); return []; },
     stopping: () => false,
@@ -633,4 +634,18 @@ test('axion-evolve bench: usage, the runner lock (exit 4), an unknown version (e
   assert.ok(f.calls.some((c) => c.cmd === 'kill-workers'), 'and a killed bench\'s Workshop containers (m6)');
   locked = true;
   assert.equal(await main(['bench', '--strategy', '2'], deps), 4);
+});
+
+test('step 7: benchTasksV1 reads tasks-v1.json (parsed) and answers null when the file is missing; a torn file throws', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'axion-t7t-v1-'));
+  const proc: Proc = async () => ({ code: 0, stdout: '', stderr: '', truncated: false });
+  const mk = (file: string) => testEffects({ paths: runnerPaths({ AXION_GUARD_ROOT: root }), proc, log: () => {}, uidGid: '999:999', workerIds: '64999:64998', benchTasksV1File: file });
+  assert.equal(await mk(join(root, 'missing.json')).benchTasksV1(), null);
+  writeFileSync(join(root, 'v1.json'), JSON.stringify({ benchBase: 'a'.repeat(40), tasks: [] }));
+  assert.deepEqual(await mk(join(root, 'v1.json')).benchTasksV1(), { benchBase: 'a'.repeat(40), tasks: [] });
+  writeFileSync(join(root, 'torn.json'), '{"benchBase');
+  await assert.rejects(() => mk(join(root, 'torn.json')).benchTasksV1());
+  // the shipped copy next to the runner is the step 4 set
+  const shipped = await testEffects({ paths: runnerPaths({ AXION_GUARD_ROOT: root }), proc, log: () => {}, uidGid: '999:999', workerIds: '64999:64998' }).benchTasksV1();
+  assert.equal(parseTaskSet(shipped).benchBase, '0f0c0de3a9933e0f4743e05b47d778c4125073f9');
 });
