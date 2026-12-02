@@ -1683,3 +1683,52 @@ test('step 7 (4b review R-a): strategy propose --dry-run on a population image s
   await proposeDryRun(g.fx);
   assert.ok(g.judgeInputs[0].prompt.includes('<benchmark_names>'));
 });
+
+// ---- the final review (step 7) ----
+
+test('step 7 (final review I1): the cap crossed by the last seed run → the next call runs the cap branch once: one `ended` line, the active joins, then done', async () => {
+  let store: BenchRunRow[] = [];
+  // 100 minutes before v1's seed run, 151 after it (bench-usage's one-off total of done aa/seed runs)
+  const usage = () => ({ weekSeconds: 0, oneOffSeconds: store.some((r) => r.strategyVersion === 1 && r.purpose === 'seed' && r.state === 'done') ? 151 * 60 : 100 * 60 });
+  // the day's cycle is used (the cycle does not run after the one-off here)
+  const history: HistoryEntry[] = [{ at: new Date(NOW - 600_000).toISOString(), event: 'self-improve', cycle: 's20261129095000', outcome: 'refused' }];
+  const f = fake({ active: V2, list: LIST, margin: { margin: 2, flips: 0 }, members: [MEMBER(3)], usage, history, storeCached: true,
+    runs: [...AA2(), runRow({ id: 'b20261129070000-ssssss', v: 3, purpose: 'seed', solved: ['t148'] })] });
+  store = f.runs;
+  assert.deepEqual(await popTick(f), { kind: 'self-improve', outcome: 'one-off', oneOff: 'ran' });
+  assert.deepEqual(f.benchStarts.map((b) => `v${b.strategyVersion}:${b.split}:${b.purpose}`), ['v1:train:seed']);
+  assert.equal(usage().oneOffSeconds, 151 * 60, 'the last seed run crossed the cap');
+  // the next tick: the cap branch runs once (the go-live active v2 joins with its merged A/A runs, one ended line), then done
+  assert.equal(await popTick(f), null, 'the one-off is over; the day\'s cycle is used');
+  const v2Joins = f.popSets.filter((p) => p.version === 2);
+  assert.equal(v2Joins.length, 1, JSON.stringify(f.popSets.map((p) => [p.version, p.reason])));
+  assert.match(v2Joins[0].reason, /^one-off: the active strategy, its two A\/A runs merged \(the one-off cap ended the work\)/);
+  assert.ok(f.members.some((m) => m.version === 2 && m.inPool));
+  assert.equal(popLines(f.history).filter((e) => e.outcome === 'ended').length, 1);
+  assert.equal(popLines(f.history).filter((e) => e.outcome === 'done').length, 0);
+  assert.deepEqual(f.benchStarts.length, 1, 'no holdout run over the cap');
+  assert.equal(await oneOffStep(f.fx, SET()), 'done');
+  // a new runner process: still over, nothing joins, no second ended line
+  const g = fake({ active: V2, list: LIST, margin: f.margin, members: f.members, runs: f.runs, usage, history: f.history });
+  assert.equal(await oneOffStep(g.fx, SET()), 'done');
+  assert.deepEqual(g.popSets, []);
+  assert.deepEqual(g.benchStarts, []);
+  assert.equal(popLines(g.history).filter((e) => e.outcome === 'ended').length, 1);
+});
+
+test('step 7 (final review I1): when the one-off goes over in this process, the tick\'s pre-join runs again at once (a rowless active joins without a restart or a rollback)', async () => {
+  // a rollback to v1 during the seeding; v2 (two A/A runs) joins from its runs, v1's join is refused once: v1 stays rowless
+  const list = [row(3, 'refused', TXT[3]), row(2, 'retired', TXT[2]), row(1, 'active', TXT[1])];
+  const runs = [popRun({ id: 'b20261128080000-aaaaa1', v: 2, purpose: 'aa', solved: T(1, 2) }), popRun({ id: 'b20261128090000-aaaaa2', v: 2, purpose: 'aa', solved: T(1, 2) }),
+    popRun({ id: 'b20261128100000-ssssss', v: 3, purpose: 'seed', solved: T(1) })];
+  let refusals = 0;
+  const popSet = (p: PopulationSetBody): WriteResult => (p.version === 1 && refusals++ === 0 ? { ok: false, refusal: { error: 'mocked' } } : { ok: true });
+  const history: HistoryEntry[] = [{ at: new Date(NOW - 600_000).toISOString(), event: 'self-improve', cycle: 's20261129095000', outcome: 'refused' }];
+  const f = popFake({ active: { version: 1, engineerGuidance: TXT[1], ideaGuidance: SEED_STRATEGY.ideaGuidance }, list, runs, members: [prow(3)], popSet, history });
+  assert.deepEqual(await popTick(f), { kind: 'self-improve', outcome: 'one-off', oneOff: 'ran' });
+  assert.ok(f.members.some((m) => m.version === 2) && !f.members.some((m) => m.version === 1), JSON.stringify(f.members.map((m) => m.version)));
+  // the next tick: the one-off is over (v2's A/A pair has a row); the pre-join, armed again by that, joins v1 in the same tick
+  assert.equal(await popTick(f), null, 'the day\'s cycle is used');
+  assert.ok(f.members.some((m) => m.version === 1 && m.inPool), JSON.stringify(f.popSets.map((p) => [p.version, p.reason])));
+  assert.deepEqual(f.benchStarts.map((b) => [b.strategyVersion, b.split, b.purpose]), [[1, 'holdout', 'seed']]);
+});

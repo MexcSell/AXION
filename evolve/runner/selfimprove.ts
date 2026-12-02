@@ -625,15 +625,17 @@ async function courtesySkip(fx: RunnerEffects, h: HistoryEntry[], now: number, t
  */
 async function populationTick(fx: RunnerEffects, st: DbSettings, perDay: number, h: HistoryEntry[], now: number): Promise<SelfImproveResult | null> {
   let set: BenchTaskSet;
+  let key = '';
+  let known: ReturnType<typeof oneOffKnown> = null;
   const mine0 = () => { const mem = started.get(fx); return mem && mem.day === dayOf(now) ? mem.n : 0; };
   try {
     set = parseTaskSet(await fx.benchTasks());
     // ruling 3: the active is always in the pool: checked at this process's first tick and after every rollback (the config's
     // lastRollbackAt changes), before the one-off step (a rowless active would reopen it) and before the cooling-off (at once)
-    const key = `${set.benchBase}|${String((st as Partial<DbSettings>).lastRollbackAt ?? '')}`;
+    key = `${set.benchBase}|${String((st as Partial<DbSettings>).lastRollbackAt ?? '')}`;
     if (poolChecked.get(fx) !== key && (await activeJoinsPool(fx, set))) poolChecked.set(fx, key);
     // an idle tick asks the CLI nothing when this runner knows the one-off work is waiting, or done with the day's cycle used
-    const known = oneOffKnown(fx, set.benchBase);
+    known = oneOffKnown(fx, set.benchBase);
     if (known === 'waiting') return { kind: 'self-improve', outcome: 'one-off', oneOff: 'skipped' };
     if (known === 'done' && Math.max(cyclesToday(h, now), mine0()) >= perDay) return null;
     if (coolingOff((st as Partial<DbSettings>).lastRollbackAt, now) !== null) return null;
@@ -643,6 +645,12 @@ async function populationTick(fx: RunnerEffects, st: DbSettings, perDay: number,
     return null;
   }
   const one = await oneOffStep(fx, set);
+  // final review I1: the one-off went over in this process (not over → over): the pre-join is armed again and runs at once (the
+  // check at this process's first tick saw the one-off open and joined nobody; a rowless active must not wait for a restart)
+  if (known !== 'done' && oneOffKnown(fx, set.benchBase) === 'done') {
+    poolChecked.delete(fx);
+    if (await activeJoinsPool(fx, set)) poolChecked.set(fx, key);
+  }
   if (one !== 'done') return { kind: 'self-improve', outcome: 'one-off', oneOff: one };
   try {
     const mine = mine0();

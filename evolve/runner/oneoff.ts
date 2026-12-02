@@ -9,6 +9,8 @@
 // The one-off cap (S7-R17): over 150 engineer-minutes of completed `aa`/`seed` runs on the base (`bench-usage` oneOffSeconds), the
 // work ends as it is: one A/A run → its result is the active's, M = 3; none → the active's newest `done` train run, M = 3; versions
 // not yet seeded stay out. A stopped or failed one-off run counts toward the weekly 240 minutes instead (the CLI's bench-usage).
+// The cap branch runs once, also when the cap is crossed by the last seed run: it is over only once it joined the A/A's active
+// (oneOffOver, final review I1); its `ended` line is written once.
 // S7-R12: after 2 stopped (or failed) runs of one purpose in a UTC day (runner-history), that purpose waits for the next day.
 // Anti-gaming: per-task results are read here only to compute aggregates, flips and the novelty (population.ts); no history
 // line, population reason or log names a task. Everything goes through RunnerEffects; oneOffStep never throws.
@@ -171,23 +173,34 @@ export function trainScoreOf(complete: BenchRunRow[], active: boolean): Score | 
 /**
  * THE definition of "the one-off work on this base is over", durable (read from the mission CLI only, never from memory or
  * runner-history), shared by oneOffStep and the tick's pre-join (popcycle.ts activeJoinsPool):
- *   the margin is set AND ( a version with two complete A/A runs on the base has a population row (the one-off joins the A/A's
- *   active last, S7-R13) OR the one-off ended at its cap (bench-usage's one-off total over 150 minutes, which never falls, S7-R17)
- *   and the pool has a row (the cap branch's joins happened) ).
+ *   the margin is set AND the pool has a row AND
+ *   ( a version with two complete A/A runs on the base has a population row (the one-off joins the A/A's active last, S7-R13)
+ *     OR the one-off ended at its cap (bench-usage's one-off total over 150 minutes, which never falls, S7-R17) and the cap branch
+ *        joined the A/A's active: a version with a complete A/A run on the base has a row, or the current active has one ).
+ * Final review I1: the cap clause needs that row, not just any row: a cap crossed by the last seed run (the seeded versions have
+ * rows, the A/A's active none yet) is not over, so the next call runs the cap branch once (the active joins, one `ended` line).
  * Once over, oneOffStep never joins anyone again: later joins go only through admit/evictee and S7-R21 (popcycle.ts).
+ * `known.active`: the current active's version when the caller has it (else read here, only when the cap clause needs it).
+ * Residual: a cap end with no A/A run at all (practically unreachable: seeding needs the margin, the margin two A/A runs or the
+ * cap) followed by a rollback to a rowless version and a restart is not over: the cap branch would run once more.
  */
-export async function oneOffOver(fx: RunnerEffects, set: BenchTaskSet, known: { margin?: number | null; rows?: PopulationMember[] } = {}): Promise<boolean> {
+export async function oneOffOver(fx: RunnerEffects, set: BenchTaskSet, known: { margin?: number | null; rows?: PopulationMember[]; active?: number | null } = {}): Promise<boolean> {
   const base = set.benchBase;
   const margin = known.margin !== undefined ? known.margin : (await fx.missions.benchMargin({ benchBase: base })).margin;
   if (margin === null) return false;
   const rows = known.rows ?? await fx.missions.populationList({ benchBase: base });
   if (rows.length === 0) return false;
   const trainIds = set.tasks.filter((t) => t.split === 'train').map((t) => t.id).sort();
+  let aaRow = false;
   for (const r of rows) {
     const aa = completeRuns(await fx.missions.benchResults({ strategyVersion: r.version, benchBase: base, split: 'train' }), r.version, base, trainIds).filter((x) => x.purpose === 'aa');
     if (aa.length >= 2) return true;
+    if (aa.length >= 1) aaRow = true;
   }
-  return budgetCheck({ ...(await fx.missions.benchUsage({ benchBase: base })), oneOff: true }) !== null;
+  if (budgetCheck({ ...(await fx.missions.benchUsage({ benchBase: base })), oneOff: true }) === null) return false;
+  if (aaRow) return true;
+  const active = known.active !== undefined ? known.active : (await fx.missions.strategyActive())?.version ?? null;
+  return active !== null && rows.some((r) => r.version === active);
 }
 
 // ---- the one-off step ----
@@ -243,7 +256,7 @@ export async function oneOffStep(fx: RunnerEffects, set: BenchTaskSet): Promise<
     const has = (v: number) => members.some((m) => m.version === v);
     // the terminal state (oneOffOver, durable): once over, nothing here joins anyone again (a rowless active after a rollback or a
     // restart joins through the tick's pre-join or the cycle, under the pool rules)
-    if (await oneOffOver(fx, set, { margin: margin.margin, rows: members })) { markDone(); return 'done'; }
+    if (await oneOffOver(fx, set, { margin: margin.margin, rows: members, active: active.version })) { markDone(); return 'done'; }
 
     const list = await fx.missions.strategyList();
     const h = await fx.readHistory();

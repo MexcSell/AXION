@@ -244,7 +244,8 @@ async function rewriteStored(fx: RunnerEffects, ctx: PopCycleCtx, pop: Populatio
 /**
  * Ruling 3: the active is always in the pool. At the start of a population tick (before the one-off step): once the one-off work
  * is over, an active without an in-pool row joins (a rollback target, a promoted child whose join failed) with its train result
- * when it has one. "Over" is oneoff.ts's oneOffOver (durable: the A/A's active has a row, or the one-off ended at its cap). While it
+ * when it has one. "Over" is oneoff.ts's oneOffOver (durable: the A/A's active has a row, or the one-off ended at its cap and its cap
+ * branch joined the A/A's active). The tick runs it again when the one-off goes over in this process (final review I1). While it
  * runs (also after a rollback in the middle of the seeding) nothing is joined here: the one-off joins the current active itself.
  * Returns true when nothing is left to do. Never throws.
  */
@@ -261,7 +262,7 @@ export async function activeJoinsPool(fx: RunnerEffects, set: BenchTaskSet): Pro
     const trainIds = set.tasks.filter((t) => t.split === 'train').map((t) => t.id).sort();
     const completeOf = async (v: number) => completeRuns(await fx.missions.benchResults({ strategyVersion: v, benchBase: base, split: 'train' }), v, base, trainIds);
     // while the one-off work runs it joins the current active itself (oneoff.ts oneOffOver: the one durable definition)
-    if (!(await oneOffOver(fx, set, { margin: m.margin, rows }))) return true;
+    if (!(await oneOffOver(fx, set, { margin: m.margin, rows, active: active.version }))) return true;
     // S7-R21: the pool never exceeds P: a full pool loses members (stored f + λn; the cap wins over the 3-day protection) first
     const now = fx.now();
     const inPool = rows.filter((r) => r.inPool && r.version !== active.version);
