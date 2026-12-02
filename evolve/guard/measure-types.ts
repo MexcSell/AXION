@@ -6,12 +6,14 @@ export type JourneyRun = { round: number; side: Side; journey: string; ok: boole
 export type ChatAnswer = { turn: 1 | 2 | 3; question: string; answer: string; ms: number | null; failed: boolean; score: number | null; why: string };
 export type PersonaTranscript = { persona: string; answers: ChatAnswer[]; judgeError: string | null };
 export type ChatSide = { personas: PersonaTranscript[]; answersAsked: number; answersCaused: number };
-export type Facts = { missionsByStatus: Record<string, number>; agents: number; openMissions: { title: string; shared: boolean }[]; pendingApprovals: number };
+/** S6-R21: `agentsByDepartment` (department -> agent names) lets the judge check the roster every role sees through the GM */
+export type Facts = { missionsByStatus: Record<string, number>; agents: number; agentsByDepartment: Record<string, string[]>; openMissions: { title: string; shared: boolean }[];
+  pendingApprovals: number };
 export type MeasureMetrics = { v: 1; kind: 'ab' | 'chat'; cand: string; base: string | null; order: Side[][]; journeys: JourneyRun[];
   chat: { base: ChatSide | null; cand: ChatSide } | null; facts: Facts | null; seconds: number };
 
 /** Caps on what one measure run may write into the history end line (strings are cut, lists truncated, by the writer). */
-export const MEASURE_BOUNDS = { signature: 200, signaturesPerRun: 10, question: 300, answer: 600, why: 200, openMissions: 20, title: 100, endLineBytes: 131_072 } as const;
+export const MEASURE_BOUNDS = { signature: 200, signaturesPerRun: 10, question: 300, answer: 600, why: 200, openMissions: 20, title: 100, departments: 20, agentsPerDepartment: 40, agentName: 60, endLineBytes: 131_072 } as const;
 /** the last stdout line of a script is `<MARK>{json}` */
 export const JOURNEYS_RESULT_MARK = 'AXION-JOURNEYS-RESULT ';
 export const PERSONAS_RESULT_MARK = 'AXION-PERSONAS-RESULT ';

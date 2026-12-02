@@ -147,18 +147,29 @@ test('facts (S6-P8, S6-P16): missions by status, agents, at most 20 open titles 
   assert.match(FACTS_SQL, /limit 20/);
   assert.match(FACTS_SQL, /tenant_id = 't-1'/);
   const titles = Array.from({ length: 25 }, (_, i) => ({ title: `${'T'.repeat(150)}${i}`, shared: i % 2 === 0 }));
-  const f = factsFrom(`${JSON.stringify({ missionsByStatus: { running: 3, completed: 9 }, agents: 12, openMissions: titles, pendingApprovals: 2 })}\n`);
+  const f = factsFrom(`${JSON.stringify({ missionsByStatus: { running: 3, completed: 9 }, agents: 12, agentsByDepartment: { QA: ['Tester-01'] }, openMissions: titles, pendingApprovals: 2 })}\n`);
   assert.equal(f.openMissions.length, MEASURE_BOUNDS.openMissions);
   assert.ok(f.openMissions.every((m) => m.title.length <= MEASURE_BOUNDS.title));
   assert.deepEqual([f.missionsByStatus, f.agents, f.pendingApprovals, f.openMissions[1].shared], [{ running: 3, completed: 9 }, 12, 2, false]);
   // a title is live user text: control characters stripped, secrets redacted
-  const g = factsFrom(JSON.stringify({ missionsByStatus: {}, agents: 0, openMissions: [{ title: 'Fix \u001b[31mred\u0007 sk-ant-api03-abcdefghijk', shared: true }], pendingApprovals: 0 }));
+  const g = factsFrom(JSON.stringify({ missionsByStatus: {}, agents: 0, agentsByDepartment: { QA: ['Tester-01'] }, openMissions: [{ title: 'Fix \u001b[31mred\u0007 sk-ant-api03-abcdefghijk', shared: true }], pendingApprovals: 0 }));
+  // S6-R21: the roster: department -> names, kept; a name or department with a secret or control characters is cleaned; bounded
+  const r = factsFrom(JSON.stringify({ missionsByStatus: {}, agents: 3, agentsByDepartment: { 'R&D': ['Analyst-01', 'Researcher-01'], '': ['Loose \u0007sk-ant-api03-abcdefghijk'] }, openMissions: [], pendingApprovals: 0 }));
+  assert.deepEqual(r.agentsByDepartment, { 'R&D': ['Analyst-01', 'Researcher-01'], '(none)': ['Loose [redacted]'] });
+  const many = Object.fromEntries(Array.from({ length: MEASURE_BOUNDS.departments + 5 }, (_, i) => [`D${i}`, Array.from({ length: MEASURE_BOUNDS.agentsPerDepartment + 5 }, (_, j) => `A${j}-${'x'.repeat(100)}`)]));
+  const b = factsFrom(JSON.stringify({ missionsByStatus: {}, agents: 1, agentsByDepartment: many, openMissions: [], pendingApprovals: 0 }));
+  assert.equal(Object.keys(b.agentsByDepartment).length, MEASURE_BOUNDS.departments);
+  assert.ok(Object.values(b.agentsByDepartment).every((l) => l.length === MEASURE_BOUNDS.agentsPerDepartment && l.every((n) => n.length <= MEASURE_BOUNDS.agentName)));
+  for (const badRoster of [[], 'x', { QA: 'Tester-01' }, { QA: [1] }]) {
+    assert.throws(() => factsFrom(JSON.stringify({ missionsByStatus: {}, agents: 1, agentsByDepartment: badRoster, openMissions: [], pendingApprovals: 0 })), /agentsByDepartment/, JSON.stringify(badRoster));
+  }
+  assert.throws(() => factsFrom(JSON.stringify({ missionsByStatus: {}, agents: 1, openMissions: [], pendingApprovals: 0 })), /keys/, 'the roster is required');
   assert.equal(g.openMissions[0].title, 'Fix red [redacted]');
-  for (const bad of ['', 'null', '[]', '{}', JSON.stringify({ missionsByStatus: { running: -1 }, agents: 0, openMissions: [], pendingApprovals: 0 }),
-    JSON.stringify({ missionsByStatus: {}, agents: 1.5, openMissions: [], pendingApprovals: 0 }),
-    JSON.stringify({ missionsByStatus: {}, agents: 1, openMissions: [{ title: 1, shared: true }], pendingApprovals: 0 }),
-    JSON.stringify({ missionsByStatus: {}, agents: 1, openMissions: [], pendingApprovals: 0, extra: 1 }),
-    JSON.stringify({ missionsByStatus: { 'Bad Key': 1 }, agents: 1, openMissions: [], pendingApprovals: 0 })]) {
+  for (const bad of ['', 'null', '[]', '{}', JSON.stringify({ missionsByStatus: { running: -1 }, agents: 0, agentsByDepartment: { QA: ['Tester-01'] }, openMissions: [], pendingApprovals: 0 }),
+    JSON.stringify({ missionsByStatus: {}, agents: 1.5, agentsByDepartment: { QA: ['Tester-01'] }, openMissions: [], pendingApprovals: 0 }),
+    JSON.stringify({ missionsByStatus: {}, agents: 1, agentsByDepartment: { QA: ['Tester-01'] }, openMissions: [{ title: 1, shared: true }], pendingApprovals: 0 }),
+    JSON.stringify({ missionsByStatus: {}, agents: 1, agentsByDepartment: { QA: ['Tester-01'] }, openMissions: [], pendingApprovals: 0, extra: 1 }),
+    JSON.stringify({ missionsByStatus: { 'Bad Key': 1 }, agents: 1, agentsByDepartment: { QA: ['Tester-01'] }, openMissions: [], pendingApprovals: 0 })]) {
     assert.throws(() => factsFrom(bad), (e: unknown) => e instanceof MeasureError && e.failedStep === 'restore', bad);
   }
 });
@@ -347,7 +358,7 @@ test('fix round 1 (I1): multi-byte and JSON-escaped console signatures that over
   }
   assert.equal(cutToBytes('abc', 16), 'abc');
   // through the core: such a candidate is measured (ok:true), not a 'prepare' error
-  const { fx, lines } = fakeFx({ sandbox: async () => ({ facts: { missionsByStatus: {}, agents: 1, openMissions: [], pendingApprovals: 0 }, journeys: m.journeys, chat: null }) });
+  const { fx, lines } = fakeFx({ sandbox: async () => ({ facts: { missionsByStatus: {}, agents: 1, agentsByDepartment: { QA: ['Tester-01'] }, openMissions: [], pendingApprovals: 0 }, journeys: m.journeys, chat: null }) });
   return runMeasure(fx, REQ).then((r) => {
     assert.equal(r.ok, true, JSON.stringify(r).slice(0, 300));
     assert.ok(Buffer.byteLength(JSON.stringify(lines.at(-1))) <= MEASURE_BOUNDS.endLineBytes);
@@ -367,7 +378,7 @@ function fakeFx(o: { kept?: string[]; sandbox?: (p: SandboxPlan) => Promise<Sand
     record: async (e) => { lines.push(e); },
     imageKept: async (tag) => kept.includes(tag),
     checkDump: async (p) => { if (o.dumpBad) throw new MeasureError('backup', `${p} is a symbolic link`); },
-    sandbox: async (p) => { plans.push(p); return o.sandbox ? o.sandbox(p) : { facts: { missionsByStatus: {}, agents: 1, openMissions: [], pendingApprovals: 0 }, journeys: allRuns(), chat: null }; },
+    sandbox: async (p) => { plans.push(p); return o.sandbox ? o.sandbox(p) : { facts: { missionsByStatus: {}, agents: 1, agentsByDepartment: { QA: ['Tester-01'] }, openMissions: [], pendingApprovals: 0 }, journeys: allRuns(), chat: null }; },
     redact: (s, max) => s.replaceAll('sk-live-token', '[redacted]').slice(0, max),
   };
   return { fx, lines, plans };
@@ -397,7 +408,7 @@ test('runMeasure: start and end lines; the end line carries the metrics; the san
 test('runMeasure: --chat-only measures the live image alone with the newest backup of any commit; a non-live commit is error image', async () => {
   const hist = `${HIST}\n${JSON.stringify({ at: 'y', sha: OLD, step: 'backup', event: 'end', ok: true, detail: `${BACKUPS}/axion-20261201T110000Z.dump` })}`;
   const chat = { base: null, cand: { personas: PERSONAS.map((p) => transcript(p)), answersAsked: 9, answersCaused: 9 } };
-  const { fx, lines, plans } = fakeFx({ sandbox: async () => ({ facts: { missionsByStatus: {}, agents: 1, openMissions: [], pendingApprovals: 0 }, journeys: [], chat }) });
+  const { fx, lines, plans } = fakeFx({ sandbox: async () => ({ facts: { missionsByStatus: {}, agents: 1, agentsByDepartment: { QA: ['Tester-01'] }, openMissions: [], pendingApprovals: 0 }, journeys: [], chat }) });
   const r = await runMeasure(fx, { ...REQ, base: null, chatOnly: true, historyText: hist });
   assert.equal(r.ok, true);
   assert.deepEqual([plans[0].kind, plans[0].base, plans[0].cand.migrate, plans[0].journeys, plans[0].personas, plans[0].dump],
@@ -433,7 +444,7 @@ test('runMeasure: every error is an end line ok:false with its failedStep and a 
 
 test('runMeasure: answers caused beyond the asked count is error count (the core re-checks the sandbox\'s numbers)', async () => {
   const chat = { base: null, cand: { personas: PERSONAS.map((p) => transcript(p)), answersAsked: 9, answersCaused: 10 } };
-  const { fx, lines } = fakeFx({ sandbox: async () => ({ facts: { missionsByStatus: {}, agents: 1, openMissions: [], pendingApprovals: 0 }, journeys: [], chat }) });
+  const { fx, lines } = fakeFx({ sandbox: async () => ({ facts: { missionsByStatus: {}, agents: 1, agentsByDepartment: { QA: ['Tester-01'] }, openMissions: [], pendingApprovals: 0 }, journeys: [], chat }) });
   const r = await runMeasure(fx, { ...REQ, base: null, chatOnly: true });
   assert.equal(!r.ok && r.failedStep, 'count');
   assert.equal(lines.at(-1)!.metrics, undefined);

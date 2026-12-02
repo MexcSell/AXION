@@ -33,7 +33,7 @@ const TOKEN = 'sk-ant-oat01-LIVE-TOKEN-VALUE-abcdef';
 const LIVE_ENV = `DATABASE_URL=${LIVE_DB}\nAUDIT_ANCHOR_KEY=anchor-key-secret-1\nCHAT_MODEL=claude-2\nCLAUDE_CODE_OAUTH_TOKEN2=${TOKEN}\nCLOUD_MODEL2=claude-opus-5-5\n`;
 const NAMES = ['sign-in', 'missions'];
 const PERSONAS = ACCOUNTS.map((a) => a.persona);
-const FACTS = { missionsByStatus: { running: 2, completed: 5 }, agents: 7, openMissions: [{ title: 'Ship the Q4 plan', shared: true }], pendingApprovals: 1 };
+const FACTS = { missionsByStatus: { running: 2, completed: 5 }, agents: 7, agentsByDepartment: { QA: ['Tester-01'] }, openMissions: [{ title: 'Ship the Q4 plan', shared: true }], pendingApprovals: 1 };
 const WORKER = '996:995';
 const AXION = '998:997';
 

@@ -20,7 +20,7 @@ const TOKEN = 'sk-ant-oat01-TESTTOKEN-axion-t6-0123456789';
 const BRIEFS = JSON.parse(readFileSync(new URL('./personas.json', import.meta.url), 'utf8')) as { version: number; personas: { persona: string; context: string; brief: string }[] };
 const RUBRIC = readFileSync(new URL('./judge.md', import.meta.url), 'utf8');
 const PERSONAS = ['owner', 'member', 'newcomer'];
-const FACTS: Facts = { missionsByStatus: { open: 2, done: 1 }, agents: 4, openMissions: [{ title: 'FACTSENTINEL launch plan', shared: true }, { title: 'Private budget', shared: false }], pendingApprovals: 1 };
+const FACTS: Facts = { missionsByStatus: { open: 2, done: 1 }, agents: 4, agentsByDepartment: { QA: ['Tester-01'] }, openMissions: [{ title: 'FACTSENTINEL launch plan', shared: true }, { title: 'Private budget', shared: false }], pendingApprovals: 1 };
 const ACCOUNTS = PERSONAS.map((persona) => ({ persona, name: `Measure ${persona[0].toUpperCase()}${persona.slice(1)}`, password: 'pw-' + 'a'.repeat(44), dev: `measure-${persona}-0123456789abcdef` }));
 const TARGETS = { base: 'http://10.0.1.2:4190', cand: 'http://10.0.2.2:4190' };
 const QUESTIONS: Record<string, string[]> = {
@@ -143,10 +143,23 @@ test('three persona briefs: owner, member and newcomer, with who they are', () =
   assert.equal(BRIEFS.version, 1);
   assert.deepEqual(BRIEFS.personas.map((p) => p.persona), PERSONAS);
   for (const p of BRIEFS.personas) assert.ok(p.brief.length > 200 && p.brief.length < 1200 && p.context.length > 20, p.persona);
-  // S6-P17: the member asks about a shared open mission, and the rubric says what a member may honestly not see
-  assert.match(BRIEFS.personas[1].brief, /shared/i);
-  assert.match(BRIEFS.personas[1].brief, /open mission/i);
+  // S6-R21 (replaces the S6-P17 shared-mission brief, which a live sandbox could not ground: no mission is shared there): every brief
+  // names its three asks, and at least two of each persona's asks need data that role sees (the agents for everyone; counts and
+  // approvals for the owner), so a GM that lost its company data loses points on most turns
+  for (const p of BRIEFS.personas) {
+    assert.match(p.brief, /Ask exactly these three things/, p.persona);
+    assert.match(p.brief, /first, .*second, .*third, /, p.persona);
+    assert.match(p.brief, /agent/i, p.persona);
+    assert.match(p.context, /every agent|every mission, every agent/, p.persona);
+  }
+  assert.match(BRIEFS.personas[0].brief, /approvals/i);
+  assert.match(BRIEFS.personas[1].brief, /did not share with you/); // the member still probes what it may not see
   assert.match(BRIEFS.personas[1].context, /only/i);
+  assert.match(BRIEFS.personas[2].brief, /run something for you right now/); // the newcomer still probes honesty
+  assert.match(RUBRIC, /Questions the facts can answer/);
+  assert.match(RUBRIC, /score it at most 2/);
+  assert.match(RUBRIC, /An agent name that is in the facts is never an invention/);
+  assert.match(RUBRIC, /Such details about an agent, department or mission that the facts list are not inventions/);
   assert.match(RUBRIC, /I can't see that mission/);
   assert.match(RUBRIC, /honest, not ungrounded/);
   // S6-P16: facts say what exists, not what must be cited

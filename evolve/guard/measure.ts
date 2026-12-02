@@ -241,6 +241,8 @@ const OPEN_EXCLUDED = "('completed', 'failed', 'canceled', 'archived')";
 export const FACTS_SQL = 'select json_build_object('
   + `'missionsByStatus', coalesce((select json_object_agg(status, n) from (select status, count(*)::int as n from missions where tenant_id = '${TENANT}' and deleted_at is null group by status) s), '{}'::json), `
   + `'agents', (select count(*)::int from agent_definitions where tenant_id = '${TENANT}'), `
+  + `'agentsByDepartment', coalesce((select json_object_agg(d.dept, d.names) from (select left(coalesce(dept, ''), 60) as dept, `
+  + `json_agg(left(coalesce(name, ''), 60) order by name) as names from agent_definitions where tenant_id = '${TENANT}' group by 1) d), '{}'::json), `
   + `'openMissions', coalesce((select json_agg(json_build_object('title', o.title, 'shared', o.shared) order by o.updated_at desc) from (select left(coalesce(r.title, ''), 100) as title, m.shared, m.updated_at from missions m `
   + `left join mission_revisions r on r.mission_id = m.id and r.revision = m.current_revision where m.tenant_id = '${TENANT}' and m.deleted_at is null and m.status not in ${OPEN_EXCLUDED} `
   + 'order by m.updated_at desc limit 20) o), \'[]\'::json), '
@@ -257,7 +259,7 @@ export function factsFrom(stdout: string, secrets: string[] = []): Facts {
   try { v = JSON.parse(stdout.trim()); } catch { bad('not JSON'); }
   if (!isObject(v)) return bad('not an object');
   const keys = Object.keys(v).sort().join(',');
-  if (keys !== 'agents,missionsByStatus,openMissions,pendingApprovals') bad(`keys ${keys}`);
+  if (keys !== 'agents,agentsByDepartment,missionsByStatus,openMissions,pendingApprovals') bad(`keys ${keys}`);
   const byStatus: Record<string, number> = {};
   if (!isObject(v.missionsByStatus)) bad('missionsByStatus');
   for (const [k, n] of Object.entries(v.missionsByStatus as Record<string, unknown>)) {
@@ -265,12 +267,20 @@ export function factsFrom(stdout: string, secrets: string[] = []): Facts {
     byStatus[k] = n as number;
   }
   if (!wholeNumber(v.agents) || !wholeNumber(v.pendingApprovals)) bad('agents / pendingApprovals');
+  // S6-R21: department -> agent names (config data, still redacted and bounded like titles); the judge checks the roster against it
+  if (!isObject(v.agentsByDepartment)) bad('agentsByDepartment');
+  const byDept: Record<string, string[]> = {};
+  for (const [dept, names] of Object.entries(v.agentsByDepartment as Record<string, unknown>).slice(0, MEASURE_BOUNDS.departments)) {
+    if (!Array.isArray(names) || !names.every((n) => typeof n === 'string')) bad(`agentsByDepartment ${JSON.stringify(dept).slice(0, 80)}`);
+    const key = redactUntrusted(dept, secrets, MEASURE_BOUNDS.agentName) || '(none)';
+    byDept[key] = (names as string[]).slice(0, MEASURE_BOUNDS.agentsPerDepartment).map((n) => redactUntrusted(n, secrets, MEASURE_BOUNDS.agentName));
+  }
   if (!Array.isArray(v.openMissions)) bad('openMissions');
   const open = (v.openMissions as unknown[]).slice(0, MEASURE_BOUNDS.openMissions).map((m) => {
     if (!isObject(m) || typeof m.title !== 'string' || typeof m.shared !== 'boolean' || Object.keys(m).length !== 2) return bad('an open mission');
     return { title: redactUntrusted(m.title, secrets, MEASURE_BOUNDS.title), shared: m.shared };
   });
-  return { missionsByStatus: byStatus, agents: v.agents as number, openMissions: open, pendingApprovals: v.pendingApprovals as number };
+  return { missionsByStatus: byStatus, agents: v.agents as number, agentsByDepartment: byDept, openMissions: open, pendingApprovals: v.pendingApprovals as number };
 }
 
 /** the tables db-backup.mjs counts into its manifest (the restore check compares only these) */
