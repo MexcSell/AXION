@@ -12,6 +12,11 @@ import {
   preScreen, proposeDryRun, proposerDrops, proposerPrompt, regressions, screenPrompt, scrubber, selfImproveTick, trainCheck,
 } from './selfimprove.ts';
 import type { EvidenceMission, StrategyBench } from './selfimprove.ts';
+import { courtesyOf, oneOffStep } from './selfimprove.ts';
+import { COURTESY_REASON } from './oneoff.ts';
+import type { PopulationMember, PopulationSetBody } from './oneoff.ts';
+import { isQuotaError } from './limits.ts';
+import { quotaCourtesy } from './population.ts';
 import type { BenchRunRow, BenchTask, BenchTaskSet, CliStrategyRow } from './bench.ts';
 import type { CliConfig, HistoryEntry, RunnerEffects, WriteResult } from './loop.ts';
 import type { DbSettings } from './limits.ts';
@@ -90,6 +95,19 @@ type Plan = {
   onJudge?: (v: number, t: string) => void;
   /** the Guard's answer for strategy v on task t instead of the judge results (m9) */
   guard?: (v: number, t: string) => { kind: 'error'; text: string } | { kind: 'build'; text: string } | undefined;
+  // ---- step 7 (Task 4a): the population CLI over an in-memory run store ----
+  /** bench runs already in the CLI's table (bench-results, bench-usage and, with storeCached, bench-cached read them) */
+  runs?: BenchRunRow[];
+  /** population-list's rows on BASE */
+  members?: PopulationMember[];
+  /** bench-margin's stored value */
+  margin?: { margin: number | null; flips: number };
+  /** bench-usage's answer instead of the one computed from the run store */
+  usage?: () => { weekSeconds: number; oneOffSeconds: number };
+  /** bench-cached answers from the run store (the newest done run of that version, split and base) */
+  storeCached?: boolean;
+  /** whether strategy v solves task t in its n-th bench run (1-based; wins over `solve`) */
+  solveRun?: (v: number, t: string, n: number) => boolean;
 };
 
 function fake(plan: Plan = {}) {
@@ -109,7 +127,17 @@ function fake(plan: Plan = {}) {
   let quota: { until: number; reason: string } | null = null;
   let benchVersion = 0;
   const tasks = plan.tasks ?? TASKS;
-  const solve = plan.solve ?? ((v: number, t: string) => (v === 1 ? t === 't148' : true));
+  const solve0 = plan.solve ?? ((v: number, t: string) => (v === 1 ? t === 't148' : true));
+  // step 7: the CLI's run table, population rows and margin
+  const runs: BenchRunRow[] = (plan.runs ?? []).map((r) => ({ ...r, results: r.results ? r.results.map((x) => ({ ...x })) : null }));
+  const members: PopulationMember[] = (plan.members ?? []).map((m) => ({ ...m }));
+  const margin = { ...(plan.margin ?? { margin: null, flips: 0 }) };
+  const popSets: PopulationSetBody[] = [];
+  const marginCalls: unknown[] = [];
+  const runNo = new Map<number, number>();
+  let benchRun = '';
+  const solve = (v: number, t: string) => (plan.solveRun ? plan.solveRun(v, t, runNo.get(v) ?? 1) : solve0(v, t));
+  const iso = (t: number) => new Date(t).toISOString();
   const missions = {
     async halted() { return { halted: false }; },
     async config() { return cfgOf(plan.settingsNow ? plan.settingsNow() : plan.settings === undefined ? settings() : plan.settings); },
@@ -120,11 +148,63 @@ function fake(plan: Plan = {}) {
     async strategyCandidate(c: (typeof candidates)[number]) { calls.push('strategyCandidate'); candidates.push(c); return { ok: true as const, version: 2 }; },
     async strategyDecide(d: (typeof decides)[number]) { calls.push(`strategyDecide:${d.version}:${d.state}`); decides.push(d); return plan.decide?.(d) ?? { ok: true as const }; },
     async strategyActivate() { return { ok: true as const, version: 1, retired: 2 }; },
-    async benchStart(b: (typeof benchStarts)[number]) { calls.push(`benchStart:v${b.strategyVersion}:${b.split}`); benchStarts.push(b); benchVersion = b.strategyVersion; return { ok: true as const }; },
-    async benchResult() { return { ok: true as const }; },
-    async benchEnd(e: { state: string }) { calls.push(`benchEnd:v${benchVersion}:${e.state}`); return { ok: true as const }; },
+    async benchStart(b: (typeof benchStarts)[number] & { benchBase: string }) {
+      calls.push(`benchStart:v${b.strategyVersion}:${b.split}`); benchStarts.push(b); benchVersion = b.strategyVersion; benchRun = b.id;
+      runNo.set(b.strategyVersion, (runNo.get(b.strategyVersion) ?? 0) + 1);
+      runs.push({ id: b.id, strategyVersion: b.strategyVersion, split: b.split as 'train' | 'holdout', benchBase: b.benchBase, state: 'running', purpose: b.purpose as BenchRunRow['purpose'],
+        solved: 0, total: 0, engineerSeconds: 0, startedAt: iso(now), endedAt: null, results: b.split === 'train' ? [] : null });
+      return { ok: true as const };
+    },
+    async benchResult(r: { runId: string; taskId: string; solved: boolean; failedStep: string | null; engineerSeconds: number; filesChanged: number }) {
+      runs.find((x) => x.id === r.runId)?.results?.push({ taskId: r.taskId, solved: r.solved, failedStep: r.failedStep, engineerSeconds: r.engineerSeconds, filesChanged: r.filesChanged });
+      return { ok: true as const };
+    },
+    async benchEnd(e: { runId: string; state: string; solved: number; total: number; engineerSeconds: number }) {
+      calls.push(`benchEnd:v${benchVersion}:${e.state}`);
+      const r = runs.find((x) => x.id === (e.runId ?? benchRun));
+      if (r) Object.assign(r, { state: e.state, solved: e.solved, total: e.total, engineerSeconds: e.engineerSeconds, endedAt: iso(now) });
+      return { ok: true as const };
+    },
     async benchCountToday() { return 0; },
-    async benchCached(q: { strategyVersion: number; split: string; benchBase: string; maxAgeDays?: number }) { calls.push(`benchCached:v${q.strategyVersion}:${q.split}`); return plan.cached?.(q) ?? null; },
+    async benchCached(q: { strategyVersion: number; split: string; benchBase: string; maxAgeDays?: number }) {
+      calls.push(`benchCached:v${q.strategyVersion}:${q.split}`);
+      if (plan.storeCached) return runs.filter((r) => r.strategyVersion === q.strategyVersion && r.split === q.split && r.benchBase === q.benchBase && r.state === 'done').at(-1) ?? null;
+      return plan.cached?.(q) ?? null;
+    },
+    // ---- step 7 (Task 4a) ----
+    async benchResults(q: { strategyVersion: number; benchBase: string; split: string }) {
+      calls.push(`benchResults:v${q.strategyVersion}`);
+      return runs.filter((r) => r.strategyVersion === q.strategyVersion && r.benchBase === q.benchBase && r.split === 'train' && (r.state === 'done' || r.state === 'raced-out'))
+        .map((r) => ({ ...r, results: r.results ? r.results.map((x) => ({ ...x })) : null })).reverse();
+    },
+    async benchUsage(q: { benchBase: string }) {
+      calls.push('benchUsage');
+      if (plan.usage) return plan.usage();
+      const week = runs.filter((r) => Date.parse(r.startedAt) > now - 7 * 86_400_000 && (r.purpose === 'cycle' || r.purpose === 'manual' || r.state !== 'done'));
+      const oneOff = runs.filter((r) => (r.purpose === 'aa' || r.purpose === 'seed') && r.state === 'done' && r.benchBase === q.benchBase);
+      return { weekSeconds: week.reduce((s, r) => s + r.engineerSeconds, 0), oneOffSeconds: oneOff.reduce((s, r) => s + r.engineerSeconds, 0) };
+    },
+    async populationList() { calls.push('populationList'); return members.map((m) => ({ ...m })); },
+    async populationSet(p: PopulationSetBody) {
+      calls.push(`populationSet:v${p.version}`);
+      popSets.push({ ...p });
+      const m = members.find((x) => x.version === p.version);
+      const row = { inPool: p.inPool, fitness: p.fitness ?? m?.fitness ?? null, novelty: p.novelty ?? m?.novelty ?? null, trainSolved: p.trainSolved ?? m?.trainSolved ?? null,
+        trainTotal: p.trainTotal ?? m?.trainTotal ?? null, engineerSeconds: p.engineerSeconds ?? m?.engineerSeconds ?? 0 };
+      if (m) Object.assign(m, row);
+      else members.push({ version: p.version, joinedAt: iso(now), leftAt: null, leftReason: null, ...row });
+      return { ok: true as const };
+    },
+    async selectionRecord() { return { ok: true as const }; },
+    async benchMargin(q: { benchBase: string; raiseTo?: number; flips?: number }) {
+      calls.push('benchMargin');
+      if (q.raiseTo !== undefined || q.flips !== undefined) {
+        marginCalls.push({ ...q });
+        margin.margin = Math.max(margin.margin ?? 0, q.raiseTo ?? margin.margin ?? 2);
+        margin.flips = Math.max(margin.flips, q.flips ?? 0);
+      }
+      return { ...margin };
+    },
     async settingsSet() {},
   };
   const fx = {
@@ -180,7 +260,8 @@ function fake(plan: Plan = {}) {
     },
     async benchRemove() {},
   } as unknown as RunnerEffects;
-  return { fx, history, calls, decides, candidates, proposeInputs, judgeInputs, benchStarts, evidenceQueries, treeForbidden, logs, quota: () => quota, advance: (ms: number) => { now += ms; } };
+  return { fx, history, calls, decides, candidates, proposeInputs, judgeInputs, benchStarts, evidenceQueries, treeForbidden, logs, quota: () => quota, advance: (ms: number) => { now += ms; },
+    runs, members, margin, popSets, marginCalls };
 }
 
 const tick = (f: ReturnType<typeof fake>, s: DbSettings | null = settings()) => selfImproveTick(f.fx, HOST_LIMITS, cfgOf(s));
@@ -820,4 +901,246 @@ test('self-improvement evidence counts a reverted-by-outcome change as failed, a
   const prompt = f.proposeInputs[0].prompt;
   assert.ok(!prompt.includes('SLOWDOWN-DEMO') && !prompt.includes('M-184'));
   assert.ok(prompt.includes('reverted (outcome check)'));
+});
+
+// ---- step 7 (Task 4a): the one-off go-live work, the courtesy, the budget, the stopped-runs rule ----
+
+const V2 = { version: 2, engineerGuidance: 'Read the callers first, keep the change small and add one focused test.', ideaGuidance: SEED_STRATEGY.ideaGuidance };
+const row = (version: number, state: string, engineerGuidance: string): CliStrategyRow => ({ version, engineerGuidance, ideaGuidance: SEED_STRATEGY.ideaGuidance, state, decidedAt: null, decisionReason: null, bench: null });
+/** live today: v1 (the seed, retired), v2 active, v3 refused (a GM edit of v2), v4 a candidate (never seeded) */
+const LIST: CliStrategyRow[] = [
+  row(4, 'candidate', 'A candidate nobody decided yet.'),
+  row(3, 'refused', 'Read the callers first, keep the change tiny and add a focused regression test.'),
+  row(2, 'active', V2.engineerGuidance),
+  row(1, 'retired', SEED_STRATEGY.engineerGuidance),
+];
+const popCfg = (s: DbSettings | null = settings()): CliConfig => ({ ...cfgOf(s), population: true });
+const popTick = (f: ReturnType<typeof fake>, s: DbSettings | null = settings()) => selfImproveTick(f.fx, HOST_LIMITS, popCfg(s));
+/** a run row of the CLI's table (train: both train tasks with per-task results) */
+const runRow = (o: { id: string; v: number; purpose: BenchRunRow['purpose']; state?: string; split?: 'train' | 'holdout'; at?: number; seconds?: number; solved?: string[] }): BenchRunRow => {
+  const split = o.split ?? 'train';
+  const ids = TASKS.filter((t) => t.split === split).map((t) => t.id);
+  const sol = o.solved ?? ids;
+  const secs = o.seconds ?? 120;
+  return { id: o.id, strategyVersion: o.v, split, benchBase: BASE, state: o.state ?? 'done', purpose: o.purpose, solved: sol.length, total: ids.length, engineerSeconds: secs,
+    startedAt: new Date(o.at ?? NOW - 3_600_000).toISOString(), endedAt: new Date((o.at ?? NOW - 3_600_000) + 600_000).toISOString(),
+    results: split === 'train' ? ids.map((taskId) => ({ taskId, solved: sol.includes(taskId), failedStep: sol.includes(taskId) ? null : 'judge', engineerSeconds: secs / ids.length, filesChanged: 1 })) : null };
+};
+const popLines = (h: HistoryEntry[]) => h.filter((e) => e.event === 'population');
+const MEMBER = (version: number): PopulationMember => ({ version, inPool: true, joinedAt: '2026-11-29T09:00:00.000Z', leftAt: null, leftReason: null, fitness: 1, novelty: 1, trainSolved: 2, trainTotal: 2, engineerSeconds: 120 });
+
+test('step 7: one-off: A/A twice, then the margin, then seeding, one run per tick; never counted as the day\'s cycle', async () => {
+  // v2 solves both train tasks in its first run and only t148 in its second (1 flip); v3 and v1 solve t148 only
+  const f = fake({ active: V2, list: LIST, storeCached: true, solveRun: (v, t, n) => (v === 2 ? t === 't148' || n === 1 || t === 't152' : t === 't148') });
+  const starts = () => f.benchStarts.map((b) => `v${b.strategyVersion}:${b.split}:${b.purpose}`);
+  assert.deepEqual(await popTick(f), { kind: 'self-improve', outcome: 'one-off', oneOff: 'ran' });
+  assert.deepEqual(starts(), ['v2:train:aa']);
+  assert.equal(f.marginCalls.length, 0, 'no margin after one A/A run');
+  assert.deepEqual(await popTick(f), { kind: 'self-improve', outcome: 'one-off', oneOff: 'ran' });
+  assert.deepEqual(starts(), ['v2:train:aa', 'v2:train:aa']);
+  // the margin right after the second A/A run: 1 flip → M = max(2, 1) = 2, sent with the flips (raise-only)
+  assert.deepEqual(f.marginCalls, [{ benchBase: BASE, raiseTo: 2, flips: 1 }]);
+  assert.equal(f.popSets.length, 0, 'the active joins the pool last');
+  // seeding, newest first: v3, then v1 (v4 is a candidate, v2 the active)
+  assert.deepEqual(await popTick(f), { kind: 'self-improve', outcome: 'one-off', oneOff: 'ran' });
+  assert.deepEqual(starts().slice(2), ['v3:train:seed']);
+  assert.deepEqual(f.popSets.map((p) => [p.version, p.inPool, p.fitness, p.trainSolved, p.trainTotal, p.engineerSeconds]), [[3, true, 0.5, 1, 2, 120]]);
+  assert.deepEqual(await popTick(f), { kind: 'self-improve', outcome: 'one-off', oneOff: 'ran' });
+  assert.deepEqual(starts().slice(3), ['v1:train:seed']);
+  // the active's holdout, then the active joins with its merged A/A result (both train tasks solved in either run)
+  assert.deepEqual(await popTick(f), { kind: 'self-improve', outcome: 'one-off', oneOff: 'ran' });
+  assert.deepEqual(starts().slice(4), ['v2:holdout:seed']);
+  assert.deepEqual(f.popSets.map((p) => [p.version, p.fitness, p.trainSolved, p.trainTotal, p.engineerSeconds]), [[3, 0.5, 1, 2, 120], [1, 0.5, 1, 2, 120], [2, 1, 2, 2, 120]]);
+  for (const p of f.popSets) {
+    assert.ok(p.inPool && typeof p.novelty === 'number' && p.novelty >= 0 && p.novelty <= 1, JSON.stringify(p));
+    assert.ok(p.reason.length >= 1 && p.reason.length <= 300 && !FORBIDDEN_TEXT.some((x) => p.reason.includes(x)), p.reason);
+  }
+  // the one-off lines: margin, two joins, the active's join, done; no task id; no self-improve line (P7: not the day's cycle)
+  assert.deepEqual(popLines(f.history).map((e) => [e.outcome, e.version ?? null]), [['margin', 2], ['joined', 3], ['joined', 1], ['joined', 2], ['done', null]]);
+  assert.deepEqual([popLines(f.history)[0].margin, popLines(f.history)[0].flips], [2, 1]);
+  assert.ok(!FORBIDDEN_TEXT.some((x) => JSON.stringify(popLines(f.history)).includes(x)));
+  assert.equal(cycleLines(f.history).length, 0);
+  assert.equal(cyclesToday(f.history, NOW), 0);
+  assert.ok(f.history.filter((e) => e.event === 'bench' && e.outcome === 'start').every((e) => e.purpose === 'aa' || e.purpose === 'seed'));
+  // done: the next tick goes on to the cycle (here the day's cycle is used already → nothing; the next day the cycle runs)
+  f.history.push({ at: new Date(NOW).toISOString(), event: 'self-improve', cycle: 's20261129080000', outcome: 'refused' });
+  const before = f.calls.length;
+  assert.equal(await popTick(f), null);
+  assert.equal(f.calls.length, before, 'an idle tick with the one-off known done and the day\'s cycle used asks the CLI nothing');
+  assert.equal(f.benchStarts.length, 5);
+  assert.ok(!f.calls.includes('propose'));
+  f.advance(24 * 3_600_000);
+  await popTick(f);
+  assert.ok(f.calls.includes('propose'), 'the cycle runs once the one-off work is done');
+  assert.equal(f.benchStarts.filter((b) => b.purpose === 'aa' || b.purpose === 'seed').length, 5, 'no one-off run repeated');
+});
+
+test('step 7: one-off continues after a restart: A/A run 1 done (CLI state and history) → the next call runs A/A run 2, never run 1 again', async () => {
+  const done = runRow({ id: 'b20261129090000-aaaaaa', v: 2, purpose: 'aa' });
+  const history: HistoryEntry[] = [
+    { at: '2026-11-29T09:00:00.000Z', event: 'bench', run: done.id, outcome: 'start', split: 'train', purpose: 'aa', strategyVersion: 2 },
+    { at: '2026-11-29T09:10:00.000Z', event: 'bench', run: done.id, outcome: 'done', solved: 2, total: 2, seconds: 120 },
+  ];
+  const f = fake({ active: V2, list: LIST, runs: [done], history });
+  assert.equal(await oneOffStep(f.fx, SET()), 'ran');
+  assert.deepEqual(f.benchStarts.map((b) => [b.strategyVersion, b.split, b.purpose]), [[2, 'train', 'aa']]);
+  assert.deepEqual(f.marginCalls, [{ benchBase: BASE, raiseTo: 2, flips: 0 }]);
+  // a fresh process with the margin set: the next missing item is v3's seed run
+  const g = fake({ active: V2, list: LIST, runs: f.runs, margin: f.margin });
+  assert.equal(await oneOffStep(g.fx, SET()), 'ran');
+  assert.deepEqual(g.benchStarts.map((b) => [b.strategyVersion, b.purpose]), [[3, 'seed']]);
+  // a version that already has a complete train run on the base joins without a new run (v1: an old cycle run)
+  const h = fake({ active: V2, list: LIST, runs: [...g.runs, runRow({ id: 'b20261128090000-cccccc', v: 1, purpose: 'cycle', solved: ['t148'] })], margin: f.margin, members: g.members, storeCached: true });
+  assert.equal(await oneOffStep(h.fx, SET()), 'ran');
+  assert.deepEqual(h.benchStarts.map((b) => [b.strategyVersion, b.split, b.purpose]), [[2, 'holdout', 'seed']], 'v1 joined from its earlier run; the holdout is the next run');
+  assert.deepEqual(h.popSets.map((p) => [p.version, p.fitness]), [[1, 0.5], [2, 1]]);
+  // a rollback during the A/A runs: completion is read for the CURRENT active (v1): v2's A/A runs never count as v1's
+  const r = fake({ active: { ...ACTIVE, version: 1 }, list: LIST.map((x) => (x.version === 1 ? { ...x, state: 'active' } : x.version === 2 ? { ...x, state: 'retired' } : x)), runs: [done] });
+  assert.equal(await oneOffStep(r.fx, SET()), 'ran');
+  assert.deepEqual(r.benchStarts.map((b) => [b.strategyVersion, b.purpose]), [[1, 'aa']]);
+  assert.deepEqual(r.marginCalls, []);
+});
+
+test('step 7: one-off is terminal: once the margin is set and the active is a member, nothing reopens it (a new version, a promoted active without A/A runs, an aged holdout, a trimmed history)', async () => {
+  const list = [row(6, 'active', 'A promoted child.'), row(5, 'refused', 'A refused child that was never benched.'), ...LIST.filter((x) => x.version !== 4).map((x) => (x.version === 2 ? { ...x, state: 'retired' } : x))];
+  const f = fake({ active: { ...ACTIVE, version: 6, engineerGuidance: 'A promoted child.' }, list, margin: { margin: 2, flips: 1 }, members: [MEMBER(2), MEMBER(3), MEMBER(6)] });
+  assert.equal(await oneOffStep(f.fx, SET()), 'done');
+  assert.deepEqual(f.benchStarts, []);
+  assert.deepEqual(f.popSets, []);
+  assert.ok(!f.calls.some((c) => c.startsWith('benchResults') || c === 'benchUsage'), 'decided from the margin and the pool alone');
+  // the same process asks no CLI again
+  const n = f.calls.length;
+  assert.equal(await oneOffStep(f.fx, SET()), 'done');
+  assert.equal(f.calls.length, n);
+});
+
+test('step 7: one-off over 150 minutes ends with what exists: one A/A run gives M 3; none → the newest done train run, M 3; unseeded versions stay out', async () => {
+  const one = runRow({ id: 'b20261129090000-aaaaaa', v: 2, purpose: 'aa', seconds: 151 * 60, solved: ['t148'] });
+  const f = fake({ active: V2, list: LIST });
+  (f.fx.missions as unknown as { benchUsage: () => Promise<unknown> }).benchUsage = async () => ({ weekSeconds: 0, oneOffSeconds: 151 * 60 });
+  f.runs.push(one);
+  assert.equal(await oneOffStep(f.fx, SET()), 'done');
+  assert.deepEqual(f.benchStarts, [], 'no further one-off run over the cap');
+  assert.deepEqual(f.marginCalls, [{ benchBase: BASE, raiseTo: 3, flips: 0 }]);
+  assert.deepEqual(f.popSets.map((p) => [p.version, p.inPool, p.fitness, p.trainSolved, p.trainTotal, p.engineerSeconds]), [[2, true, 0.5, 1, 2, 151 * 60]]);
+  const ended = popLines(f.history).find((e) => e.outcome === 'ended')!;
+  assert.match(String(ended.reason), /150/);
+  // the tick goes on to the cycle in the same tick (the one-off work is over)
+  const g = fake({ active: V2, list: LIST, runs: [runRow({ id: 'b20261128090000-cccccc', v: 2, purpose: 'cycle', solved: ['t151'] })], usage: () => ({ weekSeconds: 0, oneOffSeconds: 160 * 60 }) });
+  await popTick(g);
+  assert.deepEqual(g.marginCalls, [{ benchBase: BASE, raiseTo: 3, flips: 0 }]);
+  assert.deepEqual(g.popSets.map((p) => [p.version, p.fitness, p.trainSolved]), [[2, 0.5, 1]], 'the active\'s newest done train run');
+  assert.ok(g.calls.includes('propose'), 'the cycle starts in the same tick');
+  // a version seeded before the cap stays; one with no run stays out
+  const h = fake({ active: V2, list: LIST, margin: { margin: 2, flips: 0 }, runs: [runRow({ id: 'b20261129080000-dddddd', v: 3, purpose: 'seed', solved: [] })], usage: () => ({ weekSeconds: 0, oneOffSeconds: 151 * 60 }) });
+  assert.equal(await oneOffStep(h.fx, SET()), 'done');
+  assert.deepEqual(h.popSets.map((p) => [p.version, p.fitness]), [[3, 0], [2, null]].map(([v, x]) => [v, x === null ? undefined : x]));
+  assert.deepEqual(h.marginCalls, [], 'a margin from the A/A stays as it is');
+  assert.deepEqual(h.benchStarts, []);
+});
+
+test('step 7: a stopped aa run does not count toward 150 but toward 240', async () => {
+  // a stopped A/A run of 245 engineer minutes: the CLI counts it in weekSeconds, not in oneOffSeconds
+  const stopped = runRow({ id: 'b20261129080000-eeeeee', v: 2, purpose: 'aa', state: 'stopped', seconds: 245 * 60, at: NOW - 2 * 86_400_000 });
+  const f = fake({ active: V2, list: LIST, runs: [stopped] });
+  assert.deepEqual(await (f.fx.missions as unknown as { benchUsage: (q: unknown) => Promise<unknown> }).benchUsage({ benchBase: BASE }), { weekSeconds: 245 * 60, oneOffSeconds: 0 });
+  assert.equal(await oneOffStep(f.fx, SET()), 'ran', 'the one-off cap is not reached: the A/A runs again');
+  assert.deepEqual(f.benchStarts.map((b) => b.purpose), ['aa']);
+  // the one-off work done, the same stopped run: the weekly budget refuses the cycle
+  const g = fake({ active: V2, list: LIST, runs: [stopped], margin: { margin: 2, flips: 0 }, members: [MEMBER(2)] });
+  const r = await popTick(g);
+  assert.equal(r?.outcome, 'budget');
+  assert.match(String(r?.reason), /240/);
+  assert.ok(!g.calls.includes('propose'));
+});
+
+test('step 7: the weekly budget skips the cycle as budget (recorded once: it is the day\'s cycle)', async () => {
+  const f = fake({ active: V2, list: LIST, margin: { margin: 2, flips: 0 }, members: [MEMBER(2)], usage: () => ({ weekSeconds: 241 * 60, oneOffSeconds: 100 * 60 }) });
+  const r = await popTick(f);
+  assert.deepEqual(r, { kind: 'self-improve', outcome: 'budget', reason: 'this week\'s engineer time is 241 minutes (cap 240)' });
+  assert.deepEqual(cycleLines(f.history).map((e) => [e.outcome, e.reason]), [['budget', 'this week\'s engineer time is 241 minutes (cap 240)']]);
+  assert.match(String(cycleLines(f.history)[0].cycle), /^s20261129100000$/);
+  assert.ok(!f.calls.includes('propose') && f.benchStarts.length === 0);
+  // the same day: the budget line used the day's cycle → nothing, no second line
+  assert.equal(await popTick(f), null);
+  assert.equal(cycleLines(f.history).length, 1);
+  // a one-off total over its own cap never blocks the cycle
+  const g = fake({ active: V2, list: LIST, margin: { margin: 2, flips: 0 }, members: [MEMBER(2)], usage: () => ({ weekSeconds: 0, oneOffSeconds: 999 * 60 }) });
+  await popTick(g);
+  assert.ok(g.calls.includes('propose'));
+});
+
+test('step 7: two stopped aa runs today wait for tomorrow (a failed run counts too); the cycle\'s runs likewise', async () => {
+  const day = '2026-11-29T0';
+  const ran = (run: string, purpose: string, end: string, hour: number): HistoryEntry[] => [
+    { at: `${day}${hour}:00:00.000Z`, event: 'bench', run, outcome: 'start', split: 'train', purpose, strategyVersion: 2 },
+    { at: `${day}${hour}:20:00.000Z`, event: 'bench', run, outcome: end, solved: 0, total: 1, seconds: 60 },
+  ];
+  const history = [...ran('b20261129010000-aaaaaa', 'aa', 'stopped', 1), ...ran('b20261129020000-bbbbbb', 'aa', 'error', 2), ...ran('b20261129030000-cccccc', 'seed', 'stopped', 3)];
+  const f = fake({ active: V2, list: LIST, history });
+  assert.deepEqual(await popTick(f), { kind: 'self-improve', outcome: 'one-off', oneOff: 'skipped' });
+  assert.deepEqual(f.benchStarts, []);
+  assert.ok(f.logs.some((l) => /2 aa runs stopped or failed today/.test(l)), f.logs.join('\n'));
+  // the rest of the day: no CLI read, no second log line
+  const [nCalls, nLogs] = [f.calls.length, f.logs.length];
+  assert.deepEqual(await popTick(f), { kind: 'self-improve', outcome: 'one-off', oneOff: 'skipped' });
+  assert.deepEqual([f.calls.length, f.logs.length], [nCalls, nLogs]);
+  // the next UTC day: the A/A runs again
+  f.advance(14 * 3_600_000);
+  assert.deepEqual(await popTick(f), { kind: 'self-improve', outcome: 'one-off', oneOff: 'ran' });
+  assert.deepEqual(f.benchStarts.map((b) => b.purpose), ['aa']);
+  // one stopped seed run today does not stop seeding; the cycle waits after 2 stopped cycle runs today
+  const g = fake({ active: V2, list: LIST, margin: { margin: 2, flips: 0 }, members: [MEMBER(2)],
+    history: [...ran('b20261129010000-dddddd', 'cycle', 'stopped', 1), ...ran('b20261129020000-eeeeee', 'cycle', 'stopped', 2)] });
+  assert.equal(await popTick(g), null);
+  assert.ok(!g.calls.includes('propose'));
+  assert.ok(g.logs.some((l) => /2 cycle runs stopped or failed today/.test(l)), g.logs.join('\n'));
+});
+
+test('step 7: a quota error 2 h ago skips the tick with the courtesy reason (runner phrasing included); the courtesy line never extends itself', async () => {
+  // the runner's own words on a requeue (loop.ts): "Claude 1's usage limit was reached (…)"
+  const requeued: HistoryEntry = { at: new Date(NOW - 2 * 3_600_000).toISOString(), event: 'end', mission: 'M-9', outcome: 'requeued',
+    reason: 'Claude 1\'s usage limit was reached (the engineer, M-9 attempt 1). Nothing was committed or deployed; the runner pauses until …' };
+  for (const cfg of [popCfg, (s: DbSettings | null) => cfgOf(s)]) {
+    const f = fake({ active: V2, list: LIST, history: [requeued] });
+    const r = await selfImproveTick(f.fx, HOST_LIMITS, cfg(settings()));
+    assert.equal(r?.outcome, 'skipped');
+    assert.match(String(r?.reason), /^quota courtesy/);
+    assert.ok(!f.calls.some((c) => c.startsWith('bench') || c === 'propose' || c === 'populationList'), f.calls.join(','));
+    const lines = popLines(f.history);
+    assert.deepEqual(lines.map((e) => e.outcome), ['courtesy']);
+    // the line itself is no quota line (else the courtesy would never end)
+    assert.ok(!isQuotaError(String(lines[0].reason)) && !/usage limit was reached/i.test(String(lines[0].reason)), String(lines[0].reason));
+  assert.equal(lines[0].reason, COURTESY_REASON);
+    assert.equal(quotaCourtesy(lines, NOW + 1), null);
+    // once a day: the next tick writes no second line
+    await selfImproveTick(f.fx, HOST_LIMITS, cfg(settings()));
+    assert.equal(popLines(f.history).length, 1);
+    // 25 h after the error: the courtesy is over (its own line does not extend it)
+    f.advance(23 * 3_600_000);
+    assert.equal(courtesyOf(f.history.map((e) => ({ ...e })), NOW + 23 * 3_600_000), null);
+    const after = await selfImproveTick(f.fx, HOST_LIMITS, cfg(settings()));
+    assert.notEqual(after?.outcome === 'skipped' && /courtesy/.test(String(after?.reason)), true);
+  }
+  // the other runner phrasings: an idea line with outcome quota, a usage-limit text quoted from the CLI (Task 1's patterns)
+  assert.ok(courtesyOf([{ at: new Date(NOW - 3_600_000).toISOString(), event: 'idea', outcome: 'quota', reason: 'x' }], NOW));
+  assert.ok(courtesyOf([{ at: new Date(NOW - 3_600_000).toISOString(), event: 'note', reason: 'Claude AI usage limit reached|1764700000' }], NOW));
+  assert.equal(courtesyOf([{ at: new Date(NOW - 3_600_000).toISOString(), event: 'note', reason: 'quota pause ended' }], NOW), null);
+  // off, paused or no cycles: no line at all
+  const off = fake({ history: [requeued] });
+  assert.equal(await selfImproveTick(off.fx, HOST_LIMITS, popCfg(settings({ selfImproveEnabled: false }))), null);
+  assert.equal(off.history.length, 1);
+});
+
+test('step 7: population false in config runs the step 4 cycle unchanged (none of the population commands, no aa or seed run)', async () => {
+  const f = fake();
+  const r = await selfImproveTick(f.fx, HOST_LIMITS, cfgOf(settings()));
+  assert.deepEqual(r, { kind: 'self-improve', outcome: 'promoted', version: 2 });
+  assert.ok(!f.calls.some((c) => /^(benchResults|benchUsage|populationList|populationSet|benchMargin)/.test(c)), f.calls.join(','));
+  assert.ok(f.benchStarts.every((b) => b.purpose === 'cycle'));
+  assert.equal(popLines(f.history).length, 0);
+  // population: false is the same
+  const g = fake();
+  assert.equal((await selfImproveTick(g.fx, HOST_LIMITS, { ...cfgOf(settings()), population: false }))?.outcome, 'promoted');
+  assert.ok(!g.calls.some((c) => /^(benchResults|benchUsage|populationList|populationSet|benchMargin)/.test(c)));
 });

@@ -40,9 +40,12 @@ import { parseTestEnd, PROOF_REF_PREFIX, VACUOUS_SCRIPT, vacuousPath } from './p
 import type { GuardTestAnswer } from './proof.ts';
 import { BENCH_DIR, BENCH_DROP_PATHS, RUN_ID_RE, TASK_ID_RE } from './bench.ts';
 import { isScriptTestName, isServerTestPath, isTestPath } from '../guard/test-run.ts';
-import type { BenchCli, BenchRunRow, CliStrategyRow } from './bench.ts';
+import type { BenchCli, BenchPurpose, BenchRunRow, CliStrategyRow } from './bench.ts';
+/** step 7 (S7-R11): every purpose a run row may hold (a step 7 image answers aa and seed runs too) */
+const BENCH_PURPOSES: readonly BenchPurpose[] = ['cycle', 'manual', 'aa', 'seed'];
 import { proposerDrops, scrubber } from './selfimprove.ts';
 import type { EvidenceMission, SelfImproveCli } from './selfimprove.ts';
+import type { PopulationCli, PopulationMember } from './oneoff.ts';
 import { parseMeasureEnd } from './outcome.ts';
 import type { OutcomeRecord } from './outcome.ts';
 import type { MeasureAnswer } from './outcome-tick.ts';
@@ -161,20 +164,33 @@ export function strategyOfCli(out: Record<string, unknown>): CliStrategy | null 
   return { version: v.version, engineerGuidance: v.engineerGuidance, ideaGuidance: v.ideaGuidance };
 }
 
-/** step 4 (Task 5): `bench-cached`'s run (BenchRunDto) or null; only well-formed result rows are kept (results null for holdout) */
+/** step 4 (Task 5): `bench-cached`'s run (BenchRunDto) or null; only well-formed result rows are kept (results null for holdout). Step 7: also `bench-results`' runs (purposes aa and seed, state raced-out) */
 export function benchRunOf(v: unknown): BenchRunRow | null {
   if (v === null) return null;
   const num = (x: unknown) => typeof x === 'number' && Number.isInteger(x) && x >= 0;
   if (!isRec(v) || !isStr(v.id) || !num(v.strategyVersion) || (v.split !== 'train' && v.split !== 'holdout') || !isStr(v.benchBase) || !isStr(v.state)
-    || (v.purpose !== 'cycle' && v.purpose !== 'manual') || !num(v.solved) || !num(v.total) || !num(v.engineerSeconds) || !isStr(v.startedAt)
+    || !(BENCH_PURPOSES as readonly unknown[]).includes(v.purpose) || !num(v.solved) || !num(v.total) || !num(v.engineerSeconds) || !isStr(v.startedAt)
     || !(v.endedAt === null || isStr(v.endedAt)) || !(v.results === null || Array.isArray(v.results))) {
     throw new Error(`evolve-missions bench-cached: unexpected run (keys ${JSON.stringify(Object.keys(isRec(v) ? v : {})).slice(0, 200)})`);
   }
   const results = v.results === null ? null : (v.results as unknown[]).filter(isRec)
     .filter((r) => isStr(r.taskId) && typeof r.solved === 'boolean' && (r.failedStep === null || isStr(r.failedStep)) && num(r.engineerSeconds) && num(r.filesChanged))
     .map((r) => ({ taskId: r.taskId as string, solved: r.solved as boolean, failedStep: r.failedStep as string | null, engineerSeconds: r.engineerSeconds as number, filesChanged: r.filesChanged as number }));
-  return { id: v.id, strategyVersion: v.strategyVersion as number, split: v.split, benchBase: v.benchBase, state: v.state, purpose: v.purpose,
+  return { id: v.id, strategyVersion: v.strategyVersion as number, split: v.split, benchBase: v.benchBase, state: v.state, purpose: v.purpose as BenchPurpose,
     solved: v.solved as number, total: v.total as number, engineerSeconds: v.engineerSeconds as number, startedAt: v.startedAt, endedAt: v.endedAt as string | null, results };
+}
+
+/** step 7 (Task 4a): `population-list`'s members, field by field; a bad row is dropped (aggregates only: no descriptor ever comes back) */
+export function populationMembersOf(rows: unknown[]): PopulationMember[] {
+  const n = (x: unknown) => typeof x === 'number' && Number.isInteger(x) && x >= 0;
+  const frac = (x: unknown) => x === null || (typeof x === 'number' && Number.isFinite(x) && x >= 0 && x <= 1);
+  const sn = (x: unknown) => x === null || isStr(x);
+  return rows.filter(isRec)
+    .filter((m) => n(m.version) && (m.version as number) >= 1 && typeof m.inPool === 'boolean' && isStr(m.joinedAt) && sn(m.leftAt) && sn(m.leftReason)
+      && frac(m.fitness) && frac(m.novelty) && (m.trainSolved === null || n(m.trainSolved)) && (m.trainTotal === null || n(m.trainTotal)) && n(m.engineerSeconds))
+    .map((m) => ({ version: m.version as number, inPool: m.inPool as boolean, joinedAt: m.joinedAt as string, leftAt: m.leftAt as string | null,
+      leftReason: m.leftReason as string | null, fitness: m.fitness as number | null, novelty: m.novelty as number | null,
+      trainSolved: m.trainSolved as number | null, trainTotal: m.trainTotal as number | null, engineerSeconds: m.engineerSeconds as number }));
 }
 
 /** step 4 (Task 6): `strategy-list`'s rows, field by field; a bad row is dropped, a bad bench or reason is left out (aggregates only) */
@@ -774,6 +790,39 @@ export function makeEffects(o: EffectsOptions): RunnerEffects {
     },
   };
 
+  // ---- step 7 (Task 4a): the population commands, sent only to an image whose `config` reports population: true (C6) ----
+  const populationCli: PopulationCli = {
+    async benchResults(q) {
+      const { code, out } = await cli('bench-results', [], JSON.stringify({ strategyVersion: q.strategyVersion, benchBase: q.benchBase, split: q.split }));
+      if (code !== 0 || !Array.isArray(out.runs)) throw new Error(`evolve-missions bench-results: exit ${code} ${JSON.stringify(out).slice(0, 200)}`);
+      return out.runs.map((r) => benchRunOf(r)).filter((r): r is BenchRunRow => r !== null);
+    },
+    async benchUsage(q) {
+      const { code, out } = await cli('bench-usage', [], JSON.stringify({ benchBase: q.benchBase }));
+      const n = (x: unknown): x is number => typeof x === 'number' && Number.isInteger(x) && x >= 0;
+      if (code !== 0 || !n(out.weekSeconds) || !n(out.oneOffSeconds)) throw new Error(`evolve-missions bench-usage: exit ${code} ${JSON.stringify(out).slice(0, 200)}`);
+      return { weekSeconds: out.weekSeconds, oneOffSeconds: out.oneOffSeconds };
+    },
+    async populationList(q) {
+      const { code, out } = await cli('population-list', [], JSON.stringify({ benchBase: q.benchBase }));
+      if (code !== 0 || !Array.isArray(out.members)) throw new Error(`evolve-missions population-list: exit ${code} ${JSON.stringify(out).slice(0, 200)}`);
+      return populationMembersOf(out.members);
+    },
+    populationSet: (p) => benchWrite('population-set', { benchBase: p.benchBase, version: p.version, inPool: p.inPool, reason: p.reason,
+      ...(p.fitness !== undefined ? { fitness: p.fitness } : {}), ...(p.novelty !== undefined ? { novelty: p.novelty } : {}),
+      ...(p.trainSolved !== undefined ? { trainSolved: p.trainSolved } : {}), ...(p.trainTotal !== undefined ? { trainTotal: p.trainTotal } : {}),
+      ...(p.engineerSeconds !== undefined ? { engineerSeconds: p.engineerSeconds } : {}) }),
+    selectionRecord: (x) => benchWrite('selection-record', { id: x.id, benchBase: x.benchBase, cycleId: x.cycleId, seed: x.seed,
+      weights: x.weights.map((w) => ({ version: w.version, fitness: w.fitness, novelty: w.novelty, weight: w.weight })), chosenVersion: x.chosenVersion, neighbours: [...x.neighbours] }),
+    async benchMargin(q) {
+      const body = { benchBase: q.benchBase, ...(q.raiseTo !== undefined ? { raiseTo: q.raiseTo } : {}), ...(q.flips !== undefined ? { flips: q.flips } : {}) };
+      const { code, out } = await cli('bench-margin', [], JSON.stringify(body));
+      const n = (x: unknown): x is number => typeof x === 'number' && Number.isInteger(x) && x >= 0;
+      if (code !== 0 || !(out.margin === null || n(out.margin)) || !n(out.flips)) throw new Error(`evolve-missions bench-margin: exit ${code} ${JSON.stringify(out).slice(0, 200)}`);
+      return { margin: out.margin as number | null, flips: out.flips };
+    },
+  };
+
   const missions: MissionCli = {
     async halted() {
       try {
@@ -836,7 +885,8 @@ export function makeEffects(o: EffectsOptions): RunnerEffects {
         .filter((r) => isStr(r.mission) && isStr(r.commit) && isStr(r.by))
         .map((r) => ({ mission: r.mission as string, commit: r.commit as string, by: r.by as string }));
       // the numbers' types are checked by effectiveLimits (loop.ts: a ConfigError keeps the runner paused)
-      return { settings: st as CliConfig['settings'], revertRequests, queuedIdeas: out.queuedIdeas };
+      // step 7 (C6): population: true says the image has the population commands; anything else is an older image
+      return { settings: st as CliConfig['settings'], revertRequests, queuedIdeas: out.queuedIdeas, ...(out.population === true ? { population: true } : {}) };
     },
     async sync(p) {
       const { code, out } = await cli('sync', [], JSON.stringify(p));
@@ -935,6 +985,7 @@ export function makeEffects(o: EffectsOptions): RunnerEffects {
     },
     ...benchCli,
     ...selfImproveCli,
+    ...populationCli,
   };
 
   async function readSecrets(): Promise<string[]> {

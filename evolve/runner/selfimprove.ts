@@ -26,6 +26,12 @@ import { capGuidance, STRATEGY_HEADER } from './strategy.ts';
 import type { Strategy } from './strategy.ts';
 import { jsonObjects } from './prompts.ts';
 import type { WorkshopRun } from './workshop.ts';
+import { budgetCheck, POPULATION } from './population.ts';
+import { COURTESY_REASON, courtesyOf, onceADay, oneOffKnown, oneOffStep, stoppedToday } from './oneoff.ts';
+import type { OneOffResult } from './oneoff.ts';
+
+// step 7 (Task 4a): the one-off go-live work lives in oneoff.ts; these are its entry points
+export { courtesyOf, oneOffStep, stoppedToday } from './oneoff.ts';
 
 // ---- constants ----
 
@@ -460,8 +466,13 @@ export function decide(o: { cand: Side & { holdout?: number; minutes: number }; 
 
 // ---- the trigger (S4-R15) and the day cap (P7) ----
 
-export type SelfImproveOutcome = 'promoted' | 'refused' | 'screened_out' | 'stopped' | 'skipped' | 'error';
-export type SelfImproveResult = { kind: 'self-improve'; outcome: SelfImproveOutcome; version?: number };
+/** step 7: `one-off` (a tick spent on the one-off go-live work, oneoff.ts) and `budget` (the weekly engineer minutes, §6) */
+export type SelfImproveOutcome = 'promoted' | 'refused' | 'screened_out' | 'stopped' | 'skipped' | 'error' | 'one-off' | 'budget';
+export type SelfImproveResult = { kind: 'self-improve'; outcome: SelfImproveOutcome; version?: number;
+  /** step 7: why a tick was skipped (the quota courtesy) or refused (the budget) */
+  reason?: string;
+  /** step 7: what the one-off step did in this tick */
+  oneOff?: OneOffResult };
 /** the aggregates of one strategy in a cycle (runner-history; never per-task results) */
 export type AggScore = { trainSolved: number; trainTotal: number; holdoutSolved: number | null; holdoutTotal: number | null; engineerSeconds: number; cached?: true };
 export type CycleScores = { candidate: AggScore | null; active: AggScore | null; regressions: number | null };
@@ -534,10 +545,22 @@ export async function selfImproveTick(fx: RunnerEffects, _limits: Limits, config
   const perDay = cyclesPerDay(st);
   if (perDay <= 0) return null;
   const now = fx.now();
+  let h: HistoryEntry[];
+  try {
+    h = await fx.readHistory();
+  } catch (e) {
+    fx.log(`self-improve: not started (${msg(e).slice(0, 200)})`);
+    return null;
+  }
+  // step 7 (S7-R6): the quota courtesy: no bench run within 24 h of a usage-limit error (live chat shares the account)
+  const courtesy = courtesyOf(h, now);
+  if (courtesy !== null) return courtesySkip(fx, h, now, courtesy);
+  // step 7 (C6): the population path only on an image that has its commands; otherwise the step 4 cycle, unchanged
+  if (config.population === true) return populationTick(fx, st, perDay, h, now);
   try {
     const mem = started.get(fx);
     const mine = mem && mem.day === dayOf(now) ? mem.n : 0;
-    if (Math.max(cyclesToday(await fx.readHistory(), now), mine) >= perDay) return null;
+    if (Math.max(cyclesToday(h, now), mine) >= perDay) return null;
     if (coolingOff((st as Partial<DbSettings>).lastRollbackAt, now) !== null) return null;
     if ((await benchStopReason(fx)) !== null) return null;
     started.set(fx, { day: dayOf(now), n: mine + 1 });
@@ -545,6 +568,65 @@ export async function selfImproveTick(fx: RunnerEffects, _limits: Limits, config
     fx.log(`self-improve: not started (${msg(e).slice(0, 200)})`);
     return null;
   }
+  return runCycle(fx, { dryRun: false }).then((r) => r.result);
+}
+
+/** step 7 (S7-R6): the courtesy skip; its `population` line is written once per UTC day, with a reason that is no quota text itself */
+async function courtesySkip(fx: RunnerEffects, h: HistoryEntry[], now: number, text: string): Promise<SelfImproveResult> {
+  const secrets = await fx.secrets().catch(() => [] as string[]);
+  const reason = storable(`quota courtesy (24 h after a usage-limit error): ${secrets.length ? redactSecrets(text, secrets) : '(withheld: no secrets to redact with)'}`).slice(0, 300);
+  if (!h.some((e) => e.event === 'population' && e.outcome === 'courtesy' && typeof e.at === 'string' && e.at.slice(0, 10) === dayOf(now))) {
+    await fx.appendHistory({ event: 'population', outcome: 'courtesy', reason: COURTESY_REASON })
+      .catch((e: unknown) => fx.log(`self-improve: the courtesy line failed (${msg(e).slice(0, 200)})`));
+  }
+  onceADay(fx, 'courtesy', `self-improve: skipped: ${COURTESY_REASON}`);
+  return { kind: 'self-improve', outcome: 'skipped', reason };
+}
+
+/**
+ * step 7 (design §6, S7-R12, S7-R17): the tick on an image with the population commands: the cooling-off and every bench stop →
+ * the one-off go-live work (oneoff.ts; one bench run per tick, never counted as the day's cycle) → once it is done: the day cap
+ * → 2 stopped or failed cycle runs today wait for tomorrow → the weekly budget (`bench-usage`, recorded as a `budget` cycle line:
+ * it uses the day's cycle) → the cycle. Task 4b replaces runCycle's internals with the population cycle. Never throws.
+ */
+async function populationTick(fx: RunnerEffects, st: DbSettings, perDay: number, h: HistoryEntry[], now: number): Promise<SelfImproveResult | null> {
+  let set: BenchTaskSet;
+  const mine0 = () => { const mem = started.get(fx); return mem && mem.day === dayOf(now) ? mem.n : 0; };
+  try {
+    set = parseTaskSet(await fx.benchTasks());
+    // an idle tick asks the CLI nothing when this runner knows the one-off work is waiting, or done with the day's cycle used
+    const known = oneOffKnown(fx, set.benchBase);
+    if (known === 'waiting') return { kind: 'self-improve', outcome: 'one-off', oneOff: 'skipped' };
+    if (known === 'done' && Math.max(cyclesToday(h, now), mine0()) >= perDay) return null;
+    if (coolingOff((st as Partial<DbSettings>).lastRollbackAt, now) !== null) return null;
+    if ((await benchStopReason(fx)) !== null) return null;
+  } catch (e) {
+    onceADay(fx, 'population-not-started', `self-improve: not started (${msg(e).slice(0, 200)})`);
+    return null;
+  }
+  const one = await oneOffStep(fx, set);
+  if (one !== 'done') return { kind: 'self-improve', outcome: 'one-off', oneOff: one };
+  try {
+    const mine = mine0();
+    if (Math.max(cyclesToday(h, now), mine) >= perDay) return null;
+    const stopped = stoppedToday(h, 'cycle', now);
+    if (stopped >= POPULATION.stoppedPerPurposePerDay) {
+      onceADay(fx, 'cycle-wait', `self-improve: waits for tomorrow: ${stopped} cycle runs stopped or failed today (at most ${POPULATION.stoppedPerPurposePerDay}, S7-R12)`);
+      return null;
+    }
+    const why = budgetCheck({ ...(await fx.missions.benchUsage({ benchBase: set.benchBase })), oneOff: false });
+    started.set(fx, { day: dayOf(now), n: mine + 1 });
+    if (why !== null) {
+      await fx.appendHistory({ event: 'self-improve', cycle: `s${stamp(now)}`, outcome: 'budget', reason: why, by: AGENTS.gm })
+        .catch((e: unknown) => fx.log(`self-improve: the budget line failed (${msg(e).slice(0, 200)})`));
+      fx.log(`self-improve: skipped (budget): ${why}`);
+      return { kind: 'self-improve', outcome: 'budget', reason: why };
+    }
+  } catch (e) {
+    fx.log(`self-improve: not started (${msg(e).slice(0, 200)})`);
+    return null;
+  }
+  // the seam for Task 4b: the cycle (its internals become the population cycle there)
   return runCycle(fx, { dryRun: false }).then((r) => r.result);
 }
 
@@ -710,8 +792,9 @@ async function runCycle(fx: RunnerEffects, o: { dryRun: boolean }): Promise<Cycl
       return why === null ? null : end('stopped', `stopped before ${what}: ${why}; no decision`);
     };
     /** a bench run that did not end `done`: the cycle ends with its kind, no decision (F3: a run stopped by the limit says so) */
-    const notDone = (who: string, r: Exclude<BenchOutcome, { kind: 'done' }>) => end(r.kind,
-      `${who} ${r.kind === 'stopped' ? `stopped${overTime() ? ` (${deadline.reason})` : ''}` : `failed: ${r.text}`}; no decision`);
+    // step 7: a raced-out run is a child's (Task 4b passes `race`); the step 4 cycle never races, so one here is no decision either
+    const notDone = (who: string, r: Exclude<BenchOutcome, { kind: 'done' }>) => end(r.kind === 'raced-out' ? 'stopped' : r.kind,
+      `${who} ${r.kind === 'stopped' ? `stopped${overTime() ? ` (${deadline.reason})` : ''}` : r.kind === 'raced-out' ? 'was raced out' : `failed: ${r.text}`}; no decision`);
     let g: CycleOut | null;
     if ((g = await gate('the candidate\'s train run'))) return g;
     const split = (s: BenchSplit) => set.tasks.filter((t) => t.split === s);

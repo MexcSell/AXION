@@ -12,7 +12,7 @@ import { parseTestEnd } from './proof.ts';
 import type { BenchTask, GuardTestAnswer } from './bench.ts';
 import type { CliConfig, HistoryEntry, RunnerEffects, WriteResult } from './loop.ts';
 import type { EngineerResult } from './workshop.ts';
-import { makeEffects, realProc } from './effects.ts';
+import { benchRunOf, makeEffects, realProc } from './effects.ts';
 import type { EffectsOptions, Proc } from './effects.ts';
 import type { Exec } from './workshop.ts';
 import { runnerPaths, TIMING } from './config.ts';
@@ -648,4 +648,65 @@ test('step 7: benchTasksV1 reads tasks-v1.json (parsed) and answers null when th
   // the shipped copy next to the runner is the step 4 set
   const shipped = await testEffects({ paths: runnerPaths({ AXION_GUARD_ROOT: root }), proc, log: () => {}, uidGid: '999:999', workerIds: '64999:64998' }).benchTasksV1();
   assert.equal(parseTaskSet(shipped).benchBase, '0f0c0de3a9933e0f4743e05b47d778c4125073f9');
+});
+
+// ---- step 7 (Task 4a): purposes aa and seed, racing ----
+
+test('step 7: racing ends raced-out and records it (bench-end raced-out with the judged count, outcome total = train total)', async () => {
+  // 4 train tasks, none solved; the active solved 4 of 4: the bar is min(ceil(0.5 × 4), 4 − 2) = 2
+  const tasks = [task('t1'), task('t2'), task('t3'), task('t4'), task('t5', 'holdout')];
+  const f = fakeBench({ tasks, guard: (t) => ({ kind: 'ok', results: new Map([[`web/scripts/api-${t}.mjs`, false]]) }) });
+  const r = await runBench(f.fx, { strategy: STRATEGY, split: 'train', purpose: 'cycle', race: { trainTotal: 4, activeSolved: 4 } });
+  // after t1: 0 + 3 ≥ 2, after t2: 0 + 2 ≥ 2, after t3: 0 + 1 < 2 → raced out; t4 never runs
+  assert.equal(r.kind, 'raced-out');
+  if (r.kind !== 'raced-out') return;
+  assert.deepEqual([r.solved, r.total, r.engineerSeconds], [0, 4, 270]);
+  assert.deepEqual([...r.perTask], [['t1', false], ['t2', false], ['t3', false]]);
+  assert.match(String(r.run), /^b20261129100000-[0-9a-f]{6}$/);
+  assert.equal(f.calls.filter((c) => c.cmd === 'engineer').length, 3);
+  assert.deepEqual(ends(f.calls).map((e) => [e.state, e.solved, e.total, e.engineerSeconds]), [['raced-out', 0, 3, 270]]);
+  const end = f.history.at(-1)!;
+  assert.equal(end.outcome, 'raced-out');
+  // the reason holds counts only (never a task id)
+  assert.match(String(end.reason), /raced out: 0 solved with 1 left can no longer reach 2 of 4/);
+  assert.ok(!/t\d/.test(String(end.reason)), String(end.reason));
+  // M14: a raced-out end closes the run (no leftover to sweep)
+  assert.deepEqual(await closeLeftoverBenchRuns(f.fx), []);
+  // solving keeps the run going: the same tasks all solved run to done
+  const g = fakeBench({ tasks });
+  assert.equal((await runBench(g.fx, { strategy: STRATEGY, split: 'train', purpose: 'cycle', race: { trainTotal: 4, activeSolved: 4 } })).kind, 'done');
+  // an active with 2 or fewer solved never races a child out
+  const h = fakeBench({ tasks, guard: (t) => ({ kind: 'ok', results: new Map([[`web/scripts/api-${t}.mjs`, false]]) }) });
+  assert.equal((await runBench(h.fx, { strategy: STRATEGY, split: 'train', purpose: 'cycle', race: { trainTotal: 4, activeSolved: 2 } })).kind, 'done');
+  // no race: never raced out
+  const i = fakeBench({ tasks, guard: (t) => ({ kind: 'ok', results: new Map([[`web/scripts/api-${t}.mjs`, false]]) }) });
+  assert.equal((await runBench(i.fx, { strategy: STRATEGY, split: 'train', purpose: 'cycle' })).kind, 'done');
+});
+
+test('step 7: aa and seed stop like cycle when self-improvement is off (stopped, never done); they never take the manual cap', async () => {
+  for (const purpose of ['aa', 'seed'] as const) {
+    const f = fakeBench({ settings: (n) => (n >= 2 ? { selfImproveEnabled: false } : {}) });
+    assert.deepEqual(await runBench(f.fx, { strategy: STRATEGY, split: 'train', purpose }), { kind: 'stopped' }, purpose);
+    assert.deepEqual(ends(f.calls).map((e) => [e.state, e.total]), [['stopped', 1]]);
+    assert.match(String(f.history.at(-1)!.reason), /before t2: self-improvement was switched off/);
+    assert.equal(f.history[0].purpose, purpose);
+    assert.equal((f.calls.find((c) => c.cmd === 'bench-start')!.body as { purpose: string }).purpose, purpose);
+    // off before the start: no run row
+    const g = fakeBench({ settings: () => ({ selfImproveEnabled: false }) });
+    assert.deepEqual(await runBench(g.fx, { strategy: STRATEGY, split: 'train', purpose }), { kind: 'stopped' });
+    assert.ok(!g.calls.some((c) => c.cmd === 'bench-start'));
+    // the manual cap (two manual runs today) is not theirs
+    const h = fakeBench({ countToday: 2 });
+    assert.equal((await runBench(h.fx, { strategy: STRATEGY, split: 'holdout', purpose })).kind, 'done');
+    assert.ok(!h.calls.some((c) => c.cmd === 'bench-count-today'));
+    assert.match(String(await benchStopReason(g.fx, purpose)), /self-improvement was switched off/);
+  }
+});
+
+test('step 7: benchRunOf reads aa and seed runs and the raced-out state (bench-cached and bench-results answers)', () => {
+  const row = { id: 'b20261202100000-abcdef', strategyVersion: 2, split: 'train', benchBase: BASE, state: 'done', purpose: 'aa', solved: 1, total: 2, engineerSeconds: 60,
+    startedAt: '2026-12-02T10:00:00.000Z', endedAt: '2026-12-02T10:30:00.000Z', results: [{ taskId: 't1', solved: true, failedStep: null, engineerSeconds: 30, filesChanged: 1 }] };
+  assert.equal(benchRunOf(row)?.purpose, 'aa');
+  assert.equal(benchRunOf({ ...row, purpose: 'seed', state: 'raced-out' })?.state, 'raced-out');
+  assert.throws(() => benchRunOf({ ...row, purpose: 'other' }), /unexpected run/);
 });

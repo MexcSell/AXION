@@ -83,6 +83,7 @@ import { selfImproveTick } from './selfimprove.ts';
 import { recoverRebootDeploy } from './reboot.ts';
 import type { GuardDeploying, GuardLockInfo } from './reboot.ts';
 import type { CycleScores, SelfImproveCli, SelfImproveEffects } from './selfimprove.ts';
+import type { PopulationCli } from './oneoff.ts';
 import { attackerState, attackRecord, attackSkip, brake, BRAKE_OUTCOME, isReservedAttackName, plantCandidates, runAttack, switchNote } from './attack.ts';
 import type { AttackFileLine, AttackRecord, AttackRun } from './attack.ts';
 import { missingJourneyMarkers } from './outcome.ts';
@@ -125,7 +126,9 @@ export type FinishBody = { outcome: 'completed' | 'failed' | 'needs_owner' | 're
 // ---- host copies of the Task 1/2 shapes (host code does not import server code; evolve2-runner-bodies pins them, D7) ----
 
 /** `config` (Task 2): the stored settings (null: no row → the ceilings, ideas off), thumbs-down revert requests, queued ideas */
-export type CliConfig = { settings: DbSettings | null; revertRequests: { mission: string; commit: string; by: string }[]; queuedIdeas: number };
+export type CliConfig = { settings: DbSettings | null; revertRequests: { mission: string; commit: string; by: string }[]; queuedIdeas: number;
+  /** step 7 (C6): the image has the population commands (bench-results, bench-usage, population-*, selection-record, bench-margin) */
+  population?: boolean };
 /** `signals` (Task 2): the newest run halts and improve missions (no mission text, no member data) */
 export type CliSignals = {
   halts: { scope: string; target: string; halted: boolean; reason: string; at: string }[];
@@ -161,7 +164,7 @@ export type EvolveRunnerStatus = {
  * server/src/cli/evolve-missions.ts through the live image (effects.ts). Exit 1 refusals come back as { ok: false }. Step 4: the
  * bench commands (Task 5, bench.ts) and the self-improvement cycle's (Task 6, selfimprove.ts).
  */
-export interface MissionCli extends BenchCli, SelfImproveCli {
+export interface MissionCli extends BenchCli, SelfImproveCli, PopulationCli {
   /** any failure of the check itself counts as halted (fail closed); also the Settings › Evolution pause */
   halted(): Promise<{ halted: boolean; reason?: string }>;
   recover(): Promise<string[]>;
@@ -258,7 +261,16 @@ export type HistoryEntry = {
      * step 6 (outcome-tick.ts): one outcome check of a live change (outcome kept, reverted, error or skipped, with `rule`, the reason and
      * `uncounted`), the revert it filed (outcome revert_filed, `revertMission`), the brake (outcome brake) or a daily chat check (outcome chat)
      */
-    | 'outcome';
+    | 'outcome'
+    /**
+     * step 7 (oneoff.ts): the one-off go-live work on a bench base (`base`): the margin from the A/A runs (outcome margin, `margin`,
+     * `flips`), a pool join (outcome joined, `version`, the aggregate counts), its end at the one-off cap (outcome ended) and its
+     * completion (outcome done); and the quota courtesy skip of a self-improvement tick (outcome courtesy, once per UTC day). Never
+     * counted as a cycle (P7), never a per-task result
+     */
+    | 'population';
+  /** step 7, on a population line: the promotion margin M and the A/A flips behind it */
+  margin?: number; flips?: number;
   /**
    * step 6 (S6-P2): on every line of an outcome demo (`once --inject-slowdown | --inject-chat-break`), next to `injected: true`: the demo
    * is allowed to go live (never the inject_live alarm) and is always reverted after its measurement

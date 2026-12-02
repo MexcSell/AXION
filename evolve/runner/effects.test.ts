@@ -1492,3 +1492,58 @@ test('mission CLI step 6: outcome <id> and chat-alert (stdin only), file --origi
     { id: 'M-6', title: 't', origin: 'owner', status: 'completed', state: 'live', attempts: 1, failedStep: null, guardReason: null, earlier: [], feedback: [], createdAt: '2026-11-27T00:00:00.000Z', outcome: 'weird' }] });
   assert.deepEqual(ev.map((m) => m.outcome), ['reverted', undefined]);
 });
+
+test('mission CLI step 7 (Task 4a): config passes population: true; bench-results, bench-usage, population-list/-set, selection-record, bench-margin (stdin only, shapes checked)', async () => {
+  const B = 'b'.repeat(40);
+  const run = { id: 'b20261202100000-abcdef', strategyVersion: 2, split: 'train', benchBase: B, state: 'done', purpose: 'aa', solved: 1, total: 2, engineerSeconds: 60,
+    startedAt: '2026-12-02T10:00:00.000Z', endedAt: '2026-12-02T10:30:00.000Z', results: [{ taskId: 't1', solved: true, failedStep: null, engineerSeconds: 30, filesChanged: 1 }] };
+  const member = { version: 2, inPool: true, joinedAt: '2026-12-02T11:00:00.000Z', leftAt: null, leftReason: null, fitness: 0.5, novelty: 1, trainSolved: 1, trainTotal: 2, engineerSeconds: 60 };
+  const answers: Record<string, { code: number; stdout: string }> = {
+    config: { code: 0, stdout: '{"settings":null,"revertRequests":[],"queuedIdeas":0,"population":true}\n' },
+    'bench-results': { code: 0, stdout: `${JSON.stringify({ runs: [run, { ...run, id: 'b20261202110000-abcdef', state: 'raced-out', purpose: 'seed' }] })}\n` },
+    'bench-usage': { code: 0, stdout: '{"weekSeconds":600,"oneOffSeconds":120}\n' },
+    'population-list': { code: 0, stdout: `${JSON.stringify({ members: [member, { version: 'x' }, { ...member, version: 3, inPool: false, leftAt: '2026-12-02T12:00:00.000Z', leftReason: 'evicted', fitness: null, novelty: null, trainSolved: null, trainTotal: null }] })}\n` },
+    'population-set': { code: 0, stdout: '{"ok":true}\n' },
+    'selection-record': { code: 0, stdout: '{"ok":true}\n' },
+    'bench-margin': { code: 0, stdout: '{"margin":3,"flips":3}\n' },
+  };
+  const f = dockerFake((args) => answers[args[args.indexOf('src/cli/evolve-missions.ts') + 1]] ?? { code: 1, stdout: '' });
+  const w = world({ proc: f.proc });
+  const last = () => { const c = f.calls.at(-1)!; return { argv: c.args.slice(c.args.indexOf('src/cli/evolve-missions.ts') + 1), body: c.input === '' ? null : JSON.parse(c.input) }; };
+  assert.equal((await w.fx.missions.config()).population, true);
+  answers.config = { code: 0, stdout: '{"settings":null,"revertRequests":[],"queuedIdeas":0}\n' };
+  assert.equal('population' in (await w.fx.missions.config()), false, 'an older image: no population key');
+  const runs = await w.fx.missions.benchResults({ strategyVersion: 2, benchBase: B, split: 'train' });
+  assert.deepEqual(last(), { argv: ['bench-results'], body: { strategyVersion: 2, benchBase: B, split: 'train' } });
+  assert.deepEqual(runs.map((r) => [r.purpose, r.state, r.results?.length]), [['aa', 'done', 1], ['seed', 'raced-out', 1]]);
+  assert.deepEqual(await w.fx.missions.benchUsage({ benchBase: B }), { weekSeconds: 600, oneOffSeconds: 120 });
+  assert.deepEqual(last(), { argv: ['bench-usage'], body: { benchBase: B } });
+  const members = await w.fx.missions.populationList({ benchBase: B });
+  assert.deepEqual(last(), { argv: ['population-list'], body: { benchBase: B } });
+  assert.deepEqual(members.map((m) => [m.version, m.inPool, m.fitness, m.leftReason]), [[2, true, 0.5, null], [3, false, null, 'evicted']]);
+  const set = { benchBase: B, version: 2, inPool: true, reason: 'one-off: the A/A', fitness: 0.5, novelty: 1, trainSolved: 1, trainTotal: 2, engineerSeconds: 60 };
+  assert.deepEqual(await w.fx.missions.populationSet(set), { ok: true });
+  assert.deepEqual(last(), { argv: ['population-set'], body: set });
+  // only the given numbers are sent (a missing one keeps the stored value)
+  await w.fx.missions.populationSet({ benchBase: B, version: 3, inPool: true, reason: 'r' });
+  assert.deepEqual(last().body, { benchBase: B, version: 3, inPool: true, reason: 'r' });
+  answers['population-set'] = { code: 1, stdout: '{"error":"active_stays"}\n' };
+  assert.deepEqual(await w.fx.missions.populationSet({ ...set, inPool: false }), { ok: false, refusal: { error: 'active_stays' } });
+  const sel = { id: 'b20261202100000-abcdef', benchBase: B, cycleId: 's20261202100000', seed: 's20261202100000', weights: [{ version: 2, fitness: 0.5, novelty: 1, weight: 1 }], chosenVersion: 2, neighbours: [] };
+  assert.deepEqual(await w.fx.missions.selectionRecord(sel), { ok: true });
+  assert.deepEqual(last(), { argv: ['selection-record'], body: sel });
+  assert.deepEqual(await w.fx.missions.benchMargin({ benchBase: B, raiseTo: 3, flips: 3 }), { margin: 3, flips: 3 });
+  assert.deepEqual(last(), { argv: ['bench-margin'], body: { benchBase: B, raiseTo: 3, flips: 3 } });
+  answers['bench-margin'] = { code: 0, stdout: '{"margin":null,"flips":0}\n' };
+  assert.deepEqual(await w.fx.missions.benchMargin({ benchBase: B }), { margin: null, flips: 0 });
+  assert.deepEqual(last().body, { benchBase: B });
+  for (const [cmd, bad, call] of [
+    ['bench-results', '{"runs":{}}', () => w.fx.missions.benchResults({ strategyVersion: 2, benchBase: B, split: 'train' })],
+    ['bench-usage', '{"weekSeconds":-1,"oneOffSeconds":0}', () => w.fx.missions.benchUsage({ benchBase: B })],
+    ['population-list', '{"members":null}', () => w.fx.missions.populationList({ benchBase: B })],
+    ['bench-margin', '{"margin":"3","flips":0}', () => w.fx.missions.benchMargin({ benchBase: B })],
+  ] as const) {
+    answers[cmd] = { code: 0, stdout: `${bad}\n` };
+    await assert.rejects(call(), new RegExp(cmd));
+  }
+});

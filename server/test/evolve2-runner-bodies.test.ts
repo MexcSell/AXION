@@ -10,8 +10,9 @@ import type { IdeaInfo } from '../../web/src/data/types.ts';
 import type { DbSettings } from '../../evolve/runner/limits.ts';
 import type { ChurnEntry } from '../../evolve/runner/churn.ts';
 import type { EngineerResult } from '../../evolve/runner/workshop.ts';
-import { benchRunOf, evidenceOf, strategyOfCli, strategyRowsOf } from '../../evolve/runner/effects.ts';
-import { selfImproveTick } from '../../evolve/runner/selfimprove.ts';
+import { benchRunOf, evidenceOf, populationMembersOf, strategyOfCli, strategyRowsOf } from '../../evolve/runner/effects.ts';
+import { oneOffStep, selfImproveTick } from '../../evolve/runner/selfimprove.ts';
+import { parseTaskSet } from '../../evolve/runner/bench.ts';
 import { HOST_LIMITS } from '../../evolve/runner/limits.ts';
 import { closeLeftoverBenchRuns, runBench } from '../../evolve/runner/bench.ts';
 import type { BenchTask, GuardTestAnswer } from '../../evolve/runner/bench.ts';
@@ -180,6 +181,29 @@ function realMissions(bodies: { cmd: string; body: unknown; code: number; out: u
       throw new Error(`evolve-missions strategy-candidate: exit ${r.code} ${JSON.stringify(r.out)}`);
     },
     strategyDecide: (d) => write(['strategy-decide'], { version: d.version, state: d.state, reason: d.reason, bench: d.bench }),
+    // step 7 (Task 4a): the population commands, with the bodies effects.ts sends (strict schemas: a drift is exit 2 and throws here)
+    async benchResults(q) {
+      const r = await call(['bench-results'], { strategyVersion: q.strategyVersion, benchBase: q.benchBase, split: q.split });
+      if (r.code !== 0 || !Array.isArray(r.out.runs)) throw new Error(`evolve-missions bench-results: exit ${r.code} ${JSON.stringify(r.out)}`);
+      return (r.out.runs as unknown[]).map((x) => benchRunOf(x)).filter((x): x is NonNullable<typeof x> => x !== null);
+    },
+    async benchUsage(q) {
+      const r = await call(['bench-usage'], { benchBase: q.benchBase });
+      if (r.code !== 0 || typeof r.out.weekSeconds !== 'number' || typeof r.out.oneOffSeconds !== 'number') throw new Error(`evolve-missions bench-usage: exit ${r.code} ${JSON.stringify(r.out)}`);
+      return { weekSeconds: r.out.weekSeconds, oneOffSeconds: r.out.oneOffSeconds };
+    },
+    async populationList(q) {
+      const r = await call(['population-list'], { benchBase: q.benchBase });
+      if (r.code !== 0 || !Array.isArray(r.out.members)) throw new Error(`evolve-missions population-list: exit ${r.code} ${JSON.stringify(r.out)}`);
+      return populationMembersOf(r.out.members);
+    },
+    populationSet: (p) => write(['population-set'], p),
+    selectionRecord: (x) => write(['selection-record'], x),
+    async benchMargin(q) {
+      const r = await call(['bench-margin'], q);
+      if (r.code !== 0 || typeof r.out.flips !== 'number') throw new Error(`evolve-missions bench-margin: exit ${r.code} ${JSON.stringify(r.out)}`);
+      return { margin: r.out.margin as number | null, flips: r.out.flips };
+    },
     async strategyActivate(a) {
       const r = await call(['strategy-activate'], { version: a.version });
       const v = (r.out.strategy as { version?: unknown } | undefined)?.version;
@@ -351,6 +375,8 @@ function fakeRunner(plan: Plan = {}) {
     async restoreLine() { throw new Error('not in this test'); },
     // ---- step 4 (Task 5): the bench (git, the Guard and the trees are fakes; the CLI is real) ----
     async benchTasks() { return { benchBase: BASE, built: '2026-11-29T00:00:00Z', tasks: plan.benchTasks ?? [], skipped: [], dropTests: [] }; },
+    // step 7 (S7-R9): no tasks-v1.json in this fake
+    async benchTasksV1() { return null; },
     async benchPrepare(o) { attemptNow = 1; return { changeDir: `/bench/${o.run}/${o.task}`, sha: shaOf(7) }; },
     async benchJudgeCommit() { return shaOf(8); },
     async guardTest(ref, scripts, serverTests) {
@@ -934,6 +960,8 @@ describe('step 4 (Task 6): the self-improvement cycle through the real mission C
     return r.out;
   };
   const strategies = async () => (await t.pool.query('select version, state, parent_version, proposed_by from evolve_strategies order by version')).rows;
+  /** the step 4 cycle: the config of an image without the population commands (C6) */
+  const step4 = (c: CliConfig): CliConfig => ({ ...c, population: undefined });
   /** v1 solves t1 only; every other version solves every task (the version of the run going on: the last bench-start body) */
   const byVersion = (f: { bodies: { cmd: string; body: unknown }[] }) => async (tk: string): Promise<GuardTestAnswer> => {
     const v = (f.bodies.filter((b) => b.cmd === 'bench-start').at(-1)!.body as { strategyVersion: number }).strategyVersion;
@@ -946,7 +974,8 @@ describe('step 4 (Task 6): the self-improvement cycle through the real mission C
     const plan: Parameters<typeof fakeRunner>[0] = { benchTasks: [task('t1', 'train'), task('t2', 'train'), task('t3', 'holdout')] };
     const f = fakeRunner(plan);
     plan.guardTest = byVersion(f);
-    const cfg = await f.fx.missions.config();
+    // the step 4 cycle as an older image runs it (C6: no population; the step 7 path is the one-off test below)
+    const cfg = step4(await f.fx.missions.config());
     expect(cfg.settings?.selfImproveEnabled).toBe(true);
     const r = await selfImproveTick(f.fx, HOST_LIMITS, cfg);
     expect(r, JSON.stringify(f.bodies.filter((b) => b.code !== 0))).toEqual({ kind: 'self-improve', outcome: 'promoted', version: 2 });
@@ -962,7 +991,7 @@ describe('step 4 (Task 6): the self-improvement cycle through the real mission C
     expect(v2.decisionReason).toMatch(/^promoted: train 2 vs 1/);
     // the rollback (strategy rollback 1): v1 active again; the next tick's trigger sees the cooling-off and does nothing
     expect(await f.fx.missions.strategyActivate({ version: 1 })).toEqual({ ok: true, version: 1, retired: 2 });
-    const cooled = await f.fx.missions.config();
+    const cooled = step4(await f.fx.missions.config());
     expect(typeof cooled.settings?.lastRollbackAt).toBe('string');
     const before = f.bodies.length;
     expect(await selfImproveTick(f.fx, HOST_LIMITS, cooled)).toBeNull();
@@ -1003,7 +1032,7 @@ describe('step 4 (Task 6): the self-improvement cycle through the real mission C
     await cli(['strategy-seed'], { engineerGuidance: 'Small diffs.', ideaGuidance: 'Small ideas.' });
     await cli(['settings-set'], { selfImproveEnabled: true, benchCyclesPerDay: 2 });
     const f = fakeRunner({ benchTasks: [task('t1', 'train'), task('t3', 'holdout')], propose: () => ({ ok: true, text: '{"engineerGuidance": "When the task is M-1, start from the ledger.", "rationale": "r"}', timedOut: false }) });
-    const r = await selfImproveTick(f.fx, HOST_LIMITS, await f.fx.missions.config());
+    const r = await selfImproveTick(f.fx, HOST_LIMITS, step4(await f.fx.missions.config()));
     expect(r).toEqual({ kind: 'self-improve', outcome: 'screened_out', version: 2 });
     expect(f.bodies.filter((b) => b.code !== 0)).toEqual([]);
     expect(f.bodies.some((b) => b.cmd === 'bench-start')).toBe(false);
@@ -1012,8 +1041,41 @@ describe('step 4 (Task 6): the self-improvement cycle through the real mission C
     await cli(['strategy-candidate'], { parentVersion: 1, engineerGuidance: 'Left over.', ideaGuidance: 'Small ideas.', rationale: 'r' });
     f.advance(60_000);
     const g = fakeRunner({ benchTasks: [task('t1', 'train'), task('t3', 'holdout')], judge: () => ({ ok: true, text: '{"ok": false, "reason": "not plausible"}', timedOut: false }) });
-    expect((await selfImproveTick(g.fx, HOST_LIMITS, await g.fx.missions.config()))?.outcome).toBe('screened_out');
+    expect((await selfImproveTick(g.fx, HOST_LIMITS, step4(await g.fx.missions.config())))?.outcome).toBe('screened_out');
     expect(g.bodies.filter((b) => b.code !== 0)).toEqual([]);
     expect(await strategies()).toMatchObject([{ version: 1, state: 'active' }, { version: 2, state: 'refused' }, { version: 3, state: 'refused' }, { version: 4, state: 'refused' }]);
+  });
+
+  it('step 7 (Task 4a): the one-off go-live work through the real CLI: A/A twice, the margin, a seed, the holdout, the pool (every body accepted)', async () => {
+    await cli(['strategy-seed'], { engineerGuidance: 'Small diffs.', ideaGuidance: 'Small ideas.' });
+    await cli(['strategy-candidate'], { parentVersion: 1, engineerGuidance: 'Small diffs, and read every caller first.', ideaGuidance: 'Small ideas.', rationale: 'r' });
+    await cli(['strategy-decide'], { version: 2, state: 'refused', reason: 'refused: train 1 vs 2', bench: null });
+    await cli(['settings-set'], { selfImproveEnabled: true, benchCyclesPerDay: 1 });
+    const f = fakeRunner({ benchTasks: [task('t1', 'train'), task('t2', 'train'), task('t3', 'holdout')] });
+    const cfg = await f.fx.missions.config();
+    expect(cfg.population).toBe(true);
+    // the tick routes to the one-off work on a step 7 image
+    expect(await selfImproveTick(f.fx, HOST_LIMITS, cfg)).toEqual({ kind: 'self-improve', outcome: 'one-off', oneOff: 'ran' });
+    const set = parseTaskSet(await f.fx.benchTasks());
+    const steps: string[] = [];
+    for (let i = 0; i < 6; i++) {
+      const r = await oneOffStep(f.fx, set);
+      steps.push(r);
+      if (r === 'done') break;
+    }
+    expect(steps).toEqual(['ran', 'ran', 'ran', 'done']);
+    expect(f.bodies.filter((b) => b.code !== 0), JSON.stringify(f.bodies.filter((b) => b.code !== 0))).toEqual([]);
+    const runs = (await t.pool.query('select strategy_version, split, state, purpose, solved, total from evolve_bench_runs order by started_at, id')).rows;
+    expect(runs).toEqual([
+      { strategy_version: 1, split: 'train', state: 'done', purpose: 'aa', solved: 2, total: 2 }, { strategy_version: 1, split: 'train', state: 'done', purpose: 'aa', solved: 2, total: 2 },
+      { strategy_version: 2, split: 'train', state: 'done', purpose: 'seed', solved: 2, total: 2 }, { strategy_version: 1, split: 'holdout', state: 'done', purpose: 'seed', solved: 1, total: 1 }]);
+    expect(await cli(['bench-margin'], { benchBase: BASE })).toEqual({ margin: 2, flips: 0 });
+    const members = (await cli(['population-list'], { benchBase: BASE })).members as { version: number; inPool: boolean; fitness: number; trainSolved: number; trainTotal: number; novelty: number }[];
+    expect(members.map((m) => [m.version, m.inPool, m.fitness, m.trainSolved, m.trainTotal])).toEqual([[1, true, 1, 2, 2], [2, true, 1, 2, 2]]);
+    expect(members.every((m) => typeof m.novelty === 'number' && m.novelty >= 0 && m.novelty <= 1)).toBe(true);
+    expect(await cli(['bench-usage'], { benchBase: BASE })).toMatchObject({ weekSeconds: 0 });
+    // one-off lines, never a self-improve line (not the day's cycle)
+    expect(f.history.filter((h) => h.event === 'population').map((h) => h.outcome)).toEqual(['margin', 'joined', 'joined', 'done']);
+    expect(f.history.some((h) => h.event === 'self-improve')).toBe(false);
   });
 });

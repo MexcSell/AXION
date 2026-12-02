@@ -1,0 +1,346 @@
+// Evolution step 7 (Task 4a, design §5.2, §5.5, §6; rulings S7-R12, S7-R13, S7-R17, S7-R19): the one-off go-live work on a new bench
+// base, one bench run per idle tick, before any population cycle:
+//   the active's two A/A runs (train, purpose `aa`) → the promotion margin M = nextMargin(flips) (`bench-margin`, raise-only) →
+//   seeding (purpose `seed`): a train run of every version in `strategy-list` that is not a candidate and not the active, newest
+//   first, at most 3, each joining the pool (`population-set`) → one holdout run of the active → the active joins the pool with
+//   its merged A/A result (the last write: the one-off work is over once the margin is set and the active is a pool member).
+// Completion is read from the mission CLI on every call (`bench-margin`, `population-list`, `bench-results`, `bench-cached`),
+// never from runner-history, so a restart continues with the next missing item and never repeats a completed one.
+// The one-off cap (S7-R17): over 150 engineer-minutes of completed `aa`/`seed` runs on the base (`bench-usage` oneOffSeconds), the
+// work ends as it is: one A/A run → its result is the active's, M = 3; none → the active's newest `done` train run, M = 3; versions
+// not yet seeded stay out. A stopped or failed one-off run counts toward the weekly 240 minutes instead (the CLI's bench-usage).
+// S7-R12: after 2 stopped (or failed) runs of one purpose in a UTC day (runner-history), that purpose waits for the next day.
+// Anti-gaming: per-task results are read here only to compute aggregates, flips and the novelty (population.ts); no history
+// line, population reason or log names a task. Everything goes through RunnerEffects; oneOffStep never throws.
+
+import { budgetCheck, flips, mergeAA, membersOf, nextMargin, novelty, outcomeOf, POPULATION, quotaCourtesy, wordSet } from './population.ts';
+import type { Member, TaskOutcome } from './population.ts';
+import { runBench } from './bench.ts';
+import type { BenchOutcome, BenchPurpose, BenchRunRow, BenchTaskSet } from './bench.ts';
+import type { HistoryEntry, RunnerEffects, WriteResult } from './loop.ts';
+import { redactSecrets } from './gates.ts';
+import { storable } from './loop.ts';
+
+// ---- the mission CLI's population commands (MissionCli extends these; effects.ts; only to an image with `population: true`) ----
+
+/** `population-list`'s member (PopulationMemberDto): aggregates only, never a descriptor or a per-task result */
+export type PopulationMember = {
+  version: number; inPool: boolean; joinedAt: string; leftAt: string | null; leftReason: string | null;
+  fitness: number | null; novelty: number | null; trainSolved: number | null; trainTotal: number | null; engineerSeconds: number;
+};
+/** `population-set`: an upsert of one version's row on one base; a number left out keeps its stored value; `reason` 1..300 characters */
+export type PopulationSetBody = {
+  benchBase: string; version: number; inPool: boolean; reason: string;
+  fitness?: number; novelty?: number; trainSolved?: number; trainTotal?: number; engineerSeconds?: number;
+};
+/** `selection-record`: one parent draw (Task 4b) */
+export type SelectionBody = {
+  id: string; benchBase: string; cycleId: string; seed: string;
+  weights: { version: number; fitness: number | null; novelty: number; weight: number }[]; chosenVersion: number; neighbours: number[];
+};
+
+export interface PopulationCli {
+  /** `bench-results`: every `done` and `raced-out` train run of that version on that base, newest first (at most 20), with per-task results */
+  benchResults(q: { strategyVersion: number; benchBase: string; split: 'train' }): Promise<BenchRunRow[]>;
+  /** `bench-usage` (S7-R17): weekSeconds = the last 7 days' cycle/manual runs in any state and aa/seed runs not done; oneOffSeconds = done aa/seed runs on the base */
+  benchUsage(q: { benchBase: string }): Promise<{ weekSeconds: number; oneOffSeconds: number }>;
+  populationList(q: { benchBase: string }): Promise<PopulationMember[]>;
+  /** exit 1 refusals (active_stays, no_such_strategy) come back as { ok: false } */
+  populationSet(p: PopulationSetBody): Promise<WriteResult>;
+  selectionRecord(s: SelectionBody): Promise<WriteResult>;
+  /** `bench-margin`: raise-only (raiseTo 2..4 sent with flips); neither → a read. margin null while unset */
+  benchMargin(q: { benchBase: string; raiseTo?: number; flips?: number }): Promise<{ margin: number | null; flips: number }>;
+}
+
+// ---- the stopped-runs rule (S7-R12) and the quota courtesy (S7-R6) ----
+
+const dayOf = (t: number) => new Date(t).toISOString().slice(0, 10);
+const msg = (e: unknown) => (e instanceof Error ? e.message : String(e));
+
+/**
+ * S7-R12: the bench runs of `purpose` that ended `stopped` or `error` on the UTC day of `now` (runner-history: an end line joined to
+ * its run's start line, which names the purpose). An error counts as well: a run that fails every time must not repeat every tick.
+ */
+export function stoppedToday(h: HistoryEntry[], purpose: BenchPurpose, now: number): number {
+  const day = dayOf(now);
+  const purposeOf = new Map<string, string>();
+  let n = 0;
+  for (const e of h) {
+    if (e.event !== 'bench' || typeof e.run !== 'string') continue;
+    if (e.outcome === 'start') { if (typeof e.purpose === 'string') purposeOf.set(e.run, e.purpose); continue; }
+    if (e.task !== undefined) continue;
+    if ((e.outcome === 'stopped' || e.outcome === 'error') && purposeOf.get(e.run) === purpose && typeof e.at === 'string' && e.at.slice(0, 10) === day) n++;
+  }
+  return n;
+}
+
+/** the runner's own words for Claude 1's usage limit (loop.ts, bench.ts, ideas.ts, selfimprove.ts), which QUOTA_PATTERNS does not match */
+const RUNNER_QUOTA = /usage limit was reached/i;
+
+/**
+ * S7-R6: the quota courtesy: no self-improvement bench run within 24 h of a usage-limit error on the account. population.ts's
+ * quotaCourtesy (the CLI's and the API's own error texts), plus the lines the runner writes itself: an idea line with outcome
+ * `quota`, a requeued change, any reason with "usage limit was reached". The newest such text, or null. The courtesy's own
+ * `population` lines never count (they would extend it forever).
+ */
+export function courtesyOf(h: HistoryEntry[], now: number): string | null {
+  const lines = h.filter((e) => e.event !== 'population');
+  const known = quotaCourtesy(lines, now);
+  if (known !== null) return known;
+  let best: { at: number; text: string } | null = null;
+  for (const e of lines) {
+    const at = Date.parse(e.at);
+    if (!Number.isFinite(at) || at <= now - POPULATION.quotaCourtesyMs) continue;
+    const hit = (e.event === 'idea' && e.outcome === 'quota') || (e.event === 'end' && e.outcome === 'requeued') || (typeof e.reason === 'string' && RUNNER_QUOTA.test(e.reason));
+    if (hit && (!best || at >= best.at)) best = { at, text: e.reason ?? 'Claude 1\'s usage limit was reached' };
+  }
+  return best ? best.text : null;
+}
+
+/** the courtesy line's reason: never a quota text itself (isQuotaError false, no "usage limit was reached"), so it cannot extend the courtesy */
+export const COURTESY_REASON = 'quota courtesy: Claude 1 hit its limit less than 24 h ago; no self-improvement bench run until a day has passed (live chat recovers first)';
+
+/** one log line per key per UTC day (the tick runs every 30 s; a waiting state must not flood the journal) */
+const logged = new WeakMap<RunnerEffects, Map<string, string>>();
+export function onceADay(fx: RunnerEffects, key: string, text: string): void {
+  const day = dayOf(fx.now());
+  const m = logged.get(fx) ?? new Map<string, string>();
+  logged.set(fx, m);
+  if (m.get(key) === day) return;
+  m.set(key, day);
+  fx.log(text);
+}
+
+// ---- scores (aggregates out of per-task results; nothing here leaves the runner but counts, flips and the novelty) ----
+
+type Score = { perTask: Map<string, boolean>; behaviour: Map<string, TaskOutcome>; engineerSeconds: number; how: string };
+
+const perTaskOf = (r: BenchRunRow): Map<string, boolean> => new Map((r.results ?? []).map((x) => [x.taskId, x.solved]));
+const behaviourOfRun = (r: BenchRunRow): Map<string, TaskOutcome> => new Map((r.results ?? []).map((x) => [x.taskId, outcomeOf(x)]));
+const scoreOfRun = (r: BenchRunRow, how: string): Score => ({ perTask: perTaskOf(r), behaviour: behaviourOfRun(r), engineerSeconds: r.engineerSeconds, how });
+
+/** S7-R13: the active's train result is the merge of its two A/A runs (solved in either); the behaviour: solved, else the newer run's outcome */
+function scoreOfAA(newer: BenchRunRow, older: BenchRunRow): Score {
+  const perTask = mergeAA(perTaskOf(newer), perTaskOf(older));
+  const nb = behaviourOfRun(newer);
+  const behaviour = new Map<string, TaskOutcome>([...perTask].map(([id, ok]) => [id, ok ? 'solved' : nb.get(id) ?? 'other']));
+  return { perTask, behaviour, engineerSeconds: Math.round((newer.engineerSeconds + older.engineerSeconds) / 2), how: 'its two A/A runs merged' };
+}
+
+const sameIds = (r: BenchRunRow, ids: string[]): boolean => {
+  if (!r.results || r.results.length !== ids.length) return false;
+  const got = r.results.map((x) => x.taskId).sort();
+  return got.every((x, i) => x === ids[i]);
+};
+
+// ---- the one-off step ----
+
+export type OneOffResult = 'done' | 'ran' | 'stopped' | 'skipped';
+
+/** the bases whose one-off work this runner saw done (in memory: after a restart it is read again from the CLI) */
+const doneBases = new WeakMap<RunnerEffects, Set<string>>();
+/** a purpose waiting for the next UTC day (S7-R12), so a waiting tick reads no CLI */
+const waitingDay = new WeakMap<RunnerEffects, { base: string; day: string }>();
+
+/**
+ * what this runner already knows about the one-off work on `base` without asking the CLI: `done`, `waiting` (until the next UTC
+ * day, S7-R12) or null (unknown: oneOffStep reads the CLI). The tick uses it to skip the bench-stop checks on an idle tick.
+ */
+export function oneOffKnown(fx: RunnerEffects, base: string): 'done' | 'waiting' | null {
+  if (doneBases.get(fx)?.has(base)) return 'done';
+  const w = waitingDay.get(fx);
+  return w && w.base === base && w.day === dayOf(fx.now()) ? 'waiting' : null;
+}
+
+/**
+ * One call = at most one bench run of the next missing one-off item on `set`'s base (see the header). 'done': the one-off work is
+ * over (finished, or ended at the cap) and the cycle may start; 'ran': a run completed; 'stopped': a run started and did not
+ * complete (stopped or failed); 'skipped': nothing could run now (the stopped-runs rule, a CLI failure, no active strategy).
+ * Done once the margin is set and the active is a pool member: a later version, a promoted active without A/A runs, an aged
+ * holdout or a trimmed history never reopens it. Never throws.
+ */
+export async function oneOffStep(fx: RunnerEffects, set: BenchTaskSet): Promise<OneOffResult> {
+  const base = set.benchBase;
+  const known = oneOffKnown(fx, base);
+  if (known !== null) return known === 'done' ? 'done' : 'skipped';
+  const secrets = await fx.secrets().catch(() => [] as string[]);
+  const red = (s: string) => storable(secrets.length ? redactSecrets(s, secrets) : s);
+  const log = (m: string) => fx.log(`one-off ${base.slice(0, 12)}: ${red(m).slice(0, 400)}`);
+  const line = (e: Omit<HistoryEntry, 'at' | 'event' | 'base'>) => fx.appendHistory({ event: 'population', base, ...e })
+    .catch((x: unknown) => log(`the history line failed (${msg(x).slice(0, 160)})`));
+  const markDone = () => { const s = doneBases.get(fx) ?? new Set<string>(); s.add(base); doneBases.set(fx, s); };
+  const trainIds = set.tasks.filter((t) => t.split === 'train').map((t) => t.id).sort();
+  const holdoutTotal = set.tasks.filter((t) => t.split === 'holdout').length;
+  const N = trainIds.length;
+  try {
+    if (N === 0) { log('the task set has no train task; nothing to do'); return 'skipped'; }
+    const activeRaw = await fx.missions.strategyActive();
+    if (!activeRaw) { log('the database holds no active strategy'); return 'skipped'; }
+    const active = { version: activeRaw.version, engineerGuidance: activeRaw.engineerGuidance };
+    let margin = await fx.missions.benchMargin({ benchBase: base });
+    const members = await fx.missions.populationList({ benchBase: base });
+    const has = (v: number) => members.some((m) => m.version === v);
+    // the terminal state: the margin set (the A/A is over) and the active a pool member (its join is the one-off's last write)
+    if (margin.margin !== null && has(active.version)) { markDone(); return 'done'; }
+
+    const list = await fx.missions.strategyList();
+    const h = await fx.readHistory();
+    const usage = await fx.missions.benchUsage({ benchBase: base });
+    const over = budgetCheck({ ...usage, oneOff: true });
+    const cache = new Map<number, BenchRunRow[]>();
+    /** the complete train runs (done, every train task judged) of v on this base, newest first */
+    const runsOf = async (v: number): Promise<BenchRunRow[]> => {
+      const hit = cache.get(v);
+      if (hit) return hit;
+      const rs = membersOf(await fx.missions.benchResults({ strategyVersion: v, benchBase: base, split: 'train' }), base)
+        .filter((r) => r.strategyVersion === v && r.split === 'train' && r.state === 'done' && sameIds(r, trainIds))
+        .sort((a, b) => Date.parse(b.startedAt) - Date.parse(a.startedAt));
+      cache.set(v, rs);
+      return rs;
+    };
+    const activeRuns = await runsOf(active.version);
+    const aa = activeRuns.filter((r) => r.purpose === 'aa').slice(0, 2);
+    const activeScore = (): Score | null => (aa.length >= 2 ? scoreOfAA(aa[0], aa[1]) : aa.length === 1 ? scoreOfRun(aa[0], 'its one A/A run')
+      : activeRuns.length > 0 ? scoreOfRun(activeRuns[0], 'its newest done train run') : null);
+
+    /** the margin from the two A/A runs' flips (raise-only, S7-R13), or M = 3 when the cap ended the A/A (S7-R17) */
+    const writeMargin = async (f: number | null): Promise<boolean> => {
+      const raiseTo = f === null ? 3 : nextMargin(f, margin.margin);
+      try {
+        margin = await fx.missions.benchMargin({ benchBase: base, raiseTo, flips: f ?? 0 });
+      } catch (e) { log(`bench-margin failed (${msg(e).slice(0, 200)}); tried again at the next call`); return false; }
+      await line({ outcome: 'margin', version: active.version, margin: margin.margin ?? raiseTo, flips: f ?? 0,
+        reason: f === null ? 'the one-off cap ended the A/A: M = 3 (S7-R17)' : `${f} of ${N} train tasks flipped between the two A/A runs: M = ${raiseTo}` });
+      log(`the margin is ${margin.margin ?? raiseTo} (${f === null ? 'the cap ended the A/A' : `${f} flips`})`);
+      return true;
+    };
+
+    /** S7-R10: the novelty of `version` against the archive so far (the pool rows, the active, the joiner); text and behaviour; null when unknown */
+    const noveltyOf = async (version: number, score: Score): Promise<number | null> => {
+      const versions = [...new Set([...members.map((m) => m.version), active.version, version])];
+      const archive: Member[] = [];
+      for (const v of versions) {
+        const s = list.find((x) => x.version === v);
+        if (!s) continue;
+        let behaviour: Map<string, TaskOutcome> | null;
+        if (v === version) behaviour = score.behaviour;
+        else if (v === active.version) behaviour = activeScore()?.behaviour ?? null;
+        else { const rs = await runsOf(v); behaviour = rs.length > 0 ? behaviourOfRun(rs[0]) : null; }
+        archive.push({ version: v, parent: null, text: wordSet(s.engineerGuidance), behaviour, fitness: null, engineerSeconds: null, inPool: true, joinedAt: null, active: v === active.version });
+      }
+      const me = archive.find((m) => m.version === version);
+      if (!me) return null;
+      const n = novelty(me, archive, trainIds);
+      return Number.isFinite(n) ? Math.min(1, Math.max(0, n)) : null;
+    };
+
+    /** a pool join with the aggregates (fitness = solved / N) and the novelty; true when the CLI took it */
+    const join = async (version: number, score: Score | null, reason: string): Promise<boolean> => {
+      const body: PopulationSetBody = { benchBase: base, version, inPool: true, reason: red(reason).slice(0, 300) || 'one-off' };
+      let solved: number | undefined;
+      if (score) {
+        solved = trainIds.filter((id) => score.perTask.get(id) === true).length;
+        body.fitness = solved / N;
+        body.trainSolved = solved;
+        body.trainTotal = N;
+        body.engineerSeconds = Math.max(0, Math.round(score.engineerSeconds));
+        const nv = await noveltyOf(version, score);
+        if (nv !== null) body.novelty = nv;
+      }
+      const w = await fx.missions.populationSet(body);
+      if (!w.ok) { log(`population-set v${version} was refused (${w.refusal.error})`); return false; }
+      members.push({ version, inPool: true, joinedAt: new Date(fx.now()).toISOString(), leftAt: null, leftReason: null, fitness: body.fitness ?? null,
+        novelty: body.novelty ?? null, trainSolved: body.trainSolved ?? null, trainTotal: body.trainTotal ?? null, engineerSeconds: body.engineerSeconds ?? 0 });
+      await line({ outcome: 'joined', version, ...(solved !== undefined ? { solved, total: N } : {}), reason: body.reason });
+      log(`v${version} joined the pool (${solved !== undefined ? `train ${solved}/${N}` : 'no train result'})`);
+      return true;
+    };
+    const joinActive = async (why: string): Promise<boolean> => {
+      const s = activeScore();
+      return join(active.version, s, `one-off: the active strategy, ${s ? s.how : 'no train result on this base yet'}${why}`);
+    };
+    /** S7-R12: a purpose with 2 stopped or failed runs today waits for the next day */
+    const waits = (p: BenchPurpose): boolean => {
+      const n = stoppedToday(h, p, fx.now());
+      if (n < POPULATION.stoppedPerPurposePerDay) return false;
+      waitingDay.set(fx, { base, day: dayOf(fx.now()) });
+      onceADay(fx, `one-off-wait-${p}`, `one-off ${base.slice(0, 12)}: waits for tomorrow: ${n} ${p} runs stopped or failed today (at most ${POPULATION.stoppedPerPurposePerDay} per purpose, S7-R12)`);
+      return true;
+    };
+    const notDone = (what: string, r: BenchOutcome): OneOffResult => {
+      log(`${what} ${r.kind === 'error' ? `failed: ${r.text}` : r.kind}; it runs again in a later idle tick`);
+      return 'stopped';
+    };
+    const targets = list.filter((s) => s.state !== 'candidate' && s.version !== active.version).sort((a, b) => b.version - a.version).slice(0, 3);
+
+    // ---- the A/A's margin, once both runs exist ----
+    if (margin.margin === null && aa.length >= 2) await writeMargin(flips(perTaskOf(aa[0]), perTaskOf(aa[1])));
+
+    // ---- the one-off cap (S7-R17): the work ends as it is ----
+    if (over !== null) {
+      if (margin.margin === null && !(await writeMargin(null))) return 'skipped';
+      for (const t of targets) {
+        if (has(t.version)) continue;
+        const rs = await runsOf(t.version);
+        if (rs.length > 0) await join(t.version, scoreOfRun(rs[0], 'seeded before the one-off cap'), `one-off seeding: v${t.version}, its train run on this base`);
+      }
+      if (!has(active.version) && !(await joinActive(' (the one-off cap ended the work)'))) return 'skipped';
+      await line({ outcome: 'ended', reason: red(`the one-off work ended at its cap: ${over}; versions not seeded stay out of the pool`).slice(0, 300) });
+      log(`ended at the cap (${over})`);
+      markDone();
+      return 'done';
+    }
+
+    // ---- the A/A: two train runs of the active (purpose aa) ----
+    if (margin.margin === null) {
+      if (waits('aa')) return 'skipped';
+      const r = await runBench(fx, { strategy: active, split: 'train', purpose: 'aa' });
+      if (r.kind !== 'done') return notDone(`the active v${active.version}'s A/A run ${aa.length + 1}`, r);
+      if (aa.length === 1) await writeMargin(flips(perTaskOf(aa[0]), r.perTask));
+      return 'ran';
+    }
+
+    // ---- seeding: the train runs (newest first, at most 3); a version with a complete train run here joins without a new run ----
+    for (const t of targets) {
+      if (has(t.version)) continue;
+      const rs = await runsOf(t.version);
+      if (rs.length > 0) {
+        if (!(await join(t.version, scoreOfRun(rs[0], 'its train run'), `one-off seeding: v${t.version}, its train run on this base`))) return 'skipped';
+        continue;
+      }
+      if (waits('seed')) return 'skipped';
+      const r = await runBench(fx, { strategy: { version: t.version, engineerGuidance: t.engineerGuidance }, split: 'train', purpose: 'seed' });
+      if (r.kind !== 'done') return notDone(`the seeding run of v${t.version}`, r);
+      const score: Score = { perTask: r.perTask, behaviour: new Map(), engineerSeconds: r.engineerSeconds, how: 'its seeding run' };
+      // the run's per-task outcomes for the behaviour (read back: runBench returns solved/unsolved only)
+      cache.delete(t.version);
+      const back = (await runsOf(t.version))[0];
+      if (back) score.behaviour = behaviourOfRun(back);
+      else score.behaviour = new Map([...r.perTask].map(([id, ok]) => [id, ok ? 'solved' : 'other']));
+      await join(t.version, score, `one-off seeding: v${t.version}, a train run on this base`);
+      return 'ran';
+    }
+
+    // ---- the active's holdout (purpose seed), then the active joins: the last write ----
+    let ran = false;
+    if (holdoutTotal > 0) {
+      let cached = null;
+      try { cached = await fx.missions.benchCached({ strategyVersion: active.version, split: 'holdout', benchBase: base, maxAgeDays: 7 }); } catch (e) { log(`bench-cached failed (${msg(e).slice(0, 160)})`); }
+      const have = cached !== null && cached.state === 'done' && cached.strategyVersion === active.version && cached.benchBase === base && cached.split === 'holdout' && cached.total === holdoutTotal;
+      if (!have) {
+        if (waits('seed')) return 'skipped';
+        const r = await runBench(fx, { strategy: active, split: 'holdout', purpose: 'seed' });
+        if (r.kind !== 'done') return notDone(`the active v${active.version}'s holdout run`, r);
+        ran = true;
+      }
+    }
+    if (!(await joinActive(''))) return ran ? 'ran' : 'skipped';
+    await line({ outcome: 'done', reason: `the one-off work is done: the margin is ${margin.margin}, the pool holds ${members.filter((m) => m.inPool).length} strategies` });
+    log('done');
+    markDone();
+    return ran ? 'ran' : 'done';
+  } catch (e) {
+    log(`not finished: ${msg(e).slice(0, 300)}; tried again at the next idle tick`);
+    return 'skipped';
+  }
+}

@@ -27,6 +27,7 @@
 
 import { randomBytes } from 'node:crypto';
 import { gates } from './gates.ts';
+import { racedOut } from './population.ts';
 import { capGuidance } from './strategy.ts';
 import { effectiveLimits } from './limits.ts';
 import { claimsToday, stopReason } from './loop.ts';
@@ -39,7 +40,13 @@ import { isScriptTestPath, isServerTestPath, isTestPath } from '../guard/test-ru
 // ---- the task set (evolve/bench/tasks.json) ----
 
 export type BenchSplit = 'train' | 'holdout';
-export type BenchPurpose = 'cycle' | 'manual';
+/**
+ * step 7: `aa` (the active's two A/A runs at go-live, S7-R13) and `seed` (seeding the pool, §5.5) obey the self-improvement
+ * switch and the stop reasons like `cycle`, never the manual cap (S7-R11)
+ */
+export type BenchPurpose = 'cycle' | 'manual' | 'aa' | 'seed';
+/** the purposes a self-improvement tick starts (the switch stops them; a manual run does not need it on) */
+export const SELF_IMPROVE_PURPOSES: readonly BenchPurpose[] = ['cycle', 'aa', 'seed'];
 export type BenchTask = {
   /** t<mission number>[-<mission number>…] (a same-file stack is one task, S4-R13) */
   id: string;
@@ -176,7 +183,8 @@ export interface BenchCli {
   /** `bench-start`: exit 1 refusals (cap with its count, run_exists, no_such_strategy) come back as { ok: false } */
   benchStart(b: { id: string; strategyVersion: number; split: BenchSplit; benchBase: string; purpose: BenchPurpose }): Promise<WriteResult>;
   benchResult(r: { runId: string; taskId: string; solved: boolean; failedStep: string | null; engineerSeconds: number; filesChanged: number }): Promise<WriteResult>;
-  benchEnd(e: { runId: string; state: 'done' | 'stopped' | 'error'; solved: number; total: number; engineerSeconds: number }): Promise<WriteResult>;
+  /** step 7: `raced-out` (S7-R11) only to an image whose `config` reports population: true (only a raced run ends so) */
+  benchEnd(e: { runId: string; state: 'done' | 'stopped' | 'error' | 'raced-out'; solved: number; total: number; engineerSeconds: number }): Promise<WriteResult>;
   /** `bench-count-today`: runs of that purpose started since UTC midnight, whatever their state */
   benchCountToday(purpose: BenchPurpose): Promise<number>;
   /** `bench-cached` (Task 6): the newest `done` run of that strategy, split and base within maxAgeDays (≤ 7), or null */
@@ -214,6 +222,11 @@ export type BenchOutcome =
   | { kind: 'done'; solved: number; total: number; engineerSeconds: number; perTask: Map<string, boolean>;
       /** the run's id (Task 6: the strategy-decide bench's runIds) */
       run?: string }
+  /**
+   * step 7 (S7-R16): a raced child's train run stopped early because even solving every remaining task could no longer reach
+   * the bar; `total` is the train total (the decision counts it as a full result), `perTask` holds the judged tasks only
+   */
+  | { kind: 'raced-out'; solved: number; total: number; engineerSeconds: number; perTask: Map<string, boolean>; run: string }
   | { kind: 'stopped' } | { kind: 'error'; text: string };
 
 const msg = (e: unknown) => (e instanceof Error ? e.message : String(e));
@@ -240,7 +253,8 @@ export async function benchStopReason(fx: RunnerEffects, purpose?: BenchPurpose)
   }
   if (cfg.settings?.paused) return `paused in Settings › Evolution: ${String(cfg.settings.pauseReason ?? 'no reason given').slice(0, 160)}`;
   // m1: a cycle's run also stops when self-improvement is switched off (absent = off); a manual run does not need it on
-  if (purpose === 'cycle' && (cfg.settings as { selfImproveEnabled?: unknown } | null)?.selfImproveEnabled !== true) return 'self-improvement was switched off';
+  // step 7 (S7-R11): so do the one-off runs (aa, seed)
+  if (purpose !== undefined && SELF_IMPROVE_PURPOSES.includes(purpose) && (cfg.settings as { selfImproveEnabled?: unknown } | null)?.selfImproveEnabled !== true) return 'self-improvement was switched off';
   let c: { claimable: boolean; halted?: string };
   try { c = await fx.missions.claimable(); } catch (e) { return `the claimable check failed (${msg(e).slice(0, 160)})`; }
   if (c.halted !== undefined) return `a run halt is active (${c.halted.slice(0, 160)})`;
@@ -294,6 +308,11 @@ type TaskAnswer = { kind: 'result'; r: TaskResult } | { kind: 'stop'; why: strin
 
 /** Step 4.1 (F3): a self-improvement cycle's wall-time limit: at or past `at` (fx.now()) no bench run starts and no further task runs */
 export type BenchDeadline = { at: number; reason: string };
+/** step 7 (S7-R16): race a child's train run against the active's train score (racedOut after each task) */
+export type BenchRace = { trainTotal: number; activeSolved: number };
+export type BenchRunOptions = { strategy: { version: number; engineerGuidance: string }; split: BenchSplit; purpose: BenchPurpose; deadline?: BenchDeadline;
+  /** step 7: only for a child's train run (never aa or seed: those are full scores) */
+  race?: BenchRace };
 
 /**
  * One bench run of `o.split` with `o.strategy`'s engineer guidance. Never throws. `done` only when every task of the split
@@ -301,7 +320,7 @@ export type BenchDeadline = { at: number; reason: string };
  * cycle's run only); `error` for anything that makes the score unusable (no task set, a refused bench-start, a Guard error, a
  * runner error).
  */
-export async function runBench(fx: RunnerEffects, o: { strategy: { version: number; engineerGuidance: string }; split: BenchSplit; purpose: BenchPurpose; deadline?: BenchDeadline }): Promise<BenchOutcome> {
+export async function runBench(fx: RunnerEffects, o: BenchRunOptions): Promise<BenchOutcome> {
   try {
     return await benchRun(fx, o);
   } catch (e) {
@@ -311,7 +330,7 @@ export async function runBench(fx: RunnerEffects, o: { strategy: { version: numb
   }
 }
 
-async function benchRun(fx: RunnerEffects, o: { strategy: { version: number; engineerGuidance: string }; split: BenchSplit; purpose: BenchPurpose; deadline?: BenchDeadline }): Promise<BenchOutcome> {
+async function benchRun(fx: RunnerEffects, o: BenchRunOptions): Promise<BenchOutcome> {
   const secrets = await fx.secrets().catch(() => [] as string[]);
   if (secrets.length === 0) return { kind: 'error', text: 'the runner could not read its secrets (secrets/*.env); no bench without redaction' };
   const red = (s: string) => capGuidance(s, secrets);
@@ -337,7 +356,7 @@ async function benchRun(fx: RunnerEffects, o: { strategy: { version: number; eng
   const perTask = new Map<string, boolean>();
   const hist = (e: Omit<HistoryEntry, 'at' | 'event' | 'run'>) => fx.appendHistory({ event: 'bench', run, ...e });
   /** the end: bench-end first, then the end line (a bench-end that throws leaves the run open for the next start's sweep) */
-  const end = async (state: 'done' | 'stopped' | 'error', reason: string): Promise<boolean> => {
+  const end = async (state: 'done' | 'stopped' | 'error' | 'raced-out', reason: string): Promise<boolean> => {
     try {
       const r = await fx.missions.benchEnd({ runId: run, state, solved: totals.solved, total: totals.total, engineerSeconds: Math.round(totals.seconds) });
       if (!r.ok) fx.log(`bench run ${run}: bench-end refused (${r.refusal.error})`);
@@ -388,6 +407,15 @@ async function benchRun(fx: RunnerEffects, o: { strategy: { version: number; eng
       if (o.split === 'holdout') await hist({ outcome: 'progress', solved: totals.solved, total: totals.total, seconds: Math.round(totals.seconds) });
       else await hist({ task: t.id, outcome: r.solved ? 'solved' : 'unsolved', seconds: r.engineerSeconds, ...(r.failedStep ? { reason: r.failedStep } : {}) });
       perTask.set(t.id, r.solved);
+      // step 7 (S7-R16): a raced child stops once the bar is out of reach (the reason holds counts only, never a task id)
+      const remaining = tasks.length - totals.total;
+      if (o.race && remaining > 0 && racedOut(totals.solved, remaining, o.race.trainTotal, o.race.activeSolved)) {
+        const bar = Math.min(Math.ceil(0.5 * o.race.trainTotal), o.race.activeSolved - 2);
+        if (!(await end('raced-out', `raced out: ${totals.solved} solved with ${remaining} left can no longer reach ${bar} of ${o.race.trainTotal}`))) {
+          return { kind: 'error', text: 'bench-end raced-out failed; the run is not used' };
+        }
+        return { kind: 'raced-out', solved: totals.solved, total: o.race.trainTotal, engineerSeconds: Math.round(totals.seconds), perTask, run };
+      }
     }
     if (!(await end('done', `${totals.solved} of ${totals.total} solved`))) return { kind: 'error', text: 'bench-end done failed; the run is not used' };
     return { kind: 'done', solved: totals.solved, total: totals.total, engineerSeconds: Math.round(totals.seconds), perTask, run };
