@@ -98,3 +98,16 @@
 - Commits: e2c1e128 (S7-R22 + tests), a4fa70de (merge evolve/main a4edbc39, M-233 read: web-only), c5a1cd9e (regression list +6: M-227..M-231, M-233), d48a3759 (review minors). Review (sonnet): approve, 3 minors applied. node 948/948 (runner 636+), tsc server+web clean; no server/shared change since ff8057ee.
 - 17:34:11Z runner paused by me (idle moment). Staged incoming/step7-r22 = d48a3759 (base = live a4edbc39). Owner: stop + install + approved deploy + start, then resume + clear-courtesy + ideas off.
 - Step 7 control: session axion-a8 handed step 7 to this session (17:4xZ); it does not touch branch/runner/Guard.
+
+## 2026-12-02 evening: the one-off on live, cycles per day
+- 18:08Z owner ran the S7-R22 block: installed d48a3759, deploy live 18:08:17Z, resume, courtesy-cleared 18:08:19Z, ideas off.
+- One-off: A/A 5/14 and 6/14, 3 flips, M = 3 (19:24Z); v1 seeded 7/14 (novelty 0.68), v3 6/14 (0.51); active holdout from 20:46Z. ~98 of 150 one-off engineer-min used before the holdout.
+- Found: the 00:00Z cycle s20261202000023 (usage-limit error) counts as 2026-12-02's cycle (cyclesToday counts any outcome); benchCyclesPerDay was 1, and `self-improve --now` refuses at the stored per-day number (the report's "2 with --now" was wrong; the ceiling 2 is the setting's max).
+- Ruling: at the owner's explicit instruction ("You should set it to 2", after their UI attempt with 3 saved nothing; the control's max is 2) I set benchCyclesPerDay = 2 at 21:03:06Z through the live image's own `evolve-missions settings-set` (audited admin write, schema-validated), not a raw DB write — why: cycles 1 and 2 can run tonight (cycle 1 after the one-off, cycle 2 after 00:00Z) — cost if wrong: more bench load on TOKEN1 tonight; set back to 1 at close.
+- Collector fix 24e30b3e: per-task bench outcomes are solved/unsolved.
+- 21:15Z owner: "Cycle 1 must be completed quickly. If you can parallelize cycle 2, immediately. Eliminate waiting time. Remove the time limit. if not interfering with task performance."
+- Ruling: no parallel bench tasks or parallel cycles — why: each task ends in a Guard test (one lock), M = 3 was measured on serial runs, and parallel runs double the load on TOKEN1 — cost if wrong: cycle 1 takes its ~40 min.
+- Ruling S7-R23 (ff79171f): cyclesToday ignores a cycle whose lines are exactly its start and one error with a usage-limit reason (isUsageLimitReason = QUOTA_PATTERNS or the runner's "usage limit was reached"): it cost no engineer time — why: the 00:00Z cycle s20261202000023 took today's first slot and held cycle 2 until 00:00Z — cost if wrong: after the owner clears the courtesy, the day can hold one more cycle. The in-memory per-process count (started) still counts such a cycle until the runner restarts (conservative). Tests: selfimprove 68/68, runner 636/636, bench/guard/outcomes 312/312. On live history the new count for 2026-12-02 is 1 (was 2).
+- 22:35Z cycle 2 s20261202215636: v1 drawn of v1–v4, neighbours v2, v3; child v5 4/14, refused (0 wins, 3 losses), turned away (3 behind, novelty 0.49 vs median 0.48, fitness 0.29).
+- 22:36:38Z benchCyclesPerDay back to 1 (settings-set, as at 21:03).
+- Exit check 1-7 passed; evidence web/docs/evolve/step7-evidence/exit-check.md. Report final.

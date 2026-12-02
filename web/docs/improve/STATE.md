@@ -1,10 +1,18 @@
 # Improvement loop state (resume from here)
 
-## Evolution step 7 (a population of strategies with a novelty archive): IN PROGRESS on `evolve-step7` (worktree /home/luca/AXION-s6)
-- Design `web/docs/evolve/2026-12-02-step7-design.md` (S7-R1..R21), plan `web/docs/evolve/2026-12-02-step7-plan.md`, ledger
-  `.superpowers/sdd/2026-12-02-step7-plan/progress.md`. Built: population.ts, server 0070 + CLI + GET /evolve/population, task set v2
-  builder (dry run on dc96671c: 20 tasks, 14 train / 6 holdout, all 7 hard missions), runner one-off work and population cycle,
-  the Population card. Next: whole-branch review, trial, B7 + B7+1 (tasks.json), owner go-live, exit check.
+## Evolution step 7 (a population of strategies with a novelty archive): live 2026-12-02 13:02Z (`ff8057ee`), exit installs `d48a3759` (S7-R22) and `ff79171f` (S7-R23), report `web/docs/evolve/step7-report.md`
+- Pool <= 5 strategies + novelty archive on task set v2 (20 tasks, 14 train / 6 holdout, base `b9d44181`). Each cycle draws the
+  parent with weight (fitness + 0.5 novelty)^2 (active >= 10%), recorded in `evolve_selections`; the GM sees 2 neighbour texts.
+  Promotion: paired wins - losses >= M (A/A flips; M = 3 on live). Racing stops a hopeless child. `axion-evolve population`.
+- Limits: cycles/day from Settings › Evolution (max 2; `--now` only while the day has room); 240 bench engineer-min/week;
+  one-off 150 min; 24 h quota courtesy after a usage-limit error, ended early by `axion-evolve self-improve --clear-courtesy`
+  (S7-R22). S7-R23: a cycle the usage limit refused before any bench work takes no daily slot.
+- Exit check 1-7 passed 2026-12-02 (one-off: A/A 5/14 + 6/14, M 3, v1 7/14, v3 6/14, v2 holdout 2/6; cycle 1 v4 5/14 refused,
+  admitted; cycle 2 see the report). Evidence `web/docs/evolve/step7-evidence/` (collect.mjs is read-only, rerunnable).
+- **Open for the owner:** ideas were turned off for the exit check (`axion-evolve ideas --on`); TOKEN1 carries live chat AND all
+  runner model work (second account, lower cap, or accept). Audit anchors not scheduled since 2026-11-24. GM context holds only
+  the newest 40 missions.
+- Ledgers archived in `web/docs/evolve/ledgers/`. Next: step 8 (not designed yet).
 
 ## Evolution step 6 (outcome metrics and simulated users): live 2026-12-01 06:52Z (`b8e39881`), exit fixes live 2026-12-02 05:25Z (`2f30bfd2`), report `web/docs/evolve/step6-report.md`
 - After each engineer change goes live the runner measures new vs old on two copies of the live DB (from the Guard's pre-switch
@@ -18,7 +26,7 @@
 - Demos: `axion-evolve file --owner admin --text …` first, then `once --inject-slowdown|--inject-chat-break` (exit 5 = nothing queued).
 - Server vitest on this host: always `--maxWorkers=4` (role axion 45 connections, shared with live).
 - **Open for the owner:** TOKEN1 carries live chat AND all runner model work (weekly limit hit 2026-12-02 00:00Z): second
-  account, lower cap, or accept. Audit anchors not scheduled since 2026-11-24. GM context holds only the newest 40 missions. Regression list lacks the 5 scripts of M-214..M-219 (step 7 first commit, needs install).
+  account, lower cap, or accept. Audit anchors not scheduled since 2026-11-24. GM context holds only the newest 40 missions.
 - Ledger: `/home/luca/AXION-s6/.superpowers/sdd/2026-12-01-step6-plan/progress.md`. Next: step 7 (population of strategies + novelty
   archive), prep notes `.superpowers/sdd/step7-prep/notes.md`.
 

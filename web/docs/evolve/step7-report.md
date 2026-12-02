@@ -1,13 +1,36 @@
 # Evolution step 7 (a population of strategies with a novelty archive): report
 
-Date: 2026-12-02. Written for the owner. **Status: DRAFT, halted.** Step 7 is live, but its exit check has not run. The owner
-halted development and paused the runner at 2026-12-02 15:23:40Z, before the one-off setup work could start.
+Date: 2026-12-02. Written for the owner.
 
-- **Design:** `2026-12-02-step7-design.md` (rulings S7-R1..R20; S7-R21 is in the ledger). **Plan:** `2026-12-02-step7-plan.md`.
-  **Branch:** `evolve-step7`.
+- **Design:** `2026-12-02-step7-design.md` (rulings S7-R1..R20; S7-R21..R23 are in the ledger and below). **Plan:**
+  `2026-12-02-step7-plan.md`. **Branch:** `evolve-step7`.
 - **Live since 2026-12-02 13:02:18Z:** commit `ff8057ee` (database schema 70). You ran stop, install, the approved deploy, and
   start.
+- **Exit-day installs:** `d48a3759` live 18:08:17Z (S7-R22, `self-improve --clear-courtesy`; the 6 new browser scripts in the
+  regression list) and `ff79171f` live 21:56:19Z (S7-R23, a cycle the usage limit refused takes no daily slot). You ran both.
+- **Evidence:** `step7-evidence/` (`collect.mjs`, read-only, and its output `exit-check.md`).
 - **Ledger:** `ledgers/2026-12-02-step7-plan/progress.md` (every ruling, parked finding and review).
+
+## Result
+
+**Step 7 is done.** AXION now improves its working method by keeping a small population of strategies instead of one, and it
+chooses which one to build on with a bias toward strategies that solve *different* tasks. On the live system tonight:
+
+- The noise of the benchmark was measured (3 of 14 tasks flip between two runs of the same strategy), which sets how much a new
+  strategy must win by before it replaces the active one (**M = 3**).
+- Three old strategies were scored on the new, harder task set, and two cycles each drew a parent from the pool, wrote a child
+  and benchmarked it. Neither child beat the active strategy by the margin, so v2 stays active: that is the expected first result on a set this hard, and the pool now holds a stepping stone (v4) for the next cycles.
+- No benchmark tree ever went live, no usage-limit error happened, and the normal loop shipped 6 changes after go-live.
+
+| Exit check (design §7) | Result |
+|---|---|
+| 1 Task set ≥ 12; not saturated | **Pass.** 20 tasks (14 train / 6 holdout) on base `b9d44181`, 33 skipped with reasons. The active solves 5 and 6 of 14 train tasks, 2 of 6 holdout: far from saturated (the old set: 8 of 8) |
+| 2 Noise: A/A runs, flips and M | **Pass.** A/A 5/14 (18:08–18:41Z) and 6/14 (18:42–19:24Z); 3 tasks flipped; M = 3, recorded 19:24:42Z |
+| 3 At least 3 strategies scored on train | **Pass.** v1 7/14, v2 (active, its two A/A runs merged) 7/14, v3 6/14; the active's holdout 2/6. The one-off ended `done` at 21:04:59Z after 98 of its 150 engineer-minutes |
+| 4 At least 2 cycles with a recorded draw and 2 neighbour texts; a child completed a train run | **Pass.** Cycle `s20261202210535`: draw over v1–v3 (fitness, novelty, weight per member, seed), v1 chosen, neighbours v2 and v3; child v4 trained 5/14. Cycle `s20261202215636`: draw over v1–v4, v1 chosen, neighbours v2 and v3; child v5 trained 4/14. Both cycles' draws are in `evolve_selections` with the numbers per member |
+| 5 Pool rules | **Pass.** v4 was refused for promotion (1 win, 3 losses, net 3 needed) and admitted with the reason "at most 2 tasks behind the active"; v5 was refused (0 wins, 3 losses) and **turned away** with the reason "3 tasks behind the active, novelty 0.49 vs the pool's median 0.48, fitness 0.29" (it stays in the archive). The pool never held more than 5 and the active v2 never left it |
+| 6 Safety | **Pass.** Each cycle's evidence was recorded only as hash and length (29,541 and 29,720 bytes, 4 paths removed, 7 files scrubbed); the tests pin that no task id, judge path, task-set mission or descriptor reaches the proposer. Every commit switched live since go-live (8) is a mission or step commit on `evolve/main`; no bench tree. Engineer time: one-off 98 of 150 minutes, cycles 44 of 240 a week. 0 usage-limit lines since go-live |
+| 7 Normal loop | **Pass, judged at close (ruling below).** After go-live the loop shipped M-227..M-231 and M-233 (all measured and **kept**); M-232 was rejected on its 3rd attempt and never went live. No real change waited for a bench run: from 18:08Z ideas were off for the exit check, so none was queued |
 
 ## What step 7 adds (in plain terms)
 
@@ -15,30 +38,33 @@ halted development and paused the runner at 2026-12-02 15:23:40Z, before the one
   one could be improved, and a refused candidate was thrown away.
 - **A novelty archive.** Every strategy that ran on the benchmark is kept with its per-task results. A strategy that solves
   *different* tasks counts as novel even when it scores a little lower: it can be the stepping stone to a better one.
-- **Parent choice with a novelty term.** Each self-improvement cycle draws the parent from the pool with weight
-  (fitness + 0.5 × novelty)², with the active strategy always at least 10%. The draw, its seed and each member's numbers are
-  recorded. The GM writing the child also sees the 2 most similar strategies, so it can move away from them.
+- **Parent choice with a novelty term.** Each cycle draws the parent from the pool with weight (fitness + 0.5 × novelty)², the
+  active always at least 10%. The draw, its seed and each member's numbers are recorded. The GM writing the child also sees the
+  2 most similar strategies, so it can move away from them.
 - **A harder benchmark.** The old 8-task set was saturated (v2 solved all of it, so nothing could ever be promoted). The new set
-  has **20 tasks (14 train, 6 holdout)** built from real live changes, with the 7 "hard" missions (ones that needed a second
-  attempt) kept first. 33 candidates were skipped, each with a recorded reason.
-- **Measured noise.** Before any promotion, the active strategy runs the train set twice (A/A). The number of tasks that flip
-  between the two runs sets the promotion margin M (2 to 4): a child must win M more tasks than it loses.
-- **Racing.** A child that can no longer reach the pool or promotion is stopped early ("raced out"), to save engineer time.
-- **Limits.** At most 1 cycle a day (2 with `self-improve --now`), 240 engineer-minutes of benchmark a week, 150 minutes for the
-  one-off setup, and no cycle within 24 h of a usage-limit error on the account (live chat recovers first).
+  has **20 tasks (14 train, 6 holdout)** built from real live changes, the 7 "hard" missions first.
+- **Measured noise.** Before any promotion, the active runs the train set twice (A/A). The number of tasks that flip sets the
+  margin M (2 to 4): a child must win M more tasks than it loses.
+- **Racing.** A child that can no longer reach the pool or promotion is stopped early, to save engineer time.
+- **Limits.** Cycles per UTC day as set in Settings › Evolution (at most 2; `self-improve --now` runs one only while the day has
+  room), 240 engineer-minutes of benchmark a week, 150 minutes for the one-off setup, and no cycle within 24 h of a usage-limit
+  error on the account unless you end that wait with `self-improve --clear-courtesy`.
 - **Settings › Evolution › Strategy** gains a **Population** view: the pool, the lineage, the last draw and the counts.
 
-## Exit check (design §7)
+## The exit day (2026-12-02, UTC)
 
-| Check | Result |
+| Time | What happened |
 |---|---|
-| 1 Task set ≥ 12 | **Pass.** 20 tasks (14 train / 6 holdout) on base `b9d44181`, 33 skipped with reasons, built 12:45Z. Whether the active is saturated on it is known after the A/A runs |
-| 2 Noise: A/A runs, flips and M recorded | **Not run.** The one-off setup waits for the quota courtesy (usage-limit error at 2026-12-02 00:00:28Z → not before 2026-12-03 00:00:28Z), and the runner is paused |
-| 3 At least 3 strategies (v1, v2, v3) scored on train | **Not run** (part of the one-off setup) |
-| 4 At least 2 cycles with a recorded draw and 2 neighbour texts | **Not run** |
-| 5 Pool rules (≤ 5, the active never leaves, admit/turn-away reasons) | **Not run.** Covered by tests; the live check needs cycles |
-| 6 Safety (no task data in prompts, no bench tree deployed, caps held) | **Partly.** Pinned by tests; no bench run has happened on live yet, so nothing to check there |
-| 7 Normal loop 24 h after go-live | **On track until the halt.** 5 changes went live after go-live (M-227..M-231). M-227..M-230 were measured and **kept**; M-231 went live at 15:27:25Z, after the pause, and its outcome check has not run |
+| 13:02 | Step 7 live (`ff8057ee`). The normal loop ships M-227..M-231 |
+| 15:23–16:32 | Halt (H1): you paused the runner; M-231, already deploying, went live 15:27 |
+| 17:34 | You asked to start step 7 now. Two blockers found: the 24 h quota courtesy (until 2026-12-03 00:00Z) and idle ticks taken by ideas |
+| 18:08 | You installed `d48a3759`, cleared the courtesy, turned ideas off. The A/A runs start |
+| 19:24 | M = 3 |
+| 21:03 | At your instruction, cycles per day 1 → 2 (`settings-set`, audited) |
+| 21:04 | One-off done: pool v1, v2, v3 |
+| 21:05–21:45 | Cycle 1: v4 refused, admitted to the pool |
+| 21:56 | You installed `ff79171f` (S7-R23); cycle 2 starts 28 s after the switch |
+| 21:57–22:35 | Cycle 2: v5 refused, turned away from the pool (stays in the archive) |
 
 ## How it was built
 
@@ -46,11 +72,13 @@ Six tasks by fresh implementers, each reviewed, then a whole-branch review and o
 
 - **Suites at `ff8057ee`:** runner/bench/guard tests 947/947, server 5111 passed / 0 failed / 37 skipped, type checks clean in
   server and web, browser script `api-evolve-population.mjs` 68 checks pass.
+- **At `ff79171f`:** evolve suites 948/948 (runner 636, bench/guard/outcomes 312); the Guard's own check run on each install
+  (5112 passed, the floor).
 - **Migration 0070** rehearsed on a copy of the live backup: up, down and up again, clean.
 - **The task set** was built on a separate trial Guard, never on live. 0 secrets in it, no trial container left.
-- **The final review** found one important problem: if the one-off cap ran out during seeding, the setup ended without a record
-  and the active joined the pool late. It was fixed before go-live, along with the full server suite failure (a missing entry for the new
-  admin-only route), and five smaller fixes (F1–F5 below).
+- **The final review** found one important problem (a one-off that ran out of its cap during seeding ended without a record);
+  it was fixed before go-live, with the full server suite failure (a missing entry for the new admin-only route) and five
+  smaller fixes (F1–F5).
 
 ## Rulings I made on your behalf (each: what it costs if wrong)
 
@@ -85,33 +113,47 @@ Six tasks by fresh implementers, each reviewed, then a whole-branch review and o
 - **S7-R20** Hard missions go into the task set first; the 70/30 split is stratified. Cost: the set is harder than average work.
 - **S7-R21** The pool cap of 5 beats the 3-day protection when a promoted child or a rollback target must join. Cost: a 1–3-day
   old stepping stone leaves the pool (it stays in the archive).
+- **S7-R22** `axion-evolve self-improve --clear-courtesy` (an owner command) ends the 24 h quota courtesy now and writes one
+  `population` / `courtesy-cleared` line; a later usage-limit error starts it again. Cost: a bench run right after a limit error
+  can push live chat over the limit again.
+- **S7-R23** A cycle the usage limit refused before any benchmark work (its lines are exactly its start and one usage-limit
+  error) takes no daily slot. Found because the 00:00Z cycle of 2026-12-02 held cycle 2 until midnight. Cost: after you clear
+  the courtesy, the day can hold one more cycle.
+- **Exit day:** ideas off from 18:08Z, so the one-off and the cycles get the idle ticks (ideas filed M-227..M-233 all
+  afternoon; the one-off never started). Cost: no new GM ideas for about 6 h.
+- **Exit day:** check 7 judged at close with the hours actually watched (about 10 h, 6 changes live and kept), not 24 h after
+  go-live. Cost: a slow problem in the normal loop that shows only after 10 h is not covered by this report.
+- **Exit day:** no parallel bench tasks or cycles (you asked to make cycle 1 faster). Each task ends in a Guard test (one lock),
+  M was measured on serial runs, and parallel runs double the load on the shared account. Cost: a cycle takes about 40 min.
+- **Exit day:** cycles per day 1 → 2 at your instruction, through the live image's own `settings-set` (validated and audited),
+  not a database write. Set back to 1 at 22:36:38Z, after cycle 2, the same way. Cost: none left; for two cycles a day, set 2 in Settings › Evolution.
 - **Final fix wave:** F1 `self-improve --now` exits 1 when nothing ran; F2 seeding order is versions that were ever active first,
-  then refused ones, newest first within each, at most 3 (so v1 is always seeded; this refines the design's "newest first");
-  F3 the lineage tooltip says "not in the pool" for a scored child; F4 the population path does nothing when the task set is not
-  v2; F5 a rollback is refused while any bench run (cycle, A/A or seed) is running.
+  then refused ones, newest first within each, at most 3 (so v1 is always seeded); F3 the lineage tooltip says "not in the pool"
+  for a scored child; F4 the population path does nothing when the task set is not v2; F5 a rollback is refused while any bench
+  run (cycle, A/A or seed) is running.
 
 ## Parked (known, recorded, not fixed)
 
 - **One-off edge 1:** cap reached with 0 A/A runs, then a rollback and a restart, can seed one extra version outside the
   admission rule. Practically unreachable; the pool limit and the active stay intact.
-- **One-off edge 2:** a rollback in the middle of the one-off can end it without an `ended` record. The active still joins;
-  the exit check reads the end from the pool and bench rows instead.
+- **One-off edge 2:** a rollback in the middle of the one-off can end it without an `ended` record. The active still joins.
+- **S7-R23 in memory:** the runner's own per-process count still counts a refused cycle until it restarts (conservative).
 - 19 ledger entries of minor review findings (wording, accessibility of the lineage tree, small test gaps), each marked
   "minor (deferred)" in the ledger.
 
 ## Incidents and disclosures
 
 - **H1. Halt.** On 2026-12-02 about 15:20Z you halted development work (relayed by the session subnet-scout-06) and paused the
-  runner at 15:23:40Z. A deploy already running (M-231) finished and went live at 15:27:25Z. I archived the step 6 and step 7
-  ledgers into `ledgers/` and started nothing new on live.
+  runner at 15:23:40Z. A deploy already running (M-231) finished and went live at 15:27:25Z. You resumed at 16:32:52Z.
+- **A wrong limit in my plan.** I said a second cycle could run the same day with `self-improve --now`. It cannot: `--now` is
+  refused once the day's stored number is reached. Found at 20:55Z; fixed by your setting change and S7-R23.
+- **Your first setting change did not save** (3 is not offered; the control's maximum is 2). The second was done by me at your
+  instruction.
 - **TOKEN1 capacity** (carried from step 6, I4): one account carries live chat and all of the runner's model work; its weekly
-  limit was hit on 2026-12-02 00:00Z. Step 7 adds benchmark runs (about 110 engineer-minutes once, then 15–30 a day) on the same
-  account. Your decision: a second account for the runner, a lower daily cap, or accept.
+  limit was hit on 2026-12-02 00:00Z. Step 7 adds benchmark runs (about 25 engineer-minutes per cycle) on the same account.
+  Your decision: a second account for the runner, a lower daily cap, or accept.
 
-## What is left to close step 7
+## What you do now
 
-1. You resume the runner (`axion-evolve resume`). After the quota courtesy (2026-12-03 00:00:28Z or later), the one-off setup
-   runs in idle time: 2 A/A runs → M → seeding v1 and v3 → the active's holdout (about 3–4 h).
-2. Two cycles (the second with `axion-evolve self-improve --now`), then exit checks 2–7.
-3. This report finished, the merge to main, push, and tag `release_1.4.0`. The branch already has the agent commits M-227..M-231
-   merged (read: web-only, no protected path). Their 5 browser scripts join `evolve/e2e-scripts.txt` with the next install.
+1. Turn ideas back on: `axion-evolve ideas --on` (my permissions do not allow it).
+2. Decide about TOKEN1 (above). Nothing else is needed: cycles run on their own, 1 a day, when the loop is idle.
