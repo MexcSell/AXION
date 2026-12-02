@@ -50,8 +50,8 @@ out.push(`- Switched commits that are not a mission/merge commit: ${benchLike.le
 
 const cyc = hist.filter((x) => x.event === 'bench' && x.outcome === 'done' && hist.some((y) => y.run === x.run && y.outcome === 'start' && y.purpose === 'cycle'));
 out.push(`- Engineer minutes of cycle bench runs since ${SINCE}: ${Math.round(cyc.reduce((a, x) => a + (x.seconds ?? 0), 0) / 60)} (weekly cap 240; the one-off has its own 150)`);
-const oneOff = hist.filter((x) => x.event === 'bench' && x.outcome === 'done' && hist.some((y) => y.run === x.run && y.outcome === 'start' && (y.purpose === 'aa' || (y.purpose === 'seed' && y.split === 'train'))));
-out.push(`- Engineer minutes of the one-off's A/A and seed train runs: ${Math.round(oneOff.reduce((a, x) => a + (x.seconds ?? 0), 0) / 60)} (cap 150)`);
+const oneOff = hist.filter((x) => x.event === 'bench' && x.outcome === 'done' && hist.some((y) => y.run === x.run && y.outcome === 'start' && (y.purpose === 'aa' || y.purpose === 'seed')));
+out.push(`- Engineer minutes of the one-off's done A/A and seed runs (train and holdout, as bench-usage oneOffSeconds): ${Math.round(oneOff.reduce((a, x) => a + (x.seconds ?? 0), 0) / 60)} (cap 150)`);
 
 h('Check 7: the normal loop');
 const ends = hist.filter((x) => x.event === 'end');

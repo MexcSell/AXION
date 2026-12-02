@@ -7,7 +7,7 @@
 - Limits: cycles/day from Settings › Evolution (max 2; `--now` only while the day has room); 240 bench engineer-min/week;
   one-off 150 min; 24 h quota courtesy after a usage-limit error, ended early by `axion-evolve self-improve --clear-courtesy`
   (S7-R22). S7-R23: a cycle the usage limit refused before any bench work takes no daily slot.
-- Exit check 1-7 passed 2026-12-02 (one-off: A/A 5/14 + 6/14, M 3, v1 7/14, v3 6/14, v2 holdout 2/6; cycle 1 v4 5/14 refused,
+- Exit checks 1-6 passed 2026-12-02, 7 partly (3.4 h with ideas on; a real change meeting a bench run not seen on live) (one-off: A/A 5/14 + 6/14, M 3, v1 7/14, v3 6/14, v2 holdout 2/6; cycle 1 v4 5/14 refused,
   admitted; cycle 2 see the report). Evidence `web/docs/evolve/step7-evidence/` (collect.mjs is read-only, rerunnable).
 - **Open for the owner:** ideas were turned off for the exit check (`axion-evolve ideas --on`); TOKEN1 carries live chat AND all
   runner model work (second account, lower cap, or accept). Audit anchors not scheduled since 2026-11-24. GM context holds only

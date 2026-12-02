@@ -1,6 +1,6 @@
 # Step 7 exit-check evidence
 
-Collected 2026-12-02T22:36:42.490Z, since 2026-12-02T13:02:18Z.
+Collected 2026-12-02T22:39:33.284Z, since 2026-12-02T13:02:18Z.
 
 ## Check 2 and 3: the one-off work (population lines, A/A and seed bench runs)
 
@@ -79,7 +79,7 @@ last draw: 2026-12-02T22:35:27.606Z (cycle s20261202215636, seed s20261202215636
   - ff79171f on evolve/main: yes; evolve(7): S7-R23: a cycle the usage limit refused before any bench work takes no daily slot
 - Switched commits that are not a mission/merge commit: none
 - Engineer minutes of cycle bench runs since 2026-12-02T13:02:18Z: 44 (weekly cap 240; the one-off has its own 150)
-- Engineer minutes of the one-off's A/A and seed train runs: 98 (cap 150)
+- Engineer minutes of the one-off's done A/A and seed runs (train and holdout, as bench-usage oneOffSeconds): 107 (cap 150)
 
 ## Check 7: the normal loop
 
@@ -99,7 +99,7 @@ last draw: 2026-12-02T22:35:27.606Z (cycle s20261202215636, seed s20261202215636
 ```
 paused: no
 quota pause: no
-runner lock: free
+runner lock: held by pid 339183
 guard: idle
 limits in force: 48 changes/day, wall 45 min, engineer 30 min, pause after 2 rolled back, ideas off
 changes today (UTC): 20 of 48
