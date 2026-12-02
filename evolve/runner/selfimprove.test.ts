@@ -1316,7 +1316,7 @@ test('step 7: the stored fitness and novelty of every pool member are recomputed
 
 test('step 7: the proposer prompt holds the parent and two neighbour texts and no task id, judge path or per-task result', async () => {
   // only the active in the pool: the parent is v2; v3 and v1 have train runs (the archive) and are its neighbours
-  const f = popFake({ pool: [2], v1: SET() });
+  const f = popFake({ pool: [2], v1: { ...SET(), built: '2026-11-20T00:00:00.000Z' } });
   const r = await popTick(f);
   assert.ok(r && r.outcome !== 'error', JSON.stringify(cycleLines(f.history)));
   const prompt = f.proposeInputs[0].prompt;
@@ -1329,8 +1329,8 @@ test('step 7: the proposer prompt holds the parent and two neighbour texts and n
   // nothing of either task set, and no per-task data (no task id, no outcome vector)
   for (const x of [...POP_FORBIDDEN, ...FORBIDDEN_TEXT]) assert.ok(!prompt.includes(x), `the proposer prompt holds ${x}`);
   assert.ok(!/\bt20\d\b/.test(prompt) && !prompt.includes('Rebuild what') && !/behaviou?r|perTask|"solved"/.test(prompt));
-  // S7-R9: the evidence starts at the v1 set's build time
-  assert.deepEqual(f.evidenceQueries.map((q) => (q as { since: string }).since), [BUILT]);
+  // S7-R9: the evidence starts at the v1 set's build time (earlier than the current set's)
+  assert.deepEqual(f.evidenceQueries.map((q) => (q as { since: string }).since), ['2026-11-20T00:00:00.000Z']);
   // the evidence hash line: exactly the block's bytes
   for (const e of cycleLines(f.history)) {
     assert.equal(e.evidenceSha256, createHash('sha256').update(block, 'utf8').digest('hex'));
@@ -1533,4 +1533,45 @@ test('step 7: a pool over 5 (a rollback target joined a full pool) is trimmed be
   const w = (f.selections[0] as SelectionBody).weights.map((x) => x.version);
   assert.equal(w.length, 5, 'the draw is over 5 members');
   assert.ok(!w.includes(gone));
+});
+
+test('step 7: no task id reaches a self-improve line when a bench run fails (the child\'s train run, the unscored active\'s run)', async () => {
+  const f = popFake({ guard: (v, t) => (v > 3 && t === 't203' ? { kind: 'error', text: 'docker gone' } : undefined) });
+  assert.equal((await popTick(f))?.outcome, 'error');
+  assert.ok(!/\bt20\d\b/.test(JSON.stringify(cycleLines(f.history))), JSON.stringify(cycleLines(f.history)));
+  const list = [row(3, 'refused', TXT[3]), row(2, 'retired', TXT[2]), row(1, 'active', TXT[1])];
+  const g = popFake({ active: { version: 1, engineerGuidance: TXT[1], ideaGuidance: SEED_STRATEGY.ideaGuidance }, list, pool: [2, 3],
+    runs: [popRun({ id: 'b20261128080000-aaaaa1', v: 2, purpose: 'aa', solved: T(1) }), popRun({ id: 'b20261128090000-aaaaa2', v: 2, purpose: 'aa', solved: T(1) })],
+    guard: (v, t) => (v === 1 && t === 't202' ? { kind: 'error', text: 'docker gone' } : undefined) });
+  assert.equal((await popTick(g))?.outcome, 'error');
+  assert.ok(!/\bt20\d\b/.test(JSON.stringify(cycleLines(g.history))), JSON.stringify(cycleLines(g.history)));
+});
+
+test('step 7: a promotion into a full pool never evicts the old active (it stays, §5.6)', async () => {
+  // five members older than 3 days; the old active (3 of 6) has the lowest f + λn of them
+  const f = popFake({ pool: [1, 2, 3, 6, 7], seeded: { 3: T(1, 2, 3, 4, 5), 1: T(1, 2, 3, 4, 5), 6: T(1, 2, 3, 4, 5), 7: T(1, 2, 3, 4, 5) } });
+  assert.equal((await popTick(f))?.outcome, 'promoted');
+  assert.ok(!f.popSets.some((p) => p.version === 2 && !p.inPool), JSON.stringify(f.popSets.map((p) => [p.version, p.inPool])));
+  assert.deepEqual(f.popSets.filter((p) => !p.inPool).length, 1, 'another member left for the new active');
+});
+
+test('step 7: I2 on the population path: self-improvement switched off during the child\'s holdout run → stopped, never promoted', async () => {
+  let off = false;
+  const f = popFake({ settingsNow: () => settings({ selfImproveEnabled: !off }), onJudge: (v, t) => { if (v > 3 && t === 't207') off = true; } });
+  assert.equal((await popTick(f))?.outcome, 'stopped');
+  assert.ok(!f.decides.some((d) => d.state === 'active'));
+  assert.ok(f.benchStarts.some((b) => b.split === 'holdout'), 'the child\'s holdout ran');
+});
+
+test('step 7: a rollback during the seeding does not end the one-off early: the rollback target is not pre-joined; the one-off joins the go-live active and then the new active', async () => {
+  // the margin is set (two A/A runs of v2), v3 is seeded (a row), v2 has no row yet; the owner rolled back to v1 (no runs)
+  const list = [row(3, 'refused', TXT[3]), row(2, 'retired', TXT[2]), row(1, 'active', TXT[1])];
+  const runs = [popRun({ id: 'b20261128080000-aaaaa1', v: 2, purpose: 'aa', solved: T(1, 2) }), popRun({ id: 'b20261128090000-aaaaa2', v: 2, purpose: 'aa', solved: T(1, 2) }),
+    popRun({ id: 'b20261128100000-ssssss', v: 3, purpose: 'seed', solved: T(1) })];
+  const f = popFake({ active: { version: 1, engineerGuidance: TXT[1], ideaGuidance: SEED_STRATEGY.ideaGuidance }, list, runs, members: [prow(3)] });
+  const r = await popTick(f);
+  assert.deepEqual(r, { kind: 'self-improve', outcome: 'one-off', oneOff: 'ran' });
+  // no pre-join of v1 before the one-off; the one-off joined v2 from its A/A runs, ran v1's holdout, then joined v1 last
+  assert.deepEqual(f.popSets.map((p) => [p.version, /^one-off/.test(p.reason)]), [[2, true], [1, true]]);
+  assert.deepEqual(f.benchStarts.map((b) => [b.strategyVersion, b.split, b.purpose]), [[1, 'holdout', 'seed']]);
 });

@@ -222,10 +222,12 @@ async function rewriteStored(fx: RunnerEffects, ctx: PopCycleCtx, pop: Populatio
 }
 
 /**
- * Ruling 3: the active is always in the pool. At the start of a population tick (before the one-off step): once the base's margin
- * is set, an active without an in-pool row joins (a rollback target, a promoted child whose join failed) with its train result when
- * it has one. Not while the one-off work runs for this active (it has two A/A runs and no row yet: the one-off's own last write
- * joins it; an earlier join would end the one-off before its seeding). Returns true when nothing is left to do. Never throws.
+ * Ruling 3: the active is always in the pool. At the start of a population tick (before the one-off step): once the one-off work
+ * is over, an active without an in-pool row joins (a rollback target, a promoted child whose join failed) with its train result
+ * when it has one. The one-off is over when the margin is set and a version with two complete A/A runs on the base has a row (the
+ * one-off joins the A/A's active last). While it runs (also after a rollback in the middle of the seeding) nothing is joined here:
+ * a row for the active would end the one-off early; the one-off joins the current active itself. Returns true when nothing is
+ * left to do. Never throws.
  */
 export async function activeJoinsPool(fx: RunnerEffects, set: BenchTaskSet): Promise<boolean> {
   const base = set.benchBase;
@@ -238,8 +240,12 @@ export async function activeJoinsPool(fx: RunnerEffects, set: BenchTaskSet): Pro
     const row = rows.find((r) => r.version === active.version);
     if (row?.inPool) return true;
     const trainIds = set.tasks.filter((t) => t.split === 'train').map((t) => t.id).sort();
-    const complete = completeRuns(await fx.missions.benchResults({ strategyVersion: active.version, benchBase: base, split: 'train' }), active.version, base, trainIds);
-    if (!row && complete.filter((r) => r.purpose === 'aa').length >= 2) return true;
+    const completeOf = async (v: number) => completeRuns(await fx.missions.benchResults({ strategyVersion: v, benchBase: base, split: 'train' }), v, base, trainIds);
+    // the one-off work is over only when the A/A's active (two complete aa runs on this base) has a row
+    let over = false;
+    for (const r of rows) if ((await completeOf(r.version)).filter((x) => x.purpose === 'aa').length >= 2) { over = true; break; }
+    if (!over) return true;
+    const complete = await completeOf(active.version);
     const sc = trainScoreOf(complete, true);
     const solved = sc ? trainIds.filter((id) => sc.perTask.get(id) === true).length : null;
     const body: PopulationSetBody = { benchBase: base, version: active.version, inPool: true,
@@ -290,7 +296,8 @@ export async function beforeProposal<R>(fx: RunnerEffects, ctx: PopCycleCtx<R>):
     if (g) return { ended: g };
     const r = await runBench(fx, { strategy: { version: v, engineerGuidance: ctx.active.engineerGuidance }, split: 'train', purpose: 'cycle', deadline: ctx.deadline });
     if (r.kind !== 'done') {
-      const what = r.kind === 'stopped' ? `stopped${ctx.overTime() ? ` (${ctx.deadline.reason})` : ''}` : r.kind === 'error' ? `failed: ${r.text}` : r.kind;
+      // anti-gaming: never the bench's error text in a history reason (it can name a task); the bench's own lines carry it
+      const what = r.kind === 'stopped' ? `stopped${ctx.overTime() ? ` (${ctx.deadline.reason})` : ''}` : r.kind === 'error' ? 'failed (see the bench run\'s lines)' : r.kind;
       return { ended: await ctx.end(r.kind === 'error' ? 'error' : 'stopped', `the train run of the active v${v} ${what}; benched again in a later cycle`) };
     }
     const behaviour = await behaviourOf(fx, ctx, v, r);
@@ -435,12 +442,13 @@ export async function afterScreen<R>(fx: RunnerEffects, ctx: PopCycleCtx<R>, dra
   if (w.ok) {
     // §5.6: the promoted child joins the pool as the active; the old active stays (a full pool loses its lowest eligible member)
     pop.scores.set(child.version, { perTask: cTrain.perTask, behaviour: await behaviourOf(fx, ctx, child.version, cTrain), engineerSeconds: cTrain.engineerSeconds, how: 'its train run' });
-    pop.active.active = false;
     pop.members.push({ version: child.version, parent: draw.parent.version, text: wordSet(child.engineerGuidance), behaviour: pop.scores.get(child.version)!.behaviour,
       fitness: cTrain.solved / N, engineerSeconds: cTrain.engineerSeconds, inPool: false, joinedAt: null, active: true });
     recomputeNovelty(pop);
+    // the old active stays flagged until the join is done: a full pool never evicts it to make room (§5.6: it stays)
     const j = await joinPool(fx, ctx, pop, child.version, `promoted: the new active strategy (train ${cTrain.solved}/${N})`, true)
       .catch((e: unknown) => ({ joined: false, why: msg(e).slice(0, 160) }));
+    pop.active.active = false;
     if (!j.joined) ctx.log(`the promoted v${child.version} could not join the pool (${j.why}); it joins at the next tick`);
     return ctx.end('promoted', reason);
   }
@@ -456,9 +464,12 @@ export async function afterScreen<R>(fx: RunnerEffects, ctx: PopCycleCtx<R>, dra
   return ctx.end('error', `strategy-decide refused the promotion (${err}); ${reason}`);
 }
 
-/** a bench run that did not end done: the cycle ends with its kind, no decision (the candidate stays a candidate; the next cycle refuses it) */
+/**
+ * a bench run that did not end done: the cycle ends with its kind, no decision (the candidate stays a candidate; the next cycle
+ * refuses it). Anti-gaming: never the bench's error text (it starts with the task id); the bench's own lines carry it
+ */
 function notDone<R>(ctx: PopCycleCtx<R>, who: string, r: Exclude<BenchOutcome, { kind: 'done' }>): Promise<R> {
-  const what = r.kind === 'stopped' ? `stopped${ctx.overTime() ? ` (${ctx.deadline.reason})` : ''}` : r.kind === 'raced-out' ? 'was raced out' : `failed: ${r.text}`;
+  const what = r.kind === 'stopped' ? `stopped${ctx.overTime() ? ` (${ctx.deadline.reason})` : ''}` : r.kind === 'raced-out' ? 'was raced out' : 'failed (see the bench run\'s lines)';
   return ctx.end(r.kind === 'error' ? 'error' : 'stopped', `${who} ${what}; no decision`);
 }
 
