@@ -27,7 +27,8 @@ import { MISSION_FILTERS, slug } from '@/config/nav';
 import { AGENT_BY_ID } from '@/data/agents';
 import { getMissionControl } from '@/data/missionControl';
 import { useMissionNodes } from '@/api/missionControl';
-import { useScorecard, rowOf } from '@/api/scorecard';
+import { useScorecard, rowOf, bumpScorecard } from '@/api/scorecard';
+import { LiveStatus } from '@/components/ui/LiveStatus';
 import { MISSION_STATUS, TONE_VAR } from '@/data/roles';
 import type { Mission } from '@/data/types';
 import { ago, cx } from '@/lib/format';
@@ -228,6 +229,18 @@ function ListSuccess() {
   );
 }
 
+/** A failed scorecard read (and nothing read before) is said, with Retry, so it does not look like "not enough evidence".
+ *  Its own line under the header: the header line is clipped with an ellipsis and would hide the button. */
+function ListSuccessError() {
+  const { data, error } = useScorecard('30d', false);
+  if (data || !error) return null;
+  return (
+    <LiveStatus kind="error" className="dim" style={{ fontSize: 11.5 }} data-list-success-error="1">
+      success rate not loaded <button type="button" className="btn sm ghost" data-list-success-retry onClick={bumpScorecard}>Retry</button>
+    </LiveStatus>
+  );
+}
+
 function MissionList({ missions, list, selected, onSelect, filter, setFilter, q, setQ, sort, setSort, kind, setKind, scope, setScope, collapsed, setCollapsed }: {
   scope: Scope; setScope: (s: Scope) => void;
   missions: Mission[]; list: Mission[]; selected?: Mission; onSelect: (id: string) => void;
@@ -284,6 +297,7 @@ function MissionList({ missions, list, selected, onSelect, filter, setFilter, q,
         <div style={{ minWidth: 0, flex: 1 }}>
           <div className="row" style={{ gap: 6 }}><h1 className="mw-title">Missions</h1><HelpTrigger k="missions.list" /></div>
           <div className="dim ellipsis" style={{ fontSize: 11.5 }}>{counts.All} open<ListSuccess /></div>
+          <ListSuccessError />
         </div>
         <IconButton icon={LayoutTemplate} label="Mission templates" variant="bordered" size="sm" onClick={() => openDialog('mission-templates')} />
         <IconButton icon={Plus} label="Add mission" variant="active" size="sm" onClick={() => openDialog('mission-create')} />
