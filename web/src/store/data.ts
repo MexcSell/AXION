@@ -79,6 +79,9 @@ const say = async (title: string, e: unknown) => { const { toast } = await impor
 const gen = new Map<string, number>();
 const bump = (id: string) => { const g = (gen.get(id) ?? 0) + 1; gen.set(id, g); return g; };
 let snapGen = 0;
+// Same idea for the approvals and notifications lists: only the newest request (refresh or snapshot) may save its answer.
+let approvalsGen = 0;
+let noticesGen = 0;
 type Synced = Mission & { syncVersion?: number };
 const put = (m: Mission) => useData.setState((s) => {
   const i = s.missions.findIndex((x) => x.id === m.id);
@@ -107,6 +110,7 @@ export async function confirmMissionGone(id: string): Promise<boolean> {
 /** Full snapshot: after sign-in, after every (re)connect of the event stream, or after a gap. */
 export async function loadSnapshot() {
   const mine = ++snapGen;
+  const apGen = ++approvalsGen, ntGen = ++noticesGen;
   const [ms, ap, nt] = await Promise.all([
     api<{ missions: ServerMission[] }>('GET', '/missions'),
     api<{ approvals: ServerApproval[] }>('GET', '/approvals'),
@@ -119,9 +123,12 @@ export async function loadSnapshot() {
   if (mine !== snapGen) return; // a newer snapshot was started meanwhile
   useData.setState((s) => ({
     missions: ms.missions.filter(m => !m.demo), loaded: true, loadError: '', lastEventAt: Date.now(),
-    ...approvalsState(ap.approvals),
-    serverNotices: nt.notifications,
-    readNotifications: { ...s.readNotifications, ...Object.fromEntries(nt.read.map((i) => [i, true as const])) },
+    // a refresh started after this snapshot holds newer approvals / notifications: keep those
+    ...(apGen === approvalsGen ? approvalsState(ap.approvals) : {}),
+    ...(ntGen === noticesGen ? {
+      serverNotices: nt.notifications,
+      readNotifications: { ...s.readNotifications, ...Object.fromEntries(nt.read.map((i) => [i, true as const])) },
+    } : {}),
   }));
 }
 function approvalsState(list: ServerApproval[]) {
@@ -139,7 +146,12 @@ export async function refreshMission(id: string): Promise<'ok' | 'gone' | 'stale
     throw e;
   }
 }
-export async function refreshApprovals() { useData.setState(approvalsState((await api<{ approvals: ServerApproval[] }>('GET', '/approvals')).approvals)); }
+export async function refreshApprovals() {
+  const mine = ++approvalsGen;
+  const r = await api<{ approvals: ServerApproval[] }>('GET', '/approvals');
+  if (mine !== approvalsGen) return; // a newer refresh or snapshot was started meanwhile
+  useData.setState(approvalsState(r.approvals));
+}
 async function acknowledge(ids: string[]) {
   if (!ids.length) return;
   const user = useAuth.getState().server;
@@ -153,7 +165,9 @@ async function acknowledge(ids: string[]) {
   } catch (e) { await say('Could not acknowledge notifications', e); }
 }
 export async function refreshNotices() {
+  const mine = ++noticesGen;
   const nt = await api<{ notifications: Notice[]; read: string[] }>('GET', '/notifications');
+  if (mine !== noticesGen) return; // a newer refresh or snapshot was started meanwhile
   useData.setState((s) => ({ serverNotices: nt.notifications, readNotifications: { ...s.readNotifications, ...Object.fromEntries(nt.read.map((i) => [i, true as const])) } }));
 }
 export function clearServerData() { useData.setState({ missions: [], approvals: [], serverNotices: [], approvalDecisions: {}, readNotifications: {}, loaded: false, loadError: '', connection: 'off' }); }
