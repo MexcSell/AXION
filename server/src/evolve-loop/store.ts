@@ -332,6 +332,30 @@ export async function insertCandidate(c: Tx, tenant: string, s: { parentVersion:
 /** S4-R7: no promotion within this long after a rollback. */
 export const COOLING_OFF_MS = 24 * 3_600_000;
 
+type PromotionRefusal = { kind: 'refused'; error: 'cooling_off' | 'active_changed' | 'idea_changed'; reason: string };
+
+/**
+ * The promotion rules shared by `decideStrategy` and `rejudgeStrategy` (one copy, so the two cannot drift), in the caller's transaction and under
+ * its strategies lock. Refused (nothing written) within 24 h of a rollback (`cooling_off`, S4-R7), when the active strategy now is not
+ * `againstVersion` (`active_changed`; `comparedWith` ends its reason, e.g. "the bench compared the candidate with"), or when `ideaGuidance`
+ * differs from the active's (`idea_changed`, S4-R12). When allowed, the old active is retired here (first: the partial unique index on the one
+ * active row is checked per statement) and its version returned; the caller then makes its strategy active.
+ */
+async function retireForPromotion(c: Tx, tenant: string, p: { now: number; againstVersion: number | undefined; ideaGuidance: string; comparedWith: string }): Promise<PromotionRefusal | { kind: 'ok'; retired: number }> {
+  const s = await readSettings(c, tenant);
+  if (s.lastRollbackAt && p.now - Date.parse(s.lastRollbackAt) < COOLING_OFF_MS) {
+    const until = new Date(Date.parse(s.lastRollbackAt) + COOLING_OFF_MS).toISOString();
+    return { kind: 'refused', error: 'cooling_off', reason: `cooling-off: a rollback at ${s.lastRollbackAt}; no promotion before ${until} (S4-R7)` };
+  }
+  const active = (await c.query(`select version, idea_guidance from evolve_strategies where tenant_id = $1 and state = 'active'`, [tenant])).rows[0];
+  if (!active || p.againstVersion === undefined || active.version !== p.againstVersion) {
+    return { kind: 'refused', error: 'active_changed', reason: `the active strategy is ${active ? `v${active.version}` : 'none'}, not v${p.againstVersion ?? '?'}, the version ${p.comparedWith}` };
+  }
+  if (active.idea_guidance !== p.ideaGuidance) return { kind: 'refused', error: 'idea_changed', reason: 'the idea guidance differs from the active\'s (S4-R12: only the engineer guidance may change)' };
+  await c.query(`update evolve_strategies set state = 'retired' where tenant_id = $1 and version = $2`, [tenant, active.version]);
+  return { kind: 'ok', retired: active.version as number };
+}
+
 export type DecideResult =
   | { kind: 'ok'; state: 'active' | 'refused'; retired: number | null }
   | { kind: 'refused'; error: 'no_such_strategy' | 'not_candidate' | 'cooling_off' | 'active_changed' | 'idea_changed'; reason: string };
@@ -351,19 +375,10 @@ export async function decideStrategy(c: Tx, tenant: string, d: { version: number
   const decide = (state: string) => c.query(`update evolve_strategies set state = $3, decided_at = now(), decision_reason = $4, bench = $5::jsonb where tenant_id = $1 and version = $2`,
     [tenant, d.version, state, d.reason, d.bench === null ? null : JSON.stringify(d.bench)]);
   if (d.state === 'refused') { await decide('refused'); return { kind: 'ok', state: 'refused', retired: null }; }
-  const s = await readSettings(c, tenant);
-  if (s.lastRollbackAt && d.now - Date.parse(s.lastRollbackAt) < COOLING_OFF_MS) {
-    const until = new Date(Date.parse(s.lastRollbackAt) + COOLING_OFF_MS).toISOString();
-    return { kind: 'refused', error: 'cooling_off', reason: `cooling-off: a rollback at ${s.lastRollbackAt}; no promotion before ${until} (S4-R7)` };
-  }
-  const active = (await c.query(`select version, idea_guidance from evolve_strategies where tenant_id = $1 and state = 'active'`, [tenant])).rows[0];
-  if (!active || d.againstVersion === undefined || active.version !== d.againstVersion) {
-    return { kind: 'refused', error: 'active_changed', reason: `the active strategy is ${active ? `v${active.version}` : 'none'}, not v${d.againstVersion ?? '?'}, the version the bench compared the candidate with` };
-  }
-  if (active.idea_guidance !== cand.idea_guidance) return { kind: 'refused', error: 'idea_changed', reason: 'the idea guidance differs from the active\'s (S4-R12: only the engineer guidance may change)' };
-  await c.query(`update evolve_strategies set state = 'retired' where tenant_id = $1 and version = $2`, [tenant, active.version]);
+  const g = await retireForPromotion(c, tenant, { now: d.now, againstVersion: d.againstVersion, ideaGuidance: cand.idea_guidance, comparedWith: 'the bench compared the candidate with' });
+  if (g.kind === 'refused') return g;
   await decide('active');
-  return { kind: 'ok', state: 'active', retired: active.version as number };
+  return { kind: 'ok', state: 'active', retired: g.retired };
 }
 
 export type RejudgeWrite =
@@ -391,21 +406,11 @@ export async function rejudgeStrategy(c: Tx, tenant: string, r: { version: numbe
   const reason = [...r.reason].slice(0, 600).join(''); // code points, as Postgres counts length()
   let retired: number | null = null;
   if (r.outcome === 'active') {
-    const s = await readSettings(c, tenant);
-    if (s.lastRollbackAt && r.now - Date.parse(s.lastRollbackAt) < COOLING_OFF_MS) {
-      const until = new Date(Date.parse(s.lastRollbackAt) + COOLING_OFF_MS).toISOString();
-      return { kind: 'refused', error: 'cooling_off', reason: `cooling-off: a rollback at ${s.lastRollbackAt}; no promotion before ${until} (S4-R7)` };
-    }
-    const active = (await c.query(`select version, idea_guidance from evolve_strategies where tenant_id = $1 and state = 'active'`, [tenant])).rows[0];
-    if (!active || active.version !== r.againstVersion) {
-      return { kind: 'refused', error: 'active_changed', reason: `the active strategy is ${active ? `v${active.version}` : 'none'}, not v${r.againstVersion}, the version the re-judge compared the member with` };
-    }
-    if (active.idea_guidance !== m.idea_guidance) return { kind: 'refused', error: 'idea_changed', reason: 'the idea guidance differs from the active\'s (S4-R12: only the engineer guidance may change)' };
-    // retired first: the partial unique index on the one active row is checked per statement
-    await c.query(`update evolve_strategies set state = 'retired' where tenant_id = $1 and version = $2`, [tenant, active.version]);
+    const g = await retireForPromotion(c, tenant, { now: r.now, againstVersion: r.againstVersion, ideaGuidance: m.idea_guidance, comparedWith: 'the re-judge compared the member with' });
+    if (g.kind === 'refused') return g;
     await c.query(`update evolve_strategies set state = 'active', decided_at = now(), decision_reason = $3, bench = $4::jsonb where tenant_id = $1 and version = $2`,
       [tenant, r.version, reason, JSON.stringify(r.bench)]);
-    retired = active.version as number;
+    retired = g.retired;
   }
   await c.query(`update evolve_population set rejudged_at = now(), rejudge_reason = $4 where tenant_id = $1 and bench_base = $2 and version = $3`, [tenant, r.benchBase, r.version, reason]);
   return { kind: 'ok', outcome: r.outcome, retired, previous };
