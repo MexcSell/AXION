@@ -14,6 +14,10 @@
   the newest 40 missions.
 - Ledgers archived in `web/docs/evolve/ledgers/`. Next: step 8, a fair sequential judge (`web/docs/evolve/2026-12-03-step8-design.md`):
   the traffic split was dropped (S8-R1); today's rule passes a 2-task-better child about 8% of the time.
+- **Step 8 in progress** (branch `evolve-step8`, not live): sequential promotion rule + repeat runs + one re-judge of the pool; evidence
+  collector `web/docs/evolve/step8-evidence/collect.mjs` (read-only; `calibration.md` = `node evolve/runner/calibrate.ts` on this commit).
+  S8-R8: a task-set rebuild re-runs the calibration (`node evolve/runner/calibrate.ts`); `calibrate.test.ts` fails until
+  `evolve/bench/calibration.json` names the new base.
 
 ## Evolution step 6 (outcome metrics and simulated users): live 2026-12-01 06:52Z (`b8e39881`), exit fixes live 2026-12-02 05:25Z (`2f30bfd2`), report `web/docs/evolve/step6-report.md`
 - After each engineer change goes live the runner measures new vs old on two copies of the live DB (from the Guard's pre-switch
