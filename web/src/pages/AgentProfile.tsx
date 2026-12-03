@@ -131,6 +131,7 @@ function VersionsPanel({ a }: { a: Agent }) {
       {v.error && !v.data ? <div className="oa-banner" role="alert"><span>The versions could not be read: {v.error}</span><button className="btn sm" onClick={v.retry}>Retry</button></div>
         : !v.data ? <LiveStatus className="dim" style={{ fontSize: 13 }} data-state="loading">Loading versions…</LiveStatus>
         : <div className="col" style={{ gap: 8 }} data-versions>
+          {v.error && <div className="oa-banner" role="alert" data-stale="versions"><span>Refresh failed, the versions shown may be out of date.</span><button className="btn sm" onClick={v.retry}>Retry</button></div>}
           {list.slice().reverse().map((x, i, all) => {
             const active = x.id === activeV?.id;
             const good = x.id === lastGood?.id;

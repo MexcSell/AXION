@@ -31,18 +31,23 @@ export function ServerDepartments() {
   const { data, error, retry } = useDepartments(win, false);
   const shown = data && data.window === win && !data.includeDemo ? data : null;
   const list = shown ? [...shown.departments].sort((a, b) => departmentOrder(a.name) - departmentOrder(b.name) || (a.name < b.name ? -1 : 1)) : [];
+  // a later re-read failed: the cache keeps the earlier facts, so keep the cards and say they may be out of date
+  const stale = !!shown && !!error;
   return (
     <Panel icon={Building2} titleSize="lg" title="Departments" help="dept.api" delay={.05}
       sub="Members, head, staffing and task outcomes, counted by the server from missions you can see."
-      actions={<div className="row dpa-actions" data-departments={shown ? 'ready' : error ? 'error' : 'loading'} data-window={win} data-demo="0">
+      actions={<div className="row dpa-actions" data-departments={stale ? 'stale' : shown ? 'ready' : error ? 'error' : 'loading'} data-window={win} data-demo="0">
         <button className="btn sm" data-six-dimensions onClick={() => nav('/operations?tab=agents&sub=dimensions')}><Layers size={14} />Six dimensions</button>
         <Segmented size="sm" ariaLabel="Outcome window" value={win} onChange={setWin} options={(['7d', '30d', '90d'] as const).map((k) => ({ key: k, label: k, title: WINDOW_LABEL[k] }))} />
       </div>}>
       {!shown ? (error
         ? <LiveStatus kind="error" className="dim dpa-empty" data-state="error">{error} <button type="button" className="btn sm ghost" data-departments-retry onClick={retry}>Retry</button></LiveStatus>
         : <div className="dim dpa-empty" data-state="loading">Counting department facts…</div>)
-        : list.length === 0 ? <EmptyState icon={Building2} title="No departments" body="Departments come from the agents' catalog department." />
-          : <div className="oa-dept-grid">{list.map((d, i) => <DeptCard key={d.name} d={d} i={i} win={win} canEdit={canEdit} />)}</div>}
+        : <>
+          {stale && <LiveStatus kind="error" className="dim dpa-stale" data-state="stale" style={{ marginBottom: 10 }}>Department facts may be out of date: {error} <button type="button" className="btn sm ghost" data-departments-retry onClick={retry}>Retry</button></LiveStatus>}
+          {list.length === 0 ? <EmptyState icon={Building2} title="No departments" body="Departments come from the agents' catalog department." />
+            : <div className="oa-dept-grid">{list.map((d, i) => <DeptCard key={d.name} d={d} i={i} win={win} canEdit={canEdit} />)}</div>}
+        </>}
     </Panel>
   );
 }
