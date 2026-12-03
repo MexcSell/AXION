@@ -280,18 +280,14 @@ export function quotaCourtesy(h: HistoryEntry[], now: number): string | null {
 }
 
 /**
- * §6, S7-R17: a normal cycle over the weekly engineer minutes, or one-off work (A/A, seeding) over its own cap, is refused; the
- * reason is recorded as outcome `budget`. `oneOffSeconds` counts completed one-off runs only; one-off work is outside the weekly
- * minutes.
+ * §6, S7-R17: one-off work (A/A, seeding) over its own cap is refused; the reason is recorded as outcome `budget`. `oneOffSeconds`
+ * counts completed one-off runs only; one-off work is outside the weekly minutes. (A normal cycle's weekly budget is the setting,
+ * step 9: limits.ts weeklyBudgetMin and the cycle's own check; final review M6 removed the hard-coded 240 branch here.)
  */
-export function budgetCheck(o: { weekSeconds: number; oneOffSeconds: number; oneOff: boolean }): string | null {
+export function budgetCheck(o: { oneOffSeconds: number }): string | null {
   const min = (s: number) => Math.round(s / 6) / 10;
-  if (o.oneOff) {
-    return o.oneOffSeconds > POPULATION.oneOffEngineerMin * 60
-      ? `the one-off work has used ${min(o.oneOffSeconds)} engineer minutes (cap ${POPULATION.oneOffEngineerMin})` : null;
-  }
-  return o.weekSeconds > POPULATION.weeklyEngineerMin * 60
-    ? `this week's engineer time is ${min(o.weekSeconds)} minutes (cap ${POPULATION.weeklyEngineerMin})` : null;
+  return o.oneOffSeconds > POPULATION.oneOffEngineerMin * 60
+    ? `the one-off work has used ${min(o.oneOffSeconds)} engineer minutes (cap ${POPULATION.oneOffEngineerMin})` : null;
 }
 
 /** only the runs of that bench base: a score of another base is never comparable */

@@ -6,7 +6,7 @@
 //   of its version on the base, in any outcome, or it has a done `rejudge` run) → a started member whose first such start line is
 //   2 UTC days old or more is given up (final review F2: `strategy-rejudge` refused with a counts-only reason, durable; if that write
 //   fails the member is skipped for the UTC day and the queue moves on) → the budget (a member that has not started reserves 45
-//   minutes in the week's 240 and in the base's 60 re-judge minutes; a started member is never cut) → 2 stopped or failed `rejudge`
+//   minutes in the week's budget (the setting, default 240; none at 0) and in the base's 60 re-judge minutes; a started member is never cut) → 2 stopped or failed `rejudge`
 //   runs today wait for tomorrow (S7-R12) → repeat runs of purpose `rejudge` on the informative tasks (repeatSubsetOf, the member's
 //   first run left out of the known records) → sequentialDecision → the 1.5× rule → the member's holdout and the active's
 //   (bench-cached, else a `rejudge` run; bench-cached never returns a rejudge run, so a done holdout is kept in memory for the UTC

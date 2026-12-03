@@ -329,15 +329,15 @@ test('quotaCourtesy: a usage-limit error 23 h ago blocks, 25 h ago does not', ()
   assert.equal(quotaCourtesy([recent, old], now), 'usage limit reached (new)');
 });
 
-test('budgetCheck: 240 and 150 minutes', () => {
-  assert.equal(budgetCheck({ weekSeconds: 240 * 60, oneOffSeconds: 0, oneOff: false }), null);
-  assert.match(budgetCheck({ weekSeconds: 240 * 60 + 1, oneOffSeconds: 0, oneOff: false })!, /240/);
+test('budgetCheck: the one-off cap of 150 minutes only (final review M6: no hard-coded weekly 240 branch)', () => {
   // the one-off work sits outside the weekly minutes (S7-R17) and has its own cap
-  assert.equal(budgetCheck({ weekSeconds: 9999 * 60, oneOffSeconds: 149 * 60, oneOff: true }), null);
-  assert.equal(budgetCheck({ weekSeconds: 0, oneOffSeconds: 150 * 60, oneOff: true }), null);
-  assert.match(budgetCheck({ weekSeconds: 0, oneOffSeconds: 150 * 60 + 1, oneOff: true })!, /150/);
-  // a one-off total does not block a normal cycle
-  assert.equal(budgetCheck({ weekSeconds: 0, oneOffSeconds: 999 * 60, oneOff: false }), null);
+  assert.equal(budgetCheck({ oneOffSeconds: 149 * 60 }), null);
+  assert.equal(budgetCheck({ oneOffSeconds: 150 * 60 }), null);
+  assert.match(budgetCheck({ oneOffSeconds: 150 * 60 + 1 })!, /150/);
+  // a week far over 240 minutes is not this check's business (the weekly budget is the setting, limits.ts)
+  const usage = { weekSeconds: 9999 * 60, oneOffSeconds: 0 };
+  assert.equal(budgetCheck(usage), null);
+  assert.doesNotMatch(budgetCheck.toString(), /weeklyEngineerMin|weekSeconds/);
 });
 
 test('scores of another base are ignored', () => {

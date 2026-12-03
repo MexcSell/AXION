@@ -232,7 +232,7 @@ export async function oneOffOver(fx: RunnerEffects, set: BenchTaskSet, known: { 
     if (aa.length >= 2) return true;
     if (aa.length >= 1) aaRow = true;
   }
-  if (budgetCheck({ ...(await fx.missions.benchUsage({ benchBase: base })), oneOff: true }) === null) return false;
+  if (budgetCheck(await fx.missions.benchUsage({ benchBase: base })) === null) return false;
   if (aaRow) return true;
   const active = known.active !== undefined ? known.active : (await fx.missions.strategyActive())?.version ?? null;
   return active !== null && rows.some((r) => r.version === active);
@@ -296,7 +296,7 @@ export async function oneOffStep(fx: RunnerEffects, set: BenchTaskSet): Promise<
     const list = await fx.missions.strategyList();
     const h = await fx.readHistory();
     const usage = await fx.missions.benchUsage({ benchBase: base });
-    const over = budgetCheck({ ...usage, oneOff: true });
+    const over = budgetCheck(usage);
     const cache = new Map<number, BenchRunRow[]>();
     /** the complete train runs (done, every train task judged) of v on this base, newest first */
     const runsOf = async (v: number): Promise<BenchRunRow[]> => {
