@@ -16,6 +16,9 @@ pool member replaces it, and a child within half a task of the active gets its s
 - The first cycle (15:06–15:46Z) did both new things it could: child v13 solved 6 of 14, **replaced member v4** (5 of 14) in the
   pool, the first turnover since the pool filled, and its refusal states the new bar ("+0.5 needed to continue").
 - The first real change on step 10 (M-250) went live and was kept before it.
+- In the next cycle (16:08–17:08Z) child v14 solved 8 of 14 on its first run (+0.67 over the active): refused under step 9, it
+  now **got its repeat run**, then was refused at the unchanged +1 bar after run 2 (mean 7.5); it replaced v2 in the pool (one
+  task fitter). A third cycle (17:52Z) turned the pool over once more (v15 for v13). Added after the close at 17:55Z.
 - That cycle ran even though today already had two stopped bench runs (one for a real change, one for the go-live pause); under
   step 9 that would have ended cycles for the day (S10-R7).
 
@@ -24,7 +27,7 @@ pool member replaces it, and a child within half a task of the active gets its s
 | 1 Calibration: both tables from the committed module, bounds met, pinned by tests | **Pass.** Worse child 1.7% / 0.9% (≤ 2%), 2 better 74.1% / 76.4% (≥ 60%), train part at most 38.1 / 37.8 minutes (≤ 40) |
 | 2 Turnover rules (tests) | **Pass.** 9 step 10 tests; runner 742/742 |
 | 3 One `golive.sh` command; a run-1 reason states the new bar | **Pass, on the second attempt.** Attempt 1 was rejected at the Guard's checks by a test bug (D1); attempt 2 exit 0. The first cycle's reason says "+0.5 needed to continue" |
-| 4 A repeat run after a run-1 lead of 1/2 to 1, and/or a turnover | **Pass (turnover)** at 15:46Z: v13 replaced v4 by exactly one task. A repeat run at the new bar is not seen yet (v13 was behind) |
+| 4 A repeat run after a run-1 lead of 1/2 to 1, and/or a turnover | **Pass, both.** Turnover at 15:46Z (v13 replaced v4 by exactly one task); at 17:08Z child v14 got the repeat run (run 1: 8 of 14, +0.67, refused under step 9) |
 | 5 Overlap seen on live (S10-R5) | **Pass.** M-248 met a bench run at 11:43Z; S10-R7 and S10-R8 came out of it and are pinned by tests |
 | 6 The loop kept shipping | **Pass, on the first hour.** M-250 live and kept 15:05Z, then the cycle |
 

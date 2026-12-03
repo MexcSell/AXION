@@ -6,7 +6,7 @@
 - S10-R2: run-1 bar `SEQUENTIAL.go` 1/2 (others unchanged); the calibration (`evolve/runner/calibrate.ts`) models both active
   shapes (A/A and live 1 + 2 repeat runs), both in bounds. S10-R7: a bench stop for a claimable mission does not count toward the
   2-a-day hold of cycles. S10-R8: bench reasons say "task i of n", never a task id. S10-R6: task set v3 = its own step (next).
-- Exit checks 1-6 passed; first live turnover 15:46Z (v13 replaced v4 by one task). A repeat run at the new bar not seen yet.
+- Exit checks 1-6 passed; first live turnover 15:46Z (v13 replaced v4 by one task); first repeat run at the new bar 17:08Z (v14, run 1 8 of 14).
 - Go-live attempt 1 (`cc811fec`) rejected at checks: `api-evolve-strategy.mjs` left cycles 20 in its e2e DB and 0072's down
   refuses > 2 (fixed in the script). golive re-run after its exit 7 needs `axion-evolve resume &&` first (parked);
   `axion-guard test` caps at 30 min (split long script lists). Ledger `web/docs/evolve/ledgers/2026-12-03-step10-plan/`.

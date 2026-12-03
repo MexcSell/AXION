@@ -80,3 +80,13 @@ S10-R7 on live: the cycle started although today already had two stopped bench r
 
 M-250 (an idea, filed 14:46:49Z, a minute after golive's resume): proof passed, live 15:04:49Z, kept 15:05:54Z ("no journey got
 worse"). Then the cycle above on the next idle tick.
+
+## Check 4, added at 17:55Z: the repeat run at the new bar, and two more turnovers
+
+- Cycle `s20261203160814`, child v14: train run 16:09:08Z–16:45:48Z, **8 of 14** (+0.67 over the active's 7.33: continue under
+  S10-R2, refused under step 9's +1); repeat run 16:45:53Z–17:08:33Z on the subset, 6 of 9; 17:08:36Z `left` v2 ("replaced by
+  v14: … (fitness 0.54 vs 0.39) …, S10-R1"), `joined` v14 (2 runs, mean 7.5); end "refused: mean 7.5 over 2 runs vs the
+  active's 7.3 over 3 (+2 needed to pass, +1 to continue)".
+- Cycle `s20261203171136`, child v15: 7 of 14; 17:52:24Z `left` v13 ("replaced by v15: … (fitness 0.50 vs 0.43) …, S10-R1");
+  end "refused: mean 7.0 over 1 run vs the active's 7.3 over 3 (+0.5 needed to continue)".
+- Meanwhile M-251 live 16:06:51Z and kept 16:07:55Z (check 6).
