@@ -1,5 +1,16 @@
 # Improvement loop state (resume from here)
 
+## Evolution step 9 (0 = no limit, up to 20 cycles a day, one-command go-live): live 2026-12-03 09:20Z (`11848936`, schema 72), report `web/docs/evolve/step9-report.md`, `release_1.6.0`
+- Every Settings › Evolution number accepts 0 = no limit (host ceiling included); absent never reads as 0 (S9-R3). 4 h hang guard
+  when wall/engineer are 0; bench task cap stays 30 min. `benchCyclesPerDay` 0..20, `benchWeeklyMinutes` (default 240; 0 or
+  60..10080). S9-R9: with ideas on, cycles also run on idle ticks with no idea round due. Live: cycles 20, weekly 0 (owner, 09:25Z).
+- Go-live from now on: `evolve/golive.sh <git-dir> <sha> <incoming-ref>` as root in tmux (merge evolve/main first; live must be an
+  ancestor); `axion-evolve outcome --now` measures the last live change while paused.
+- Exit checks 1-6 passed (6 on 2 h: M-246, M-247 kept between 3 cycles). Pool full with members under 3 days until ~2026-12-05
+  20:45Z, so refused children go to the archive (parked). A real change meeting a bench run still not seen on live.
+- **Open for the owner:** TOKEN1 carries live chat and all runner model work, now with up to 20 cycles a day. Page saves: reload
+  the page first (two saves never reached the server today; the step 9 page saves correctly in the browser test).
+
 ## Evolution step 8 (a fair sequential judge): live 2026-12-03 04:54Z (`4b1cd026`, schema 71), report `web/docs/evolve/step8-report.md`, `release_1.5.0`
 - A strategy's score is its mean over train runs (A/A averaged, S8-R2). Sequential rule after run 1 / 2 / 3: go +1, pass +2
   (stop under +1), pass +4/3; repeat runs only on varying tasks (S8-R4). Constants: `evolve/runner/calibrate.ts` (one source;
@@ -8,8 +19,7 @@
 - Exit checks 1-6 passed; 7 (a real change meeting a bench run) not seen on live. v1 re-judged and promoted (mean 7.3 over 3
   vs 5.5); cycle `s20261203071020` child v7 raced out after run 1. Cycles per day 2 (set 05:26Z at the owner's instruction).
 - Evidence `web/docs/evolve/step8-evidence/` (collect.mjs read-only, rerunnable). Ledger `web/docs/evolve/ledgers/2026-12-03-step8-plan/`.
-- Next: step 9 (0 = no limit for every Settings › Evolution number, up to 20 cycles/day, `benchWeeklyMinutes`, S9-R9 cycles on
-  idle ticks with ideas on, `evolve/golive.sh`), branch `evolve-step9`, worktree `/home/luca/AXION-s9`.
+- Step 9 followed (see above).
 
 ## Evolution step 7 (a population of strategies with a novelty archive): live 2026-12-02 13:02Z (`ff8057ee`), exit installs `d48a3759` (S7-R22) and `ff79171f` (S7-R23), report `web/docs/evolve/step7-report.md`
 - Pool <= 5 strategies + novelty archive on task set v2 (20 tasks, 14 train / 6 holdout, base `b9d44181`). Each cycle draws the

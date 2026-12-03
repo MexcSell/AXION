@@ -8,6 +8,8 @@ Copies of the working ledgers from `.superpowers/sdd/` (git-ignored), kept here 
 - `2026-12-03-step8-plan/`: step 8 (the fair sequential judge). `progress.md` holds the ledger rulings, go-live (`4b1cd026`,
   2026-12-03 04:54Z) and the parked findings; `fix-wave.md`, `fix-wave-report.md` hold the final review's fix wave. Archived at the
   step 8 close. The `tN` ids in its briefs and reports are test-fixture ids from the committed runner tests.
+- `2026-12-03-step9-plan/`: step 9 (0 = no limit, up to 20 cycles a day, `golive.sh`). `progress.md` holds the ledger rulings, the
+  go-live (`11848936`, 2026-12-03 09:20Z, one `golive.sh` command) and the close; task and final reviews alongside.
 - `step7-prep/`: notes taken before the step 7 design.
 
 The review diffs were left out: each is `git diff <base>..<head>` for the range in its file name.
