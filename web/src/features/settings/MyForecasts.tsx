@@ -102,6 +102,8 @@ export function ForecastLedgerView({ read, who }: { read: LedgerRead; who?: stri
     : <LiveStatus className="dim" style={{ padding: 20 }}>Reading the forecasts…</LiveStatus>;
   return (
     <div className="col" style={{ gap: 12 }} data-forecasts={l.counts.total}>
+      {/* a later re-read failed: the hook keeps the earlier record, so keep it shown and say it may be out of date */}
+      {read.error && <div className="oa-banner" role="alert" data-forecasts-stale=""><ShieldAlert size={15} /><span>Forecasts may be out of date: {read.error}</span><button className="btn sm" onClick={read.retry}>Retry</button></div>}
       <KpiBoard items={kpisOf(l)} />
       <div className="fc-grid">
         <div className="col" style={{ gap: 12 }}>
