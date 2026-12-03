@@ -66,10 +66,13 @@ function ItemRow({ it, n, index }: { it: PlaybookItem; n: number; index: number 
   );
 }
 
-function CandidateCard({ l, admin, index, baseVersion, atCap }: { l: LessonCandidateDto; admin: boolean; index: number; baseVersion: number; atCap: boolean }) {
+/** baseVersion is null while the playbook read has not loaded (or failed): Accept then waits instead of sending a made-up version. */
+function CandidateCard({ l, admin, index, baseVersion, atCap }: { l: LessonCandidateDto; admin: boolean; index: number; baseVersion: number | null; atCap: boolean }) {
   const why = l.cannotDecideWhy;
   const can = l.canDecide;
-  const canAccept = can && !atCap; // the server refuses past the cap too (ACTIVE_CAP_REACHED); this only says so before you click
+  const loaded = baseVersion !== null;
+  const canAccept = can && loaded && !atCap; // the server refuses past the cap too (ACTIVE_CAP_REACHED); this only says so before you click
+  const acceptTitle = canAccept ? 'Accept: adds a new playbook version' : can && !loaded ? 'The playbook version is not loaded yet' : can && atCap ? 'The playbook is at its cap of active items. Roll back to a shorter version first.' : why ?? undefined;
   return (
     <motion.li layout className="subpanel glass-card" style={{ padding: '10px 12px', listStyle: 'none' }} initial={{ opacity: 0, y: 8 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0 }} transition={{ delay: Math.min(index, 8) * .04 }}
       data-lesson={l.id} data-status={l.status} data-conflicts={l.conflicts.length}>
@@ -88,10 +91,10 @@ function CandidateCard({ l, admin, index, baseVersion, atCap }: { l: LessonCandi
         </div>
         {admin && (
           <div className="row" style={{ gap: 6, flex: 'none' }}>
-            <button className="btn sm primary" disabled={!canAccept} title={canAccept ? 'Accept: adds a new playbook version' : can && atCap ? 'The playbook is at its cap of active items. Roll back to a shorter version first.' : why ?? undefined} aria-label={`Accept lesson: ${l.text}`}
-              onClick={() => openDialog('lesson-decide', { lesson: l, mode: 'accept', baseVersion })}><Check size={13} />Accept</button>
+            <button className="btn sm primary" disabled={!canAccept} title={acceptTitle} aria-label={`Accept lesson: ${l.text}`} data-accept-base={loaded ? baseVersion : 'unloaded'}
+              onClick={() => { if (baseVersion !== null) openDialog('lesson-decide', { lesson: l, mode: 'accept', baseVersion }); }}><Check size={13} />Accept</button>
             <button className="btn sm" disabled={!can} title={can ? 'Reject with a reason' : why ?? undefined} aria-label={`Reject lesson: ${l.text}`}
-              onClick={() => openDialog('lesson-decide', { lesson: l, mode: 'reject', baseVersion })}><X size={13} />Reject</button>
+              onClick={() => openDialog('lesson-decide', { lesson: l, mode: 'reject', ...(baseVersion !== null ? { baseVersion } : {}) })}><X size={13} />Reject</button>
             {!can && <HelpTrigger k="playbook.decider" />}
             {can && atCap && <HelpTrigger k="playbook.cap" />}
           </div>
@@ -252,6 +255,7 @@ export function PlaybookPanel() {
           <HelpTrigger k={view === 'playbook' ? 'playbook.current' : view === 'candidates' ? 'playbook.candidates' : view === 'history' ? 'playbook.history' : 'skills.panel'} />
         </div>
         {err && <div className="oa-banner" role="alert"><AlertOctagon size={15} /><span>Not loaded: {err}</span><button className="btn sm" onClick={retry}>Retry</button></div>}
+        {view === 'candidates' && pb.error && !pb.data && <div className="oa-banner" role="alert" data-playbook-unloaded><AlertOctagon size={15} /><span>Playbook not loaded: {pb.error}. Accept waits for the current version.</span><button type="button" className="btn sm" data-playbook-unloaded-retry="" onClick={pb.retry}>Retry</button></div>}
         {loading && !err ? <LiveStatus className="dim" style={{ padding: 12 }}>Loading…</LiveStatus> : null}
         {!loading && view === 'playbook' && pb.data && (pb.data.playbook.items.length === 0
           ? <EmptyState icon={BookMarked} title={`No playbook for ${agent.name} yet`} body="A playbook starts with its first accepted lesson. Propose one with its evidence; a different administrator accepts it." />
@@ -259,7 +263,7 @@ export function PlaybookPanel() {
         {!loading && view === 'candidates' && ls.data && (waiting.length === 0 && decided.length === 0
           ? <EmptyState icon={ListChecks} title={`No candidate lessons for ${agent.name}`} body="Lessons wait here until a person other than the proposer accepts or rejects them." />
           : <ol className="col" style={{ gap: 8, margin: 0, padding: 0 }} aria-label="Candidate lessons"><AnimatePresence>
-            {waiting.map((l, i) => <CandidateCard key={l.id} l={l} admin={admin} index={i} baseVersion={version} atCap={atCap} />)}
+            {waiting.map((l, i) => <CandidateCard key={l.id} l={l} admin={admin} index={i} baseVersion={pb.data ? version : null} atCap={atCap} />)}
             {decided.slice(0, 4).map((l) => (
               <li key={l.id} className="row dim" style={{ gap: 8, fontSize: 12, listStyle: 'none', padding: '2px 4px' }} data-lesson={l.id} data-status={l.status}>
                 {l.status === 'accepted' ? <CheckCircle2 size={14} style={{ color: 'var(--good)' }} aria-label="accepted" /> : <XCircle size={14} aria-label={l.status} />}

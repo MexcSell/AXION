@@ -141,11 +141,12 @@ export function ServerMentoring({ agentId, agentName, canStart }: { agentId: str
         </div> : <Chip hue={225} icon={Lock} size="sm" title="Only administrators start and close plans">Read only</Chip>}>
         {error && <div className="oa-banner" role="alert"><AlertOctagon size={15} /><span>Mentoring plans not loaded: {error}</span><button className="btn sm" onClick={retry}>Retry</button></div>}
         {!data && !error ? <LiveStatus className="dim" style={{ padding: 12 }}>Loading plans…</LiveStatus>
+          : !data ? null /* a failed read is not "none": only the alert above, with Retry */
           : active ? <MentoringPlanCard p={active} admin={admin} index={0} err={errs[active.id]} setErr={setErr(active.id)} />
           : <EmptyState icon={GraduationCap} title="No active mentoring plan" body={admin ? 'Start a plan: choose a mentor agent, a target skill, up to five milestones and a re-evaluation date.' : 'Administrators record mentoring plans here.'} />}
       </Panel>
       <Panel icon={History} title="History" help="mentoring.history" delay={.1} sub="Closed plans are kept: completed or cancelled, never deleted.">
-        {history.length === 0 ? <div className="dim" style={{ fontSize: 12.5 }} data-history="empty">No closed plans yet.</div>
+        {!data && error ? null : history.length === 0 ? <div className="dim" style={{ fontSize: 12.5 }} data-history="empty">No closed plans yet.</div>
           : <div className="col" style={{ gap: 10 }} data-history="list"><AnimatePresence>{history.map((p, i) => <MentoringPlanCard key={p.id} p={p} admin={admin} index={i} err={errs[p.id]} setErr={setErr(p.id)} />)}</AnimatePresence></div>}
       </Panel>
     </div>
@@ -164,6 +165,7 @@ export function ServerMentoringList() {
       sub="Active plans: a mentor, a target skill, milestones ticked off by a person and a re-evaluation date. Start one from an agent's Mentoring tab.">
       {error && <div className="oa-banner" role="alert"><AlertOctagon size={15} /><span>Mentoring plans not loaded: {error}</span><button className="btn sm" onClick={retry}>Retry</button></div>}
       {!data && !error ? <LiveStatus className="dim" style={{ padding: 12 }}>Loading plans…</LiveStatus>
+        : !data ? null /* a failed read is not "none": only the alert above, with Retry */
         : active.length === 0 ? <EmptyState icon={GraduationCap} title="No active mentoring plans" body={admin ? 'Open an agent › Mentoring and use “Start a plan”.' : 'Administrators record mentoring plans here.'} />
         : <div className="oa-prop-grid"><AnimatePresence>{active.map((p, i) => <MentoringPlanCard key={p.id} p={p} admin={admin} index={i} showMentee err={errs[p.id]} setErr={setErr(p.id)} />)}</AnimatePresence></div>}
     </Panel>
