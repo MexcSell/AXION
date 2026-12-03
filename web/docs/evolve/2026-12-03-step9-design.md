@@ -45,8 +45,8 @@ Anti-goals (a failure even if it "works"):
   A non-zero value keeps today's range and is still min()'d with its host ceiling. Reading 0 as "the ceiling" would make 0
   mean 48 changes a day, which is not what the owner said. Cost if wrong: an administrator session can now remove a limit it
   could only tighten before (C2 weakened for these items); the owner can put any limit back from the same page.
-- **S9-R2 (what 0 switches off).** `changesPerDay 0`: no daily change cap. `wallMinutes 0`: no wall-time limit on a change (a
-  stuck engineer is ended only by the owner or a restart). `engineerMinutes 0`: no engineer-time limit on a change.
+- **S9-R2 (what 0 switches off).** `changesPerDay 0`: no daily change cap. `wallMinutes 0`: no settings wall-time limit on a
+  change (only the 4 h hang guard, S9-R4b, ends a stuck one). `engineerMinutes 0`: no engineer-time limit on a change.
   `rollbacksToPause 0`: the runner never pauses itself after rolled-back changes in a row. `benchCyclesPerDay 0`: cycles run
   back to back while self-improvement is on (the on/off switch is `selfImproveEnabled`, unchanged). `benchWeeklyMinutes 0`: no
   weekly bench budget (and no cycle or re-judge reserve). The page says this next to each field.
