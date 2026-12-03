@@ -315,3 +315,9 @@ export interface PopulationDto {
   /** step 6 counts per recorded strategy version: improve missions built with it, and their outcome check's verdicts */
   live: { version: number; built: number; kept: number; reverted: number }[];
 }
+
+/**
+ * Evolution step 8: the sequential rule's third-run bar, shown on the Population card ("no child can pass: the active's mean is within
+ * 4/3 of N"). Display only: the rule's constants live in `SEQUENTIAL` (evolve/runner/calibrate.ts), pinned equal by its test.
+ */
+export const EVOLVE_SEQUENTIAL_PASS3 = 4 / 3;
