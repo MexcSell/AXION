@@ -116,15 +116,12 @@ function PoolChip({ m, active, live, i, reduce }: { m: PopulationMemberDto; acti
         {active && <Crown size={12} className="evo-pop-crown" aria-label="active" data-crown="" />}
         <b className="tnum">v{m.version}</b>
         <span className="evo-pop-fit tnum" data-mean={sc ? sc.mean.toFixed(1) : undefined} title="Mean score: train tasks solved on this bench base, averaged over its benchmark runs">{score}
+          {sc && <span className="evo-pop-runs dim" data-runs={sc.runs} title="Benchmark runs behind the mean">· {runsText(sc.runs)}</span>}
           <span className="evo-ratio-bar" aria-hidden><motion.i initial={reduce ? false : { width: 0 }} animate={{ width: `${fit * 100}%` }} transition={reduce ? { duration: 0 } : { duration: .6, delay: .15 + i * .05 }} /></span>
         </span>
         <span className="evo-pop-nov tnum" title="Novelty (0–1): how different it is from its nearest neighbours"><Sparkles size={11} aria-hidden />{m.novelty != null ? m.novelty.toFixed(2) : '—'}</span>
       </span>
-      {/* line 2: the runs behind the mean (always visible), then the live counts (they truncate with an ellipsis; the tooltip has them whole) */}
-      <span style={{ display: 'flex', gap: 5, minWidth: 0 }}>
-        {sc && <span className="evo-pop-live dim tnum" style={{ flex: 'none' }} data-runs={sc.runs} title="Benchmark runs behind the mean">{runsText(sc.runs)} ·</span>}
-        <span className="evo-pop-live dim tnum" style={{ minWidth: 0 }} data-live="" title="Live changes made with this version (step 6): built, kept and reverted by the outcome check">{liveText(live)}</span>
-      </span>
+      <span className="evo-pop-live dim tnum" data-live="" title="Live changes made with this version (step 6): built, kept and reverted by the outcome check">{liveText(live)}</span>
     </motion.li>
   );
 }
@@ -151,11 +148,11 @@ function LineageTree({ nodes, d, live, reduce }: { nodes: LineageNode[]; d: Popu
         {nodes.map((n, i) => {
           const p = pos.get(n.version); if (!p) return null;
           const hue = n.active ? STATE.active.hue : (STATE[n.state]?.hue ?? 225);
-          const m = member.get(n.version), l = live.get(n.version);
+          const m = member.get(n.version), l = live.get(n.version), sc = m ? memberScore(m) : null;
           // final review F3: a version with a decision (any state but candidate) and no pool row is "not in the pool": it may have bench
           // results on this base (a refused child, a version the one-off did not seed); "not scored" only when nothing is known of it
           const tip = [`v${n.version}`, STATE[n.state]?.label ?? n.state, n.inPool ? 'in the pool' : m ? 'in the archive (left the pool' + (m.leftReason ? `: ${m.leftReason}` : '') + ')' : n.state !== 'candidate' || l ? 'not in the pool' : 'not scored on this bench base',
-            n.parent != null ? `from v${n.parent}` : 'a root', m && memberScore(m) ? `mean ${memberScore(m)!.mean.toFixed(1)}/${m.trainTotal} over ${runsText(memberScore(m)!.runs)}` : '', l ? `live: ${liveText(l)}` : ''].filter(Boolean).join(' · ');
+            n.parent != null ? `from v${n.parent}` : 'a root', sc ? `mean ${sc.mean.toFixed(1)}/${m?.trainTotal} over ${runsText(sc.runs)}` : '', l ? `live: ${liveText(l)}` : ''].filter(Boolean).join(' · ');
           return (
             <motion.g key={n.version} data-node={n.version} data-parent={n.parent ?? undefined} data-state={n.state} data-faded={n.faded ? '' : undefined} data-in-pool={n.inPool ? '' : undefined}
               className={cx('evo-pop-node', n.faded && 'faded', n.inPool && 'pool', n.active && 'active')} style={{ ['--h' as string]: hue }}

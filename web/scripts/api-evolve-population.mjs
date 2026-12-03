@@ -69,6 +69,12 @@ const edgeCheck = () => lineage.evaluate((l) => {
   const ok = edges.length === children.length && children.every((c) => edges.filter((e) => e === `${c.parent}-${c.v}`).length === 1);
   return { ok, nodes: nodes.length, edges: edges.length, children: children.length };
 });
+/** each chip: line 1 (score, runs, bar, novelty) fits its own box with the runs left of the novelty, and neither the runs nor the live counts are ellipsised */
+const chipText = () => card.locator('[data-pool-chip]').evaluateAll((cs) => cs.map((c) => {
+  const l1 = c.querySelector('.evo-pop-chip-l1'), runs = c.querySelector('[data-runs]'), nov = c.querySelector('.evo-pop-nov'), live = c.querySelector('[data-live]'), bar = c.querySelector('.evo-ratio-bar');
+  const r = runs.getBoundingClientRect(), n = nov.getBoundingClientRect(), bx = bar.getBoundingClientRect();
+  return { v: c.getAttribute('data-pool-chip'), l1: l1.scrollWidth - l1.clientWidth, overlap: Math.round(r.right - n.left), live: live.scrollWidth - live.clientWidth, runsCut: runs.scrollWidth - runs.clientWidth, bar: Math.round(bx.width) };
+}).filter((x) => x.l1 > 1 || x.overlap > 0 || x.live > 1 || x.runsCut > 1 || x.bar < 12));
 const now = new Date().toISOString();
 const fullScorecard = {
   days: 14, perDay: Array.from({ length: 14 }, (_, i) => ({ day: new Date(Date.now() - (13 - i) * 86400000).toISOString().slice(0, 10), live: i % 3, rolledBack: i % 4 === 0 ? 1 : 0, rejected: i % 5 === 0 ? 2 : 0, needsOwner: 0 })),
@@ -130,6 +136,7 @@ try {
     && /re-judged: re-judged on 2 more runs/.test((await chip(3).getAttribute('title')) ?? '') && !/re-judged/.test((await chip(1).getAttribute('title')) ?? ''), (await chip(3).getAttribute('title')) ?? '');
   check('Pool: live counts as small text (0 built · 0 kept · 0 reverted)', /0 built\s*·\s*0 kept\s*·\s*0 reverted/.test(await text(chip(1).locator('[data-live]'))), await text(chip(1).locator('[data-live]')));
   check('Population: the header shows 2 A/A flips and M 3 recorded', /2 A\/A flips · M 3 recorded/.test(await text(card.locator('[data-margin]'))) && /no longer decides/.test((await card.locator('[data-margin]').getAttribute('title')) ?? ''), await text(card.locator('[data-margin]')));
+  check('Pool (fixture): the runs and the live counts are not ellipsised, line 1 does not overflow or overlap', (await chipText()).length === 0, JSON.stringify(await chipText()));
   check('Population: not saturated by default (the active\'s mean 6.5 of 12)', (await card.locator('[data-population-saturated]').count()) === 0);
   // anti-gaming: the Strategy section (the card, the tooltips, the versions) names no task id of the fixture's runs (task-1 … task-12)
   const secText = await sec.evaluate((e) => e.textContent + ' ' + [...e.querySelectorAll('[title]')].map((x) => x.getAttribute('title')).join(' ') + ' ' + [...e.querySelectorAll('title')].map((x) => x.textContent).join(' '));
@@ -187,6 +194,7 @@ try {
   check('Wide: the switch shows the saturated warning too', (await sw.locator('[data-population-saturated-dot]').count()) === 1);
   check('Wide: last draw marks v6 among 5 segments', (await draw.getAttribute('data-chosen')) === '6' && (await draw.locator('[data-draw-seg]').count()) === 5 && (await draw.locator('[data-draw-seg="6"][data-chosen]').count()) === 1);
   check('Wide: the long seed is shown whole (hover title) and inside the card', (await draw.locator('[data-seed]').getAttribute('title')) === 'cycle-2026-12-02T03:00:00Z-7f3a9c' && await within('[data-seed]'));
+  check('Wide (5 chips): the runs and the live counts are not ellipsised, line 1 does not overflow or overlap', (await chipText()).length === 0, JSON.stringify(await chipText()));
   check('Wide: the page fits 1440×900 with Show all, saturated and the full scorecard', (await fits()) <= 2, String(await fits()));
   check('Wide: nothing in the card is clipped or scrolls', (await clipped()).length === 0, JSON.stringify(await clipped()));
   check('Wide: the draw, the lineage and the last pool chip lie inside the card', await within('[data-last-draw]') && await within('[data-lineage] svg') && await within('[data-pool-chip="7"]'));
