@@ -701,8 +701,10 @@ describe('API coverage run', () => {
       await call(admin, 'GET', '/evolve/bench-runs', '/evolve/bench-runs');
       // step 7: the population (a member row, a margin and a draw on the newest run's base)
       await tx(t.app.db, async (c) => {
-        await setPopulationMember(c, 't-1', { benchBase: base, version: 2, inPool: true, reason: 'seeded', fitness: 0.5, novelty: 0.5, trainSolved: 1, trainTotal: 2, engineerSeconds: 500 });
+        await setPopulationMember(c, 't-1', { benchBase: base, version: 2, inPool: true, reason: 'seeded', fitness: 0.5, novelty: 0.5, trainSolved: 1, trainTotal: 2, engineerSeconds: 500, runs: 2, meanSolved: 1.5 });
         await setPopulationMember(c, 't-1', { benchBase: base, version: 1, inPool: false, reason: 'lowest score' });
+        // step 8: a re-judge recorded on a member's row (plain update: v1 has left the pool, so strategy-rejudge itself would refuse it now)
+        await c.query(`update evolve_population set rejudged_at = now(), rejudge_reason = 'mean 1 over 3 runs: not above the active' where tenant_id = 't-1' and bench_base = $1 and version = 1`, [base]);
         await raiseMargin(c, 't-1', base, { raiseTo: 3, flips: 1 });
         // live counts: the changes of step 3's block, recorded as built with strategy v2
         await c.query(`update evolve_changes set strategy_version = 2 where tenant_id = 't-1' and mission_id is not null`);

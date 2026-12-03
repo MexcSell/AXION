@@ -59,7 +59,7 @@
  *   strategy-activate  stdin {version, by?: <admin username>} → {ok:true, strategy, retired} | exit 1 {error:'no_such_strategy'|'already_active'|
  *                                    'never_active'|'bench_running'}   the rollback, the same rule as POST /evolve/strategies/:version/activate
  *                                    (default by: the first approved admin); audited "set from the host by Claude Code"
- *   bench-start        stdin {id, strategyVersion, split, benchBase, purpose: cycle|manual|aa|seed (step 7)} → {ok:true, id} | exit 1 {error:'run_exists'|'no_such_strategy'} |
+ *   bench-start        stdin {id, strategyVersion, split, benchBase, purpose: cycle|manual|aa|seed (step 7)|repeat|rejudge (step 8)} → {ok:true, id} | exit 1 {error:'run_exists'|'no_such_strategy'} |
  *                                    {error:'cap', count}   (a third manual run of the UTC day; S4-R11)
  *   bench-result       stdin {runId, taskId, solved, failedStep, engineerSeconds, filesChanged} → {ok:true} | exit 1 {error:'no_such_run'|'run_not_running'}
  *   bench-end          stdin {runId, state:'done'|'stopped'|'error'|'raced-out' (step 7), solved, total, engineerSeconds} → {ok:true} | exit 1 (as bench-result)
@@ -107,6 +107,23 @@
  *   bench-margin       stdin {benchBase, raiseTo? (2..4), flips?} → {margin: number|null, flips}   raise-only (a lower value is ignored); no raiseTo
  *                                    and no flips only reads
  *
+ * Step 8 (a fair, sequential judge; migration 0071). Strict JSON like step 7; the runner's population path runs only when `config` answers both
+ * `population: true` and `sequential: true` (an image with population but without sequential refuses the new values below):
+ *   config                          also answers sequential: true
+ *   bench-start                     purpose also repeat (a repeat run on a task subset) | rejudge (a pool member's re-judge runs)
+ *   bench-cached                    only runs of a full-set purpose (cycle|manual|aa|seed; S8-R15): never a repeat or rejudge run
+ *   bench-usage                     also answers rejudgeSeconds: engineer seconds of rejudge runs on that base, any state, any age (the re-judge cap);
+ *                                    weekSeconds also counts repeat and rejudge runs in any state
+ *   strategy-decide                 bench gains runs? (1..3), meanSolved? and againstMean? (0..100000): the sequential rule's numbers (aggregates only)
+ *   population-set                  also runs? (1..1000) and meanSolved? (0..100000; refused when more than trainTotal and both are given)
+ *   population-list                 each member also carries runs, meanSolved, rejudgedAt, rejudgeReason (null on an older row)
+ *   strategy-rejudge   stdin {version, benchBase, againstVersion, outcome:'active'|'refused', reason (1..600, refused when longer), bench: StrategyBench}
+ *                                    → {ok:true, version, outcome, retired: <old active>|null} | exit 1, nothing written: {error:'no_such_strategy'|
+ *                                    'not_in_pool'|'already_rejudged'|'not_rejudgeable'|'cooling_off'|'active_changed'|'idea_changed', reason}
+ *                                    (S8-R10) the one re-judge of an in-pool refused|retired member on that base (once per member per base); active: as
+ *                                    strategy-decide (the old active → retired), but no cooling-off starts; refused: no state change; both record the
+ *                                    row's rejudged_at and rejudge_reason; audited evolve.strategy.rejudge with the member's previous state and reason
+ *
  * Texts from the runner and the agents are stored verbatim (never interpreted), cut to fixed lengths (see CAPS). Every write takes the
  * mission row lock first (`select … for update`) and merges into the row it read; state changes use system actions only.
  * Strings are cut on a code-point boundary (never between the halves of a surrogate pair); NUL and lone surrogates are refused (exit 2),
@@ -130,10 +147,10 @@ import { readEffectiveHalt } from '../jobs/run-halts.ts';
 import { normalizeName } from '../auth/names.ts';
 import { readSettings, writeSettings, setPause, upsertChanges, writeRunnerStatus, revertRequests, recordRevert, revertMission, type ChangeRow,
   activeStrategy, listStrategies, seedStrategy, insertCandidate, decideStrategy, activateStrategy, startBenchRun, recordBenchResult, endBenchRun, cachedBenchRun,
-  benchRunsToday, strategyEvidence, benchResultRuns, benchUsage, listPopulation, setPopulationMember, recordSelection, raiseMargin } from '../evolve-loop/store.ts';
+  benchRunsToday, strategyEvidence, benchResultRuns, benchUsage, listPopulation, setPopulationMember, recordSelection, raiseMargin, rejudgeStrategy } from '../evolve-loop/store.ts';
 import { SettingsIn, PauseReason } from '../evolve-loop/schemas.ts';
 import { EVOLVE_OUTCOMES, EVOLVE_ORIGINS, EVOLVE_ATTACK_OUTCOMES, EVOLVE_PAUSE_REASON_MAX, STRATEGY_SLOT_MAX, BENCH_SPLITS, BENCH_PURPOSES, BENCH_RUN_STATES, EVOLVE_MARGIN, EVOLVE_VERDICTS, EVOLVE_OUTCOME_RULES,
-  EVOLVE_OUTCOME_DEMOS, EVOLVE_REVERT_WHY, EVOLVE_CHAT_BOUNDS, EVOLVE_OUTCOME_BOUNDS, type EvolveRunnerStatus, type EvolveSettings, type EvolveRevertWhy, type StrategyBench } from '../../../shared/contracts/src/evolve-loop.ts';
+  EVOLVE_OUTCOME_DEMOS, EVOLVE_REVERT_WHY, EVOLVE_CHAT_BOUNDS, EVOLVE_OUTCOME_BOUNDS, EVOLVE_REJUDGE_REASON_MAX, type EvolveRunnerStatus, type EvolveSettings, type EvolveRevertWhy, type StrategyBench } from '../../../shared/contracts/src/evolve-loop.ts';
 import type { EvolveInfo, EvolveState, IdeaInfo } from '../../../web/src/data/types.ts';
 
 const TENANT = 't-1';
@@ -602,8 +619,9 @@ async function config(io: CliIo) {
        and (not (m.presentation ? 'evolve') or m.presentation->'evolve'->>'state' = 'queued')
        and m.presentation->'staffing'->>'stage' = 'working'`, [TENANT])).rows[0].n as number;
   // readSettings gives the defaults with updatedAt null when no row exists (a stored row always has its time)
-  // step 7 (C6): `population: true` tells the runner these commands exist (it runs the step 4 cycle unchanged against an image without it)
-  return { settings: s.updatedAt === null ? null : s, revertRequests: await revertRequests(io.pool, TENANT, 5), queuedIdeas: queued, population: true };
+  // step 7 (C6): `population: true` tells the runner these commands exist (it runs the step 4 cycle unchanged against an image without it);
+  // step 8: `sequential: true` tells it this image takes repeat/rejudge runs, runs/means and strategy-rejudge (with population alone it fails closed)
+  return { settings: s.updatedAt === null ? null : s, revertRequests: await revertRequests(io.pool, TENANT, 5), queuedIdeas: queued, population: true, sequential: true };
 }
 
 /** What the GM's idea call may see (C1): run halts and the improve missions' titles and states; no mission text, no member data. */
@@ -680,9 +698,13 @@ const benchBase = z.string().regex(/^[0-9a-f]{40}$/, 'a full 40-hex commit id');
 const SeedIn = z.object({ engineerGuidance: slot, ideaGuidance: slot }).strict();
 const CandidateIn = z.object({ parentVersion: version, engineerGuidance: slot, ideaGuidance: slot, rationale: cut(STRATEGY_SLOT_MAX) }).strict();
 const count = z.number().int().min(0).max(100_000);
+/** step 8: a mean solved count over 1..3 runs (a multiple of 1/6, not an integer) */
+const mean = z.number().min(0).max(100_000);
 const BenchIn = z.object({
   benchBase, trainSolved: count, trainTotal: count, holdoutSolved: count.nullable(), holdoutTotal: count.nullable(),
   engineerSeconds: z.number().int().min(0).max(2 ** 31 - 1), runIds: z.array(runId).max(8), againstVersion: version.optional(),
+  // step 8 (the sequential rule): the candidate's train runs, its mean, and the active's mean
+  runs: z.number().int().min(1).max(3).optional(), meanSolved: mean.optional(), againstMean: mean.optional(),
 }).strict() satisfies z.ZodType<StrategyBench>;
 // step 7 (S7-R8): a promotion names the version the bench compared the candidate with (`bench.againstVersion`)
 const DecideIn = z.object({ version, state: z.enum(['active', 'refused']), reason: line(600), bench: BenchIn.nullable() }).strict()
@@ -706,11 +728,17 @@ const UsageIn = z.object({ benchBase }).strict();
 const PopulationSetIn = z.object({
   benchBase, version, inPool: z.boolean(), reason: plain(300), fitness: frac.optional(), novelty: frac.optional(), trainSolved: count.optional(), trainTotal: count.optional(),
   engineerSeconds: z.number().int().min(0).max(2 ** 31 - 1).optional(),
-}).strict().refine((b) => b.trainSolved === undefined || b.trainTotal === undefined || b.trainSolved <= b.trainTotal, 'trainSolved is more than trainTotal');
+  runs: z.number().int().min(1).max(1000).optional(), meanSolved: mean.optional(), // step 8
+}).strict().refine((b) => b.trainSolved === undefined || b.trainTotal === undefined || b.trainSolved <= b.trainTotal, 'trainSolved is more than trainTotal')
+  .refine((b) => b.meanSolved === undefined || b.trainTotal === undefined || b.meanSolved <= b.trainTotal, 'meanSolved is more than trainTotal');
 const SelectionIn = z.object({
   id: runId, benchBase, cycleId: plain(80), seed: plain(80),
   weights: z.array(z.object({ version, fitness: frac.nullable(), novelty: frac, weight: z.number().min(0).max(1000) }).strict()).max(5), chosenVersion: version,
   neighbours: z.array(version).max(2),
+}).strict();
+// step 8 (S8-R10): the re-judge's write; the reason is refused (not cut) when longer, as population-set's
+const RejudgeIn = z.object({
+  version, benchBase, againstVersion: version, outcome: z.enum(['active', 'refused']), reason: plain(EVOLVE_REJUDGE_REASON_MAX), bench: BenchIn,
 }).strict();
 const MarginIn = z.object({ benchBase, raiseTo: z.number().int().min(EVOLVE_MARGIN.min).max(EVOLVE_MARGIN.max).optional(), flips: z.number().int().min(0).max(1000).optional() }).strict();
 const EvidenceIn = z.object({
@@ -745,6 +773,18 @@ async function strategyDecide(io: CliIo) {
     await audit(c, { tenantId: TENANT, actor: ACTOR, action: 'evolve.strategy.decide', subject: `strategy-v${b.version}`, result: 'ok', correlationId: `evolve-strategy-${b.version}`,
       detail: { state: r.state, retired: r.retired, bench: b.bench } });
     return { ok: true, version: b.version, state: r.state, retired: r.retired };
+  });
+}
+
+/** Step 8 (S8-R10): the one re-judge of a pool member; audited with the member's previous state and decision reason (a promotion overwrites them). */
+async function strategyRejudge(io: CliIo) {
+  const b = await readJson(io, RejudgeIn);
+  return tx(io.pool, async (c) => {
+    const r = await rejudgeStrategy(c, TENANT, { ...b, now: io.now?.() ?? Date.now() });
+    if (r.kind === 'refused') throw refuse({ error: r.error, reason: r.reason });
+    await audit(c, { tenantId: TENANT, actor: ACTOR, action: 'evolve.strategy.rejudge', subject: `strategy-v${b.version}`, result: 'ok', correlationId: `evolve-rejudge-${b.version}`,
+      detail: { outcome: r.outcome, retired: r.retired, previousState: r.previous.state, previousReason: r.previous.decisionReason, bench: b.bench } });
+    return { ok: true, version: b.version, outcome: r.outcome, retired: r.retired };
   });
 }
 
@@ -869,10 +909,11 @@ const COMMANDS = 'halted | recover | next | progress <id> | finish <id> | approv
   + 'file --origin revert --of <id> --commit <sha> (--by <user id> | --by-system evolve-outcome [--why broken|slower|console|chat|demo]) | config | signals | sync | settings-pause [--by <admin>] | settings-resume [--by <admin>] | settings-set [--by <admin>] | '
   + 'claimable | strategy-active | strategy-list | strategy-seed | strategy-candidate | strategy-decide | strategy-activate | bench-start | bench-result | bench-end | '
   + 'bench-cached | bench-count-today | strategy-evidence | outcome <id> | chat-alert | '
-  + 'bench-results | bench-usage | population-list | population-set | selection-record | bench-margin';
+  + 'bench-results | bench-usage | population-list | population-set | selection-record | bench-margin | strategy-rejudge';
 /** step 4: the commands that read one JSON object on stdin */
 const STEP4_STDIN = ['strategy-seed', 'strategy-candidate', 'strategy-decide', 'strategy-activate', 'bench-start', 'bench-result', 'bench-end', 'bench-cached',
-  'bench-count-today', 'strategy-evidence', 'outcome', 'chat-alert', 'bench-results', 'bench-usage', 'population-list', 'population-set', 'selection-record', 'bench-margin'];
+  'bench-count-today', 'strategy-evidence', 'outcome', 'chat-alert', 'bench-results', 'bench-usage', 'population-list', 'population-set', 'selection-record', 'bench-margin',
+  'strategy-rejudge'];
 /** the commands that read one JSON object on stdin */
 export const readsStdin = (argv: string[]) => ['progress', 'finish', 'sync', 'settings-pause', 'settings-set', ...STEP4_STDIN].includes(argv[0])
   || (argv[0] === 'file' && flag(argv, '--origin') === 'idea');
@@ -916,6 +957,7 @@ export async function runCli(argv: string[], io: CliIo): Promise<CliResult> {
     else if (cmd === 'population-set') out = await populationSet(io);
     else if (cmd === 'selection-record') out = await selectionRecord(io);
     else if (cmd === 'bench-margin') out = await benchMargin(io);
+    else if (cmd === 'strategy-rejudge') out = await strategyRejudge(io);
     else throw usage(`commands: ${COMMANDS}`);
     return { code: 0, out };
   } catch (e) {

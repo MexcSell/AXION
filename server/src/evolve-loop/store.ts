@@ -8,7 +8,7 @@ import type {
 
 /**
  * Evolution step 3: every SQL statement on the tables of migration 0066 (evolve_settings, evolve_changes, evolve_runner_status,
- * evolve_thumbs, evolve_reverts); step 4: and of migration 0067 (evolve_strategies, evolve_bench_runs, evolve_bench_results); step 7: and of migration 0070 (evolve_population, evolve_selections, evolve_bench_margins). Used by the admin API (routes.ts) and by the host runner's mission CLI. Protected
+ * evolve_thumbs, evolve_reverts); step 4: and of migration 0067 (evolve_strategies, evolve_bench_runs, evolve_bench_results); step 7: and of migration 0070 (evolve_population, evolve_selections, evolve_bench_margins); step 8: and of the columns of 0071. Used by the admin API (routes.ts) and by the host runner's mission CLI. Protected
  * (evolve/protected.txt): the kill switch and the limits the runner trusts are read here.
  * Only types come from the contracts (`import type`); the defaults below are literals, equal to the column defaults of 0066.
  * Nothing here validates or audits: the API and the CLI validate their input and write their own audit rows in the same transaction.
@@ -366,7 +366,52 @@ export async function decideStrategy(c: Tx, tenant: string, d: { version: number
   return { kind: 'ok', state: 'active', retired: active.version as number };
 }
 
-/** A self-improvement bench run (cycle, aa, seed) started less than this long ago and still `running` blocks a rollback (an older one was left behind by a crash). */
+export type RejudgeWrite =
+  | { kind: 'ok'; outcome: 'active' | 'refused'; retired: number | null; previous: { state: StrategyState; decisionReason: string | null } }
+  | { kind: 'refused'; error: 'no_such_strategy' | 'not_in_pool' | 'not_rejudgeable' | 'already_rejudged' | 'cooling_off' | 'active_changed' | 'idea_changed'; reason: string };
+
+/**
+ * Step 8 (S8-R10, S8-R11): records the one re-judge of a pool member on a bench base, in the caller's transaction, under the strategies lock.
+ * The member must have a row on `benchBase` that is in the pool (`not_in_pool`), not re-judged yet (`already_rejudged`: once per member per base),
+ * and be `refused` or `retired` (`not_rejudgeable`; a seed that was active is `retired`). `active`: the same refusals as `decideStrategy`
+ * (`cooling_off`, `active_changed`, `idea_changed`), then the old active is retired and the member becomes active with the re-judge's
+ * `decided_at`, `decision_reason` and `bench`. A judged promotion, not a rollback: `last_rollback_at` is not written (no cooling-off starts).
+ * `refused`: no strategy change. Both set the row's `rejudged_at` and `rejudge_reason` (the reason cut to 600 characters). A refusal writes
+ * nothing. `previous` is the member's state and decision reason before the write (the caller audits them: a promotion overwrites the row's).
+ */
+export async function rejudgeStrategy(c: Tx, tenant: string, r: { version: number; benchBase: string; againstVersion: number; outcome: 'active' | 'refused'; reason: string; bench: StrategyBench; now: number }): Promise<RejudgeWrite> {
+  await lockStrategies(c, tenant);
+  const m = (await c.query(`select version, idea_guidance, state, decision_reason from evolve_strategies where tenant_id = $1 and version = $2`, [tenant, r.version])).rows[0];
+  if (!m) return { kind: 'refused', error: 'no_such_strategy', reason: `no strategy version ${r.version}` };
+  const row = (await c.query(`select in_pool, rejudged_at from evolve_population where tenant_id = $1 and bench_base = $2 and version = $3 for update`, [tenant, r.benchBase, r.version])).rows[0];
+  if (!row || !row.in_pool) return { kind: 'refused', error: 'not_in_pool', reason: `version ${r.version} is not in the pool on bench base ${r.benchBase}` };
+  if (row.rejudged_at) return { kind: 'refused', error: 'already_rejudged', reason: `version ${r.version} was re-judged on this bench base at ${iso(row.rejudged_at)} (once per member per base)` };
+  if (m.state !== 'refused' && m.state !== 'retired') return { kind: 'refused', error: 'not_rejudgeable', reason: `version ${r.version} is ${m.state}; only a refused or retired member is re-judged` };
+  const previous = { state: m.state as StrategyState, decisionReason: (m.decision_reason ?? null) as string | null };
+  const reason = [...r.reason].slice(0, 600).join(''); // code points, as Postgres counts length()
+  let retired: number | null = null;
+  if (r.outcome === 'active') {
+    const s = await readSettings(c, tenant);
+    if (s.lastRollbackAt && r.now - Date.parse(s.lastRollbackAt) < COOLING_OFF_MS) {
+      const until = new Date(Date.parse(s.lastRollbackAt) + COOLING_OFF_MS).toISOString();
+      return { kind: 'refused', error: 'cooling_off', reason: `cooling-off: a rollback at ${s.lastRollbackAt}; no promotion before ${until} (S4-R7)` };
+    }
+    const active = (await c.query(`select version, idea_guidance from evolve_strategies where tenant_id = $1 and state = 'active'`, [tenant])).rows[0];
+    if (!active || active.version !== r.againstVersion) {
+      return { kind: 'refused', error: 'active_changed', reason: `the active strategy is ${active ? `v${active.version}` : 'none'}, not v${r.againstVersion}, the version the re-judge compared the member with` };
+    }
+    if (active.idea_guidance !== m.idea_guidance) return { kind: 'refused', error: 'idea_changed', reason: 'the idea guidance differs from the active\'s (S4-R12: only the engineer guidance may change)' };
+    // retired first: the partial unique index on the one active row is checked per statement
+    await c.query(`update evolve_strategies set state = 'retired' where tenant_id = $1 and version = $2`, [tenant, active.version]);
+    await c.query(`update evolve_strategies set state = 'active', decided_at = now(), decision_reason = $3, bench = $4::jsonb where tenant_id = $1 and version = $2`,
+      [tenant, r.version, reason, JSON.stringify(r.bench)]);
+    retired = active.version as number;
+  }
+  await c.query(`update evolve_population set rejudged_at = now(), rejudge_reason = $4 where tenant_id = $1 and bench_base = $2 and version = $3`, [tenant, r.benchBase, r.version, reason]);
+  return { kind: 'ok', outcome: r.outcome, retired, previous };
+}
+
+/** A self-improvement bench run (cycle, aa, seed; step 8: repeat, rejudge) started less than this long ago and still `running` blocks a rollback (an older one was left behind by a crash). */
 export const BENCH_RUNNING_MAX_MS = 12 * 3_600_000;
 
 export type ActivateResult = { kind: 'ok'; retired: number | null; strategy: StrategyDto } | { kind: 'unknown' | 'never_active' | 'already_active' | 'busy' };
@@ -374,7 +419,8 @@ export type ActivateResult = { kind: 'ok'; retired: number | null; strategy: Str
 /**
  * The rollback (S4-R17), in the caller's transaction: only to a version that was active before (`canActivate`). The current active is
  * retired and the target becomes active; `last_rollback_at` is set (it starts the 24 h cooling-off of promotions; settings' updated_by and
- * updated_at are left alone). `busy` while a self-improvement bench run (a cycle's, or step 7's one-off `aa`/`seed`) is `running` (C9). The caller audits.
+ * updated_at are left alone). `busy` while a self-improvement bench run (a cycle's, step 7's one-off `aa`/`seed`, or step 8's `repeat`/`rejudge`, S8-R15) is
+ * `running` (C9). The caller audits.
  */
 export async function activateStrategy(c: Tx, tenant: string, version: number, by: { name: string }): Promise<ActivateResult> {
   await lockStrategies(c, tenant);
@@ -382,7 +428,7 @@ export async function activateStrategy(c: Tx, tenant: string, version: number, b
   if (!t) return { kind: 'unknown' };
   if (t.state === 'active') return { kind: 'already_active' };
   if (!canActivate(t)) return { kind: 'never_active' };
-  const busy = (await c.query(`select 1 from evolve_bench_runs where tenant_id = $1 and purpose in ('cycle', 'aa', 'seed') and state = 'running' and started_at > now() - make_interval(secs => $2) limit 1`,
+  const busy = (await c.query(`select 1 from evolve_bench_runs where tenant_id = $1 and purpose in ('cycle', 'aa', 'seed', 'repeat', 'rejudge') and state = 'running' and started_at > now() - make_interval(secs => $2) limit 1`,
     [tenant, BENCH_RUNNING_MAX_MS / 1000])).rowCount;
   if (busy) return { kind: 'busy' };
   const old = (await c.query(`update evolve_strategies set state = 'retired' where tenant_id = $1 and state = 'active' returning version`, [tenant])).rows[0];
@@ -453,10 +499,14 @@ export async function endBenchRun(c: Tx, tenant: string, b: { runId: string; sta
   return 'ok';
 }
 
-/** The newest `done` run of this version, split and bench base that ended within `maxAgeDays`. Per-task results for a train run only; a holdout run gets `results: null` (C9, anti-gaming). */
+/**
+ * The newest `done` run of this version, split and bench base that ended within `maxAgeDays`, of a full-set purpose only (S8-R15: a `repeat` or
+ * `rejudge` run covers a task subset; the list is FULL_SET_PURPOSES of the contracts, written out here since only types come from there).
+ * Per-task results for a train run only; a holdout run gets `results: null` (C9, anti-gaming).
+ */
 export async function cachedBenchRun(db: Q, tenant: string, q: { strategyVersion: number; split: BenchSplit; benchBase: string; maxAgeDays: number; now: number }): Promise<BenchRunDto | null> {
   const r = (await db.query(`select ${RUN_COLS} from evolve_bench_runs where tenant_id = $1 and strategy_version = $2 and split = $3 and bench_base = $4 and state = 'done'
-      and ended_at > $5::timestamptz order by ended_at desc, id desc limit 1`,
+      and purpose in ('cycle', 'manual', 'aa', 'seed') and ended_at > $5::timestamptz order by ended_at desc, id desc limit 1`,
   [tenant, q.strategyVersion, q.split, q.benchBase, new Date(q.now - q.maxAgeDays * 86_400_000).toISOString()])).rows[0];
   if (!r) return null;
   return runDto(r, r.split === 'train' ? (await resultsOf(db, tenant, [r.id])).get(r.id) ?? [] : null);
@@ -477,16 +527,18 @@ export async function benchResultRuns(db: Q, tenant: string, q: { strategyVersio
 }
 
 /**
- * Step 7 (S7-R17): the engineer time the budgets count. `weekSeconds`: runs started in the last 7 days (all bases) that are `cycle` or `manual` in
- * any state, or `aa`/`seed` and not `done` (a stopped or failed one-off run counts toward the week). `oneOffSeconds`: `aa` and `seed` runs that are
- * `done` on this base, all time.
+ * Step 7 (S7-R17): the engineer time the budgets count. `weekSeconds`: runs started in the last 7 days (all bases) that are `cycle`, `manual` or
+ * (step 8) `repeat`, `rejudge` in any state, or `aa`/`seed` and not `done` (a stopped or failed one-off run counts toward the week). `oneOffSeconds`:
+ * `aa` and `seed` runs that are `done` on this base, all time. Step 8 (S8-R11): `rejudgeSeconds`: `rejudge` runs on this base, any state, all time
+ * (the re-judge cap; they count toward the week too).
  */
-export async function benchUsage(db: Q, tenant: string, q: { benchBase: string; now: number }): Promise<{ weekSeconds: number; oneOffSeconds: number }> {
+export async function benchUsage(db: Q, tenant: string, q: { benchBase: string; now: number }): Promise<{ weekSeconds: number; oneOffSeconds: number; rejudgeSeconds: number }> {
   const r = (await db.query(`select
-      coalesce(sum(engineer_seconds) filter (where started_at > $2::timestamptz and (purpose in ('cycle', 'manual') or (purpose in ('aa', 'seed') and state <> 'done'))), 0)::int as week,
-      coalesce(sum(engineer_seconds) filter (where purpose in ('aa', 'seed') and state = 'done' and bench_base = $3), 0)::int as one_off
+      coalesce(sum(engineer_seconds) filter (where started_at > $2::timestamptz and (purpose in ('cycle', 'manual', 'repeat', 'rejudge') or (purpose in ('aa', 'seed') and state <> 'done'))), 0)::int as week,
+      coalesce(sum(engineer_seconds) filter (where purpose in ('aa', 'seed') and state = 'done' and bench_base = $3), 0)::int as one_off,
+      coalesce(sum(engineer_seconds) filter (where purpose = 'rejudge' and bench_base = $3), 0)::int as rejudge
     from evolve_bench_runs where tenant_id = $1`, [tenant, new Date(q.now - 7 * 86_400_000).toISOString(), q.benchBase])).rows[0];
-  return { weekSeconds: r.week as number, oneOffSeconds: r.one_off as number };
+  return { weekSeconds: r.week as number, oneOffSeconds: r.one_off as number, rejudgeSeconds: r.rejudge as number };
 }
 
 /** Runs of this purpose started since UTC midnight of `now` (whatever their state). */
@@ -550,11 +602,12 @@ export async function strategyEvidence(db: Q, tenant: string, q: { since: string
 
 // ---- step 7: the population of strategies (evolve_population, evolve_selections, evolve_bench_margins; migration 0070)
 
-const MEMBER_COLS = 'version, in_pool, joined_at, left_at, left_reason, fitness, novelty, train_solved, train_total, engineer_seconds';
+const MEMBER_COLS = 'version, in_pool, joined_at, left_at, left_reason, fitness, novelty, train_solved, train_total, engineer_seconds, runs, mean_solved, rejudged_at, rejudge_reason';
 function memberDto(r: Record<string, any>): PopulationMemberDto {
   return {
     version: r.version, inPool: r.in_pool, joinedAt: iso(r.joined_at), leftAt: r.left_at ? iso(r.left_at) : null, leftReason: r.left_reason ?? null,
     fitness: r.fitness ?? null, novelty: r.novelty ?? null, trainSolved: r.train_solved ?? null, trainTotal: r.train_total ?? null, engineerSeconds: r.engineer_seconds,
+    runs: r.runs ?? null, meanSolved: r.mean_solved ?? null, rejudgedAt: r.rejudged_at ? iso(r.rejudged_at) : null, rejudgeReason: r.rejudge_reason ?? null,
   };
 }
 
@@ -566,6 +619,8 @@ export async function listPopulation(db: Q, tenant: string, benchBase: string): 
 export interface PopulationSet {
   benchBase: string; version: number; inPool: boolean; reason: string;
   fitness?: number; novelty?: number; trainSolved?: number; trainTotal?: number; engineerSeconds?: number;
+  /** step 8: the train runs behind meanSolved, and the mean solved count over them */
+  runs?: number; meanSolved?: number;
 }
 
 /**
@@ -579,8 +634,8 @@ export async function setPopulationMember(c: Tx, tenant: string, p: PopulationSe
   const st = (await c.query('select state from evolve_strategies where tenant_id = $1 and version = $2', [tenant, p.version])).rows[0];
   if (!st) return 'no_such_strategy';
   if (!p.inPool && st.state === 'active') return 'active_stays';
-  await c.query(`insert into evolve_population (tenant_id, bench_base, version, in_pool, left_at, left_reason, fitness, novelty, train_solved, train_total, engineer_seconds)
-    values ($1, $2, $3, $4, case when $4 then null else now() end, case when $4 then null else $5::text end, $6, $7, $8, $9, coalesce($10, 0))
+  await c.query(`insert into evolve_population (tenant_id, bench_base, version, in_pool, left_at, left_reason, fitness, novelty, train_solved, train_total, engineer_seconds, runs, mean_solved)
+    values ($1, $2, $3, $4, case when $4 then null else now() end, case when $4 then null else $5::text end, $6, $7, $8, $9, coalesce($10, 0), $11, $12)
     on conflict (tenant_id, bench_base, version) do update set
       in_pool = excluded.in_pool,
       joined_at = case when excluded.in_pool and not evolve_population.in_pool then now() else evolve_population.joined_at end,
@@ -588,8 +643,10 @@ export async function setPopulationMember(c: Tx, tenant: string, p: PopulationSe
       left_reason = case when excluded.in_pool then null else excluded.left_reason end,
       fitness = coalesce(excluded.fitness, evolve_population.fitness), novelty = coalesce(excluded.novelty, evolve_population.novelty),
       train_solved = coalesce(excluded.train_solved, evolve_population.train_solved), train_total = coalesce(excluded.train_total, evolve_population.train_total),
-      engineer_seconds = coalesce($10, evolve_population.engineer_seconds)`,
-  [tenant, p.benchBase, p.version, p.inPool, p.reason.slice(0, 300), p.fitness ?? null, p.novelty ?? null, p.trainSolved ?? null, p.trainTotal ?? null, p.engineerSeconds ?? null]);
+      engineer_seconds = coalesce($10, evolve_population.engineer_seconds),
+      runs = coalesce(excluded.runs, evolve_population.runs), mean_solved = coalesce(excluded.mean_solved, evolve_population.mean_solved)`,
+  [tenant, p.benchBase, p.version, p.inPool, p.reason.slice(0, 300), p.fitness ?? null, p.novelty ?? null, p.trainSolved ?? null, p.trainTotal ?? null, p.engineerSeconds ?? null,
+    p.runs ?? null, p.meanSolved ?? null]);
   return 'ok';
 }
 

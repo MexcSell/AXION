@@ -602,7 +602,7 @@ export const evolveScorecard: V<EvolveScorecardDto> = obj<EvolveScorecardDto>({ 
   liveRate7d: nullable(num), thumbs: obj<EvolveScorecardDto['thumbs']>({ up: int, down: int }), changes: arr(evolveChange), runner: nullable(evolveRunner) });
 // ---- evolution step 4: the strategy and the replay benchmark
 const strategyBench: V<StrategyBench> = obj<StrategyBench>({ benchBase: str, trainSolved: int, trainTotal: int, holdoutSolved: nullable(int), holdoutTotal: nullable(int),
-  engineerSeconds: int, runIds: arr(str), againstVersion: opt(int) });
+  engineerSeconds: int, runIds: arr(str), againstVersion: opt(int), runs: opt(int), meanSolved: opt(num), againstMean: opt(num) });
 const strategy: V<StrategyDto> = obj<StrategyDto>({ version: int, parentVersion: nullable(int), engineerGuidance: str, ideaGuidance: str, rationale: str, proposedBy: str,
   state: oneOf(STRATEGY_STATES), createdAt: iso, decidedAt: nullable(iso), decisionReason: nullable(str), bench: nullable(strategyBench), canActivate: bool });
 export const strategiesBody: V<StrategyDto[]> = arr(strategy);
@@ -612,7 +612,8 @@ export const benchRunsBody: V<BenchRunDto[]> = arr(obj<BenchRunDto>({ id: str, s
   purpose: oneOf(BENCH_PURPOSES), solved: int, total: int, engineerSeconds: int, startedAt: iso, endedAt: nullable(iso), results: nullable(arr(benchResult)) }));
 // ---- evolution step 7: the population (migration 0070)
 const populationMember: V<PopulationMemberDto> = obj<PopulationMemberDto>({ version: int, inPool: bool, joinedAt: iso, leftAt: nullable(iso), leftReason: nullable(str), fitness: nullable(num),
-  novelty: nullable(num), trainSolved: nullable(int), trainTotal: nullable(int), engineerSeconds: int });
+  novelty: nullable(num), trainSolved: nullable(int), trainTotal: nullable(int), engineerSeconds: int,
+  runs: nullable(int), meanSolved: nullable(num), rejudgedAt: nullable(iso), rejudgeReason: nullable(str) });
 const selection: V<SelectionDto> = obj<SelectionDto>({ id: str, at: iso, benchBase: str, cycleId: str, seed: str,
   weights: arr(obj<SelectionDto['weights'][number]>({ version: int, fitness: nullable(num), novelty: num, weight: num })), chosenVersion: int, neighbours: arr(int) });
 export const populationBody: V<PopulationDto> = obj<PopulationDto>({ benchBase: nullable(str), margin: nullable(int), flips: int, members: arr(populationMember),

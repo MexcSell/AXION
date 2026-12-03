@@ -72,7 +72,7 @@ describe('the population commands take strict JSON on stdin', () => {
 
 describe('strategy-decide and the bench commands (step 7)', () => {
   it('bench-start takes the purposes aa and seed; bench-end takes raced-out; nothing else', async () => {
-    expect([...BENCH_PURPOSES]).toEqual(['cycle', 'manual', 'aa', 'seed']);
+    expect([...BENCH_PURPOSES]).toEqual(['cycle', 'manual', 'aa', 'seed', 'repeat', 'rejudge']); // step 8 added repeat and rejudge
     expect([...BENCH_RUN_STATES]).toEqual(['running', 'done', 'stopped', 'error', 'raced-out']);
     const start = (id: string, purpose: string) => cli(['bench-start'], { id, strategyVersion: 1, split: 'train', benchBase: BASE, purpose });
     ok(await start('r-aa', 'aa')); ok(await start('r-seed', 'seed')); ok(await start('r-cycle', 'cycle'));
@@ -105,6 +105,6 @@ describe('config', () => {
   it('config reports population: true', async () => {
     expect(ok(await cli(['config'])).population).toBe(true);
     const c = ok(await cli(['config']));
-    expect(Object.keys(c).sort()).toEqual(['population', 'queuedIdeas', 'revertRequests', 'settings']);
+    expect(Object.keys(c).sort()).toEqual(['population', 'queuedIdeas', 'revertRequests', 'sequential', 'settings']); // step 8 added sequential: true
   });
 });

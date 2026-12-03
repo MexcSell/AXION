@@ -200,9 +200,14 @@ export type BenchSplit = (typeof BENCH_SPLITS)[number];
 /** step 7 (S7-R11): `raced-out` is a child's train run stopped early (it could reach neither the pool bar nor the promotion bar) */
 export const BENCH_RUN_STATES = ['running', 'done', 'stopped', 'error', 'raced-out'] as const;
 export type BenchRunState = (typeof BENCH_RUN_STATES)[number];
-/** step 7: `aa` (the two A/A runs of the active on a new base) and `seed` (seeding the pool) are the one-off go-live work (S7-R12, S7-R17) */
-export const BENCH_PURPOSES = ['cycle', 'manual', 'aa', 'seed'] as const;
+/**
+ * step 7: `aa` (the two A/A runs of the active on a new base) and `seed` (seeding the pool) are the one-off go-live work (S7-R12, S7-R17);
+ * step 8: `repeat` (a repeat run on a task subset, S8-R5) and `rejudge` (the runs of a pool member's one re-judge, S8-R11)
+ */
+export const BENCH_PURPOSES = ['cycle', 'manual', 'aa', 'seed', 'repeat', 'rejudge'] as const;
 export type BenchPurpose = (typeof BENCH_PURPOSES)[number];
+/** step 8 (S8-R15): the purposes whose runs cover the whole split; only these are `bench-cached` (a repeat or re-judge run covers a subset) */
+export const FULL_SET_PURPOSES = ['cycle', 'manual', 'aa', 'seed'] as const;
 
 /**
  * The bench scores recorded with a decision (`strategy-decide`): the candidate's own aggregates only, never per-task holdout results (§6.5).
@@ -218,6 +223,10 @@ export interface StrategyBench {
   runIds: string[];
   /** step 7 (S7-R8): the version that was active when the bench compared against it; required to promote (`active_changed` when the active moved) */
   againstVersion?: number;
+  /** step 8 (the sequential rule): the candidate's train runs (1..3), its mean solved count over them, and the active's mean (its two A/A runs) */
+  runs?: number;
+  meanSolved?: number;
+  againstMean?: number;
 }
 
 export interface StrategyDto {
@@ -281,9 +290,16 @@ export interface PopulationMemberDto {
   fitness: number | null;
   /** 0..1, null while unscored */
   novelty: number | null;
+  /** the first full train run's solved count */
   trainSolved: number | null;
   trainTotal: number | null;
   engineerSeconds: number;
+  /** step 8: the train runs behind `meanSolved` (null on an older row: read it as 1 run of `trainSolved`) */
+  runs: number | null;
+  meanSolved: number | null;
+  /** step 8 (S8-R10, S8-R11): when the member's one re-judge on this base was recorded, and its reason (at most EVOLVE_REJUDGE_REASON_MAX) */
+  rejudgedAt: string | null;
+  rejudgeReason: string | null;
 }
 
 export interface SelectionWeightDto { version: number; fitness: number | null; novelty: number; weight: number }
@@ -321,3 +337,6 @@ export interface PopulationDto {
  * 4/3 of N"). Display only: the rule's constants live in `SEQUENTIAL` (evolve/runner/calibrate.ts), pinned equal by its test.
  */
 export const EVOLVE_SEQUENTIAL_PASS3 = 4 / 3;
+
+/** Evolution step 8 (S8-R10): the most characters of a re-judge's reason (`strategy-rejudge`; the population row's `rejudge_reason`). */
+export const EVOLVE_REJUDGE_REASON_MAX = 600;

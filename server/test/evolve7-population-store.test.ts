@@ -142,14 +142,14 @@ describe('bench-usage', () => {
     // older than 7 days: outside the week
     await run('u-old-cycle', { purpose: 'cycle', secs: 7777, ageMs: 8 * DAY });
     await run('u-old-aa-stopped', { purpose: 'aa', state: 'stopped', secs: 8888, ageMs: 9 * DAY });
-    expect(await benchUsage(t.pool, TENANT, { benchBase: BASE, now })).toEqual({ weekSeconds: 100 + 10 + 1 + 1000 + 20 + 30, oneOffSeconds: 200 + 300 });
-    expect(await benchUsage(t.pool, TENANT, { benchBase: BASE2, now })).toEqual({ weekSeconds: 100 + 10 + 1 + 1000 + 20 + 30, oneOffSeconds: 5000 });
-    expect(await benchUsage(t.pool, TENANT, { benchBase: 'c'.repeat(40), now })).toEqual({ weekSeconds: 100 + 10 + 1 + 1000 + 20 + 30, oneOffSeconds: 0 });
+    expect(await benchUsage(t.pool, TENANT, { benchBase: BASE, now })).toEqual({ weekSeconds: 100 + 10 + 1 + 1000 + 20 + 30, oneOffSeconds: 200 + 300, rejudgeSeconds: 0 });
+    expect(await benchUsage(t.pool, TENANT, { benchBase: BASE2, now })).toEqual({ weekSeconds: 100 + 10 + 1 + 1000 + 20 + 30, oneOffSeconds: 5000, rejudgeSeconds: 0 });
+    expect(await benchUsage(t.pool, TENANT, { benchBase: 'c'.repeat(40), now })).toEqual({ weekSeconds: 100 + 10 + 1 + 1000 + 20 + 30, oneOffSeconds: 0, rejudgeSeconds: 0 });
     const r = await cli(['bench-usage'], { benchBase: BASE }, now);
-    expect(r).toEqual({ code: 0, out: { weekSeconds: 1161, oneOffSeconds: 500 } });
+    expect(r).toEqual({ code: 0, out: { weekSeconds: 1161, oneOffSeconds: 500, rejudgeSeconds: 0 } });
     // a tenant with no runs
     await t.pool.query('delete from evolve_bench_results'); await t.pool.query('delete from evolve_bench_runs');
-    expect(await benchUsage(t.pool, TENANT, { benchBase: BASE, now })).toEqual({ weekSeconds: 0, oneOffSeconds: 0 });
+    expect(await benchUsage(t.pool, TENANT, { benchBase: BASE, now })).toEqual({ weekSeconds: 0, oneOffSeconds: 0, rejudgeSeconds: 0 });
   });
 });
 
@@ -195,7 +195,7 @@ describe('population', () => {
     await tx(t.pool, (c) => seedStrategy(c, TENANT, G));
     await tx(t.pool, (c) => setPopulationMember(c, TENANT, { benchBase: BASE, version: 1, inPool: true, reason: 'seed', fitness: 1 }));
     const r = await cli(['population-list'], { benchBase: BASE });
-    expect(r).toEqual({ code: 0, out: { members: [{ version: 1, inPool: true, joinedAt: expect.any(String), leftAt: null, leftReason: null, fitness: 1, novelty: null, trainSolved: null, trainTotal: null, engineerSeconds: 0 }] } });
+    expect(r).toEqual({ code: 0, out: { members: [{ version: 1, inPool: true, joinedAt: expect.any(String), leftAt: null, leftReason: null, fitness: 1, novelty: null, trainSolved: null, trainTotal: null, engineerSeconds: 0, runs: null, meanSolved: null, rejudgedAt: null, rejudgeReason: null }] } });
     expect(await cli(['population-list'], { benchBase: BASE2 })).toEqual({ code: 0, out: { members: [] } });
   });
 
