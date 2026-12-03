@@ -128,6 +128,11 @@ export function ChatComposer({ modes, initialMode, toName, draftKey, disabled, d
   const fileIn = useRef<HTMLInputElement>(null);
   const imgIn = useRef<HTMLInputElement>(null);
   const cur = modes.find((m) => m.key === mode) ?? modes[0];
+  // the files still waiting in the composer: their previews are freed when it goes away (switching conversations remounts
+  // it by key). A sent file's preview belongs to the message, so submit() drops it from here at once.
+  const waiting = useRef<LocalAtt[]>([]);
+  useEffect(() => { waiting.current = files; }, [files]);
+  useEffect(() => () => { for (const f of waiting.current) if (f.url) URL.revokeObjectURL(f.url); waiting.current = []; }, []);
 
   useEffect(() => { try { if (text) localStorage.setItem(draftKey, text); else localStorage.removeItem(draftKey); } catch { /* ignore */ } }, [text, draftKey]);
   useLayoutEffect(() => { const el = ta.current; if (el) { el.style.height = '0px'; el.style.height = Math.min(140, el.scrollHeight) + 'px'; } }, [text]);
@@ -139,7 +144,7 @@ export function ChatComposer({ modes, initialMode, toName, draftKey, disabled, d
       const k = fileKind(f.name, f.type);
       return { id: f.id, name: f.name, kind: k === 'image' || k === 'audio' || k === 'video' ? k : k === 'doc' || k === 'pdf' ? 'doc' : 'file', url: f.url, size: `${Math.max(1, Math.round(f.size / 1024))} KB`, blob: f.file };
     }));
-    setText(''); setFiles([]);
+    setText(''); setFiles([]); waiting.current = [];
     // not sent: the draft comes back (unless something new was typed meanwhile; then the files still come back)
     if (r && typeof (r as Promise<boolean>).then === 'function') void (r as Promise<boolean>).then((ok) => {
       if (ok) return;
