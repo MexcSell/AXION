@@ -187,10 +187,15 @@ export function populationMembersOf(rows: unknown[]): PopulationMember[] {
   const sn = (x: unknown) => x === null || isStr(x);
   return rows.filter(isRec)
     .filter((m) => n(m.version) && (m.version as number) >= 1 && typeof m.inPool === 'boolean' && isStr(m.joinedAt) && sn(m.leftAt) && sn(m.leftReason)
-      && frac(m.fitness) && frac(m.novelty) && (m.trainSolved === null || n(m.trainSolved)) && (m.trainTotal === null || n(m.trainTotal)) && n(m.engineerSeconds))
+      && frac(m.fitness) && frac(m.novelty) && (m.trainSolved === null || n(m.trainSolved)) && (m.trainTotal === null || n(m.trainTotal)) && n(m.engineerSeconds)
+      // step 8: absent (an older image) reads as null; present, it must be well formed
+      && (m.runs == null || n(m.runs)) && (m.meanSolved == null || (typeof m.meanSolved === 'number' && Number.isFinite(m.meanSolved) && m.meanSolved >= 0))
+      && (m.rejudgedAt == null || isStr(m.rejudgedAt)) && (m.rejudgeReason == null || isStr(m.rejudgeReason)))
     .map((m) => ({ version: m.version as number, inPool: m.inPool as boolean, joinedAt: m.joinedAt as string, leftAt: m.leftAt as string | null,
       leftReason: m.leftReason as string | null, fitness: m.fitness as number | null, novelty: m.novelty as number | null,
-      trainSolved: m.trainSolved as number | null, trainTotal: m.trainTotal as number | null, engineerSeconds: m.engineerSeconds as number }));
+      trainSolved: m.trainSolved as number | null, trainTotal: m.trainTotal as number | null, engineerSeconds: m.engineerSeconds as number,
+      runs: (m.runs ?? null) as number | null, meanSolved: (m.meanSolved ?? null) as number | null,
+      rejudgedAt: (m.rejudgedAt ?? null) as string | null, rejudgeReason: (m.rejudgeReason ?? null) as string | null }));
 }
 
 /** step 4 (Task 6): `strategy-list`'s rows, field by field; a bad row is dropped, a bad bench or reason is left out (aggregates only) */
@@ -781,7 +786,10 @@ export function makeEffects(o: EffectsOptions): RunnerEffects {
       benchBase: d.bench.benchBase, trainSolved: d.bench.trainSolved, trainTotal: d.bench.trainTotal, holdoutSolved: d.bench.holdoutSolved,
       holdoutTotal: d.bench.holdoutTotal, engineerSeconds: d.bench.engineerSeconds, runIds: [...d.bench.runIds],
       // step 7 (S7-R8): only when given (the population cycle, to an image with population: true); an older image's strict schema has no such key
-      ...(d.bench.againstVersion !== undefined ? { againstVersion: d.bench.againstVersion } : {}) } }),
+      ...(d.bench.againstVersion !== undefined ? { againstVersion: d.bench.againstVersion } : {}),
+      // step 8 (the sequential rule): only when given (the sequential image); an older image's strict schema has no such keys
+      ...(d.bench.runs !== undefined ? { runs: d.bench.runs } : {}), ...(d.bench.meanSolved !== undefined ? { meanSolved: d.bench.meanSolved } : {}),
+      ...(d.bench.againstMean !== undefined ? { againstMean: d.bench.againstMean } : {}) } }),
     async strategyActivate(a) {
       // no `by`: the CLI acts as the first approved administrator (audited "set from the host by Claude Code")
       const { code, out } = await cli('strategy-activate', [], JSON.stringify({ version: a.version }));
@@ -802,8 +810,8 @@ export function makeEffects(o: EffectsOptions): RunnerEffects {
     async benchUsage(q) {
       const { code, out } = await cli('bench-usage', [], JSON.stringify({ benchBase: q.benchBase }));
       const n = (x: unknown): x is number => typeof x === 'number' && Number.isInteger(x) && x >= 0;
-      if (code !== 0 || !n(out.weekSeconds) || !n(out.oneOffSeconds)) throw new Error(`evolve-missions bench-usage: exit ${code} ${JSON.stringify(out).slice(0, 200)}`);
-      return { weekSeconds: out.weekSeconds, oneOffSeconds: out.oneOffSeconds };
+      if (code !== 0 || !n(out.weekSeconds) || !n(out.oneOffSeconds) || !n(out.rejudgeSeconds)) throw new Error(`evolve-missions bench-usage: exit ${code} ${JSON.stringify(out).slice(0, 200)}`);
+      return { weekSeconds: out.weekSeconds, oneOffSeconds: out.oneOffSeconds, rejudgeSeconds: out.rejudgeSeconds };
     },
     async populationList(q) {
       const { code, out } = await cli('population-list', [], JSON.stringify({ benchBase: q.benchBase }));
@@ -813,7 +821,14 @@ export function makeEffects(o: EffectsOptions): RunnerEffects {
     populationSet: (p) => benchWrite('population-set', { benchBase: p.benchBase, version: p.version, inPool: p.inPool, reason: p.reason,
       ...(p.fitness !== undefined ? { fitness: p.fitness } : {}), ...(p.novelty !== undefined ? { novelty: p.novelty } : {}),
       ...(p.trainSolved !== undefined ? { trainSolved: p.trainSolved } : {}), ...(p.trainTotal !== undefined ? { trainTotal: p.trainTotal } : {}),
-      ...(p.engineerSeconds !== undefined ? { engineerSeconds: p.engineerSeconds } : {}) }),
+      ...(p.engineerSeconds !== undefined ? { engineerSeconds: p.engineerSeconds } : {}),
+      ...(p.runs !== undefined ? { runs: p.runs } : {}), ...(p.meanSolved !== undefined ? { meanSolved: p.meanSolved } : {}) }),
+    strategyRejudge: (r) => benchWrite('strategy-rejudge', { version: r.version, benchBase: r.benchBase, againstVersion: r.againstVersion, outcome: r.outcome, reason: r.reason, bench: {
+      benchBase: r.bench.benchBase, trainSolved: r.bench.trainSolved, trainTotal: r.bench.trainTotal, holdoutSolved: r.bench.holdoutSolved,
+      holdoutTotal: r.bench.holdoutTotal, engineerSeconds: r.bench.engineerSeconds, runIds: [...r.bench.runIds],
+      ...(r.bench.againstVersion !== undefined ? { againstVersion: r.bench.againstVersion } : {}),
+      ...(r.bench.runs !== undefined ? { runs: r.bench.runs } : {}), ...(r.bench.meanSolved !== undefined ? { meanSolved: r.bench.meanSolved } : {}),
+      ...(r.bench.againstMean !== undefined ? { againstMean: r.bench.againstMean } : {}) } }),
     selectionRecord: (x) => benchWrite('selection-record', { id: x.id, benchBase: x.benchBase, cycleId: x.cycleId, seed: x.seed,
       weights: x.weights.map((w) => ({ version: w.version, fitness: w.fitness, novelty: w.novelty, weight: w.weight })), chosenVersion: x.chosenVersion, neighbours: [...x.neighbours] }),
     async benchMargin(q) {
@@ -888,7 +903,9 @@ export function makeEffects(o: EffectsOptions): RunnerEffects {
         .map((r) => ({ mission: r.mission as string, commit: r.commit as string, by: r.by as string }));
       // the numbers' types are checked by effectiveLimits (loop.ts: a ConfigError keeps the runner paused)
       // step 7 (C6): population: true says the image has the population commands; anything else is an older image
-      return { settings: st as CliConfig['settings'], revertRequests, queuedIdeas: out.queuedIdeas, ...(out.population === true ? { population: true } : {}) };
+      return { settings: st as CliConfig['settings'], revertRequests, queuedIdeas: out.queuedIdeas, ...(out.population === true ? { population: true } : {}),
+        // step 8: sequential: true says the image takes repeat/rejudge runs, runs/means and strategy-rejudge
+        ...(out.sequential === true ? { sequential: true } : {}) };
     },
     async sync(p) {
       const { code, out } = await cli('sync', [], JSON.stringify(p));

@@ -730,3 +730,58 @@ test('step 7: benchRunOf reads aa and seed runs and the raced-out state (bench-c
   assert.equal(benchRunOf({ ...row, purpose: 'seed', state: 'raced-out' })?.state, 'raced-out');
   assert.throws(() => benchRunOf({ ...row, purpose: 'other' }), /unexpected run/);
 });
+
+test('step 8 (S8-R15): a task subset runs only those train tasks; the run\'s total is the subset size', async () => {
+  const f = fakeBench({ tasks: [task('t1'), task('t2'), task('t3'), task('t4', 'holdout')], guard: (t) => ({ kind: 'ok', results: new Map([[`web/scripts/api-${t}.mjs`, t === 't3']]) }) });
+  const r = await runBench(f.fx, { strategy: STRATEGY, split: 'train', purpose: 'repeat', tasks: ['t3', 't1'] });
+  assert.equal(r.kind, 'done', r.kind === 'error' ? r.text : '');
+  if (r.kind !== 'done') return;
+  assert.deepEqual([r.solved, r.total], [1, 2]);
+  assert.deepEqual([...r.perTask], [['t1', false], ['t3', true]]);
+  assert.deepEqual(ends(f.calls).map((b) => [b.state, b.solved, b.total]), [['done', 1, 2]]);
+  assert.equal(results(f.calls).length, 2);
+  assert.equal((f.calls.find((c) => c.cmd === 'bench-start')!.body as { purpose: string }).purpose, 'repeat');
+  assert.deepEqual(f.calls.filter((c) => c.cmd === 'engineer').map((c) => (c.body as { id: string }).id), ['B-t1', 'B-t3']);
+  // the bench's own lines: start, one per task, the end
+  assert.deepEqual(f.history.map((e) => e.outcome), ['start', 'unsolved', 'solved', 'done']);
+  assert.match(String(f.history[0].reason), /^2 tasks on /);
+  // a rejudge run takes the same subset
+  const g = fakeBench({ tasks: [task('t1'), task('t2'), task('t3')] });
+  const s = await runBench(g.fx, { strategy: STRATEGY, split: 'train', purpose: 'rejudge', tasks: ['t2'] });
+  assert.deepEqual(s.kind === 'done' ? s.total : null, 1);
+});
+
+test('step 8 (S8-R15): a subset is refused before bench-start for purpose cycle, for split holdout, when empty, or with an unknown id', async () => {
+  const tasks = [task('t1'), task('t2'), task('t4', 'holdout')];
+  const cases: { split: 'train' | 'holdout'; purpose: 'cycle' | 'repeat' | 'rejudge' | 'manual'; tasks: string[] }[] = [
+    { split: 'train', purpose: 'cycle', tasks: ['t1'] },
+    { split: 'train', purpose: 'manual', tasks: ['t1'] },
+    { split: 'holdout', purpose: 'repeat', tasks: ['t4'] },
+    { split: 'train', purpose: 'repeat', tasks: [] },
+    { split: 'train', purpose: 'rejudge', tasks: ['t1', 'unknown-task'] },
+    { split: 'train', purpose: 'repeat', tasks: ['t4'] },
+  ];
+  for (const c of cases) {
+    const f = fakeBench({ tasks });
+    const r = await runBench(f.fx, { strategy: STRATEGY, split: c.split, purpose: c.purpose, tasks: c.tasks });
+    assert.equal(r.kind, 'error', JSON.stringify(c));
+    const text = r.kind === 'error' ? r.text : '';
+    for (const id of ['t1', 't2', 't4', 'unknown-task']) assert.ok(!text.includes(id), `${JSON.stringify(c)}: ${text}`);
+    assert.ok(!f.calls.some((x) => x.cmd === 'bench-start' || x.cmd === 'engineer'), JSON.stringify(c));
+    assert.deepEqual(f.history, [], JSON.stringify(c));
+  }
+});
+
+test('step 8: repeat and rejudge stop like cycle when self-improvement is off (stopped, never done); they never take the manual cap', async () => {
+  for (const purpose of ['repeat', 'rejudge'] as const) {
+    const f = fakeBench({ settings: (n) => (n >= 2 ? { selfImproveEnabled: false } : {}) });
+    assert.deepEqual(await runBench(f.fx, { strategy: STRATEGY, split: 'train', purpose }), { kind: 'stopped' }, purpose);
+    assert.deepEqual(ends(f.calls).map((e) => [e.state, e.total]), [['stopped', 1]]);
+    assert.match(String(f.history.at(-1)!.reason), /before t2: self-improvement was switched off/);
+    assert.equal((f.calls.find((c) => c.cmd === 'bench-start')!.body as { purpose: string }).purpose, purpose);
+    const g = fakeBench({ settings: () => ({ selfImproveEnabled: false }) });
+    assert.deepEqual(await runBench(g.fx, { strategy: STRATEGY, split: 'train', purpose }), { kind: 'stopped' });
+    assert.ok(!g.calls.some((c) => c.cmd === 'bench-start' || c.cmd === 'bench-count-today'));
+    assert.match(String(await benchStopReason(g.fx, purpose)), /self-improvement was switched off/);
+  }
+});

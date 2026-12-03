@@ -1505,7 +1505,7 @@ test('mission CLI step 7 (Task 4a): config passes population: true; bench-result
   const answers: Record<string, { code: number; stdout: string }> = {
     config: { code: 0, stdout: '{"settings":null,"revertRequests":[],"queuedIdeas":0,"population":true}\n' },
     'bench-results': { code: 0, stdout: `${JSON.stringify({ runs: [run, { ...run, id: 'b20261202110000-abcdef', state: 'raced-out', purpose: 'seed' }] })}\n` },
-    'bench-usage': { code: 0, stdout: '{"weekSeconds":600,"oneOffSeconds":120}\n' },
+    'bench-usage': { code: 0, stdout: '{"weekSeconds":600,"oneOffSeconds":120,"rejudgeSeconds":30}\n' },
     'population-list': { code: 0, stdout: `${JSON.stringify({ members: [member, { version: 'x' }, { ...member, version: 3, inPool: false, leftAt: '2026-12-02T12:00:00.000Z', leftReason: 'evicted', fitness: null, novelty: null, trainSolved: null, trainTotal: null }] })}\n` },
     'population-set': { code: 0, stdout: '{"ok":true}\n' },
     'selection-record': { code: 0, stdout: '{"ok":true}\n' },
@@ -1520,7 +1520,7 @@ test('mission CLI step 7 (Task 4a): config passes population: true; bench-result
   const runs = await w.fx.missions.benchResults({ strategyVersion: 2, benchBase: B, split: 'train' });
   assert.deepEqual(last(), { argv: ['bench-results'], body: { strategyVersion: 2, benchBase: B, split: 'train' } });
   assert.deepEqual(runs.map((r) => [r.purpose, r.state, r.results?.length]), [['aa', 'done', 1], ['seed', 'raced-out', 1]]);
-  assert.deepEqual(await w.fx.missions.benchUsage({ benchBase: B }), { weekSeconds: 600, oneOffSeconds: 120 });
+  assert.deepEqual(await w.fx.missions.benchUsage({ benchBase: B }), { weekSeconds: 600, oneOffSeconds: 120, rejudgeSeconds: 30 });
   assert.deepEqual(last(), { argv: ['bench-usage'], body: { benchBase: B } });
   const members = await w.fx.missions.populationList({ benchBase: B });
   assert.deepEqual(last(), { argv: ['population-list'], body: { benchBase: B } });
@@ -1550,4 +1550,86 @@ test('mission CLI step 7 (Task 4a): config passes population: true; bench-result
     answers[cmd] = { code: 0, stdout: `${bad}\n` };
     await assert.rejects(call(), new RegExp(cmd));
   }
+});
+
+const B8 = 'b'.repeat(40);
+const bench8 = { benchBase: B8, trainSolved: 3, trainTotal: 4, holdoutSolved: null, holdoutTotal: null, engineerSeconds: 900, runIds: ['r1', 'r2'] };
+function cliWorld(answers: Record<string, { code: number; stdout: string }>) {
+  const f = dockerFake((args) => answers[args[args.indexOf('src/cli/evolve-missions.ts') + 1]] ?? { code: 1, stdout: '' });
+  const w = world({ proc: f.proc });
+  const last = () => { const c = f.calls.at(-1)!; return { argv: c.args.slice(c.args.indexOf('src/cli/evolve-missions.ts') + 1), body: c.input === '' ? null : JSON.parse(c.input) }; };
+  return { w, last };
+}
+
+test('mission CLI step 8: config passes sequential: true only when the CLI says so', async () => {
+  const answers: Record<string, { code: number; stdout: string }> = { config: { code: 0, stdout: '{"settings":null,"revertRequests":[],"queuedIdeas":0,"population":true,"sequential":true}\n' } };
+  const { w } = cliWorld(answers);
+  const c = await w.fx.missions.config();
+  assert.deepEqual([c.population, c.sequential], [true, true]);
+  for (const out of ['{"settings":null,"revertRequests":[],"queuedIdeas":0,"population":true}', '{"settings":null,"revertRequests":[],"queuedIdeas":0,"population":true,"sequential":false}',
+    '{"settings":null,"revertRequests":[],"queuedIdeas":0,"population":true,"sequential":"yes"}']) {
+    answers.config = { code: 0, stdout: `${out}\n` };
+    assert.equal('sequential' in (await w.fx.missions.config()), false, out);
+  }
+});
+
+test('mission CLI step 8: bench-usage needs rejudgeSeconds', async () => {
+  const answers: Record<string, { code: number; stdout: string }> = { 'bench-usage': { code: 0, stdout: '{"weekSeconds":600,"oneOffSeconds":120}\n' } };
+  const { w } = cliWorld(answers);
+  await assert.rejects(w.fx.missions.benchUsage({ benchBase: B8 }), /bench-usage/);
+  for (const bad of ['-1', '1.5', '"3"', 'null']) {
+    answers['bench-usage'] = { code: 0, stdout: `{"weekSeconds":600,"oneOffSeconds":120,"rejudgeSeconds":${bad}}\n` };
+    await assert.rejects(w.fx.missions.benchUsage({ benchBase: B8 }), /bench-usage/, bad);
+  }
+  answers['bench-usage'] = { code: 0, stdout: '{"weekSeconds":600,"oneOffSeconds":120,"rejudgeSeconds":0}\n' };
+  assert.deepEqual(await w.fx.missions.benchUsage({ benchBase: B8 }), { weekSeconds: 600, oneOffSeconds: 120, rejudgeSeconds: 0 });
+});
+
+test('mission CLI step 8: strategy-rejudge sends the body and maps exit 1 refusals', async () => {
+  const answers: Record<string, { code: number; stdout: string }> = { 'strategy-rejudge': { code: 0, stdout: '{"ok":true,"version":4,"outcome":"active","retired":2}\n' } };
+  const { w, last } = cliWorld(answers);
+  const body = { version: 4, benchBase: B8, againstVersion: 2, outcome: 'active' as const, reason: 'sequential: mean 3.5 vs 3', bench: { ...bench8, againstVersion: 2, runs: 3, meanSolved: 3.5, againstMean: 3 } };
+  assert.deepEqual(await w.fx.missions.strategyRejudge(body), { ok: true });
+  assert.deepEqual(last(), { argv: ['strategy-rejudge'], body });
+  // the bench goes field by field: an extra field never reaches the strict CLI; the optional numbers only when given
+  await w.fx.missions.strategyRejudge({ ...body, outcome: 'refused', bench: { ...bench8, extra: 1 } as never });
+  assert.deepEqual(last().body, { ...body, outcome: 'refused', bench: bench8 });
+  for (const error of ['already_rejudged', 'not_in_pool', 'cooling_off']) {
+    answers['strategy-rejudge'] = { code: 1, stdout: `{"error":"${error}","reason":"x"}\n` };
+    assert.deepEqual(await w.fx.missions.strategyRejudge(body), { ok: false, refusal: { error, reason: 'x' } });
+  }
+  answers['strategy-rejudge'] = { code: 2, stdout: '{"error":"bad_input"}\n' };
+  await assert.rejects(w.fx.missions.strategyRejudge(body), /strategy-rejudge: exit 2/);
+  answers['strategy-rejudge'] = { code: 1, stdout: '{"error":"failed"}\n' };
+  await assert.rejects(w.fx.missions.strategyRejudge(body), /strategy-rejudge/);
+});
+
+test('mission CLI step 8: population-set and strategy-decide send runs, meanSolved and againstMean only when given', async () => {
+  const answers: Record<string, { code: number; stdout: string }> = { 'population-set': { code: 0, stdout: '{"ok":true}\n' }, 'strategy-decide': { code: 0, stdout: '{"ok":true}\n' } };
+  const { w, last } = cliWorld(answers);
+  const set = { benchBase: B8, version: 2, inPool: true, reason: 'r' };
+  await w.fx.missions.populationSet({ ...set, trainSolved: 3, trainTotal: 4, runs: 3, meanSolved: 3.5 });
+  assert.deepEqual(last(), { argv: ['population-set'], body: { ...set, trainSolved: 3, trainTotal: 4, runs: 3, meanSolved: 3.5 } });
+  await w.fx.missions.populationSet({ ...set, meanSolved: 0 });
+  assert.deepEqual(last().body, { ...set, meanSolved: 0 }, 'a zero is given, not dropped');
+  await w.fx.missions.populationSet(set);
+  assert.deepEqual(last().body, set);
+  const d = { version: 4, state: 'active' as const, reason: 'r' };
+  await w.fx.missions.strategyDecide({ ...d, bench: { ...bench8, againstVersion: 2, runs: 2, meanSolved: 3.5, againstMean: 3 } });
+  assert.deepEqual(last(), { argv: ['strategy-decide'], body: { ...d, bench: { ...bench8, againstVersion: 2, runs: 2, meanSolved: 3.5, againstMean: 3 } } });
+  await w.fx.missions.strategyDecide({ ...d, bench: { ...bench8, againstMean: 0 } });
+  assert.deepEqual(last().body.bench, { ...bench8, againstMean: 0 });
+  await w.fx.missions.strategyDecide({ ...d, bench: bench8 });
+  assert.deepEqual(last().body.bench, bench8);
+});
+
+test('mission CLI step 8: population-list reads runs, meanSolved, rejudgedAt and rejudgeReason (absent -> null)', async () => {
+  const member = { version: 2, inPool: true, joinedAt: '2026-12-02T11:00:00.000Z', leftAt: null, leftReason: null, fitness: 0.5, novelty: 1, trainSolved: 1, trainTotal: 2, engineerSeconds: 60 };
+  const full = { ...member, version: 3, runs: 3, meanSolved: 3.5, rejudgedAt: '2026-12-03T10:00:00.000Z', rejudgeReason: 'sequential: mean 3.5 vs 3' };
+  const answers: Record<string, { code: number; stdout: string }> = { 'population-list': { code: 0, stdout: `${JSON.stringify({ members: [member, full, { ...member, version: 4, runs: null, meanSolved: null, rejudgedAt: null, rejudgeReason: null },
+    { ...member, version: 5, runs: 'x' }, { ...member, version: 6, meanSolved: -1 }, { ...member, version: 7, rejudgedAt: 5 }] })}\n` } };
+  const { w } = cliWorld(answers);
+  const rows = await w.fx.missions.populationList({ benchBase: B8 });
+  assert.deepEqual(rows.map((m) => [m.version, m.runs, m.meanSolved, m.rejudgedAt, m.rejudgeReason]), [
+    [2, null, null, null, null], [3, 3, 3.5, '2026-12-03T10:00:00.000Z', 'sequential: mean 3.5 vs 3'], [4, null, null, null, null]]);
 });

@@ -128,7 +128,9 @@ export type FinishBody = { outcome: 'completed' | 'failed' | 'needs_owner' | 're
 /** `config` (Task 2): the stored settings (null: no row → the ceilings, ideas off), thumbs-down revert requests, queued ideas */
 export type CliConfig = { settings: DbSettings | null; revertRequests: { mission: string; commit: string; by: string }[]; queuedIdeas: number;
   /** step 7 (C6): the image has the population commands (bench-results, bench-usage, population-*, selection-record, bench-margin) */
-  population?: boolean };
+  population?: boolean;
+  /** step 8: the image takes repeat/rejudge runs, runs and means, and strategy-rejudge; population alone fails closed */
+  sequential?: boolean };
 /** `signals` (Task 2): the newest run halts and improve missions (no mission text, no member data) */
 export type CliSignals = {
   halts: { scope: string; target: string; halted: boolean; reason: string; at: string }[];
@@ -308,6 +310,8 @@ export type HistoryEntry = {
   results?: ProofFileResult[];
   /** step 4 (Task 5), on bench lines: the run id, the task, the split, the purpose, the counts and engineer seconds */
   run?: string; task?: string; split?: string; purpose?: string; solved?: number; total?: number; seconds?: number;
+  /** step 8: a `population` line `rejudge`/`rejudge-ended` (runs, mean), and a `self-improve` end line's repeat runs (`repeatRuns`) */
+  runs?: number; mean?: number; repeatRuns?: number;
   /**
    * step 4 (Task 6, S4-R10), on self-improve lines: the cycle id, the sha256 and byte length of the evidence block the proposer
    * got, the paths removed from its tree, the candidate's version and the aggregate scores (never per-task results)

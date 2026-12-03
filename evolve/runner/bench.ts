@@ -44,9 +44,9 @@ export type BenchSplit = 'train' | 'holdout';
  * step 7: `aa` (the active's two A/A runs at go-live, S7-R13) and `seed` (seeding the pool, §5.5) obey the self-improvement
  * switch and the stop reasons like `cycle`, never the manual cap (S7-R11)
  */
-export type BenchPurpose = 'cycle' | 'manual' | 'aa' | 'seed';
+export type BenchPurpose = 'cycle' | 'manual' | 'aa' | 'seed' | 'repeat' | 'rejudge';
 /** the purposes a self-improvement tick starts (the switch stops them; a manual run does not need it on) */
-export const SELF_IMPROVE_PURPOSES: readonly BenchPurpose[] = ['cycle', 'aa', 'seed'];
+export const SELF_IMPROVE_PURPOSES: readonly BenchPurpose[] = ['cycle', 'aa', 'seed', 'repeat', 'rejudge'];
 export type BenchTask = {
   /** t<mission number>[-<mission number>…] (a same-file stack is one task, S4-R13) */
   id: string;
@@ -314,6 +314,12 @@ export type BenchRunOptions = { strategy: { version: number; engineerGuidance: s
   /** step 7: only for a child's train run (never aa or seed: those are full scores); ignored unless split train and purpose cycle */
   race?: BenchRace;
   /**
+   * step 8 (S8-R15): only with split train and purpose repeat or rejudge: the run covers exactly these tasks of the split (total
+   * = the subset size). Any other purpose or split, an empty subset or an id outside the split is an error before bench-start
+   * (no run row; the text never names an id). The run's own lines are the bench's own; no reason ever copies them.
+   */
+  tasks?: string[];
+  /**
    * step 7 (4a review M1): called once the run's start line is in runner-history (a run stopped before that never started: no
    * start line, no run row, and it never counts toward the 2 stopped runs a day of S7-R12)
    */
@@ -341,9 +347,18 @@ async function benchRun(fx: RunnerEffects, o: BenchRunOptions): Promise<BenchOut
   const red = (s: string) => capGuidance(s, secrets);
   let set: BenchTaskSet;
   try { set = parseTaskSet(await fx.benchTasks()); } catch (e) { return { kind: 'error', text: `no usable task set: ${red(msg(e)).slice(0, 300)}` }; }
-  const tasks = set.tasks.filter((t) => t.split === o.split);
+  let tasks = set.tasks.filter((t) => t.split === o.split);
   const drop = benchDropList(set);
   if (tasks.length === 0) return { kind: 'error', text: `the task set has no ${o.split} task` };
+  if (o.tasks !== undefined) {
+    // step 8 (S8-R15): the subset is checked before anything starts; the texts name no task id
+    if (o.split !== 'train' || (o.purpose !== 'repeat' && o.purpose !== 'rejudge')) return { kind: 'error', text: 'a task subset is only for a train run of purpose repeat or rejudge' };
+    if (o.tasks.length === 0) return { kind: 'error', text: 'the task subset is empty' };
+    const want = new Set(o.tasks);
+    const sub = tasks.filter((t) => want.has(t.id));
+    if (sub.length !== want.size) return { kind: 'error', text: 'the task subset names a task that is not in the train split' };
+    tasks = sub;
+  }
   if (o.purpose === 'manual') {
     let n: number;
     try { n = await fx.missions.benchCountToday('manual'); } catch (e) { return { kind: 'error', text: `the manual bench runs of today cannot be counted (${red(msg(e)).slice(0, 200)})` }; }

@@ -86,8 +86,8 @@ function realMissions(bodies: { cmd: string; body: unknown; code: number; out: u
     async config() {
       const r = await call(['config']);
       if (r.code !== 0) throw new Error(`evolve-missions config: exit ${r.code} ${JSON.stringify(r.out)}`);
-      // the CLI's output has exactly the host CliConfig's keys (step 7: population, the C6 capability flag)
-      expect(Object.keys(r.out).sort()).toEqual(['population', 'queuedIdeas', 'revertRequests', 'settings']);
+      // the CLI's output has exactly the host CliConfig's keys (step 7: population, the C6 capability flag; step 8: sequential)
+      expect(Object.keys(r.out).sort()).toEqual(['population', 'queuedIdeas', 'revertRequests', 'sequential', 'settings']);
       return r.out as unknown as CliConfig;
     },
     async sync(p) {
@@ -189,8 +189,8 @@ function realMissions(bodies: { cmd: string; body: unknown; code: number; out: u
     },
     async benchUsage(q) {
       const r = await call(['bench-usage'], { benchBase: q.benchBase });
-      if (r.code !== 0 || typeof r.out.weekSeconds !== 'number' || typeof r.out.oneOffSeconds !== 'number') throw new Error(`evolve-missions bench-usage: exit ${r.code} ${JSON.stringify(r.out)}`);
-      return { weekSeconds: r.out.weekSeconds, oneOffSeconds: r.out.oneOffSeconds };
+      if (r.code !== 0 || typeof r.out.weekSeconds !== 'number' || typeof r.out.oneOffSeconds !== 'number' || typeof r.out.rejudgeSeconds !== 'number') throw new Error(`evolve-missions bench-usage: exit ${r.code} ${JSON.stringify(r.out)}`);
+      return { weekSeconds: r.out.weekSeconds, oneOffSeconds: r.out.oneOffSeconds, rejudgeSeconds: r.out.rejudgeSeconds };
     },
     async populationList(q) {
       const r = await call(['population-list'], { benchBase: q.benchBase });
@@ -198,6 +198,8 @@ function realMissions(bodies: { cmd: string; body: unknown; code: number; out: u
       return populationMembersOf(r.out.members);
     },
     populationSet: (p) => write(['population-set'], p),
+    // step 8: the re-judge's body is the RejudgeBody as is (strict schema: a drift is exit 2 and throws here)
+    strategyRejudge: (r) => write(['strategy-rejudge'], r),
     selectionRecord: (x) => write(['selection-record'], x),
     async benchMargin(q) {
       const r = await call(['bench-margin'], q);

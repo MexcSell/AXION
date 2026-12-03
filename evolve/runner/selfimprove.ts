@@ -91,6 +91,8 @@ export type StrategyBench = {
   engineerSeconds: number; runIds: string[];
   /** step 7 (S7-R8): the active strategy the bench compared the candidate with; sent only on the population path (C6) */
   againstVersion?: number;
+  /** step 8 (the sequential rule): the candidate's train runs (1..3), its mean solved count and the active's; sent only when given */
+  runs?: number; meanSolved?: number; againstMean?: number;
 };
 
 export interface SelfImproveCli {
@@ -508,7 +510,9 @@ export type SelfImproveResult = { kind: 'self-improve'; outcome: SelfImproveOutc
   /** step 7: what the one-off step did in this tick */
   oneOff?: OneOffResult };
 /** the aggregates of one strategy in a cycle (runner-history; never per-task results) */
-export type AggScore = { trainSolved: number; trainTotal: number; holdoutSolved: number | null; holdoutTotal: number | null; engineerSeconds: number; cached?: true };
+export type AggScore = { trainSolved: number; trainTotal: number; holdoutSolved: number | null; holdoutTotal: number | null; engineerSeconds: number; cached?: true;
+  /** step 8: the train runs behind the score and their mean solved count */
+  runs?: number; mean?: number };
 export type CycleScores = { candidate: AggScore | null; active: AggScore | null; regressions: number | null };
 
 const dayOf = (t: number) => new Date(t).toISOString().slice(0, 10);

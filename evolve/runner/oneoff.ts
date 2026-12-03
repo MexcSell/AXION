@@ -21,6 +21,7 @@ import type { Member, TaskOutcome } from './population.ts';
 import { runBench } from './bench.ts';
 import type { BenchOutcome, BenchPurpose, BenchRunRow, BenchTaskSet } from './bench.ts';
 import type { HistoryEntry, RunnerEffects, WriteResult } from './loop.ts';
+import type { StrategyBench } from './selfimprove.ts';
 import { redactSecrets } from './gates.ts';
 import { storable } from './loop.ts';
 import { isQuotaError } from './limits.ts';
@@ -31,12 +32,18 @@ import { isQuotaError } from './limits.ts';
 export type PopulationMember = {
   version: number; inPool: boolean; joinedAt: string; leftAt: string | null; leftReason: string | null;
   fitness: number | null; novelty: number | null; trainSolved: number | null; trainTotal: number | null; engineerSeconds: number;
+  /** step 8: the train runs behind the row, their mean solved count, and the member's one re-judge (null on an older row) */
+  runs: number | null; meanSolved: number | null; rejudgedAt: string | null; rejudgeReason: string | null;
 };
 /** `population-set`: an upsert of one version's row on one base; a number left out keeps its stored value; `reason` 1..300 characters */
 export type PopulationSetBody = {
   benchBase: string; version: number; inPool: boolean; reason: string;
   fitness?: number; novelty?: number; trainSolved?: number; trainTotal?: number; engineerSeconds?: number;
+  /** step 8: sent only when given */
+  runs?: number; meanSolved?: number;
 };
+/** `strategy-rejudge` (S8-R10): the one re-judge of an in-pool refused or retired member */
+export type RejudgeBody = { version: number; benchBase: string; againstVersion: number; outcome: 'active' | 'refused'; reason: string; bench: StrategyBench };
 /** `selection-record`: one parent draw (Task 4b) */
 export type SelectionBody = {
   id: string; benchBase: string; cycleId: string; seed: string;
@@ -46,11 +53,13 @@ export type SelectionBody = {
 export interface PopulationCli {
   /** `bench-results`: every `done` and `raced-out` train run of that version on that base, newest first (at most 20), with per-task results */
   benchResults(q: { strategyVersion: number; benchBase: string; split: 'train' }): Promise<BenchRunRow[]>;
-  /** `bench-usage` (S7-R17): weekSeconds = the last 7 days' cycle/manual runs in any state and aa/seed runs not done; oneOffSeconds = done aa/seed runs on the base */
-  benchUsage(q: { benchBase: string }): Promise<{ weekSeconds: number; oneOffSeconds: number }>;
+  /** `bench-usage` (S7-R17): weekSeconds = the last 7 days' cycle/manual runs in any state and aa/seed runs not done; oneOffSeconds = done aa/seed runs on the base; step 8: rejudgeSeconds = rejudge runs' engineer seconds on the base (read only on a sequential image) */
+  benchUsage(q: { benchBase: string }): Promise<{ weekSeconds: number; oneOffSeconds: number; rejudgeSeconds: number }>;
   populationList(q: { benchBase: string }): Promise<PopulationMember[]>;
   /** exit 1 refusals (active_stays, no_such_strategy) come back as { ok: false } */
   populationSet(p: PopulationSetBody): Promise<WriteResult>;
+  /** `strategy-rejudge` (step 8): exit 1 refusals (not_in_pool, already_rejudged, not_rejudgeable, cooling_off, active_changed, idea_changed, …) come back as { ok: false } */
+  strategyRejudge(r: RejudgeBody): Promise<WriteResult>;
   selectionRecord(s: SelectionBody): Promise<WriteResult>;
   /** `bench-margin`: raise-only (raiseTo 2..4 sent with flips); neither → a read. margin null while unset */
   benchMargin(q: { benchBase: string; raiseTo?: number; flips?: number }): Promise<{ margin: number | null; flips: number }>;
@@ -335,7 +344,8 @@ export async function oneOffStep(fx: RunnerEffects, set: BenchTaskSet): Promise<
       const w = await fx.missions.populationSet(body);
       if (!w.ok) { quiet(`join-${version}`, `population-set v${version} was refused (${w.refusal.error})`); return false; }
       members.push({ version, inPool: true, joinedAt: new Date(fx.now()).toISOString(), leftAt: null, leftReason: null, fitness: body.fitness ?? null,
-        novelty: body.novelty ?? null, trainSolved: body.trainSolved ?? null, trainTotal: body.trainTotal ?? null, engineerSeconds: body.engineerSeconds ?? 0 });
+        novelty: body.novelty ?? null, trainSolved: body.trainSolved ?? null, trainTotal: body.trainTotal ?? null, engineerSeconds: body.engineerSeconds ?? 0,
+        runs: body.runs ?? null, meanSolved: body.meanSolved ?? null, rejudgedAt: null, rejudgeReason: null });
       await line({ outcome: 'joined', version, ...(solved !== undefined ? { solved, total: N } : {}), reason: body.reason });
       log(`v${version} joined the pool (${solved !== undefined ? `train ${solved}/${N}` : 'no train result'})`);
       return true;
