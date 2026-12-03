@@ -60,8 +60,9 @@ Anti-goals (a failure even if it "works"):
 - **S9-R4b (a hang guard is not a limit).** With `wallMinutes 0` or `engineerMinutes 0` a change has no settings time limit, but
   the runner keeps a host hang guard of 4 h per change (wall) and per engineer attempt, so a hung process cannot block the loop
   forever. Today the Workshop clamps every engineer run to the host 30 minutes (`workshop.ts`, `engineerCapMs`); that clamp
-  follows the setting (non-zero: min(setting, 30); 0: the 4 h hang guard). Cost if wrong: a change that truly needs more than 4 h
-  is stopped; the owner can ask for a longer guard.
+  follows the setting (non-zero: min(setting, 30); 0: the 4 h hang guard). A bench task's engineer cap stays at min(setting, 30 min),
+  and 30 min when the setting is 0 — bench runs stay comparable with the base's recorded runs. Cost if wrong: a change that truly
+  needs more than 4 h is stopped; the owner can ask for a longer guard.
 - **S9-R4c (the DB default).** Migration 0072 also sets `changes_per_day`'s column default to 48 (it is 12 since 0066 while the
   API default is 48: a row first written by a patch without that field got 12; pre-existing, fixed while the table is touched).
 - **S9-R5 (host constants stay).** Not settings items, so unchanged: the 3 h cycle wall (`SELF_IMPROVE_WALL_MS`), the re-judge's
@@ -70,9 +71,15 @@ Anti-goals (a failure even if it "works"):
 - **S9-R6 (the weekly budget is a setting; the controller does not lift it).** `benchWeeklyMinutes` default 240, range 0 or
   60..10080. Raising `benchCyclesPerDay` to 20 alone does not give 20 cycles: at 240 a week, about one more cycle fits this
   week. The owner lifts it on the page (or sets it to 0); the controller does not.
-- **S9-R7 (the outcome fix is the go-live wait).** The one "not live any more" outcome in the history was caused by an owner
-  deploy landing on an agent change before the runner measured it. `golive.sh` waits until the runner lock is free (a change's
-  outcome check runs in the same tick as its end), so no code change to the outcome check.
+- **S9-R7 (the outcome fix is the go-live measurement).** The one "not live any more" outcome in the history was caused by an
+  owner deploy landing on an agent change before the runner measured it. The runner measures a change only at the start of a
+  later tick, and not while paused. So `golive.sh`, once the runner is idle, measures the newest live change that has no outcome
+  line with `axion-evolve outcome --now` while paused (no resume). That command is the tick's own outcome check, once, under
+  runner.lock; PAUSED does not stop it. It may file a revert, but it claims nothing and runs no idea round or cycle. A resumed
+  tick would go on to claim work that golive's next pause or stop then fails, a revert included (final review I1). When that
+  change was reverted (`reverted` or `revert_filed`), golive resumes only its own pause and stops before the deploy (exit 3):
+  the revert lands first. An installed runner older than step 9 has no `outcome --now`, so at the go-live of step 9 itself the
+  change goes unmeasured with a warning, as in step 8. Cost if wrong: a go-live waits for one measurement (minutes).
 - **S9-R9 (cycles get turns while ideas are on).** Today (S4-R15, `loop.ts` idle branch) self-improvement runs with ideas on only
   on a tick whose idea round filed nothing. Since ideas came back on, every round filed a change, so neither step 8's re-judge
   nor any cycle ran for hours. With ideas on, self-improvement now also runs on an idle tick with no idea round due (the idea
@@ -92,13 +99,18 @@ replaces). Protected (`evolve/**`). Steps, each printed as one line:
 2. Read the live commit (`axion-guard status`). Refuse (exit 3) unless live is an ancestor of `<sha>` ("merge evolve/main first").
 3. Remember whether the runner was already paused; `axion-evolve pause golive <sha12>` unless it was.
 4. Wait (poll 10 s, at most 90 min) until `axion-evolve status` shows `runner lock: free` and `guard: idle`, and `axion-guard
-   status` shows no deploy in progress. Timeout → exit 4, still paused, nothing stopped.
+   status` shows no deploy in progress. Timeout → exit 4, still paused, nothing stopped. A deploy marker (UNFINISHED DEPLOY, or
+   a `pending` line alone) with the Guard idle on two reads is stale → exit 4 at once, with a message for the owner.
+   Then, if the newest live change has no outcome line: `axion-evolve outcome --now` while paused (busy → retried within the 90
+   min, else exit 4). Reverted or revert filed → resume golive's own pause and exit 3 ("let it land, then run golive again").
 5. Read live again. If it moved and is no longer an ancestor of `<sha>`: resume (only if this script paused) and exit 3.
 6. `systemctl stop axion-evolve`. Failure → exit 5 (paused).
 7. `evolve/install.sh <git-dir> <sha>`. Failure → exit 6: the runner stays stopped and paused; the message says to send it to
    Claude Code (an install that stops partway can leave a mixed tree).
 8. `axion-guard deploy <incoming-ref> --approve <sha> --approve-base <live>`. Failure (the Guard rolls back to the old live by
    itself) → `install.sh <git-dir> <live>` so the installed runner equals live again (GL-1), then start, keep paused, exit 7.
+   If the Guard did not settle (a double fault: it still shows a deploy) there is no re-install, and if the re-install fails the
+   runner stays stopped and paused; either way the last line states installed and live as they are (exit 7).
 9. `systemctl daemon-reload`, `systemctl start axion-evolve`, `axion-evolve resume` (only if this script paused). Exit 0 with
    one summary line: installed = live = `<sha12>`.
 
