@@ -223,6 +223,36 @@ test('S10-R8: the stop reason names "task i of n", never a task id; S10-R7: the 
   assert.ok(ids.length > 0 && !ids.some((id) => reason.includes(id)), `no task id in: ${reason}`);
 });
 
+test('S10-R8/F1/F2 (final review): a quota pause reason, a stop reason, an error reason and the returned error text name "task i of n", never a task id of the fixture set', async () => {
+  const ids = ['t1', 't2'];
+  const noId = (text: string, what: string) => assert.ok(!ids.some((id) => new RegExp(`\\b${id}\\b`).test(text)), `${what}: ${text}`);
+  // the usage limit in task 2: the pause reason (reaches the Settings page and `axion-evolve status`) and the stopped line
+  const q = fakeBench({ engineer: (t) => (t === 't2' ? { ok: false, report: '', timedOut: false, quota: { until: NOW + 3_600_000 } } : { ok: true, report: 'r', timedOut: false }) });
+  await runBench(q.fx, { strategy: STRATEGY, split: 'train', purpose: 'cycle' });
+  assert.equal(q.quota()?.reason, "Claude 1's usage limit was reached (the engineer, a bench task)");
+  noId(String(q.quota()?.reason), 'the quota pause reason');
+  const stop = String(q.history.at(-1)!.reason);
+  assert.match(stop, /^stopped in task 2 of \d+: /);
+  noId(stop, 'the stopped reason');
+  // the runner stopping inside task 1
+  const s = fakeBench();
+  (s.fx as unknown as { stopping: () => boolean }).stopping = () => s.calls.some((c) => c.cmd === 'engineer');
+  assert.deepEqual(await runBench(s.fx, { strategy: STRATEGY, split: 'train', purpose: 'cycle' }), { kind: 'stopped' });
+  assert.match(String(s.history.at(-1)!.reason), /^stopped in task 1 of \d+: the runner is stopping/);
+  // an infrastructure error in task 2: the end line and the returned text
+  const e = fakeBench({ guard: (t) => (t === 't2' ? { kind: 'error', text: 'docker daemon gone' } : { kind: 'ok', results: new Map([[`web/scripts/api-${t}.mjs`, true]]) }) });
+  const r = await runBench(e.fx, { strategy: STRATEGY, split: 'train', purpose: 'cycle' });
+  assert.equal(r.kind, 'error');
+  const text = r.kind === 'error' ? r.text : '';
+  assert.match(text, /^task 2 of \d+: /);
+  noId(text, 'the returned error text');
+  const line = String(e.history.at(-1)!.reason);
+  assert.match(line, /^task 2 of \d+: /);
+  noId(line, 'the error end line');
+  // every reason of every history line of those runs (the per-task lines carry `task:` by design and no reason with an id)
+  for (const h of [...q.history, ...s.history, ...e.history]) noId(String(h.reason ?? ''), `history ${h.outcome}`);
+});
+
 test('step 9 (Review Focus 3): changesPerDay 0 (no limit): a claimable mission stops the bench whatever today\'s claim count; 12 set and reached: it goes on', async () => {
   const f = fakeBench({ claimable: () => true, claimsToday: 500, settings: () => ({ changesPerDay: 0 }) });
   assert.match(String(await benchStopReason(f.fx)), /a mission is claimable/);

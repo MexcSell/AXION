@@ -425,11 +425,11 @@ async function benchRun(fx: RunnerEffects, o: BenchRunOptions): Promise<BenchOut
       } finally {
         await fx.benchRemove({ run, task: t.id }).catch((e: unknown) => fx.log(`bench run ${run}: removing the tree of ${t.id} failed (${red(msg(e)).slice(0, 160)})`));
       }
-      if (a.kind === 'stop') { await end('stopped', `stopped in ${t.id}: ${a.why}`); return { kind: 'stopped' }; }
-      if (a.kind === 'error') { await end('error', `${t.id}: ${a.text}`); return { kind: 'error', text: red(`${t.id}: ${a.text}`).slice(0, 600) }; }
+      if (a.kind === 'stop') { await end('stopped', `stopped in task ${i + 1} of ${tasks.length}: ${a.why}`); return { kind: 'stopped' }; }
+      if (a.kind === 'error') { await end('error', `task ${i + 1} of ${tasks.length}: ${a.text}`); return { kind: 'error', text: red(`task ${i + 1} of ${tasks.length}: ${a.text}`).slice(0, 600) }; }
       const r = a.r;
       const w = await fx.missions.benchResult({ runId: run, taskId: t.id, ...r });
-      if (!w.ok) { await end('error', `bench-result refused (${w.refusal.error})`); return { kind: 'error', text: `bench-result ${t.id} refused: ${w.refusal.error}` }; }
+      if (!w.ok) { await end('error', `bench-result refused (${w.refusal.error})`); return { kind: 'error', text: `bench-result for task ${i + 1} of ${tasks.length} refused: ${w.refusal.error}` }; }
       totals.total++;
       totals.seconds += r.engineerSeconds;
       if (r.solved) totals.solved++;
@@ -481,7 +481,7 @@ async function runTask(fx: RunnerEffects, c: { run: string; task: BenchTask; bas
   const t0 = fx.now();
   const eng = await fx.engineer({ changeDir, mission: m, attempt: 1, capMs: c.capMs, ...(c.guidance ? { guidance: c.guidance } : {}) });
   const secs = Math.max(0, Math.round((fx.now() - t0) / 1000));
-  if (eng.quota) await fx.writeQuotaPause(eng.quota.until, `Claude 1's usage limit was reached (the engineer, bench ${t.id})`);
+  if (eng.quota) await fx.writeQuotaPause(eng.quota.until, `Claude 1's usage limit was reached (the engineer, a bench task)`);
   if (eng.containerAlive) return { kind: 'error', text: `the engineer's container could not be confirmed gone, so its tree was not used: ${eng.error ?? ''}` };
   if (eng.quota) return { kind: 'stop', why: 'Claude 1\'s usage limit was reached (the quota pause is written)' };
   if (fx.stopping()) return { kind: 'stop', why: 'the runner is stopping' };
