@@ -67,7 +67,7 @@ export function DropZone({ files, setFiles, compact }: { files: LocalFile[]; set
                 {f.url ? <img src={f.url} alt={f.name} /> : <FileText size={22} className="info" />}
                 <span className="ellipsis" title={f.name}>{f.name}</span>
                 <span className="dim" style={{ fontSize: 10 }}>{(f.size / 1024).toFixed(0)} KB</span>
-                <button className="thumb-x" aria-label={`Remove ${f.name}`} onClick={() => setFiles(files.filter((x) => x.id !== f.id))}><X size={11} /></button>
+                <button className="thumb-x" aria-label={`Remove ${f.name}`} onClick={() => { if (f.url) URL.revokeObjectURL(f.url); setFiles(files.filter((x) => x.id !== f.id)); }}><X size={11} /></button>
               </motion.div>
             ))}
           </motion.div>
