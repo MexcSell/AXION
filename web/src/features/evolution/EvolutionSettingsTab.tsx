@@ -5,13 +5,11 @@ import { Panel } from '@/components/ui/Panel';
 import { EmptyState } from '@/components/ui/EmptyState';
 import { LiveStatus } from '@/components/ui/LiveStatus';
 import { HelpTrigger } from '@/components/ui/HelpTrigger';
-import { Segmented } from '@/components/ui/Form';
 import { useUI } from '@/store/ui';
 import { plainError } from '@/lib/plainError';
-import { EVOLVE_BENCH_CYCLES } from '@contracts';
 import type { EvolveSettingsDto, EvolveSettingsPatch } from '@contracts';
 import { useEvolveSettings, useEvolveStrategy, saveSettings, pause, resume, activateStrategy } from './api';
-import { LimitsForm, PauseCard, IdeasSwitch } from './EvolutionSettings';
+import { LimitsForm, BenchForm, PauseCard, IdeasSwitch, benchSavedText } from './EvolutionSettings';
 import { StrategyRollback } from './StrategyPanel';
 import { AttackerSwitch } from './Attack';
 import { OutcomeSwitch, ChatCheckSwitch } from './Outcome';
@@ -19,9 +17,8 @@ import '@/theme/pages/evolve.css';
 
 type SaveScope = 'limits' | 'pause' | 'ideas' | 'self' | 'attacker' | 'outcome' | 'chatcheck' | 'other';
 
-/** Step 4: the self-improvement switch (off by default, S4-R9) and the benchmark cycles per UTC day (0..2, S4-R11). */
-function SelfImprove({ on, cycles, busy, onToggle, onCycles }: { on: boolean; cycles: number; busy: boolean; onToggle: (v: boolean) => void; onCycles: (n: number) => void }) {
-  const keys = Array.from({ length: EVOLVE_BENCH_CYCLES.max - EVOLVE_BENCH_CYCLES.min + 1 }, (_, i) => String(EVOLVE_BENCH_CYCLES.min + i));
+/** Step 4: the self-improvement switch (off by default, S4-R9); step 9: below it the two bench numbers (BenchForm), 0 = no limit. */
+function SelfImprove({ on, cycles, weekly, busy, onToggle, onBench }: { on: boolean; cycles: number; weekly: number; busy: boolean; onToggle: (v: boolean) => void; onBench: (patch: EvolveSettingsPatch) => void }) {
   return (
     <div className="evo-self" data-self-improve={on ? '1' : '0'}>
       <div className="row" style={{ gap: 12, justifyContent: 'space-between' }}>
@@ -31,15 +28,8 @@ function SelfImprove({ on, cycles, busy, onToggle, onCycles }: { on: boolean; cy
         </div>
         <motion.button type="button" role="switch" aria-checked={on} aria-label="Self-improvement" className="switch" disabled={busy} onClick={() => onToggle(!on)} whileTap={{ scale: .94 }} data-self-switch="" />
       </div>
-      <div className="evo-limit">
-        <span className="evo-limit-l" id="evo-cycles-l">Benchmark cycles per day</span>
-        <div className="row" style={{ gap: 8 }}>
-          <Segmented ariaLabel="Benchmark cycles per day" size="sm" value={String(cycles)} onChange={(k) => { if (!busy && Number(k) !== cycles) onCycles(Number(k)); }}
-            options={keys.map((k) => ({ key: k, label: k, title: k === '0' ? 'No cycles' : `${k} cycle${k === '1' ? '' : 's'} a day at most` }))} />
-          <span className="dim evo-limit-max">max {EVOLVE_BENCH_CYCLES.max}</span>
-          <span className="dim evo-limit-u">cycles (UTC day)</span>
-        </div>
-      </div>
+      {/* keyed on what is stored: a save (or a reload) resets the form to the stored numbers */}
+      <BenchForm key={`${cycles}-${weekly}`} value={{ benchCyclesPerDay: cycles, benchWeeklyMinutes: weekly }} busy={busy} onSave={onBench} />
     </div>
   );
 }
@@ -73,7 +63,7 @@ export function EvolutionSettingsTab() {
   return (
     <div className="grid g-3 evo-set">
       <div className="evo-col">
-        <Panel icon={SlidersHorizontal} title="Limits" help="settings.evolution.limits" sub="You can go lower than the ceiling, never higher" delay={.05}>
+        <Panel icon={SlidersHorizontal} title="Limits" help="settings.evolution.limits" sub="0 = no limit, else up to the ceiling" delay={.05}>
           {/* keyed on what is stored: a save (or a reload) resets the form to the stored numbers */}
           <LimitsForm key={`${settings.updatedAt}-${settings.changesPerDay}-${settings.wallMinutes}-${settings.engineerMinutes}-${settings.rollbacksToPause}`}
             value={settings} limits={limits} busy={busy}
@@ -116,9 +106,9 @@ export function EvolutionSettingsTab() {
           <div className="dim" style={{ fontSize: 12, marginTop: 10 }}>{settings.updatedAt ? `Last changed ${new Date(settings.updatedAt).toLocaleString()}.` : 'Nothing saved yet: the defaults apply.'}</div>
         </Panel>
         <Panel icon={FlaskConical} title="Self-improvement" help="settings.evolution.selfimprove" sub="Off by default" delay={.25}>
-          <SelfImprove on={settings.selfImproveEnabled} cycles={settings.benchCyclesPerDay} busy={busy}
+          <SelfImprove on={settings.selfImproveEnabled} cycles={settings.benchCyclesPerDay} weekly={settings.benchWeeklyMinutes} busy={busy}
             onToggle={(v) => { void run('Saving', () => saveSettings({ selfImproveEnabled: v }), v ? 'Self-improvement is on' : 'Self-improvement is off', 'self'); }}
-            onCycles={(n) => { void run('Saving', () => saveSettings({ benchCyclesPerDay: n }), `Benchmark cycles: ${n} a day`, 'self'); }} />
+            onBench={(patch) => { void run('Saving', () => saveSettings(patch), benchSavedText(patch), 'self'); }} />
           {saveError('self')}
         </Panel>
         {/* step 5: the Attacker switch (off by default, S5-R7), in the shortest column so the page keeps one screen at 1440×900 */}
