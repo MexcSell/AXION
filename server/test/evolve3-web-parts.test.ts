@@ -63,7 +63,7 @@ describe('step 9: 0 = no limit in the limits form', () => {
     for (const k of ['changesPerDay', 'wallMinutes', 'engineerMinutes', 'rollbacksToPause'] as const) {
       const min = EVOLVE_LIMIT_MINS[k];
       expect(limitErrors(draft({ [k]: String(min) }), EVOLVE_LIMITS)).toEqual({});
-      expect(limitErrors(draft({ [k]: String(min - 1 || 0) }), EVOLVE_LIMITS)[k] === undefined, `${k} ${min - 1}`).toBe(min - 1 === 0);
+      if (min > 1) expect(limitErrors(draft({ [k]: String(min - 1) }), EVOLVE_LIMITS)[k], `${k} ${min - 1}`).toBeTruthy();
       expect(limitErrors(draft({ [k]: String(EVOLVE_LIMITS[k].max + 1) }), EVOLVE_LIMITS)[k], k).toContain(`0 (no limit) or ${min} to ${EVOLVE_LIMITS[k].max}`);
       expect(limitErrors(draft({ [k]: '-1' }), EVOLVE_LIMITS)[k]).toBeTruthy();
     }
@@ -75,8 +75,8 @@ describe('step 9: 0 = no limit in the limits form', () => {
     const out = html(createElement(LimitsForm, { value: settings({ changesPerDay: 0, wallMinutes: 0, engineerMinutes: 0, rollbacksToPause: 0 }), limits: EVOLVE_LIMITS, onSave: noop, busy: false }));
     expect((out.match(/value="0"/g) ?? []).length).toBe(4);
     expect((out.match(/min="0"/g) ?? []).length).toBe(4);
-    expect((out.match(/0 = no limit/g) ?? []).length).toBe(3);
-    expect(out).toContain('0 = never pauses itself');
+    expect((out.match(/0 = no limit/g) ?? []).length).toBe(4);
+    expect(out).toContain('0 = no limit: never pauses');
     expect(out).not.toContain('role="alert"');
   });
   it('limitsPatch sends 0 (it differs from the stored value) and does not send an unchanged 0', () => {
@@ -117,6 +117,19 @@ describe('step 9: the bench form (cycles 0..20, minutes per week)', () => {
     const zero = html(createElement(BenchForm, { value: { benchCyclesPerDay: 0, benchWeeklyMinutes: 0 }, onSave: noop }));
     expect((zero.match(/value="0"/g) ?? []).length).toBe(2);
     expect(zero).not.toContain('role="alert"');
+  });
+  it('empty or invalid draft: the error shows and Revert is NOT disabled (the form is never stuck)', () => {
+    // a stored value the form cannot accept (30 minutes) opens with an error: Save disabled, Revert enabled
+    const bad = html(createElement(BenchForm, { value: { benchCyclesPerDay: 1, benchWeeklyMinutes: 30 }, onSave: noop }));
+    expect(bad).toMatch(/role="alert"/);
+    expect(bad).not.toMatch(/<button[^>]*disabled=""[^>]*>\s*Revert/);
+    expect(bad).toMatch(/<button[^>]*disabled=""[^>]*>[^<]*(<svg.*?<\/svg>)?\s*Save/);
+    // a clean, unchanged form: both disabled
+    const clean = html(createElement(BenchForm, { value: { benchCyclesPerDay: 1, benchWeeklyMinutes: 240 }, onSave: noop }));
+    expect(clean).toMatch(/<button[^>]*disabled=""[^>]*>\s*Revert/);
+    // the empty box is ignored by the patch (so "changed" is false) yet invalid
+    expect(benchPatch({ benchCyclesPerDay: 1, benchWeeklyMinutes: 240 }, bd({ benchCyclesPerDay: '' }))).toEqual({});
+    expect(benchErrors(bd({ benchCyclesPerDay: '' })).benchCyclesPerDay).toBeTruthy();
   });
   it('benchPatch sends only what changed; the toast says "no limit" for 0', () => {
     const v = { benchCyclesPerDay: 1, benchWeeklyMinutes: 240 };
