@@ -105,9 +105,19 @@ export const FLAG_RULES: { id: string; label: string; test: (line: string) => bo
   { id: 'eval', label: 'eval(/new Function(', test: re(/\beval\s*\(|\(\s*0\s*,\s*eval\s*\)|\[\s*['"`]eval['"`]\s*\]|\bFunction\s*\(/) },
 ];
 
-/** ids of the flag rules that fire on one line of text */
-export function scanFlags(text: string): string[] {
-  return FLAG_RULES.filter((r) => r.test(text)).map((r) => r.id);
+// S11-R1: Playwright's request context (`p.request`, `ctx.request`, `page.request`) in a browser test script. `.request.get(` and
+// `.request.post(` are not flags; `.request.fetch(` is the same kind of call and is treated the same, for the fetch rule only
+const REQUEST_FETCH = /\.\s*request\s*\.\s*fetch\s*\(/g;
+const BROWSER_TEST_DIR = 'web/scripts/';
+
+/**
+ * ids of the flag rules that fire on one line of text. `file` (the added line's path) is optional: in a file under web/scripts/ the
+ * fetch rule does not see `.request.fetch(` (every other rule, the absolute-URL one too, sees the line as it is, and a bare
+ * `fetch(` elsewhere on the line still fires); anywhere else, or with no file, nothing changes.
+ */
+export function scanFlags(text: string, file?: string): string[] {
+  const fetchText = file?.startsWith(BROWSER_TEST_DIR) ? text.replace(REQUEST_FETCH, '.request.get(') : text;
+  return FLAG_RULES.filter((r) => r.test(r.id === 'fetch' ? fetchText : text)).map((r) => r.id);
 }
 
 export type DiffLine = { file: string; line: number; text: string };
@@ -307,7 +317,7 @@ export function gates(o: GateInput): GateResult {
     }
   }
   for (const a of added) {
-    for (const id of scanFlags(a.text)) flag(`${FLAG_RULES.find((r) => r.id === id)!.label} in ${a.file}:${a.line}`);
+    for (const id of scanFlags(a.text, a.file)) flag(`${FLAG_RULES.find((r) => r.id === id)!.label} in ${a.file}:${a.line}`);
   }
   if (flags.length > MAX_FLAGS) {
     const more = flags.length - MAX_FLAGS;

@@ -25,7 +25,7 @@ export type Mission = {
 const quote = (v: unknown) => JSON.stringify(v, null, 1).replace(/</g, '\\u003c');
 
 // what gates.ts flags (FLAG_RULES plus symlinks and unusable new file names); keep in step with it
-const FLAG_LIST = 'network calls (fetch(, fetch?.(, fetch taken as a value or bound, WebSocket, EventSource, XMLHttpRequest, sendBeacon), absolute or '
+const FLAG_LIST = 'network calls (fetch(, fetch?.(, fetch taken as a value or bound, WebSocket, EventSource, XMLHttpRequest, sendBeacon; a browser test in web/scripts/ may use its page\'s p.request.fetch( to the test server), absolute or '
   + 'protocol-relative URLs (http://, https://, ws://, wss://, ftp://, \'//host\', \'//localhost\', \'//[::1]\'), reading the environment (process.env, process?.env, importing process), importing Node network '
   + 'or process modules (http, https, http2, net, dgram, tls, dns, child_process, worker_threads, cluster, vm, inspector), file-system writes, '
   + 'renames or deletes (fs.write*, rm, rmSync, rename, unlink, copyFile), SQL DROP / TRUNCATE / DELETE FROM without WHERE, calling eval '
