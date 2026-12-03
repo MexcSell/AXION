@@ -97,11 +97,14 @@ export function rejudgeKnown(fx: RunnerEffects, base: string): 'none' | null {
   return at !== undefined && fx.now() - at < REJUDGE_QUIET_MS ? 'none' : null;
 }
 
+type RejudgeOpts = { ownerStop: () => Promise<string | null>; weeklyMin: number | null };
+
 /**
  * One re-judge call on `set`'s base (see the header). `o.ownerStop` is read right before a promotion is written (S4-R30): a stop
- * then writes nothing (`skipped`). Never throws.
+ * then writes nothing (`skipped`). `o.weeklyMin` (step 9): the weekly bench budget in force (limits.ts weeklyBudgetMin; null = none:
+ * no week check, the re-judge's own cap stays). Never throws.
  */
-export async function rejudgeStep(fx: RunnerEffects, set: BenchTaskSet, o: { ownerStop: () => Promise<string | null> }): Promise<RejudgeResult> {
+export async function rejudgeStep(fx: RunnerEffects, set: BenchTaskSet, o: RejudgeOpts): Promise<RejudgeResult> {
   const base = set.benchBase;
   const secrets = await fx.secrets().catch(() => [] as string[]);
   const red = (s: string) => storable(secrets.length ? redactSecrets(s, secrets) : s);
@@ -125,7 +128,7 @@ export async function rejudgeStep(fx: RunnerEffects, set: BenchTaskSet, o: { own
 
 type Io = { red: (s: string) => string; log: (m: string) => void };
 
-async function step(fx: RunnerEffects, set: BenchTaskSet, o: { ownerStop: () => Promise<string | null> }, io: Io): Promise<RejudgeResult | 'unread'> {
+async function step(fx: RunnerEffects, set: BenchTaskSet, o: RejudgeOpts, io: Io): Promise<RejudgeResult | 'unread'> {
   const { red, log } = io;
   const base = set.benchBase;
   const waiting = mapOf(waitDay, fx).get(base);
@@ -288,7 +291,7 @@ async function step(fx: RunnerEffects, set: BenchTaskSet, o: { ownerStop: () => 
     const first = pop.means.get(v)!;
     const started = isStarted(v);
     const usage = await fx.missions.benchUsage({ benchBase: base });
-    const over = rejudgeBudget({ weekSeconds: usage.weekSeconds, rejudgeSeconds: usage.rejudgeSeconds, started });
+    const over = rejudgeBudget({ weekSeconds: usage.weekSeconds, rejudgeSeconds: usage.rejudgeSeconds, started, weeklyMin: o.weeklyMin });
     if (over !== null) {
       if (over.stop === 'cap') {
         // one line per base: the cap never falls (rejudge minutes of any age count)

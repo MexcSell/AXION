@@ -1016,7 +1016,8 @@ export function makeEffects(o: EffectsOptions): RunnerEffects {
     if (!/^[0-9a-f]{40}$/.test(commit)) throw new Error(`${P.guardCommitFile} holds no commit sha`);
     const secrets = await readSecrets();
     // the caps come from config.ts (single source), not from the Workshop's defaults; CAPS.engineerMs is only the ceiling:
-    // each engineer run gets its effective cap (capMs) from the loop
+    // each engineer run gets its effective cap (capMs) from the loop (step 9: with engineerMinutes 0 the run says noEngineerLimit and
+    // the Workshop clamps to the 4 h hang guard instead, S9-R4b)
     return { ...WORKSHOP_DEFAULTS, engineerCapMs: CAPS.engineerMs, reviewerCapMs: CAPS.reviewerMs, ideaCapMs: IDEAS.ideaMs, judgeCapMs: IDEAS.judgeMs,
       envFile: P.workshopEnv, image: `axion-workshop:${commit.slice(0, 12)}`, secrets, user: await workerIds() };
   }

@@ -8,6 +8,7 @@ import { createHash } from 'node:crypto';
 import { redactSecrets } from './gates.ts';
 import { claimsToday, rollbackStreak, storable } from './loop.ts';
 import type { ChangeRow, EvolveRunnerStatus, HistoryEntry } from './loop.ts';
+import { limitNum } from './limits.ts';
 import type { Limits } from './limits.ts';
 import { blockedAreas } from './churn.ts';
 import type { ChurnEntry } from './churn.ts';
@@ -159,11 +160,13 @@ export function runnerStatus(o: {
     quotaUntil: o.quotaUntil === null ? null : iso(o.quotaUntil),
     streak: rollbackStreak(o.history),
     changesToday: claimsToday(o.history, o.now),
+    // step 9 (S9-R4): no limit (null) is carried as 0, the stored meaning: the CLI's sync schema takes only int4 (one bad envelope
+    // drops the whole sync)
     limits: {
-      changesPerDay: o.limits.changesPerDay,
-      wallMinutes: Math.round(o.limits.wallMs / 60_000),
-      engineerMinutes: Math.round(o.limits.engineerMs / 60_000),
-      rollbacksToPause: o.limits.rollbacksToPause,
+      changesPerDay: limitNum(o.limits.changesPerDay),
+      wallMinutes: o.limits.wallMs === null ? 0 : Math.round(o.limits.wallMs / 60_000),
+      engineerMinutes: o.limits.engineerMs === null ? 0 : Math.round(o.limits.engineerMs / 60_000),
+      rollbacksToPause: limitNum(o.limits.rollbacksToPause),
       ideasEnabled: o.limits.ideasEnabled,
     },
     blockedAreas: blockedAreas(o.churn).map((a) => a.slice(0, 400)).slice(0, ROWS_MAX),

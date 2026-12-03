@@ -632,13 +632,14 @@ test('the trigger: off, absent step 4 fields, the day cap, a pause, a claimable 
   const { selfImproveEnabled: _a, benchCyclesPerDay: _b, lastRollbackAt: _c, ...older } = settings();
   assert.equal(await tick(f, { ...older, selfImproveEnabled: true } as DbSettings), null, 'benchCyclesPerDay absent = 0 cycles');
   assert.equal(await tick(f, older as DbSettings), null);
-  assert.equal(await tick(f, settings({ benchCyclesPerDay: 0 })), null);
+  // step 9 (S9-R3): an invalid stored value is off too (never 0 = no limit)
+  for (const bad of [-1, 1.5, '2', null]) assert.equal(await tick(f, settings({ benchCyclesPerDay: bad as unknown as number })), null, JSON.stringify(bad));
   assert.equal(await selfImproveTick(f.fx, HOST_LIMITS, cfgOf(settings()), { inject: true }), null);
   assert.deepEqual(f.calls, []);
   assert.equal(await tick(fake({ paused: () => 'by the owner' })), null);
   assert.equal(await tick(fake({ claimable: () => true })), null);
   assert.equal(await tick(fake(), settings({ paused: true, pauseReason: 'x' })), null);
-  // the cap: 1 a day (2 at most, whatever is stored)
+  // the cap: 1 a day (step 9: 20 at most, whatever is stored)
   // a cycle that started at 23:50 and ended after midnight belongs to the day it started; today's counts once
   const h = [{ at: '2026-11-28T23:50:00.000Z', event: 'self-improve' as const, cycle: 's20261128235000', outcome: 'start' },
     { at: '2026-11-29T00:40:00.000Z', event: 'self-improve' as const, cycle: 's20261128235000', outcome: 'refused' },
@@ -660,7 +661,7 @@ test('the trigger: off, absent step 4 fields, the day cap, a pause, a claimable 
   assert.equal(await tick(fake({ history: h })), null);
   const two = fake({ history: h });
   assert.equal((await tick(two, settings({ benchCyclesPerDay: 2 })))?.outcome, 'promoted');
-  assert.equal(await tick(two, settings({ benchCyclesPerDay: 5 })), null, 'the ceiling is 2');
+  assert.equal(await tick(two, settings({ benchCyclesPerDay: 2 })), null, 'two a day: both used');
   // a history line that cannot be written: the cycle ends error and is not repeated by this runner the same day
   const k = fake({ appendFails: true });
   assert.equal((await tick(k))?.outcome, 'error');
@@ -2628,4 +2629,155 @@ test('step 8 (final review F3, F2): the active\'s own rejudge holdout is reused 
   assert.equal((await popTick(g))?.rejudge, 'decided');
   assert.deepEqual(g.benchStarts, []);
   assert.deepEqual(g.rejudges.map((r) => [r.outcome, r.reason, r.bench.runs, r.bench.meanSolved, r.bench.runIds]), [['refused', GIVE_UP(2), 2, 3.5, [RJ_V1_SEED, run2.id]]]);
+});
+
+// ---- step 9 (Task 2): 0 = no limit, up to 20 cycles a day, the weekly budget from the settings ----
+
+/** `n` finished cycles today (each a start and an end line; cycle ids s20261129HHMMSS before NOW) */
+const cyclesOfToday = (n: number): HistoryEntry[] => Array.from({ length: n }, (_, i) => {
+  const t = NOW - (n - i) * 60_000 - 60_000;
+  const cycle = `s${new Date(t).toISOString().replace(/[-:T]/g, '').slice(0, 14)}`;
+  return [{ at: new Date(t).toISOString(), event: 'self-improve' as const, cycle, outcome: 'start' },
+    { at: new Date(t + 30_000).toISOString(), event: 'self-improve' as const, cycle, outcome: 'refused' }];
+}).flat();
+
+test('step 9 (S9-R3): cyclesPerDay: absent or invalid → off; 0 → null (no day cap); a value min()\'d with 20', () => {
+  const { benchCyclesPerDay: _b, ...older } = settings();
+  assert.equal(SI.cyclesPerDay(older as DbSettings), 'off', 'absent (an older image): off, never no limit');
+  assert.equal(SI.cyclesPerDay(null), 'off', 'no settings row');
+  for (const bad of [-1, -20, 1.5, '0', '2', null, Number.NaN, true]) assert.equal(SI.cyclesPerDay(settings({ benchCyclesPerDay: bad as unknown as number })), 'off', JSON.stringify(bad));
+  assert.equal(SI.cyclesPerDay(settings({ benchCyclesPerDay: 0 })), null);
+  assert.equal(SI.cyclesPerDay(settings({ benchCyclesPerDay: 1 })), 1);
+  assert.equal(SI.cyclesPerDay(settings({ benchCyclesPerDay: 20 })), 20);
+  assert.equal(SI.cyclesPerDay(settings({ benchCyclesPerDay: 25 })), 20, 'the ceiling is 20');
+});
+
+test('step 9: benchCyclesPerDay 20 is honoured: 19 cycles today → the 20th runs; 20 → none; 25 stored → still 20', async () => {
+  assert.equal(cyclesToday(cyclesOfToday(19), NOW), 19);
+  assert.equal((await tick(fake({ history: cyclesOfToday(19) }), settings({ benchCyclesPerDay: 20 })))?.outcome, 'promoted');
+  const full = fake({ history: cyclesOfToday(20) });
+  assert.equal(await tick(full, settings({ benchCyclesPerDay: 20 })), null);
+  assert.equal(await tick(full, settings({ benchCyclesPerDay: 25 })), null, 'min()\'d with the ceiling 20');
+  assert.ok(!full.calls.includes('propose'));
+  // the population path: the same cap
+  const pf = seqFake(SEQ_CASES[0], { history: cyclesOfToday(20) });
+  assert.equal(await popTick(pf, settings({ benchCyclesPerDay: 20 })), null);
+  assert.ok(!pf.calls.includes('propose'));
+  const pg = seqFake(SEQ_CASES[0], { history: cyclesOfToday(19) });
+  assert.equal((await popTick(pg, settings({ benchCyclesPerDay: 20 })))?.outcome, 'refused');
+});
+
+test('step 9 (S9-R2): benchCyclesPerDay 0 → no day cap (cycles back to back while the switch is on); absent → no cycle at all', async () => {
+  const f = fake({ history: cyclesOfToday(30) });
+  assert.equal((await tick(f, settings({ benchCyclesPerDay: 0 })))?.outcome, 'promoted', '30 cycles today and still no cap');
+  const pf = seqFake(SEQ_CASES[0], { history: cyclesOfToday(40) });
+  assert.equal((await popTick(pf, settings({ benchCyclesPerDay: 0 })))?.outcome, 'refused');
+  assert.ok(pf.calls.includes('propose'));
+  // the switch still rules
+  assert.equal(await tick(fake(), settings({ benchCyclesPerDay: 0, selfImproveEnabled: false })), null);
+  // absent: no cycle, no CLI call (an older image)
+  const { benchCyclesPerDay: _b, ...older } = settings();
+  const g = fake();
+  assert.equal(await tick(g, older as DbSettings), null);
+  const pg = seqFake(SEQ_CASES[0]);
+  assert.equal(await popTick(pg, older as DbSettings), null);
+  assert.deepEqual([g.calls, pg.calls.filter((c) => c === 'propose' || c.startsWith('bench'))], [[], []]);
+});
+
+test('step 9 (S9-R6): the weekly budget from benchWeeklyMinutes; absent → 240 (a step 8 config answer); 0 → no budget line and no reserve', async () => {
+  // absent: 171 + 70 > 240 → budget (the step 8 answer, Review Focus 1)
+  const a = seqFake(SEQ_CASES[0], { usage: () => ({ weekSeconds: 171 * 60, oneOffSeconds: 0 }) });
+  assert.equal((await popTick(a))?.outcome, 'budget');
+  // 600 set: 171 + 70 fits; 531 + 70 does not
+  const b = seqFake(SEQ_CASES[0], { usage: () => ({ weekSeconds: 171 * 60, oneOffSeconds: 0 }) });
+  assert.equal((await popTick(b, settings({ benchWeeklyMinutes: 600 })))?.outcome, 'refused');
+  const c = seqFake(SEQ_CASES[0], { usage: () => ({ weekSeconds: 531 * 60, oneOffSeconds: 0 }) });
+  assert.deepEqual(await popTick(c, settings({ benchWeeklyMinutes: 600 })),
+    { kind: 'self-improve', outcome: 'budget', reason: 'this week\'s engineer time is 531 minutes; a cycle reserves 70 more (cap 600)' });
+  // 0: no weekly budget, whatever the week used
+  const d = seqFake(SEQ_CASES[0], { usage: () => ({ weekSeconds: 100_000 * 60, oneOffSeconds: 0 }) });
+  assert.equal((await popTick(d, settings({ benchWeeklyMinutes: 0 })))?.outcome, 'refused');
+  assert.ok(!cycleLines(d.history).some((e) => e.outcome === 'budget'), 'no budget line');
+  assert.ok(d.calls.includes('propose') && d.benchStarts.length === 1);
+  // a value the runner cannot read: no cycle and no budget line (fail closed, never no limit)
+  for (const bad of [-1, '0', null, 1.5]) {
+    const e = seqFake(SEQ_CASES[0], { usage: () => ({ weekSeconds: 0, oneOffSeconds: 0 }) });
+    assert.equal(await popTick(e, settings({ benchWeeklyMinutes: bad as unknown as number })), null, JSON.stringify(bad));
+    assert.ok(!e.calls.includes('propose') && e.benchStarts.length === 0 && cycleLines(e.history).length === 0, JSON.stringify(bad));
+  }
+});
+
+test('step 9: the budget line is written once per UTC day; with room for more cycles a later tick runs the cycle when the budget allows again', async () => {
+  let week = 171 * 60;
+  const f = seqFake(SEQ_CASES[0], { usage: () => ({ weekSeconds: week, oneOffSeconds: 0 }) });
+  const s = settings({ benchCyclesPerDay: 0 });
+  assert.equal((await popTick(f, s))?.outcome, 'budget');
+  // no day cap: the next ticks the same day find the budget over again: no second line (a tick a minute would write hundreds)
+  f.advance(60_000);
+  assert.equal((await popTick(f, s))?.outcome, 'budget');
+  f.advance(60_000);
+  assert.equal((await popTick(f, s))?.outcome, 'budget');
+  assert.equal(cycleLines(f.history).filter((e) => e.outcome === 'budget').length, 1);
+  assert.ok(!f.calls.includes('propose'));
+  // the week's minutes fell (a rolling week): the cycle runs the same day
+  week = 100 * 60;
+  f.advance(60_000);
+  assert.equal((await popTick(f, s))?.outcome, 'refused');
+  assert.ok(f.calls.includes('propose'));
+  // the next UTC day over the budget again: one more line
+  week = 171 * 60;
+  f.advance(DAY);
+  assert.equal((await popTick(f, s))?.outcome, 'budget');
+  assert.equal(cycleLines(f.history).filter((e) => e.outcome === 'budget').length, 2);
+  // 20 a day: the budget line takes one slot, the later refusals none
+  const g = seqFake(SEQ_CASES[0], { usage: () => ({ weekSeconds: 171 * 60, oneOffSeconds: 0 }), history: cyclesOfToday(18) });
+  const s20 = settings({ benchCyclesPerDay: 20 });
+  assert.equal((await popTick(g, s20))?.outcome, 'budget');
+  g.advance(60_000);
+  assert.equal((await popTick(g, s20))?.outcome, 'budget');
+  assert.equal(cyclesToday(g.history, NOW + 60_000), 19, 'one slot for the one budget line');
+});
+
+test('step 9 (S9-R5): no weekly budget → a re-judge member starts whatever the week used; its own 60-minute cap per base stays', async () => {
+  // 195 + 45 over 240 with the default: no member starts (the cycle's own reserve then records budget)
+  const g = rjFake({ 1: [T(2, 3, 4)] }, { usage: () => ({ weekSeconds: 195 * 60 + 1, oneOffSeconds: 0, rejudgeSeconds: 0 }) });
+  assert.equal((await popTick(g))?.outcome, 'budget');
+  assert.ok(!g.benchStarts.some((b) => b.purpose === 'rejudge'));
+  // weekly 0: the member starts
+  const f = rjFake({ 1: [T(2, 3, 4)] }, { usage: () => ({ weekSeconds: 100_000 * 60, oneOffSeconds: 0, rejudgeSeconds: 0 }) });
+  const r = await popTick(f, settings({ benchWeeklyMinutes: 0 }));
+  assert.equal(r?.outcome, 'rejudge');
+  assert.ok(f.benchStarts.some((b) => b.purpose === 'rejudge'));
+  // weekly 0, the re-judge's own cap reached: no member starts (the cap line), the cycle runs
+  const h = rjFake({ 1: [T(2, 3, 4)] }, { usage: () => ({ weekSeconds: 100_000 * 60, oneOffSeconds: 0, rejudgeSeconds: 15 * 60 + 1 }) });
+  const q = await popTick(h, settings({ benchWeeklyMinutes: 0 }));
+  assert.ok(q && q.outcome !== 'rejudge', JSON.stringify(q));
+  assert.ok(!h.benchStarts.some((b) => b.purpose === 'rejudge'));
+  assert.equal(popLines(h.history).filter((e) => e.outcome === 'rejudge-ended').length, 1);
+});
+
+test('step 9: self-improve --now runs a qualifying re-judge at the day cap (it never takes the day slot); the day cap refuses only a cycle', async () => {
+  const atCap = await nowOf(rjFake({ 1: [T(2, 3, 4)] }, { history: cyclesOfToday(1) }));
+  assert.deepEqual([atCap.code, JSON.parse(atCap.out.at(-1)!)], [0, { kind: 'self-improve', outcome: 'rejudge', rejudge: 'decided' }], atCap.err.join('\n'));
+  // nothing qualifies for the re-judge and the one-off work is done: the day cap refuses the cycle, with the reason; nothing ran
+  const f = seqFake(SEQ_CASES[0], { history: cyclesOfToday(1) });
+  const capped = await nowOf(f);
+  assert.equal(capped.code, 1);
+  assert.match(capped.err.at(-1)!, /nothing ran: 1 self-improvement cycle today already \(at most 1 per UTC day\)/);
+  assert.ok(!f.calls.includes('propose') && f.benchStarts.length === 0);
+  // 20 a day: the 20th runs
+  const g = seqFake(SEQ_CASES[0], { history: cyclesOfToday(19), settings: settings({ benchCyclesPerDay: 20 }) });
+  assert.equal(JSON.parse((await nowOf(g)).out.at(-1)!).outcome, 'refused');
+  // 0 = no day cap: 30 today and it still runs
+  const h = seqFake(SEQ_CASES[0], { history: cyclesOfToday(30), settings: settings({ benchCyclesPerDay: 0 }) });
+  const free = await nowOf(h);
+  assert.equal(free.code, 0, free.err.join('\n'));
+  assert.ok(h.calls.includes('propose'));
+  // absent (an older image): refused before anything, with a reason that is not "0"
+  const { benchCyclesPerDay: _b, ...older } = settings();
+  const k = seqFake(SEQ_CASES[0], { settings: older as DbSettings });
+  const off = await nowOf(k);
+  assert.equal(off.code, 1);
+  assert.match(off.err.at(-1)!, /refused: benchCyclesPerDay is missing or not a usable number in the settings/);
+  assert.ok(!k.calls.includes('propose') && k.benchStarts.length === 0);
 });

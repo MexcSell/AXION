@@ -141,6 +141,28 @@ test('the stop handler removes containers only while this process holds runner.l
   assert.ok(msgs.some((m) => /not holding runner\.lock/.test(m)));
 });
 
+test('step 9 (S9-R4): status prints "no limit" for a stored 0, and the set limits as before', async () => {
+  const f = fakeFx({ config: () => ({ settings: { changesPerDay: 0, wallMinutes: 0, engineerMinutes: 0, rollbacksToPause: 0, ideasEnabled: true, paused: false, pauseReason: null,
+    updatedAt: 'x', updatedBy: 'u' }, revertRequests: [], queuedIdeas: 0 }) });
+  const out: string[] = [];
+  const deps = { env: { AXION_GUARD_ROOT: '/nonexistent-root' }, out: (s: string) => out.push(s), err: (s: string) => out.push(s), effects: () => f.fx, noSignals: true };
+  assert.equal(await main(['status'], deps), 0);
+  const t = out.join('\n');
+  assert.match(t, /limits in force: no limit on changes\/day, wall no limit, engineer no limit, no pause after rolled-back changes \(no limit\), ideas on/);
+  assert.match(t, /changes today \(UTC\): 0 \(no limit\)/);
+  assert.match(t, /rolled back in a row: 0 \(never pauses: no limit\)/);
+  assert.ok(!/null|Infinity|NaN/.test(t), t);
+  // the golive.sh lines are unchanged
+  assert.match(t, /^runner lock: (free|held by pid .*)$/m);
+  assert.match(t, /^guard: (idle|deploying \(its lock is held\))$/m);
+  // one of them at 0
+  out.length = 0;
+  const g = fakeFx({ config: () => ({ settings: { changesPerDay: 4, wallMinutes: 0, engineerMinutes: 50, rollbacksToPause: 1, ideasEnabled: false, paused: false, pauseReason: null,
+    updatedAt: 'x', updatedBy: 'u' }, revertRequests: [], queuedIdeas: 0 }) });
+  assert.equal(await main(['status'], { ...deps, effects: () => g.fx }), 0);
+  assert.match(out.join('\n'), /limits in force: 4 changes\/day, wall no limit, engineer 30 min, pause after 1 rolled back, ideas off/);
+});
+
 // ---- step 3 (Task 5) ----
 
 test('status prints the effective limits, quota until, blocked areas; resume removes QUOTA-PAUSE.json too', async () => {
@@ -615,17 +637,16 @@ test('S7-R22: self-improve --clear-courtesy writes one population/courtesy-clear
   assert.equal(courtesyOf(f.hist, T), null, 'the courtesy is over');
 });
 
-test('step 7: self-improve --now refuses over the day cap (and when self-improvement is off) with the reason; nothing runs', async () => {
-  const today: HistoryEntry = { at: '2026-11-27T09:00:00.000Z', event: 'self-improve', cycle: 's20261127090000', outcome: 'refused' };
-  const f = popFx({ history: [today] });
+test('step 7: self-improve --now refuses when self-improvement is off or absent with the reason; nothing runs (step 9: the day cap is the tick\'s, selfimprove.test.ts)', async () => {
+  const f = popFx({ settings: { benchCyclesPerDay: undefined } });
   (f.fx as unknown as { lockFree: boolean }).lockFree = true;
   const out: string[] = [];
   const err: string[] = [];
   const deps = { env: { AXION_GUARD_ROOT: '/nonexistent-root' }, out: (s: string) => out.push(s), err: (s: string) => err.push(s), effects: () => f.fx, noSignals: true };
   assert.equal(await main(['self-improve', '--now'], deps), 1);
-  assert.match(err.at(-1)!, /refused: 1 self-improvement cycle today already \(at most 1 per UTC day\)/);
+  assert.match(err.at(-1)!, /refused: benchCyclesPerDay is missing or not a usable number in the settings \(an older live image\?\); no cycle runs/);
   assert.deepEqual(f.calls, []);
-  assert.equal(f.hist.length, 1, 'no history line');
+  assert.equal(f.hist.length, 0, 'no history line');
   const off = popFx({ settings: { selfImproveEnabled: false } });
   (off.fx as unknown as { lockFree: boolean }).lockFree = true;
   assert.equal(await main(['self-improve', '--now'], { ...deps, effects: () => off.fx }), 1);

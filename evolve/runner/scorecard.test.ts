@@ -96,6 +96,16 @@ test('runnerStatus: minutes, the redacted pause reason cut to 200, quota until, 
   assert.equal(free.quotaUntil, null);
 });
 
+test('step 9 (S9-R4, Review Focus 5): runnerStatus carries no limit (null) as 0; one limit at 0 leaves the others', () => {
+  const now = Date.parse('2026-11-27T12:00:00Z');
+  const none = { changesPerDay: null, wallMs: null, engineerMs: null, rollbacksToPause: null, ideasEnabled: true };
+  const s = runnerStatus({ now, paused: null, quotaUntil: null, history: [], limits: none, churn: [], secrets: [SECRET] });
+  assert.deepEqual(s.limits, { changesPerDay: 0, wallMinutes: 0, engineerMinutes: 0, rollbacksToPause: 0, ideasEnabled: true });
+  assert.deepEqual(JSON.parse(JSON.stringify(s.limits)), s.limits, 'survives JSON (Infinity would not)');
+  const one = runnerStatus({ now, paused: null, quotaUntil: null, history: [], limits: { ...HOST_LIMITS, wallMs: null }, churn: [], secrets: [SECRET] });
+  assert.deepEqual(one.limits, { changesPerDay: 48, wallMinutes: 0, engineerMinutes: 30, rollbacksToPause: 2, ideasEnabled: false });
+});
+
 test('payloadHash ignores runner.at only', () => {
   const st = runnerStatus({ now: Date.parse('2026-11-27T12:00:00Z'), paused: null, quotaUntil: null, history: [], limits: HOST_LIMITS, churn: [], secrets: [SECRET] });
   const p = { changes: [], runner: st };

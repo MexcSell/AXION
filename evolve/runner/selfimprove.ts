@@ -16,7 +16,7 @@
 import { createHash, randomBytes } from 'node:crypto';
 import { AGENTS } from './config.ts';
 import { redactSecrets } from './gates.ts';
-import { BENCH_CYCLES_CEILING, SELF_IMPROVE_WALL_MS } from './limits.ts';
+import { BENCH_CYCLES_CEILING, SELF_IMPROVE_WALL_MS, underLimit, weeklyBudgetMin } from './limits.ts';
 import type { DbSettings, Limits } from './limits.ts';
 import { stopReason, storable } from './loop.ts';
 import type { CliConfig, HistoryEntry, Refusal, RunnerEffects, WriteResult } from './loop.ts';
@@ -553,10 +553,14 @@ function refusedByTheAccount(ls: HistoryEntry[]): boolean {
     && ls.some((e) => e.outcome === 'error' && isUsageLimitReason(String(e.reason ?? '')));
 }
 
-/** the cycles allowed per UTC day: the stored benchCyclesPerDay min()'d with the ceiling; absent or not an integer (an older image) = 0 */
-export function cyclesPerDay(s: DbSettings | null): number {
+/**
+ * the cycles allowed per UTC day: the stored benchCyclesPerDay min()'d with the ceiling (20). Step 9: a stored 0 → null, no day cap
+ * (S9-R2); absent (an older image, no settings row), not an integer or negative → 'off': no cycle (S9-R3: absent is never 0)
+ */
+export function cyclesPerDay(s: DbSettings | null): number | null | 'off' {
   const v = (s as Partial<DbSettings> | null)?.benchCyclesPerDay;
-  return typeof v === 'number' && Number.isInteger(v) ? Math.max(0, Math.min(v, BENCH_CYCLES_CEILING)) : 0;
+  if (typeof v !== 'number' || !Number.isInteger(v) || v < 0) return 'off';
+  return v === 0 ? null : Math.min(v, BENCH_CYCLES_CEILING);
 }
 
 /** S4-R7: why the cooling-off is in force at `now`, or null; an unreadable time counts as in force (fail closed) */
@@ -590,7 +594,7 @@ const stamp = (t: number) => new Date(t).toISOString().replace(/[-:T]/g, '').sli
 /**
  * S4-R15: one self-improvement cycle, called by the tick in the `cap` outcome and in an idle tick. null (nothing called, no
  * history line) unless: not an inject run, self-improvement is on (`selfImproveEnabled` true; absent = off), the cycles today
- * (runner-history, and those this runner started) are under benchCyclesPerDay (≤ 2; absent = 0), no cooling-off, and nothing
+ * (runner-history, and those this runner started) are under benchCyclesPerDay (≤ 20; step 9: 0 = no day cap; absent = no cycle), no cooling-off, and nothing
  * stops a bench now (benchStopReason: a stop, PAUSED, the quota pause, a run halt, the Settings pause, a claimable mission).
  * Otherwise the cycle runs, and every cycle writes its `self-improve` lines (a `start` line before the GM call, then one end
  * line with the outcome). Never throws.
@@ -600,7 +604,7 @@ export async function selfImproveTick(fx: RunnerEffects, _limits: Limits, config
   const st = config.settings;
   if (!st || (st as Partial<DbSettings>).selfImproveEnabled !== true || st.paused) return null;
   const perDay = cyclesPerDay(st);
-  if (perDay <= 0) return null;
+  if (perDay === 'off') return null;
   const now = fx.now();
   let h: HistoryEntry[];
   try {
@@ -618,7 +622,7 @@ export async function selfImproveTick(fx: RunnerEffects, _limits: Limits, config
   try {
     const mem = started.get(fx);
     const mine = mem && mem.day === dayOf(now) ? mem.n : 0;
-    if (Math.max(cyclesToday(h, now), mine) >= perDay) return null;
+    if (!underLimit(Math.max(cyclesToday(h, now), mine), perDay)) return null;
     if (coolingOff((st as Partial<DbSettings>).lastRollbackAt, now) !== null) return null;
     if ((await benchStopReason(fx)) !== null) return null;
     started.set(fx, { day: dayOf(now), n: mine + 1 });
@@ -672,16 +676,21 @@ async function failClosed(fx: RunnerEffects, h: HistoryEntry[], now: number, rea
  * re-judge (rejudge.ts; one pool member per tick, before any cycle, whatever the day's cycle count: never a `self-improve` line, never
  * the day's slot; anything but `none` ends the tick, so cycles wait while a member qualifies) → the day cap → 2 stopped or failed
  * cycle runs today wait for tomorrow → the weekly budget (step 8, S8-R13: the week's minutes plus the cycle's 70-minute
- * reserve within 240; `bench-usage`, recorded as a `budget` cycle line: it uses the day's cycle) → the cycle. An idle tick asks the CLI
- * nothing when the one-off is known done, the day's cycle is used and the re-judge answered `none` within the hour. Never throws.
+ * reserve within the budget; `bench-usage`, recorded as a `budget` cycle line: it uses one day's cycle slot; step 9: the budget is
+ * `benchWeeklyMinutes` (240 when absent; 0 = none: no check, no reserve), and the `budget` line is written once per UTC day, later refusals
+ * that day write nothing and take no slot) → the cycle. An idle tick asks the CLI nothing when the one-off is known done, the day's
+ * cycles are used and the re-judge answered `none` within the hour. `perDay` null: no day cap (a stored 0). Never throws.
  */
-async function populationTick(fx: RunnerEffects, st: DbSettings, perDay: number, h: HistoryEntry[], now: number, sequential: boolean): Promise<SelfImproveResult | null> {
+async function populationTick(fx: RunnerEffects, st: DbSettings, perDay: number | null, h: HistoryEntry[], now: number, sequential: boolean): Promise<SelfImproveResult | null> {
   if (!sequential) return failClosed(fx, h, now, JUDGE_SKIP_REASON);
   let set: BenchTaskSet;
   let key = '';
   let known: ReturnType<typeof oneOffKnown> = null;
+  let weeklyMin: number | null;
   const mine0 = () => { const mem = started.get(fx); return mem && mem.day === dayOf(now) ? mem.n : 0; };
   try {
+    // step 9 (S9-R3): a weekly budget that cannot be read starts nothing (a ConfigError: fail closed, never "no limit")
+    weeklyMin = weeklyBudgetMin(st);
     set = parseTaskSet(await fx.benchTasks());
     // final review F4: fail closed: the population runs only on the rebuilt v2 set with the v1 set kept beside it (S7-R9, S7-R14);
     // otherwise no one-off, no pre-join and no cycle: one `skipped` line per UTC day
@@ -693,7 +702,7 @@ async function populationTick(fx: RunnerEffects, st: DbSettings, perDay: number,
     // an idle tick asks the CLI nothing when this runner knows the one-off work is waiting, or done with the day's cycle used
     known = oneOffKnown(fx, set.benchBase);
     if (known === 'waiting') return { kind: 'self-improve', outcome: 'one-off', oneOff: 'skipped' };
-    if (known === 'done' && Math.max(cyclesToday(h, now), mine0()) >= perDay && rejudgeKnown(fx, set.benchBase) === 'none') return null;
+    if (known === 'done' && !underLimit(Math.max(cyclesToday(h, now), mine0()), perDay) && rejudgeKnown(fx, set.benchBase) === 'none') return null;
     if (coolingOff((st as Partial<DbSettings>).lastRollbackAt, now) !== null) return null;
     if ((await benchStopReason(fx)) !== null) return null;
   } catch (e) {
@@ -709,20 +718,27 @@ async function populationTick(fx: RunnerEffects, st: DbSettings, perDay: number,
   }
   if (one !== 'done') return { kind: 'self-improve', outcome: 'one-off', oneOff: one };
   // step 8 (S8-R11): the re-judge before any cycle; it never takes the day's cycle slot
-  const rejudge = await rejudgeStep(fx, set, { ownerStop: () => ownerStop(fx) });
+  const rejudge = await rejudgeStep(fx, set, { ownerStop: () => ownerStop(fx), weeklyMin });
   if (rejudge !== 'none') return { kind: 'self-improve', outcome: 'rejudge', rejudge };
   try {
     const mine = mine0();
-    if (Math.max(cyclesToday(h, now), mine) >= perDay) return null;
+    if (!underLimit(Math.max(cyclesToday(h, now), mine), perDay)) return null;
     // final review F6: a stopped or failed repeat run is part of its cycle: it counts as a stopped cycle run (S7-R12)
     const stopped = stoppedToday(h, 'cycle', now) + stoppedToday(h, 'repeat', now);
     if (stopped >= POPULATION.stoppedPerPurposePerDay) {
       onceADay(fx, 'cycle-wait', `self-improve: waits for tomorrow: ${stopped} cycle runs stopped or failed today (a repeat run counts as its cycle's; at most ${POPULATION.stoppedPerPurposePerDay}, S7-R12)`);
       return null;
     }
-    const why = cycleBudget((await fx.missions.benchUsage({ benchBase: set.benchBase })).weekSeconds);
+    const why = cycleBudget((await fx.missions.benchUsage({ benchBase: set.benchBase })).weekSeconds, weeklyMin);
+    if (why !== null && budgetLineToday(fx, h, now)) {
+      // step 9: today's budget line is written (it took one slot): with more cycles a day, or none (no day cap), a tick every 30 s
+      // must not write a line, nor use a slot, each time; the cycle runs once the week's minutes allow it again
+      onceADay(fx, 'budget', `self-improve: skipped (budget): ${why}`);
+      return { kind: 'self-improve', outcome: 'budget', reason: why };
+    }
     started.set(fx, { day: dayOf(now), n: mine + 1 });
     if (why !== null) {
+      budgetDay.set(fx, dayOf(now));
       await fx.appendHistory({ event: 'self-improve', cycle: `s${stamp(now)}`, outcome: 'budget', reason: why, by: AGENTS.gm })
         .catch((e: unknown) => fx.log(`self-improve: the budget line failed (${msg(e).slice(0, 200)})`));
       fx.log(`self-improve: skipped (budget): ${why}`);
@@ -734,6 +750,15 @@ async function populationTick(fx: RunnerEffects, st: DbSettings, perDay: number,
   }
   // Task 4b: the population cycle
   return runCycle(fx, { dryRun: false, population: true }).then((r) => r.result);
+}
+
+/** step 9: the UTC day this runner wrote a `budget` line (in memory too: a line that could not be written is not tried every tick) */
+const budgetDay = new WeakMap<RunnerEffects, string>();
+
+/** step 9: a `budget` cycle line is written today already (runner-history, or by this runner) */
+function budgetLineToday(fx: RunnerEffects, h: HistoryEntry[], now: number): boolean {
+  if (budgetDay.get(fx) === dayOf(now)) return true;
+  return h.some((e) => e.event === 'self-improve' && e.outcome === 'budget' && typeof e.at === 'string' && e.at.slice(0, 10) === dayOf(now));
 }
 
 /** the base and lastRollbackAt for which this runner saw the active in the pool (ruling 3; in memory: a restart checks again) */

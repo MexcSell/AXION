@@ -36,15 +36,16 @@ export const POPULATION = {
   evictProtectMs: 3 * DAY_MS,
   marginMin: 2,
   marginMax: 4,
+  /** step 9: the default of `benchWeeklyMinutes` (limits.ts BENCH_WEEKLY_DEFAULT_MIN); the cycle and the re-judge use the setting */
   weeklyEngineerMin: 240,
   oneOffEngineerMin: 150,
   quotaCourtesyMs: DAY_MS,
   stoppedPerPurposePerDay: 2,
   /** how many neighbour texts the proposer gets */
   neighbours: 2,
-  /** S8-R13: a cycle starts only when the week's engineer minutes plus this stay within `weeklyEngineerMin` */
+  /** S8-R13: a cycle starts only when the week's engineer minutes plus this stay within the weekly budget (step 9: only while it is set) */
   cycleReserveMin: 70,
-  /** S8-R13: a re-judge member starts only when the week's engineer minutes plus this stay within `weeklyEngineerMin` */
+  /** S8-R13: a re-judge member starts only when the week's engineer minutes plus this stay within the weekly budget (step 9: only while it is set) */
   rejudgeReserveMin: 45,
   /** S8-R13: the engineer minutes the re-judge may spend on one base */
   rejudgeCapMin: 60,
@@ -467,21 +468,28 @@ export function rejudgeQueue(
   return out.sort((a, b) => b.d1 - a.d1 || a.version - b.version);
 }
 
-/** S8-R13: a cycle reserves `cycleReserveMin` more engineer minutes; over the week's cap it does not start */
-export function cycleBudget(weekSeconds: number): string | null {
+/**
+ * S8-R13: a cycle reserves `cycleReserveMin` more engineer minutes; over the week's budget it does not start. Step 9 (S9-R6): the
+ * budget is `benchWeeklyMinutes` (limits.ts weeklyBudgetMin: 240 when absent); null (a stored 0) → no week check and no reserve.
+ */
+export function cycleBudget(weekSeconds: number, weeklyMin: number | null): string | null {
+  if (weeklyMin === null) return null;
   const min = (s: number) => fmt(s / 60);
-  return weekSeconds + POPULATION.cycleReserveMin * 60 > POPULATION.weeklyEngineerMin * 60
-    ? `this week's engineer time is ${min(weekSeconds)} minutes; a cycle reserves ${POPULATION.cycleReserveMin} more (cap ${POPULATION.weeklyEngineerMin})` : null;
+  return weekSeconds + POPULATION.cycleReserveMin * 60 > weeklyMin * 60
+    ? `this week's engineer time is ${min(weekSeconds)} minutes; a cycle reserves ${POPULATION.cycleReserveMin} more (cap ${weeklyMin})` : null;
 }
 
-/** S8-R13: before a re-judge member starts (a started one finishes): the week's cap, then the re-judge's own cap on the base */
-export function rejudgeBudget(o: { weekSeconds: number; rejudgeSeconds: number; started: boolean }): { stop: 'week' | 'cap'; reason: string } | null {
+/**
+ * S8-R13: before a re-judge member starts (a started one finishes): the week's budget, then the re-judge's own cap on the base. Step 9
+ * (S9-R5): `weeklyMin` null (no weekly budget) → no week check; the re-judge's own cap and its reserve per base stay.
+ */
+export function rejudgeBudget(o: { weekSeconds: number; rejudgeSeconds: number; started: boolean; weeklyMin: number | null }): { stop: 'week' | 'cap'; reason: string } | null {
   if (o.started) return null;
   const min = (s: number) => fmt(s / 60);
-  if (o.weekSeconds + POPULATION.rejudgeReserveMin * 60 > POPULATION.weeklyEngineerMin * 60) {
+  if (o.weeklyMin !== null && o.weekSeconds + POPULATION.rejudgeReserveMin * 60 > o.weeklyMin * 60) {
     return {
       stop: 'week',
-      reason: `this week's engineer time is ${min(o.weekSeconds)} minutes; a re-judge member reserves ${POPULATION.rejudgeReserveMin} more (cap ${POPULATION.weeklyEngineerMin})`,
+      reason: `this week's engineer time is ${min(o.weekSeconds)} minutes; a re-judge member reserves ${POPULATION.rejudgeReserveMin} more (cap ${o.weeklyMin})`,
     };
   }
   if (o.rejudgeSeconds + POPULATION.rejudgeReserveMin * 60 > POPULATION.rejudgeCapMin * 60) {

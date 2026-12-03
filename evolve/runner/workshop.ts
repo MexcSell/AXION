@@ -20,7 +20,7 @@ import { LOG_OPTS } from '../guard/effects-docker.ts';
 import { attackerPrompt, engineerPrompt, parseReport, parseReview, reviewerPrompt } from './prompts.ts';
 import type { Mission } from './prompts.ts';
 import { loadRules, redactSecrets, SAFE_PATH } from './gates.ts';
-import { isQuotaError, quotaUntil } from './limits.ts';
+import { HANG_GUARD_MS, isQuotaError, quotaUntil } from './limits.ts';
 import { ATTACK_LIMITS, IDEAS } from './config.ts';
 import { ATTACK_MISSION_RE, attackPaths } from './attack.ts';
 import { capGuidance } from './strategy.ts';
@@ -336,10 +336,12 @@ export type ReviewResult = { ok: boolean; concerns: string[]; quota?: { until: n
  * One engineer attempt on the exported tree at <changeDir>/tree (owned by cfg.user). ok = the CLI finished without error and
  * the answer ends with a <report> block; `denials` = tool calls the permission layer refused. The tree holds the result.
  * `capMs` (step 3): the effective cap of this run (the DB's engineer minutes and the change's remaining wall time); it never
- * exceeds cfg.engineerCapMs (the host ceiling).
+ * exceeds cfg.engineerCapMs (the host ceiling). Step 9 (S9-R4b): `noEngineerLimit` (engineerMinutes 0 in Settings › Evolution): the
+ * clamp is the host hang guard (HANG_GUARD_MS, 4 h) instead; a capMs that is missing or not a positive finite number is still
+ * cfg.engineerCapMs.
  */
 export async function runEngineer(
-  o: { changeDir: string; mission: Mission; attempt: number; feedback?: string; capMs?: number; guidance?: string },
+  o: { changeDir: string; mission: Mission; attempt: number; feedback?: string; capMs?: number; guidance?: string; noEngineerLimit?: true },
   x: Exec,
   cfg: WorkshopConfig,
 ): Promise<EngineerResult> {
@@ -367,7 +369,8 @@ export async function runEngineer(
   const guidance = o.guidance === undefined ? undefined : capGuidance(o.guidance, cfg.secrets);
   const prompt = engineerPrompt({ mission: o.mission, attempt: o.attempt, feedback: o.feedback, protectedPatterns: rules, guidance });
   const args = dockerRun(cfg, name, tree, engineerArgs({ model: cfg.model, settings }));
-  const capMs = typeof o.capMs === 'number' && Number.isFinite(o.capMs) && o.capMs > 0 ? Math.min(o.capMs, cfg.engineerCapMs) : cfg.engineerCapMs;
+  const ceiling = o.noEngineerLimit === true ? HANG_GUARD_MS : cfg.engineerCapMs;
+  const capMs = typeof o.capMs === 'number' && Number.isFinite(o.capMs) && o.capMs > 0 ? Math.min(o.capMs, ceiling) : cfg.engineerCapMs;
   const r = await cliRun(x, name, args, prompt, capMs, cfg.secrets);
   if (!r.ok) {
     return { ok: false, report: '', timedOut: r.timedOut, error: redactSecrets(r.error, cfg.secrets), ...(r.containerAlive ? { containerAlive: true as const } : {}),

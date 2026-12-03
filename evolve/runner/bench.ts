@@ -29,7 +29,8 @@ import { randomBytes } from 'node:crypto';
 import { gates } from './gates.ts';
 import { racedOut } from './population.ts';
 import { capGuidance } from './strategy.ts';
-import { effectiveLimits } from './limits.ts';
+import { effectiveLimits, HANG_GUARD_MS, underLimit } from './limits.ts';
+import type { Limits } from './limits.ts';
 import { claimsToday, stopReason } from './loop.ts';
 import type { Diff, HistoryEntry, RunnerEffects, WriteResult } from './loop.ts';
 import type { Mission } from './prompts.ts';
@@ -246,7 +247,7 @@ export async function benchStopReason(fx: RunnerEffects, purpose?: BenchPurpose)
   const why = await stopReason(fx);
   if (why !== null) return why;
   let cfg;
-  let changesPerDay: number;
+  let changesPerDay: number | null;
   try {
     cfg = await fx.missions.config();
     changesPerDay = effectiveLimits(cfg.settings).changesPerDay;
@@ -262,7 +263,8 @@ export async function benchStopReason(fx: RunnerEffects, purpose?: BenchPurpose)
   if (c.halted !== undefined) return `a run halt is active (${c.halted.slice(0, 160)})`;
   let h: HistoryEntry[];
   try { h = await fx.readHistory(); } catch (e) { return `the runner history cannot be read (${msg(e).slice(0, 160)})`; }
-  if (claimsToday(h, fx.now()) >= changesPerDay) return null; // the day cap: nothing could be claimed today
+  // the day cap: nothing could be claimed today. Step 9: no day cap (a stored 0) is never reached: a claimable mission stops the bench
+  if (!underLimit(claimsToday(h, fx.now()), changesPerDay)) return null;
   if (c.claimable) return 'a mission is claimable: the loop claims it in the next tick';
   return null;
 }
@@ -416,7 +418,7 @@ async function benchRun(fx: RunnerEffects, o: BenchRunOptions): Promise<BenchOut
       if (why !== null) { await end('stopped', `stopped before ${t.id}: ${why}`); return { kind: 'stopped' }; }
       let a: TaskAnswer;
       try {
-        a = await runTask(fx, { run, task: t, base: set.benchBase, drop, guidance, secrets, capMs: Math.max(60_000, Math.min(lim.engineerMs, lim.wallMs)) });
+        a = await runTask(fx, { run, task: t, base: set.benchBase, drop, guidance, secrets, capMs: benchCapMs(lim), ...(lim.engineerMs === null ? { noEngineerLimit: true as const } : {}) });
       } finally {
         await fx.benchRemove({ run, task: t.id }).catch((e: unknown) => fx.log(`bench run ${run}: removing the tree of ${t.id} failed (${red(msg(e)).slice(0, 160)})`));
       }
@@ -456,7 +458,16 @@ async function benchRun(fx: RunnerEffects, o: BenchRunOptions): Promise<BenchOut
 const unsolved = (failedStep: string, engineerSeconds: number, filesChanged: number): TaskAnswer =>
   ({ kind: 'result', r: { solved: false, failedStep, engineerSeconds, filesChanged } });
 
-async function runTask(fx: RunnerEffects, c: { run: string; task: BenchTask; base: string; drop: string[]; guidance: string; secrets: string[]; capMs: number }): Promise<TaskAnswer> {
+/**
+ * a bench task's engineer cap: min(the engineer minutes, the wall) in force, ≥ 60 s. Step 9 (S9-R4b): a limit that is not set (a stored
+ * 0) is the host hang guard (4 h), never Infinity
+ */
+export function benchCapMs(lim: Limits): number {
+  return Math.max(60_000, Math.min(lim.engineerMs ?? HANG_GUARD_MS, lim.wallMs ?? HANG_GUARD_MS));
+}
+
+async function runTask(fx: RunnerEffects, c: { run: string; task: BenchTask; base: string; drop: string[]; guidance: string; secrets: string[]; capMs: number;
+  noEngineerLimit?: true }): Promise<TaskAnswer> {
   const t = c.task;
   const { changeDir, sha: prepared } = await fx.benchPrepare({ run: c.run, task: t.id, base: c.base, revertPatch: t.revertPatch, drop: c.drop });
   const title = t.request.replace(/\s+/g, ' ').trim().slice(0, 120);
@@ -464,7 +475,7 @@ async function runTask(fx: RunnerEffects, c: { run: string; task: BenchTask; bas
 
   // ---- engineer (one attempt, the real change's caps; nothing it produced is shown anywhere) ----
   const t0 = fx.now();
-  const eng = await fx.engineer({ changeDir, mission: m, attempt: 1, capMs: c.capMs, ...(c.guidance ? { guidance: c.guidance } : {}) });
+  const eng = await fx.engineer({ changeDir, mission: m, attempt: 1, capMs: c.capMs, ...(c.noEngineerLimit ? { noEngineerLimit: true as const } : {}), ...(c.guidance ? { guidance: c.guidance } : {}) });
   const secs = Math.max(0, Math.round((fx.now() - t0) / 1000));
   if (eng.quota) await fx.writeQuotaPause(eng.quota.until, `Claude 1's usage limit was reached (the engineer, bench ${t.id})`);
   if (eng.containerAlive) return { kind: 'error', text: `the engineer's container could not be confirmed gone, so its tree was not used: ${eng.error ?? ''}` };

@@ -8,6 +8,7 @@ import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import { benchStopReason, closeLeftoverBenchRuns, judgeArgs, MANUAL_BENCH_PER_DAY, parseTaskSet, runBench } from './bench.ts';
+import { HANG_GUARD_MS } from './limits.ts';
 import { parseTestEnd } from './proof.ts';
 import type { BenchTask, GuardTestAnswer } from './bench.ts';
 import type { CliConfig, HistoryEntry, RunnerEffects, WriteResult } from './loop.ts';
@@ -210,6 +211,32 @@ test('bench stops between tasks when a mission is claimable: state stopped, neve
   const j = fakeBench({ paused: (n) => (n >= 2 ? 'paused by the owner' : null) });
   assert.equal((await runBench(j.fx, { strategy: STRATEGY, split: 'train', purpose: 'cycle' })).kind, 'stopped');
   assert.deepEqual(ends(j.calls).map((e) => e.state), ['stopped']);
+});
+
+test('step 9 (Review Focus 3): changesPerDay 0 (no limit): a claimable mission stops the bench whatever today\'s claim count; 12 set and reached: it goes on', async () => {
+  const f = fakeBench({ claimable: () => true, claimsToday: 500, settings: () => ({ changesPerDay: 0 }) });
+  assert.match(String(await benchStopReason(f.fx)), /a mission is claimable/);
+  assert.deepEqual(await runBench(f.fx, { strategy: STRATEGY, split: 'train', purpose: 'cycle' }), { kind: 'stopped' });
+  assert.ok(!f.calls.some((c) => c.cmd === 'bench-start'));
+  const g = fakeBench({ claimable: (n) => n >= 2, settings: () => ({ changesPerDay: 0 }) });
+  assert.deepEqual(await runBench(g.fx, { strategy: STRATEGY, split: 'train', purpose: 'cycle' }), { kind: 'stopped' });
+  assert.match(String(g.history.at(-1)!.reason), /before t2: a mission is claimable/);
+  // nothing claimable, no limit: no stop
+  assert.equal(await benchStopReason(fakeBench({ settings: () => ({ changesPerDay: 0 }) }).fx), null);
+  // a negative stored number: the settings cannot be read (a stop, fail closed)
+  assert.match(String(await benchStopReason(fakeBench({ settings: () => ({ changesPerDay: -1 }) }).fx)), /settings cannot be read/);
+});
+
+test('step 9 (S9-R4b): a bench task\'s engineer cap with no limit: the 4 h hang guard (never 60 s, never Infinity); one limit set: that one', async () => {
+  const capOf = async (st: Partial<typeof SETTINGS>) => {
+    const f = fakeBench({ settings: () => st });
+    assert.equal((await runBench(f.fx, { strategy: STRATEGY, split: 'train', purpose: 'cycle' })).kind, 'done', JSON.stringify(st));
+    return f.calls.filter((c) => c.cmd === 'engineer').map((c) => (c.body as { capMs: number }).capMs);
+  };
+  assert.deepEqual(await capOf({ engineerMinutes: 0, wallMinutes: 0 }), [HANG_GUARD_MS, HANG_GUARD_MS]);
+  assert.deepEqual(await capOf({ engineerMinutes: 0 }), [45 * 60_000, 45 * 60_000], 'the wall');
+  assert.deepEqual(await capOf({ wallMinutes: 0 }), [30 * 60_000, 30 * 60_000], 'the engineer minutes');
+  assert.deepEqual(await capOf({ engineerMinutes: 10, wallMinutes: 20 }), [10 * 60_000, 10 * 60_000]);
 });
 
 test('m1: switching self-improvement off, or the Settings pause, between tasks stops a cycle\'s run (stopped, never done); a manual run ignores the switch', async () => {

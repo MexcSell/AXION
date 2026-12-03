@@ -17,6 +17,7 @@ import { parseReview, withGuidance } from './prompts.ts';
 import type { IdeaInfo } from './prompts.ts';
 import { boundSignals } from './signals.ts';
 import type { Signals } from './signals.ts';
+import { underLimit } from './limits.ts';
 import type { Limits } from './limits.ts';
 import { claimsToday, stopReason, storable } from './loop.ts';
 import type { CliConfig, CliSignals, RunnerEffects } from './loop.ts';
@@ -303,7 +304,7 @@ const lastRound = new WeakMap<RunnerEffects, number>();
 export async function ideaTick(fx: RunnerEffects, limits: Limits, config: CliConfig, o: { inject: boolean; cadence: boolean }): Promise<IdeaTickResult | null> {
   if (!limits.ideasEnabled || config.queuedIdeas !== 0 || o.inject) return null;
   const h = await fx.readHistory();
-  if (claimsToday(h, fx.now()) >= limits.changesPerDay) return null;
+  if (!underLimit(claimsToday(h, fx.now()), limits.changesPerDay)) return null;
   if (o.cadence) {
     const last = [...h].reverse().find((e) => e.event === 'idea');
     const t = last ? Date.parse(last.at) : Number.NaN;

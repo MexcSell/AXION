@@ -63,7 +63,7 @@ import type { Mission } from './prompts.ts';
 import type { EngineerResult, ReviewResult } from './workshop.ts';
 import type { ClassifyInput } from '../guard/classify.ts';
 import { AGENTS, ATTACK_LIMITS, CAPS, FEEDBACK_LINES, QUOTA, REF_PREFIX, TIMING } from './config.ts';
-import { effectiveLimits, HOST_LIMITS } from './limits.ts';
+import { effectiveLimits, HANG_GUARD_MS, HOST_LIMITS, limitText, underLimit } from './limits.ts';
 import type { DbSettings, Limits } from './limits.ts';
 import { areaBlocked, areasOf, blockedPatch, churnKind } from './churn.ts';
 import type { ChurnEntry } from './churn.ts';
@@ -368,8 +368,11 @@ export interface RunnerEffects extends BenchEffects, SelfImproveEffects {
   liveSha(): Promise<string>;
   /** `git archive <base>` into <changeDir>/tree, owned by the Workshop user axion-ws (R31); returns changeDir */
   exportTree(id: string, attempt: number, base: string): Promise<string>;
-  /** `capMs` (step 3): the effective cap of this run: min(the DB's engineer minutes, the change's remaining wall time), ≥ 60 s */
-  engineer(o: { changeDir: string; mission: Mission; attempt: number; feedback?: string; capMs: number;
+  /**
+   * `capMs` (step 3): the effective cap of this run: min(the DB's engineer minutes, the change's remaining wall time), ≥ 60 s. Step 9
+   * (S9-R4b): `noEngineerLimit` when engineerMinutes is 0: the Workshop clamps to the 4 h hang guard instead of the host 30 min
+   */
+  engineer(o: { changeDir: string; mission: Mission; attempt: number; feedback?: string; capMs: number; noEngineerLimit?: true;
     /** step 4 (Task 3): the active strategy's engineer guidance (capGuidance'd), appended after the fixed prompt */
     guidance?: string }): Promise<EngineerResult>;
   /** the tree as a commit on `parent` (scratch objects, hooks off); null when the tree equals the parent's */
@@ -740,10 +743,10 @@ async function pauseUnclear(fx: RunnerEffects, id: string, a: DeployAnswer, red:
 
 /**
  * `limit` (step 3): the rollbacks in a row before the pause in force (Settings › Evolution min()'d with the ceiling). Returns the
- * reason when it wrote PAUSED, else null.
+ * reason when it wrote PAUSED, else null. Step 9 (S9-R2): null (a stored 0) → the runner never pauses itself for rollbacks.
  */
-async function pauseOnStreak(fx: RunnerEffects, id: string, limit: number): Promise<string | null> {
-  if (rollbackStreak(await fx.readHistory()) < limit) return null;
+async function pauseOnStreak(fx: RunnerEffects, id: string, limit: number | null): Promise<string | null> {
+  if (limit === null || underLimit(rollbackStreak(await fx.readHistory()), limit)) return null;
   const why = `${limit} consecutive changes were rolled back (last: ${id}); paused by the runner at ${new Date(fx.now()).toISOString()}. `
     + 'Remove with: axion-evolve resume';
   await fx.writePaused(why);
@@ -756,8 +759,8 @@ async function pauseOnStreak(fx: RunnerEffects, id: string, limit: number): Prom
  * Fix round 1, I1 (C2): before a claim or an approve, the streak is compared with the limit in force. A rollback settled with a
  * looser limit (startup's host value, unreadable settings) or a setting lowered meanwhile must not let the next change start.
  */
-async function streakPause(fx: RunnerEffects, h: HistoryEntry[], limit: number): Promise<string | null> {
-  if (rollbackStreak(h) < limit) return null;
+async function streakPause(fx: RunnerEffects, h: HistoryEntry[], limit: number | null): Promise<string | null> {
+  if (underLimit(rollbackStreak(h), limit)) return null;
   const last = [...h].reverse().find((e) => e.event === 'end' && e.outcome === 'rolled_back');
   return pauseOnStreak(fx, last?.mission ?? '?', limit);
 }
@@ -790,6 +793,8 @@ export async function runChange(fx: RunnerEffects, m: Mission, opts: { inject: b
   outcomeDemo?: OutcomeDemo }): Promise<ChangeOutcome> {
   const t0 = fx.now();
   const lim = opts.limits;
+  /** the change's wall: the limit in force, or (step 9, S9-R4b: wallMinutes 0) the host hang guard */
+  const wallMs = lim.wallMs ?? HANG_GUARD_MS;
   /** M3: the Guard's time (deploys and busy waits) is not the runner's work: excluded from the wall clock */
   let guardMs = 0;
   const elapsed = () => fx.now() - t0 - guardMs;
@@ -861,7 +866,11 @@ export async function runChange(fx: RunnerEffects, m: Mission, opts: { inject: b
   const checkpoint = async (before: string) => {
     const why = await stopReason(fx);
     if (why) throw new Stop(`Stopped before ${before}: ${why}.`);
-    if (elapsed() >= lim.wallMs) throw new Stop(`Stopped: the change hit its wall cap of ${Math.round(lim.wallMs / 60_000)} min before ${before}.`);
+    // step 9 (S9-R4b): no wall-time limit set (a stored 0) → the host hang guard
+    if (elapsed() >= wallMs) {
+      throw new Stop(lim.wallMs === null ? `Stopped: the change hit the ${HANG_GUARD_MS / 3_600_000} h hang guard (no wall-time limit is set) before ${before}.`
+        : `Stopped: the change hit its wall cap of ${Math.round(wallMs / 60_000)} min before ${before}.`);
+    }
   };
   /**
    * B8: Claude 1's usage limit. The quota pause is written first (the next tick is paused until `until`), then the mission is
@@ -920,9 +929,11 @@ export async function runChange(fx: RunnerEffects, m: Mission, opts: { inject: b
         changeDir = await fx.exportTree(m.id, attempt, base);
 
         // ---- engineer (nothing it produced is shown before the gates) ----
-        const capMs = Math.max(60_000, Math.min(lim.engineerMs, lim.wallMs - elapsed()));
+        // step 9 (S9-R4b): a limit not set (a stored 0) is the host hang guard here, never Infinity
+        const capMs = Math.max(60_000, Math.min(lim.engineerMs ?? HANG_GUARD_MS, wallMs - elapsed()));
         const guidance = opts.strategy?.engineerGuidance;
-        const eng = await fx.engineer({ changeDir, mission: m, attempt, capMs, ...(feedback !== undefined ? { feedback } : {}), ...(guidance ? { guidance } : {}) });
+        const eng = await fx.engineer({ changeDir, mission: m, attempt, capMs, ...(lim.engineerMs === null ? { noEngineerLimit: true as const } : {}),
+          ...(feedback !== undefined ? { feedback } : {}), ...(guidance ? { guidance } : {}) });
         if (eng.containerAlive) {
           if (eng.quota) await fx.writeQuotaPause(eng.quota.until, `Claude 1's usage limit was reached (the engineer, ${m.id} attempt ${attempt})`);
           return await end('failed', 'failed', `The engineer's container could not be confirmed gone, so its tree was not used (nothing committed): ${eng.error ?? ''}`, { state: 'failed' });
@@ -1409,7 +1420,7 @@ type Settled = { pending: boolean; settled: number; stopped: boolean };
  * pending at once (a tick). Then, with `recover`, `recover` fails whatever is still in flight, but only when no deploy is
  * left open (the mission must not be failed while the Guard's answer is still to be written).
  */
-async function settle(fx: RunnerEffects, o: { wait: boolean; recover: boolean; /** step 3: the rollbacks-to-pause in force, read only when needed */ limit: () => Promise<number> }): Promise<Settled> {
+async function settle(fx: RunnerEffects, o: { wait: boolean; recover: boolean; /** step 3: the rollbacks-to-pause in force, read only when needed */ limit: () => Promise<number | null> }): Promise<Settled> {
   const res: Settled = { pending: false, settled: 0, stopped: false };
   const open = openDeploys(await fx.readHistory());
   let secrets: string[] = [];
@@ -1524,7 +1535,7 @@ function recoverPending(h: HistoryEntry[]): boolean {
  * I3: settle now (reconcile, then recover when nothing is left open), while the caller still holds runner.lock. A settle that
  * throws leaves a `recover_pending` note (once), so the next tick recovers even when nothing is open then (N4).
  */
-async function settleNow(fx: RunnerEffects, id: string, limit: () => Promise<number>): Promise<void> {
+async function settleNow(fx: RunnerEffects, id: string, limit: () => Promise<number | null>): Promise<void> {
   if (fx.stopping()) return;
   try {
     await settle(fx, { wait: false, recover: true, limit });
@@ -1598,7 +1609,7 @@ function memo<T>(f: () => Promise<T>): () => Promise<T> {
  * deploy → `config` (unreadable → paused, C2) → effectiveLimits (and the streak) → the day cap → the Settings › Evolution pause
  * (halted, nothing filed or claimed: F17) → one revert request filed (revert.ts, Task 7) → `next` (reverts first; the run halt,
  * M7) → the change; or, when `next` is idle → one GM idea (ideas.ts, Task 6) → `next` once more → the change or idle; then I3
- * settle. Step 4 (Task 6, S4-R15): the day cap, and an idle tick (ideas off, or an idea round that filed nothing), may run the
+ * settle. Step 4 (Task 6, S4-R15): the day cap, and an idle tick (ideas off, or an idea round that filed nothing; step 9, S9-R9: or no idea round due), may run the
  * day's self-improvement cycle (selfimprove.ts) before the tick returns `cap` or `idle`. Step 6 (Task 4b): right after the Settings pause
  * check, the outcome check of the newest live change (outcome-tick.ts; never on an inject run; the pauses are read again after a
  * measurement), so the revert it files is claimed by `next` in the same tick; the day cap and an idle tick run the daily chat check before
@@ -1653,7 +1664,7 @@ async function tickBody(fx: RunnerEffects, inject: boolean, cadence: boolean, t:
    * exempt from the cap; every other stop (the Settings pause, PAUSED, the quota pause, a run halt) holds as on any tick. No new change,
    * no idea round. An inject run, or an older image, ends the tick at the cap as before.
    */
-  const capped = count >= limits.changesPerDay;
+  const capped = !underLimit(count, limits.changesPerDay);
   const capIdle = async (): Promise<TickResult> => {
     // step 6 (S6-P18): the day cap is an idle tick for the daily chat check too (it checks the switch, the day, the Settings pause and
     // the run halt itself); never on an inject run
@@ -1741,8 +1752,9 @@ async function tickBody(fx: RunnerEffects, inject: boolean, cadence: boolean, t:
       // step 6 (S6-P18): an idle tick may run the daily chat check (at most once per UTC day; never on an inject run)
       if (!inject) await chatCheckTick(fx, { cfg: await config(), now: fx.now() });
       // step 4 (Task 6, S4-R15): an idle tick (ideas off, or an idea round that filed nothing) may run the day's self-improvement
-      // cycle; with ideas on and no round this tick (the cadence, a queued idea) it waits for a tick that has one
-      if (idea !== null || !limits.ideasEnabled) await selfImproveTick(fx, limits, await config(), { inject });
+      // cycle. Step 9 (S9-R9): with ideas on, also a tick with no idea round (the cadence's wait, a queued idea): a round that is due
+      // still runs first (above), and a filed idea is claimed in this tick (below), never a cycle
+      await selfImproveTick(fx, limits, await config(), { inject });
       return { kind: 'idle' };
     }
     n = await fx.missions.next();
@@ -1754,7 +1766,7 @@ async function tickBody(fx: RunnerEffects, inject: boolean, cadence: boolean, t:
     // T4b-C7, defence in depth: a CLI that ignored --revert-only handed out new work at the cap (or, I1, while a revert is pending). It is
     // put back (finish requeue: it stays queued and is claimed again when the cap allows), with no claim line (nothing of it ran, nothing counts)
     fx.log(`${m.id} was claimed ${capped ? 'at the day cap' : 'while a needed revert waits to be filed'} although only a revert may be; it is put back (requeue)`);
-    const text = capped ? `The day cap of ${limits.changesPerDay} changes is reached; this mission waits for the next UTC day.`
+    const text = capped ? `The day cap of ${limitText(limits.changesPerDay, 'changes')} is reached; this mission waits for the next UTC day.`
       : 'A measured-bad change waits for its revert; this mission waits until that revert is filed.';
     await fx.missions.finish(m.id, { outcome: 'requeue', text, evolve: {} })
       .catch((e: unknown) => fx.log(`${m.id}: putting it back failed (${msg(e).slice(0, 200)}); recover at the next start ends it`));
@@ -1842,7 +1854,10 @@ export async function startup(fx: RunnerEffects): Promise<void> {
   await closeLeftoverBenchRuns(fx);
   const secrets = await fx.secrets().catch(() => [] as string[]);
   if (secrets.length === 0) throw new Error('startup: the secrets (secrets/*.env) cannot be read; the runner refuses to write anything unredacted');
-  await settle(fx, { wait: true, recover: true, limit: async () => HOST_LIMITS.rollbacksToPause });
+  // step 9 (S9-R2): the rollbacks-to-pause in force (a stored 0: no pause); unreadable settings → the host ceiling, as before
+  await settle(fx, { wait: true, recover: true, limit: async () => {
+    try { return effectiveLimits((await fx.missions.config()).settings).rollbacksToPause; } catch { return HOST_LIMITS.rollbacksToPause; }
+  } });
   // step 4.1 (F5): an unfinished Guard deploy a host reboot cut off (before the switch, the lock from another boot, its pid not
   // running) is rolled back by the runner; anything else stays for the owner (the tick halts on it). After settle: the rollback's
   // outcome line must never be read as a change's own Guard answer (no rolled_back, no churn, no streak)
@@ -2031,7 +2046,8 @@ export async function approve(fx: RunnerEffects, id: string): Promise<{ code: nu
     return { code, message: w.red(fin[1].split('\n')[0]) };
   } finally {
     // still under runner.lock: reconcile, then recover when nothing is open (I3 in approve, N2)
-    if (needSettle) await settleNow(fx, id, async () => limits?.rollbacksToPause ?? HOST_LIMITS.rollbacksToPause);
+    // step 9: limits never read → the host value; a read no-limit (null) stays no limit (never `??`: null would become the host 2)
+    if (needSettle) await settleNow(fx, id, async () => (limits !== null ? limits.rollbacksToPause : HOST_LIMITS.rollbacksToPause));
     await release();
   }
 }

@@ -536,19 +536,39 @@ test('rejudgeQueue (S8-R11)', () => {
   assert.deepEqual(out, [{ version: 7, d1: 2.5 }, { version: 1, d1: 1.5 }, { version: 11, d1: 1.5 }, { version: 12, d1: 1.5 }]);
 });
 
-test('cycleBudget: the 70-minute reserve', () => {
-  assert.equal(cycleBudget(170 * 60), null);
-  assert.equal(cycleBudget(170 * 60 + 1), 'this week\'s engineer time is 170 minutes; a cycle reserves 70 more (cap 240)');
-  assert.equal(cycleBudget(0), null);
+test('cycleBudget: the 70-minute reserve within the weekly budget in force (240 by default)', () => {
+  assert.equal(cycleBudget(170 * 60, 240), null);
+  assert.equal(cycleBudget(170 * 60 + 1, 240), 'this week\'s engineer time is 170 minutes; a cycle reserves 70 more (cap 240)');
+  assert.equal(cycleBudget(0, 240), null);
+  // step 9 (S9-R6): the budget from Settings › Evolution
+  assert.equal(cycleBudget(530 * 60, 600), null);
+  assert.equal(cycleBudget(530 * 60 + 1, 600), 'this week\'s engineer time is 530 minutes; a cycle reserves 70 more (cap 600)');
+});
+
+test('step 9 (S9-R2, S9-R5): no weekly budget (null) → no week check and no cycle reserve', () => {
+  assert.equal(cycleBudget(0, null), null);
+  assert.equal(cycleBudget(240 * 60 + 1, null), null);
+  assert.equal(cycleBudget(100_000 * 60, null), null);
 });
 
 test('rejudgeBudget: the week and the re-judge caps', () => {
-  assert.equal(rejudgeBudget({ weekSeconds: 195 * 60, rejudgeSeconds: 15 * 60, started: false }), null);
-  assert.deepEqual(rejudgeBudget({ weekSeconds: 195 * 60 + 1, rejudgeSeconds: 0, started: false }), {
+  assert.equal(rejudgeBudget({ weekSeconds: 195 * 60, rejudgeSeconds: 15 * 60, started: false, weeklyMin: 240 }), null);
+  assert.deepEqual(rejudgeBudget({ weekSeconds: 195 * 60 + 1, rejudgeSeconds: 0, started: false, weeklyMin: 240 }), {
     stop: 'week', reason: 'this week\'s engineer time is 195 minutes; a re-judge member reserves 45 more (cap 240)',
   });
-  assert.deepEqual(rejudgeBudget({ weekSeconds: 0, rejudgeSeconds: 15 * 60 + 1, started: false }), {
+  assert.deepEqual(rejudgeBudget({ weekSeconds: 0, rejudgeSeconds: 15 * 60 + 1, started: false, weeklyMin: 240 }), {
     stop: 'cap', reason: 'the re-judge has used 15 of its 60 engineer-minutes on this base; a member reserves 45',
   });
-  assert.equal(rejudgeBudget({ weekSeconds: 300 * 60, rejudgeSeconds: 100 * 60, started: true }), null);
+  assert.equal(rejudgeBudget({ weekSeconds: 300 * 60, rejudgeSeconds: 100 * 60, started: true, weeklyMin: 240 }), null);
+  // step 9: the budget from the settings
+  assert.equal(rejudgeBudget({ weekSeconds: 555 * 60, rejudgeSeconds: 0, started: false, weeklyMin: 600 }), null);
+  assert.equal(rejudgeBudget({ weekSeconds: 555 * 60 + 1, rejudgeSeconds: 0, started: false, weeklyMin: 600 })?.stop, 'week');
+});
+
+test('step 9 (S9-R5): no weekly budget → the re-judge\'s week check goes; its own 60-minute cap and 45-minute reserve per base stay', () => {
+  assert.equal(rejudgeBudget({ weekSeconds: 100_000 * 60, rejudgeSeconds: 0, started: false, weeklyMin: null }), null);
+  assert.equal(rejudgeBudget({ weekSeconds: 100_000 * 60, rejudgeSeconds: 15 * 60, started: false, weeklyMin: null }), null);
+  assert.deepEqual(rejudgeBudget({ weekSeconds: 100_000 * 60, rejudgeSeconds: 15 * 60 + 1, started: false, weeklyMin: null }), {
+    stop: 'cap', reason: 'the re-judge has used 15 of its 60 engineer-minutes on this base; a member reserves 45',
+  });
 });

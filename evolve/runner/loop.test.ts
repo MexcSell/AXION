@@ -17,7 +17,7 @@ import type { RawSignals } from './signals.ts';
 import type { ClassifyInput } from '../guard/classify.ts';
 import { secretForms } from './gates.ts';
 import { AGENTS, CAPS, TIMING } from './config.ts';
-import { HOST_LIMITS } from './limits.ts';
+import { HANG_GUARD_MS, HOST_LIMITS } from './limits.ts';
 import { ideaTick } from './ideas.ts';
 import { SEED_STRATEGY } from './strategy.ts';
 import type { GuardTestAnswer } from './proof.ts';
@@ -224,7 +224,7 @@ function fake(s: Partial<Script> = {}) {
   let now = T0;
   let paused: string | null = null;
   let progressN = 0;
-  const engineerInputs: { attempt: number; feedback?: string; capMs?: number; guidance?: string }[] = [];
+  const engineerInputs: { attempt: number; feedback?: string; capMs?: number; guidance?: string; noEngineerLimit?: true }[] = [];
   const reviewerDiffs: string[] = [];
   const deployInputs: { ref: string; sha: string; approve?: { sha: string; base: string } }[] = [];
   const ideaInputs: { changeDir: string; prompt: string }[] = [];
@@ -369,7 +369,7 @@ function fake(s: Partial<Script> = {}) {
     async exportTree(id, attempt, base) { calls.push(`export:a${attempt}`); attemptNow = attempt; assert.equal(base, s.liveSha ?? BASE); return `/changes/${id}/a${attempt}`; },
     async engineer(o) {
       calls.push(`engineer:a${o.attempt}`);
-      engineerInputs.push({ attempt: o.attempt, feedback: o.feedback, capMs: o.capMs, guidance: o.guidance });
+      engineerInputs.push({ attempt: o.attempt, feedback: o.feedback, capMs: o.capMs, guidance: o.guidance, ...(o.noEngineerLimit ? { noEngineerLimit: o.noEngineerLimit } : {}) });
       return s.engineer?.(o) ?? { ok: true, report: `{"goal":"blue","changed":"a.ts"}`, timedOut: false };
     },
     async commit(o) {
@@ -2515,18 +2515,24 @@ test('the Settings pause blocks the cycle in the cap path (and PAUSED, a halt, a
   await run({ config: () => cfgOf() });
 });
 
-test('the idle tick: ideas off → the cycle; ideas on → only after an idea round that filed nothing (never instead of one); a claimable mission is claimed, never benched', async () => {
+test('the idle tick: ideas off → the cycle; ideas on → after an idea round that filed nothing (never instead of one), and (S9-R9) on a tick with no round due; a claimable mission is claimed, never benched', async () => {
   // ideas on, the GM files nothing: the cycle runs after the idea call, in the same tick
   const a = fake({ missions: [], config: () => cfgOf({ selfImproveEnabled: true, ideasEnabled: true }), ideaRun: () => ({ ok: true, text: '<ideas>[]</ideas>', timedOut: false }), judgeRun: SCREEN_NO });
   assert.deepEqual(await once(a.fx, { inject: false }), { kind: 'idle' });
   assert.ok(a.calls.includes('idea'));
   assert.equal(a.siCalls.filter((c) => c === 'propose').length, 1);
   assert.ok(a.history.findIndex((e) => e.event === 'idea') < a.history.findIndex((e) => e.event === 'self-improve'));
-  // ideas on, the idea cadence blocks the round (`run`): no idea round this tick, so no cycle either
+  // step 9 (S9-R9): ideas on, the idea cadence blocks the round (`run`): no idea round this tick, so the cycle gets the turn
   const b = fake({ missions: [], config: () => cfgOf({ selfImproveEnabled: true, ideasEnabled: true }), judgeRun: SCREEN_NO,
     history: [{ at: new Date(T0 - 60_000).toISOString(), event: 'idea', outcome: 'none' }] });
   await runForever(b.fx, { maxTicks: 1 });
-  assert.ok(!b.calls.includes('idea') && !b.siCalls.includes('propose'));
+  assert.ok(!b.calls.includes('idea'));
+  assert.equal(b.siCalls.filter((c) => c === 'propose').length, 1);
+  // a due idea round that files an idea: the idea is claimed and made in that tick; no cycle
+  const e = fake({ missions: [], config: () => cfgOf({ selfImproveEnabled: true, ideasEnabled: true }) });
+  const re = await once(e.fx, { inject: false });
+  assert.equal(re.kind, 'change', JSON.stringify(re));
+  assert.ok(e.calls.includes('idea') && !e.siCalls.includes('propose'));
   // a mission is queued: it is claimed and made; the cycle never runs in that tick
   const c = fake({ config: () => cfgOf({ selfImproveEnabled: true }), judgeRun: SCREEN_NO });
   const r = await once(c.fx, { inject: false });
@@ -2826,6 +2832,8 @@ test('M4: an engineer file at an attack-file name goes back to the engineer (the
 // ---- step 6 (Task 4b): the outcome check in the loop, the daily chat check, the journey gate and the outcome demos ----
 
 const outCfg = (o: Partial<DbSettings> = {}) => () => cfgOf({ outcomeEnabled: true, chatCheckEnabled: false, ...o });
+/** step 9: one claim today (a positive day cap of 1 reached: `changesPerDay: 0` is no limit now, no longer "capped") */
+const CLAIMED_TODAY: HistoryEntry = { at: new Date(T0 - 1000).toISOString(), event: 'claim', mission: 'M-199' };
 const changeRecords = (rs: OutcomeRecord[]) => rs.filter((r) => r.kind === 'change');
 const outcomeLines = (h: HistoryEntry[]) => h.filter((e) => e.event === 'outcome');
 
@@ -3136,13 +3144,13 @@ test('the daily chat check runs once per UTC day; a bad score files one chat-ale
   assert.equal(good.measures.length, 1);
   assert.equal(good.chatAlerts.length, 0);
   // the switch off, an older image, the cap tick with the Settings pause: no chat check
-  for (const cfg of [outCfg({ chatCheckEnabled: false }), () => cfgOf({ ideasEnabled: false }), outCfg({ chatCheckEnabled: true, changesPerDay: 0, paused: true, pauseReason: 'x' })]) {
-    const g = fake({ missions: [], config: cfg, outcomes: [SWITCH_ON], guardState: () => ({ activeSha: LIVE, previousSha: BASE }) });
+  for (const cfg of [outCfg({ chatCheckEnabled: false }), () => cfgOf({ ideasEnabled: false }), outCfg({ chatCheckEnabled: true, changesPerDay: 1, paused: true, pauseReason: 'x' })]) {
+    const g = fake({ missions: [], config: cfg, outcomes: [SWITCH_ON], guardState: () => ({ activeSha: LIVE, previousSha: BASE }), history: [CLAIMED_TODAY] });
     await once(g.fx, { inject: false });
     assert.equal(g.measures.length, 0);
   }
   // the day cap is an idle tick for the chat check too
-  const cap = fake({ missions: [], config: outCfg({ chatCheckEnabled: true, changesPerDay: 0 }), outcomes: [SWITCH_ON], guardState: () => ({ activeSha: LIVE, previousSha: BASE }),
+  const cap = fake({ missions: [], config: outCfg({ chatCheckEnabled: true, changesPerDay: 1 }), outcomes: [SWITCH_ON], guardState: () => ({ activeSha: LIVE, previousSha: BASE }), history: [CLAIMED_TODAY],
     measure: (o) => ({ kind: 'ok', metrics: chatMetrics(o.cand, 4) }) });
   const rc = await once(cap.fx, { inject: false });
   assert.equal(rc.kind, 'cap');
@@ -3564,4 +3572,99 @@ test('final I1: a CLI that ignores --revert-only while a revert is pending: the 
   assert.deepEqual(f.finish().map((w) => [w.id, w.body.outcome]), [['M-2', 'requeue']]);
   assert.match(f.finish()[0].body.text, /waits until that revert is filed/);
   assert.ok(!claimedNew(f.history, 'M-2') && !f.calls.includes('engineer:a1'));
+});
+
+// ---- step 9 (Task 2): a stored 0 = no limit (S9-R1, S9-R2, S9-R4, S9-R4b) ----
+
+const zeroCfg = (o: Partial<DbSettings> = {}) => () => cfgOf({ changesPerDay: 0, wallMinutes: 0, engineerMinutes: 0, rollbacksToPause: 0, ...o });
+const endLine = (mission: string, outcome: string, at = '2026-11-27T08:00:00Z'): HistoryEntry => ({ at, event: 'end', mission, outcome });
+
+test('step 9 (Review Focus 2): rollbacksToPause 0 never pauses: a claim, three rollbacks in a row, a settled rollback, approve and startup', async () => {
+  // five rolled back in a row already: the tick still claims (streakPause)
+  const prior = ['M-0a', 'M-0b', 'M-0c', 'M-0d', 'M-0e'].map((m) => endLine(m, 'rolled_back'));
+  const f = fake({ history: prior, missions: [mission('M-1'), mission('M-2'), mission('M-3')], deploys: [rolledBack(), rolledBack(), rolledBack()], config: () => cfgOf({ rollbacksToPause: 0 }) });
+  for (let i = 0; i < 3; i++) assert.equal((await once(f.fx, { inject: false })).kind, 'change');
+  assert.equal(f.isPaused(), null);
+  assert.equal(rollbackStreak(f.history), 8);
+  assert.ok(!f.history.some((e) => e.event === 'pause'));
+  // the same with 1 set: paused after the first
+  const g = fake({ deploys: [rolledBack()], config: () => cfgOf({ rollbacksToPause: 1 }) });
+  await once(g.fx, { inject: false });
+  assert.match(g.isPaused() ?? '', /^1 consecutive/);
+  // an open deploy settled rolled_back at the start of a tick (the settle's limit) and at startup
+  const open: HistoryEntry = { at: '2026-11-27T09:30:00Z', event: 'deploy', mission: 'M-5', attempt: 1, commit: shaOf(5), base: BASE, ref: 'incoming/evolve-M-5-a1', since: '2026-11-27T09:30:00Z', patchId: 'f'.repeat(40), areas: ['web'] };
+  const h = fake({ history: [...prior, open], missions: [], config: () => cfgOf({ rollbacksToPause: 0 }),
+    guardOutcome: (sha) => (sha === shaOf(5) ? { outcome: 'rolled_back', failedStep: 'watch', reason: 'r' } : null) });
+  await startup(h.fx);
+  assert.equal(h.isPaused(), null, 'startup settles with the setting in force, not the host 2');
+  assert.ok(h.history.some((e) => e.event === 'end' && e.mission === 'M-5' && e.outcome === 'rolled_back'), 'the rollback was settled');
+  const h2 = fake({ history: [...prior, open], missions: [], config: () => cfgOf({ rollbacksToPause: 0 }),
+    guardOutcome: (sha) => (sha === shaOf(5) ? { outcome: 'rolled_back', failedStep: 'watch', reason: 'r' } : null) });
+  assert.notEqual((await once(h2.fx, { inject: false })).kind, 'paused');
+  assert.equal(h2.isPaused(), null);
+  // approve: not refused by the streak; a rolled-back approve does not pause
+  const held: HistoryEntry = { at: '2026-11-27T09:40:00Z', event: 'held', mission: 'M-1', attempt: 1, ref: 'incoming/evolve-M-1-a1', commit: shaOf(1), base: BASE };
+  const a = fake({ history: [...prior, held], refs: { 'incoming/evolve-M-1-a1': shaOf(1) }, deploys: [rolledBack()], config: () => cfgOf({ rollbacksToPause: 0 }) });
+  const r = await approve(a.fx, 'M-1');
+  assert.equal(r.code, 1);
+  assert.ok(a.calls.includes('deploy'));
+  assert.equal(a.isPaused(), null);
+  // startup with settings that cannot be read: the host value (2) as before
+  const u = fake({ history: [endLine('M-0', 'rolled_back'), open], missions: [], config: () => { throw new Error('exit 2'); },
+    guardOutcome: (sha) => (sha === shaOf(5) ? { outcome: 'rolled_back', failedStep: 'watch', reason: 'r' } : null) });
+  await startup(u.fx);
+  assert.match(u.isPaused() ?? '', /^2 consecutive changes were rolled back/);
+});
+
+test('step 9: changesPerDay 0 → never capped: 60 claims today and the tick still claims; ideas still run; a cap that is set and reached still caps', async () => {
+  const many = Array.from({ length: 60 }, (_, i) => ({ at: new Date(T0 - 1000 * (i + 1)).toISOString(), event: 'claim' as const, mission: `M-${300 + i}` }));
+  const f = fake({ history: many, config: () => cfgOf({ changesPerDay: 0 }) });
+  const r = await once(f.fx, { inject: false });
+  assert.equal(r.kind, 'change', JSON.stringify(r));
+  assert.ok(!f.calls.some((c) => c.startsWith('next:revertOnly')));
+  // ideas: no day cap, the round runs (and the filed idea is claimed in the tick)
+  const g = fake({ history: many, missions: [], config: () => cfgOf({ changesPerDay: 0, ideasEnabled: true }) });
+  assert.equal((await once(g.fx, { inject: false })).kind, 'change');
+  assert.ok(g.calls.includes('idea'));
+  assert.notEqual(await ideaTick(g.fx, { ...HOST_LIMITS, ideasEnabled: true, changesPerDay: null }, cfgOf({ ideasEnabled: true }), { inject: false, cadence: false }), null);
+  // 12 set, 12 claimed: the cap
+  const h = fake({ history: many.slice(0, 12), config: () => cfgOf({ changesPerDay: 12 }) });
+  assert.deepEqual(await once(h.fx, { inject: false }), { kind: 'cap', count: 12 });
+});
+
+test('step 9 (Review Focus 4): wallMinutes 0 → no wall Stop before the 4 h hang guard; engineer capMs never 60 s; engineerMinutes 0 → the hang guard and the Workshop flag', async () => {
+  // 3 h 59 min at the review checkpoint: no Stop, the change goes live
+  let f: ReturnType<typeof fake>;
+  f = fake({ config: () => cfgOf({ wallMinutes: 0 }), typecheck: () => { f.advance(239 * 60_000); return { ok: true, log: '' }; } });
+  const r = await once(f.fx, { inject: false });
+  assert.equal(r.kind === 'change' && r.outcome.outcome, 'live', JSON.stringify(r));
+  assert.deepEqual(f.engineerInputs.map((e) => [e.capMs, e.noEngineerLimit]), [[30 * 60_000, undefined]], 'the engineer minutes in force, never the 60 s floor');
+  // past the hang guard: the Stop names it
+  let g: ReturnType<typeof fake>;
+  g = fake({ config: () => cfgOf({ wallMinutes: 0 }), typecheck: () => { g.advance(241 * 60_000); return { ok: true, log: '' }; } });
+  await once(g.fx, { inject: false });
+  const [fin] = g.finish();
+  assert.equal(fin.body.outcome, 'failed');
+  assert.match(fin.body.text, /the change hit the 4 h hang guard \(no wall-time limit is set\) before the review/);
+  // both 0: the engineer gets the hang guard minus the time used, and the flag that lifts the Workshop's 30-min clamp
+  let h: ReturnType<typeof fake>;
+  h = fake({ config: zeroCfg(), typecheck: (a) => { if (a === 1) h.advance(60 * 60_000); return { ok: a > 1, log: 'TS1' }; } });
+  await once(h.fx, { inject: false });
+  assert.deepEqual(h.engineerInputs.map((e) => [e.capMs, e.noEngineerLimit]), [[HANG_GUARD_MS, true], [HANG_GUARD_MS - 60 * 60_000, true]]);
+  // engineerMinutes 0, wall 45: the wall rules, with the flag (the Workshop must not clamp to 30)
+  const k = fake({ config: () => cfgOf({ engineerMinutes: 0 }) });
+  await once(k.fx, { inject: false });
+  assert.deepEqual(k.engineerInputs.map((e) => [e.capMs, e.noEngineerLimit]), [[45 * 60_000, true]]);
+});
+
+test('step 9 (Review Focus 5): the status sync carries no limit as 0 (never null or Infinity), and a set limit as before', async () => {
+  const f = fake({ missions: [], config: zeroCfg({ ideasEnabled: true }) });
+  await runForever(f.fx, { maxTicks: 1 });
+  const lim = f.syncs.at(-1)!.runner.limits;
+  assert.deepEqual(lim, { changesPerDay: 0, wallMinutes: 0, engineerMinutes: 0, rollbacksToPause: 0, ideasEnabled: true });
+  assert.deepEqual(JSON.parse(JSON.stringify(lim)), lim);
+  for (const v of [lim.changesPerDay, lim.wallMinutes, lim.engineerMinutes, lim.rollbacksToPause]) assert.ok(Number.isInteger(v) && v >= 0, 'int4');
+  const g = fake({ missions: [], config: () => cfgOf({ changesPerDay: 5, wallMinutes: 20, engineerMinutes: 0 }) });
+  await runForever(g.fx, { maxTicks: 1 });
+  assert.deepEqual(g.syncs.at(-1)!.runner.limits, { changesPerDay: 5, wallMinutes: 20, engineerMinutes: 0, rollbacksToPause: 2, ideasEnabled: false });
 });

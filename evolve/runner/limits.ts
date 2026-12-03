@@ -2,6 +2,8 @@
 // Settings › Evolution (the DB, read through the mission CLI's `config`) can only TIGHTEN the host ceilings in config.ts: every
 // stored number is min()'d with its ceiling. No settings row → the ceilings, ideas off. A value of the wrong type is a
 // ConfigError, which the runner treats like settings it cannot read (paused, fail closed).
+// Step 9 (S9-R1, S9-R4): a stored 0 means no limit (the ceiling included): `null` in Limits, never Infinity; every comparison
+// goes through underLimit. Only a stored 0 means no limit: an absent value never does (S9-R3), a negative one is a ConfigError.
 
 import { CEILINGS, QUOTA } from './config.ts';
 
@@ -17,7 +19,10 @@ export type DbSettings = {
   updatedBy: string | null;
   /** step 4: the self-improvement switch (S4-R9). Absent when an older live image answers `config`: read it as off */
   selfImproveEnabled: boolean;
-  /** step 4: self-improvement cycles per UTC day, min()'d with BENCH_CYCLES_CEILING (absent from an older image: 0) */
+  /**
+   * step 4: self-improvement cycles per UTC day, min()'d with BENCH_CYCLES_CEILING; step 9: 0 = no daily limit (S9-R2); absent from an
+   * older image → no cycle (S9-R3: absent is never 0; selfimprove.ts cyclesPerDay)
+   */
   benchCyclesPerDay: number;
   /** step 9: the weekly bench budget in engineer minutes, 0 = no limit (absent from an older image → 240, S9-R3) */
   benchWeeklyMinutes?: number;
@@ -46,7 +51,26 @@ export const BENCH_CYCLES_CEILING = 20;
  */
 export const SELF_IMPROVE_WALL_MS = 3 * 60 * 60_000;
 
-export type Limits = { changesPerDay: number; wallMs: number; engineerMs: number; rollbacksToPause: number; ideasEnabled: boolean };
+/**
+ * Step 9 (S9-R4b): the host hang guard, not a setting: with wallMinutes 0 it is a change's wall, with engineerMinutes 0 the cap of one
+ * engineer run (the Workshop's clamp too), so a hung process cannot block the loop for ever. Safe for setTimeout (< 2^31-1 ms).
+ */
+export const HANG_GUARD_MS = 4 * 60 * 60_000;
+
+/** Step 9 (S9-R6): the weekly bench budget in engineer minutes when `benchWeeklyMinutes` is absent (an older live image: S9-R3) */
+export const BENCH_WEEKLY_DEFAULT_MIN = 240;
+
+/** the limits in force; `null` = no limit (a stored 0, S9-R4) */
+export type Limits = { changesPerDay: number | null; wallMs: number | null; engineerMs: number | null; rollbacksToPause: number | null; ideasEnabled: boolean };
+
+/** S9-R4: the one comparison with a limit in force: `n` is under it (no limit: always) */
+export const underLimit = (n: number, limit: number | null): boolean => limit === null || n < limit;
+
+/** S9-R4: a limit for people: "no limit" or "<n> <unit>" */
+export const limitText = (limit: number | null, unit: string): string => (limit === null ? 'no limit' : unit === '' ? String(limit) : `${limit} ${unit}`);
+
+/** S9-R4: a limit for the status sync and the scorecard: no limit is carried as 0 (the stored meaning; JSON and the int4 schema take it) */
+export const limitNum = (limit: number | null): number => (limit === null ? 0 : limit);
 
 /** the ceilings, ideas off (no settings row) */
 export const HOST_LIMITS: Limits = {
@@ -65,20 +89,41 @@ function int(s: Record<string, unknown>, k: keyof DbSettings): number {
   return v;
 }
 
-/** The limits in force: each DB number min()'d with its ceiling, floored at 0 (rollbacks at 1); null (no row) → HOST_LIMITS. */
+/**
+ * The limits in force: a stored 0 → null (no limit, the ceiling included: S9-R1); any other number min()'d with its ceiling; a negative
+ * number or a value that is not an integer → ConfigError (fail closed); null (no row) → HOST_LIMITS.
+ */
 export function effectiveLimits(s: DbSettings | null): Limits {
   if (s === null) return { ...HOST_LIMITS };
   if (typeof s !== 'object' || Array.isArray(s)) throw new ConfigError('Settings › Evolution: the settings are not an object');
   const o = s as unknown as Record<string, unknown>;
   if (typeof o.ideasEnabled !== 'boolean') throw new ConfigError('Settings › Evolution: ideasEnabled is not a boolean');
-  const cap = (k: keyof DbSettings, ceiling: number, floor: number) => Math.max(floor, Math.min(int(o, k), ceiling));
+  const cap = (k: keyof DbSettings, ceiling: number): number | null => {
+    const v = int(o, k);
+    if (v < 0) throw new ConfigError(`Settings › Evolution: ${k} is negative (${v})`);
+    return v === 0 ? null : Math.min(v, ceiling);
+  };
+  const ms = (m: number | null) => (m === null ? null : m * 60_000);
   return {
-    changesPerDay: cap('changesPerDay', CEILINGS.changesPerDay, 0),
-    wallMs: cap('wallMinutes', CEILINGS.wallMinutes, 0) * 60_000,
-    engineerMs: cap('engineerMinutes', CEILINGS.engineerMinutes, 0) * 60_000,
-    rollbacksToPause: cap('rollbacksToPause', CEILINGS.rollbacksToPause, 1),
+    changesPerDay: cap('changesPerDay', CEILINGS.changesPerDay),
+    wallMs: ms(cap('wallMinutes', CEILINGS.wallMinutes)),
+    engineerMs: ms(cap('engineerMinutes', CEILINGS.engineerMinutes)),
+    rollbacksToPause: cap('rollbacksToPause', CEILINGS.rollbacksToPause),
     ideasEnabled: o.ideasEnabled,
   };
+}
+
+/**
+ * Step 9 (S9-R3, S9-R6): the weekly bench budget in engineer minutes: absent (an older live image, a null settings row) → 240; a
+ * stored 0 → null (no weekly budget, and no cycle or re-judge reserve); any other integer as stored. A negative number or a value
+ * that is not an integer → ConfigError (the caller does not start a cycle: fail closed, never "no limit").
+ */
+export function weeklyBudgetMin(s: DbSettings | null): number | null {
+  const v = (s as Partial<DbSettings> | null)?.benchWeeklyMinutes;
+  if (v === undefined) return BENCH_WEEKLY_DEFAULT_MIN;
+  if (typeof v !== 'number' || !Number.isInteger(v)) throw new ConfigError(`Settings › Evolution: benchWeeklyMinutes is not an integer (${JSON.stringify(v)?.slice(0, 40)})`);
+  if (v < 0) throw new ConfigError(`Settings › Evolution: benchWeeklyMinutes is negative (${v})`);
+  return v === 0 ? null : v;
 }
 
 /**

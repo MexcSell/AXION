@@ -6,6 +6,7 @@ import { join } from 'node:path';
 import { attackerArgs, attackerSettings, cliSettings, engineerArgs, ideaArgs, ideaSettings, reviewerArgs, runAttacker, runEngineer, runIdea, runJudge, runProposer, runReviewer, WORKSHOP_DEFAULTS, ENGINEER_TOOLS, existingModifyFiles } from './workshop.ts';
 import type { Exec, ExecOpts, RunResult } from './workshop.ts';
 import { loadRules } from './gates.ts';
+import { HANG_GUARD_MS } from './limits.ts';
 import { LOG_OPTS } from '../guard/effects-docker.ts';
 
 const RULES = loadRules();
@@ -401,6 +402,29 @@ test('runEngineer: the effective cap (capMs) is used when it is below the ceilin
   const b = fakeExec({ runAnswer: { stdout: envelope('<report>{}</report>') } });
   await runEngineer({ changeDir: CHANGE, mission, attempt: 1, capMs: 99 * 60_000 }, b.exec, cfg);
   assert.ok(b.sleeps.includes(cfg.engineerCapMs) && !b.sleeps.includes(99 * 60_000), String(b.sleeps));
+});
+
+test('step 9 (S9-R4b): engineerMinutes 0 (noEngineerLimit): the clamp is the 4 h hang guard, not the host 30 min; without it the 30 min stay; never above 4 h', async () => {
+  const run = async (o: { capMs?: number; noEngineerLimit?: true }) => {
+    const x = fakeExec({ runAnswer: { stdout: envelope('<report>{}</report>') } });
+    await runEngineer({ changeDir: CHANGE, mission, attempt: 1, ...o }, x.exec, cfg);
+    return x;
+  };
+  assert.equal(cfg.engineerCapMs, 30 * 60_000);
+  const a = await run({ capMs: HANG_GUARD_MS, noEngineerLimit: true });
+  assert.ok(a.sleeps.includes(HANG_GUARD_MS), String(a.sleeps));
+  const b = await run({ capMs: 45 * 60_000, noEngineerLimit: true });
+  assert.ok(b.sleeps.includes(45 * 60_000), String(b.sleeps));
+  const c = await run({ capMs: 99 * 60 * 60_000, noEngineerLimit: true });
+  assert.ok(c.sleeps.includes(HANG_GUARD_MS) && !c.sleeps.includes(99 * 60 * 60_000), String(c.sleeps));
+  // the flag without a usable capMs: the host 30 min (fail closed), never the hang guard
+  for (const capMs of [undefined, Number.POSITIVE_INFINITY, Number.NaN, 0, -5]) {
+    const d = await run({ ...(capMs === undefined ? {} : { capMs }), noEngineerLimit: true });
+    assert.ok(d.sleeps.includes(30 * 60_000) && !d.sleeps.includes(HANG_GUARD_MS), `${capMs}: ${String(d.sleeps)}`);
+  }
+  // a set engineer limit: the host 30 min clamp as before
+  const e = await run({ capMs: 45 * 60_000 });
+  assert.ok(e.sleeps.includes(30 * 60_000) && !e.sleeps.includes(45 * 60_000), String(e.sleeps));
 });
 
 // ---- step 3 (Task 6): the GM's idea call and the idea judge ----

@@ -83,7 +83,7 @@ import { redactSecrets } from './gates.ts';
 import type { RunnerEffects, TickResult } from './loop.ts';
 import { makeEffects } from './effects.ts';
 import { runnerPaths } from './config.ts';
-import { effectiveLimits } from './limits.ts';
+import { effectiveLimits, limitText } from './limits.ts';
 import type { Limits } from './limits.ts';
 import { blockedAreas } from './churn.ts';
 import type { RunnerPaths } from './config.ts';
@@ -259,6 +259,8 @@ export function onceCode(r: TickResult): number {
   return r.outcome.outcome === 'live' || r.outcome.outcome === 'noop' ? 0 : r.outcome.outcome === 'needs_owner' ? 3 : 1;
 }
 
+const minutes = (ms: number | null): number | null => (ms === null ? null : Math.round(ms / 60_000));
+
 async function status(fx: RunnerEffects, paths: RunnerPaths): Promise<string> {
   const h = await fx.readHistory();
   const paused = await fx.paused();
@@ -273,12 +275,14 @@ async function status(fx: RunnerEffects, paths: RunnerPaths): Promise<string> {
     `quota pause: ${q === null ? 'no' : q.until > fx.now() ? `until ${new Date(q.until).toISOString()} (${q.reason})` : `ended at ${new Date(q.until).toISOString()} (removed at the next tick)`}`,
     `runner lock: ${lock ? `held by pid ${lock}` : 'free'}`,
     `guard: ${(await fx.guardBusy()) ? 'deploying (its lock is held)' : 'idle'}`,
+    // step 9 (S9-R4): a stored 0 is "no limit"
     limits
-      ? `limits in force: ${limits.changesPerDay} changes/day, wall ${Math.round(limits.wallMs / 60_000)} min, engineer ${Math.round(limits.engineerMs / 60_000)} min, `
-        + `pause after ${limits.rollbacksToPause} rolled back, ideas ${limits.ideasEnabled ? 'on' : 'off'}`
+      ? `limits in force: ${limits.changesPerDay === null ? 'no limit on changes/day' : `${limits.changesPerDay} changes/day`}, `
+        + `wall ${limitText(minutes(limits.wallMs), 'min')}, engineer ${limitText(minutes(limits.engineerMs), 'min')}, `
+        + `${limits.rollbacksToPause === null ? 'no pause after rolled-back changes (no limit)' : `pause after ${limits.rollbacksToPause} rolled back`}, ideas ${limits.ideasEnabled ? 'on' : 'off'}`
       : `limits in force: the Evolution settings cannot be read (${why.slice(0, 200)}); the runner stays paused until they can`,
-    `changes today (UTC): ${claimsToday(h, fx.now())} of ${limits ? limits.changesPerDay : '?'}`,
-    `rolled back in a row: ${rollbackStreak(h)} (pauses at ${limits ? limits.rollbacksToPause : '?'})`,
+    `changes today (UTC): ${claimsToday(h, fx.now())} ${!limits ? 'of ?' : limits.changesPerDay === null ? '(no limit)' : `of ${limits.changesPerDay}`}`,
+    `rolled back in a row: ${rollbackStreak(h)} (${!limits ? 'pauses at ?' : limits.rollbacksToPause === null ? 'never pauses: no limit' : `pauses at ${limits.rollbacksToPause}`})`,
     `blocked areas (anti-churn): ${blocked.length ? blocked.join(', ') : 'none'}`,
     'last entries of runner-history.jsonl:',
     ...h.slice(-12).map((e) => `  ${e.at} ${e.event}${e.mission ? ` ${e.mission}` : ''}${e.attempt ? ` a${e.attempt}` : ''}${e.outcome ? ` ${e.outcome}` : ''}${e.commit ? ` ${e.commit.slice(0, 12)}` : ''}${e.reason ? ` — ${e.reason}` : ''}`),
@@ -361,8 +365,9 @@ async function populationText(fx: RunnerEffects): Promise<{ code: number; text: 
 
 /**
  * `axion-evolve self-improve --now` (step 7, §5.7): one self-improvement tick now, under runner.lock, as an idle tick runs it (the
- * one-off work while it is open, else the cycle), when the switch is on and the day's cap allows (it counts toward the cap).
- * Refused otherwise, with the reason. Prints the result as one JSON line.
+ * one-off work while it is open, then step 8's re-judge, else the cycle), when the switch is on. Step 9: the day cap is the tick's own:
+ * it refuses only a cycle (a cycle counts toward it); a qualifying re-judge or the one-off work runs whatever the day count (neither
+ * takes a day slot). Refused otherwise, with the reason. Prints the result as one JSON line.
  */
 async function selfImproveNow(fx: RunnerEffects, out: (s: string) => void, err: (s: string) => void): Promise<number> {
   const release = await fx.lock();
@@ -374,9 +379,8 @@ async function selfImproveNow(fx: RunnerEffects, out: (s: string) => void, err: 
     if (!st || (st as { selfImproveEnabled?: unknown }).selfImproveEnabled !== true) return refuse('self-improvement is off (axion-evolve self-improve --on)');
     if (st.paused) return refuse(`paused in Settings › Evolution (${String(st.pauseReason ?? 'no reason given').slice(0, 160)})`);
     const perDay = cyclesPerDay(st);
-    const n = cyclesToday(await fx.readHistory(), fx.now());
-    if (perDay <= 0) return refuse('no self-improvement cycle is allowed per day (benchCyclesPerDay 0)');
-    if (n >= perDay) return refuse(`${n} self-improvement cycle${n === 1 ? '' : 's'} today already (at most ${perDay} per UTC day)`);
+    // S9-R3: absent or unusable is off (a stored 0 is no day cap)
+    if (perDay === 'off') return refuse('benchCyclesPerDay is missing or not a usable number in the settings (an older live image?); no cycle runs');
     const cool = coolingOff((st as { lastRollbackAt?: unknown }).lastRollbackAt, fx.now());
     if (cool !== null) return refuse(`cooling-off: ${cool}`);
     // what an earlier runner left (M14, C8), as before a manual bench run
@@ -386,7 +390,9 @@ async function selfImproveNow(fx: RunnerEffects, out: (s: string) => void, err: 
     await fx.benchRemove();
     const r = await selfImproveTick(fx, effectiveLimits(st), cfg);
     if (r === null) {
-      const why = (await benchStopReason(fx)) ?? 'see the runner log (the day cap, the one-off work or a stop)';
+      const n = cyclesToday(await fx.readHistory(), fx.now());
+      const cap = perDay !== null && n >= perDay ? `${n} self-improvement cycle${n === 1 ? '' : 's'} today already (at most ${perDay} per UTC day)` : null;
+      const why = (await benchStopReason(fx)) ?? cap ?? 'see the runner log (the one-off work or a stop)';
       err(`axion-evolve self-improve --now: nothing ran: ${why}`);
       return 1;
     }
