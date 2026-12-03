@@ -526,7 +526,7 @@ function popFx(o: { population?: boolean; history?: HistoryEntry[]; settings?: R
       return [
         // v2: two runs (mean 2.5 of 3) and a re-judge; v5: an older row (no runs, no mean: its first run over 1 run)
         { version: 2, inPool: true, joinedAt: '2026-11-20T10:00:00.000Z', leftAt: null, leftReason: null, fitness: 2 / 3, novelty: 0.4216, trainSolved: 2, trainTotal: 3, engineerSeconds: 120,
-          runs: 2, meanSolved: 2.5, rejudgedAt: '2026-11-25T10:00:00.000Z', rejudgeReason: `re-judged on 2 more runs: mean ${'x'.repeat(200)}` },
+          runs: 2, meanSolved: 2.5, rejudgedAt: '2026-11-25T10:00:00.000Z', rejudgeReason: `re-judged: refused: mean ${'x'.repeat(200)}` },
         { version: 5, inPool: true, joinedAt: '2026-11-26T10:00:00.000Z', leftAt: null, leftReason: null, fitness: 1 / 3, novelty: 0.9, trainSolved: 1, trainTotal: 3, engineerSeconds: 90,
           runs: null, meanSolved: null, rejudgedAt: null, rejudgeReason: null },
         { version: 4, inPool: false, joinedAt: '2026-11-21T10:00:00.000Z', leftAt: '2026-11-26T10:00:00.000Z', leftReason: 'left', fitness: 0, novelty: 0.5, trainSolved: 0, trainTotal: 3, engineerSeconds: 30,
@@ -568,8 +568,10 @@ test("population prints each member's mean over its runs (an older row: its firs
   assert.ok(text.split('\n').includes('judge: sequential (+1 to continue after run 1; +2 passes after run 2, under +1 refused; +4/3 passes after run 3); M 3 recorded (A/A flips 2), no longer decides'), text);
   assert.ok(!/^margin:/m.test(text), 'the old margin line is gone');
   assert.match(text, /pool \(2 of 5\):/);
-  assert.match(text, /^ {2}v2 \(active\) {2}mean 2\.5\/3 over 2 runs {2}novelty 0\.42 {2}joined 2026-11-20T10:00:00\.000Z {2}re-judged: re-judged on 2 more runs: mean x+$/m);
-  const rj = /re-judged: (.*)$/m.exec(text)![1]!;
+  // the stored reason already starts with "re-judged: " (rejudge.ts): printed once, never "re-judged: re-judged: "
+  assert.match(text, /^ {2}v2 \(active\) {2}mean 2\.5\/3 over 2 runs {2}novelty 0\.42 {2}joined 2026-11-20T10:00:00\.000Z {2}re-judged: refused: mean x+$/m);
+  assert.ok(!/re-judged: re-judged/.test(text), text);
+  const rj = / {2}(re-judged: .*)$/m.exec(text)![1]!;
   assert.ok(rj.length <= 120, `the reason is cut to 120 characters (${rj.length})`);
   assert.match(text, /^ {2}v5 {2}mean 1\.0\/3 over 1 run {2}novelty 0\.90 {2}joined 2026-11-26T10:00:00\.000Z$/m);
   assert.ok(!/over 1 runs/.test(text) && !/v5 .*re-judged/.test(text));

@@ -310,6 +310,9 @@ async function strategyStatus(fx: RunnerEffects): Promise<{ code: number; text: 
     ...slot('idea guidance', capGuidance(s.ideaGuidance, secrets))].join('\n') };
 }
 
+/** a re-judge's stored reason with its label once: the re-judge writes it with "re-judged: " already; another gets the label */
+const rejudgedText = (reason: string): string => (/^re-judged\b/.test(reason) ? reason : `re-judged: ${reason}`);
+
 /**
  * `axion-evolve population` (step 7): reads only. The pool and the margin from the mission CLI (aggregates only, never a
  * descriptor), the archive count from bench-results (every listed version with a train run on the base, done or raced-out), the
@@ -346,7 +349,7 @@ async function populationText(fx: RunnerEffects): Promise<{ code: number; text: 
     ...(pool.length === 0 ? ['  (empty)'] : pool.map((r) => {
       const runs = r.runs ?? 1, mean = r.meanSolved ?? r.trainSolved;
       return `  v${r.version}${r.version === active ? ' (active)' : ''}  mean ${mean === null ? '?' : mean.toFixed(1)}/${N} over ${runs} run${runs === 1 ? '' : 's'}`
-        + `  novelty ${r.novelty === null ? '?' : r.novelty.toFixed(2)}  joined ${r.joinedAt}${r.rejudgedAt && r.rejudgeReason ? `  re-judged: ${r.rejudgeReason.slice(0, 120)}` : ''}`;
+        + `  novelty ${r.novelty === null ? '?' : r.novelty.toFixed(2)}  joined ${r.joinedAt}${r.rejudgedAt && r.rejudgeReason ? `  ${rejudgedText(r.rejudgeReason).slice(0, 120)}` : ''}`;
     })),
     rejudgeLine,
     `archive: ${archive} strategies with a train run on this base`,

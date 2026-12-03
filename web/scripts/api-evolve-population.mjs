@@ -133,7 +133,8 @@ try {
     && (await chip(3).locator('[data-runs]').getAttribute('data-runs')) === '1', await text(chip(3)));
   check('Pool: the ratio bar of v1 is at mean/N (6.5/12 = 54 %)', await chip(1).locator('.evo-ratio-bar i').evaluate((e) => Math.abs(e.getBoundingClientRect().width / e.parentElement.getBoundingClientRect().width - 6.5 / 12) < 0.03).catch(() => false));
   check('Pool: v3 carries data-rejudged with its reason in the tooltip, v1 does not', (await chip(3).getAttribute('data-rejudged')) !== null && (await chip(1).getAttribute('data-rejudged')) === null
-    && /re-judged: re-judged on 2 more runs/.test((await chip(3).getAttribute('title')) ?? '') && !/re-judged/.test((await chip(1).getAttribute('title')) ?? ''), (await chip(3).getAttribute('title')) ?? '');
+    && /· re-judged on 2 more runs/.test((await chip(3).getAttribute('title')) ?? '') && !/re-judged: re-judged/.test((await chip(3).getAttribute('title')) ?? '')
+    && !/re-judged/.test((await chip(1).getAttribute('title')) ?? ''), (await chip(3).getAttribute('title')) ?? '');
   check('Pool: live counts as small text (0 built · 0 kept · 0 reverted)', /0 built\s*·\s*0 kept\s*·\s*0 reverted/.test(await text(chip(1).locator('[data-live]'))), await text(chip(1).locator('[data-live]')));
   check('Population: the header shows 2 A/A flips and M 3 recorded', /2 A\/A flips · M 3 recorded/.test(await text(card.locator('[data-margin]'))) && /no longer decides/.test((await card.locator('[data-margin]').getAttribute('title')) ?? ''), await text(card.locator('[data-margin]')));
   check('Pool (fixture): the runs and the live counts are not ellipsised, line 1 does not overflow or overlap', (await chipText()).length === 0, JSON.stringify(await chipText()));

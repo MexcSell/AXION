@@ -99,6 +99,8 @@ type Live = { built: number; kept: number; reverted: number };
 const liveText = (l: Live) => `${l.built} built · ${l.kept} kept · ${l.reverted} reverted`;
 
 const runsText = (k: number) => `${k} run${k === 1 ? '' : 's'}`;
+/** a re-judge's stored reason with its label once: the runner writes it with "re-judged: " already; another reason gets the label */
+const rejudgedText = (reason: string | null | undefined) => (reason && /^re-judged\b/.test(reason) ? reason : `re-judged: ${reason ?? 'no reason recorded'}`);
 
 /**
  * One pool member: crown (the active), version, its mean score x.x/N with a thin bar at mean/N and the number of runs behind it,
@@ -110,7 +112,7 @@ function PoolChip({ m, active, live, i, reduce }: { m: PopulationMemberDto; acti
   const score = sc && total != null ? `${sc.mean.toFixed(1)}/${total}` : '—';
   return (
     <motion.li className={cx('evo-pop-chip', active && 'active')} style={{ ['--h' as string]: active ? STATE.active.hue : 205 }} data-pool-chip={m.version} data-active={active ? '1' : undefined} data-rejudged={m.rejudgedAt ? '' : undefined}
-      title={`v${m.version}${active ? ' (active)' : ''} · mean ${score}${sc ? ` over ${runsText(sc.runs)}` : ''} · novelty ${m.novelty != null ? m.novelty.toFixed(2) : '—'} · live changes: ${liveText(live)}${m.rejudgedAt ? ` · re-judged: ${m.rejudgeReason ?? 'no reason recorded'}` : ''}`}
+      title={`v${m.version}${active ? ' (active)' : ''} · mean ${score}${sc ? ` over ${runsText(sc.runs)}` : ''} · novelty ${m.novelty != null ? m.novelty.toFixed(2) : '—'} · live changes: ${liveText(live)}${m.rejudgedAt ? ` · ${rejudgedText(m.rejudgeReason)}` : ''}`}
       initial={reduce ? false : { opacity: 0, y: 4 }} animate={{ opacity: 1, y: 0 }} transition={reduce ? { duration: 0 } : { delay: .05 + i * .05, duration: .3 }}>
       <span className="evo-pop-chip-l1">
         {active && <Crown size={12} className="evo-pop-crown" aria-label="active" data-crown="" />}
