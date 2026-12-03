@@ -9,7 +9,7 @@
 // never from runner-history, so a restart continues with the next missing item and never repeats a completed one.
 // The one-off cap (S7-R17): over 150 engineer-minutes of completed `aa`/`seed` runs on the base (`bench-usage` oneOffSeconds), the
 // work ends as it is: one A/A run → its result is the active's, M = 3; none → the active's newest `done` train run, M = 3; versions
-// not yet seeded stay out. A stopped or failed one-off run counts toward the weekly 240 minutes instead (the CLI's bench-usage).
+// not yet seeded stay out. A stopped or failed one-off run counts toward the weekly budget instead (the CLI's bench-usage; step 9: benchWeeklyMinutes, 240 by default).
 // The cap branch runs once, also when the cap is crossed by the last seed run: it is over only once it joined the A/A's active
 // (oneOffOver, final review I1); its `ended` line is written once.
 // S7-R12: after 2 stopped (or failed) runs of one purpose in a UTC day (runner-history), that purpose waits for the next day.

@@ -39,8 +39,9 @@
 //   axion-evolve self-improve --on | --off   step 4 (Task 6): Settings › Evolution self-improvement on/off from the host (the
 //                                         mission CLI's settings-set, as the first approved administrator); prints the stored settings
 //   axion-evolve self-improve --now       step 7 (Task 4b, §5.7): one self-improvement tick now under runner.lock (the one-off work or the
-//                                         cycle, as an idle tick would run it; step 8: or the re-judge of a pool member) when the switch is on and the
-//                                         day's cap allows (a cycle counts toward it; the one-off work and a re-judge never do); else prints why. Prints the result as one JSON line. Exit 0 ran,
+//                                         cycle, as an idle tick would run it; step 8: or the re-judge of a pool member) when the switch is on; step 9:
+//                                         the day's cap refuses only a cycle (a cycle counts toward it; the one-off work and a re-judge never do; 0 = no
+//                                         day cap); else prints why. Prints the result as one JSON line. Exit 0 ran,
 //                                         1 refused/error/nothing ran (a skipped re-judge too), 4 busy
 //   axion-evolve self-improve --clear-courtesy   S7-R22: the owner ends the 24 h quota courtesy now (one runner-history line,
 //                                         population/courtesy-cleared); a later usage-limit error starts it again. Exit 0 (prints the reason)
@@ -120,7 +121,7 @@ export const USAGE = `usage: axion-evolve <command>
   axion-evolve strategy propose --dry-run   (one GM strategy proposal and screen; nothing written; prints one JSON line)
   axion-evolve strategy rollback <v>    (make an earlier active version active again; 24 h without promotion)
   axion-evolve self-improve --on | --off   (Settings › Evolution: the self-improvement cycle on or off)
-  axion-evolve self-improve --now       (one self-improvement tick now, when the day's cap allows; prints one JSON line)
+  axion-evolve self-improve --now       (one self-improvement tick now; the day's cap refuses only a cycle; prints one JSON line)
   axion-evolve self-improve --clear-courtesy   (end the 24 h wait after a usage-limit error now; a new error starts it again)
   axion-evolve population               (the bench base, the judge, the pool with each member's mean over its runs, the re-judge minutes, the archive count and the last draw)
   axion-evolve attacker --on | --off    (Settings › Evolution: the Attacker on or off)
