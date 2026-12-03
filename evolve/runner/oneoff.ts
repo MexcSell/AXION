@@ -20,7 +20,7 @@
 
 import { budgetCheck, flips, FULL_PURPOSES, meanScore, mergeAA, membersOf, nextMargin, novelty, oneDecimal, outcomeOf, POPULATION, poolAggregates, quotaCourtesy, wordSet } from './population.ts';
 import type { MeanScore, Member, TaskOutcome } from './population.ts';
-import { runBench } from './bench.ts';
+import { MISSION_CLAIMABLE, runBench } from './bench.ts';
 import type { BenchOutcome, BenchPurpose, BenchRunRow, BenchTaskSet } from './bench.ts';
 import type { HistoryEntry, RunnerEffects, WriteResult } from './loop.ts';
 import type { StrategyBench } from './selfimprove.ts';
@@ -72,9 +72,13 @@ export interface PopulationCli {
 const dayOf = (t: number) => new Date(t).toISOString().slice(0, 10);
 const msg = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
+const CYCLE_PURPOSES: string[] = ['cycle', 'repeat'];
+
 /**
  * S7-R12: the bench runs of `purpose` that ended `stopped` or `error` on the UTC day of `now` (runner-history: an end line joined to
  * its run's start line, which names the purpose). An error counts as well: a run that fails every time must not repeat every tick.
+ * S10-R7: for the cycle's runs (`cycle`, `repeat`: the "2 stopped cycle runs a day" rule) a stop because a mission was claimable (the
+ * loop's change takes the slot; not a fault) is not counted. The A/A, seed and re-judge runs keep counting every stop.
  */
 export function stoppedToday(h: HistoryEntry[], purpose: BenchPurpose, now: number): number {
   const day = dayOf(now);
@@ -84,6 +88,7 @@ export function stoppedToday(h: HistoryEntry[], purpose: BenchPurpose, now: numb
     if (e.event !== 'bench' || typeof e.run !== 'string') continue;
     if (e.outcome === 'start') { if (typeof e.purpose === 'string') purposeOf.set(e.run, e.purpose); continue; }
     if (e.task !== undefined) continue;
+    if (CYCLE_PURPOSES.includes(purpose) && e.outcome === 'stopped' && typeof e.reason === 'string' && e.reason.includes(MISSION_CLAIMABLE)) continue;
     if ((e.outcome === 'stopped' || e.outcome === 'error') && purposeOf.get(e.run) === purpose && typeof e.at === 'string' && e.at.slice(0, 10) === day) n++;
   }
   return n;

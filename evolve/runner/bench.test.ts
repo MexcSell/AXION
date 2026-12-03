@@ -7,7 +7,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
-import { benchStopReason, closeLeftoverBenchRuns, judgeArgs, MANUAL_BENCH_PER_DAY, parseTaskSet, runBench } from './bench.ts';
+import { benchStopReason, closeLeftoverBenchRuns, judgeArgs, MANUAL_BENCH_PER_DAY, MISSION_CLAIMABLE, parseTaskSet, runBench } from './bench.ts';
 import { HANG_GUARD_MS } from './limits.ts';
 import { parseTestEnd } from './proof.ts';
 import type { BenchTask, GuardTestAnswer } from './bench.ts';
@@ -194,7 +194,7 @@ test('bench stops between tasks when a mission is claimable: state stopped, neve
   assert.ok(!ends(f.calls).some((e) => e.state === 'done'));
   assert.equal(f.calls.filter((c) => c.cmd === 'engineer').length, 1);
   assert.equal(f.history.at(-1)!.outcome, 'stopped');
-  assert.match(String(f.history.at(-1)!.reason), /before t2: a mission is claimable/);
+  assert.match(String(f.history.at(-1)!.reason), /before task 2 of \d+: a mission is claimable/);
 
   // the same claimable mission with the day cap reached: nothing could be claimed today, so the bench goes on (the cap path)
   const g = fakeBench({ claimable: () => true, claimsToday: 12 });
@@ -213,6 +213,16 @@ test('bench stops between tasks when a mission is claimable: state stopped, neve
   assert.deepEqual(ends(j.calls).map((e) => e.state), ['stopped']);
 });
 
+test('S10-R8: the stop reason names "task i of n", never a task id; S10-R7: the claimable phrase is the exported constant', async () => {
+  const f = fakeBench({ claimable: (n) => n >= 2 });
+  await runBench(f.fx, { strategy: STRATEGY, split: 'train', purpose: 'cycle' });
+  const reason = String(f.history.at(-1)!.reason);
+  assert.match(reason, /^stopped before task \d+ of \d+: /);
+  assert.ok(reason.includes(MISSION_CLAIMABLE), reason);
+  const ids = results(f.calls).map((r) => String(r.taskId));
+  assert.ok(ids.length > 0 && !ids.some((id) => reason.includes(id)), `no task id in: ${reason}`);
+});
+
 test('step 9 (Review Focus 3): changesPerDay 0 (no limit): a claimable mission stops the bench whatever today\'s claim count; 12 set and reached: it goes on', async () => {
   const f = fakeBench({ claimable: () => true, claimsToday: 500, settings: () => ({ changesPerDay: 0 }) });
   assert.match(String(await benchStopReason(f.fx)), /a mission is claimable/);
@@ -220,7 +230,7 @@ test('step 9 (Review Focus 3): changesPerDay 0 (no limit): a claimable mission s
   assert.ok(!f.calls.some((c) => c.cmd === 'bench-start'));
   const g = fakeBench({ claimable: (n) => n >= 2, settings: () => ({ changesPerDay: 0 }) });
   assert.deepEqual(await runBench(g.fx, { strategy: STRATEGY, split: 'train', purpose: 'cycle' }), { kind: 'stopped' });
-  assert.match(String(g.history.at(-1)!.reason), /before t2: a mission is claimable/);
+  assert.match(String(g.history.at(-1)!.reason), /before task 2 of \d+: a mission is claimable/);
   // nothing claimable, no limit: no stop
   assert.equal(await benchStopReason(fakeBench({ settings: () => ({ changesPerDay: 0 }) }).fx), null);
   // a negative stored number: the settings cannot be read (a stop, fail closed)
@@ -248,11 +258,11 @@ test('m1: switching self-improvement off, or the Settings pause, between tasks s
   const f = fakeBench({ settings: (n) => (n >= 2 ? { selfImproveEnabled: false } : {}) });
   assert.deepEqual(await runBench(f.fx, { strategy: STRATEGY, split: 'train', purpose: 'cycle' }), { kind: 'stopped' });
   assert.deepEqual(ends(f.calls).map((e) => [e.state, e.total]), [['stopped', 1]]);
-  assert.match(String(f.history.at(-1)!.reason), /before t2: self-improvement was switched off/);
+  assert.match(String(f.history.at(-1)!.reason), /before task 2 of \d+: self-improvement was switched off/);
   assert.equal(f.calls.filter((c) => c.cmd === 'engineer').length, 1);
   const p = fakeBench({ settings: (n) => (n >= 2 ? { paused: true, pauseReason: 'owner away' } : {}) });
   assert.deepEqual(await runBench(p.fx, { strategy: STRATEGY, split: 'train', purpose: 'cycle' }), { kind: 'stopped' });
-  assert.match(String(p.history.at(-1)!.reason), /before t2: paused in Settings › Evolution: owner away/);
+  assert.match(String(p.history.at(-1)!.reason), /before task 2 of \d+: paused in Settings › Evolution: owner away/);
   // an absent field (an older image's settings) is off for a cycle's run
   const a = fakeBench({ settings: () => ({ selfImproveEnabled: undefined as unknown as boolean }) });
   assert.deepEqual(await runBench(a.fx, { strategy: STRATEGY, split: 'train', purpose: 'cycle' }), { kind: 'stopped' });
@@ -739,7 +749,7 @@ test('step 7: aa and seed stop like cycle when self-improvement is off (stopped,
     const f = fakeBench({ settings: (n) => (n >= 2 ? { selfImproveEnabled: false } : {}) });
     assert.deepEqual(await runBench(f.fx, { strategy: STRATEGY, split: 'train', purpose }), { kind: 'stopped' }, purpose);
     assert.deepEqual(ends(f.calls).map((e) => [e.state, e.total]), [['stopped', 1]]);
-    assert.match(String(f.history.at(-1)!.reason), /before t2: self-improvement was switched off/);
+    assert.match(String(f.history.at(-1)!.reason), /before task 2 of \d+: self-improvement was switched off/);
     assert.equal(f.history[0].purpose, purpose);
     assert.equal((f.calls.find((c) => c.cmd === 'bench-start')!.body as { purpose: string }).purpose, purpose);
     // off before the start: no run row
@@ -810,7 +820,7 @@ test('step 8: repeat and rejudge stop like cycle when self-improvement is off (s
     const f = fakeBench({ settings: (n) => (n >= 2 ? { selfImproveEnabled: false } : {}) });
     assert.deepEqual(await runBench(f.fx, { strategy: STRATEGY, split: 'train', purpose }), { kind: 'stopped' }, purpose);
     assert.deepEqual(ends(f.calls).map((e) => [e.state, e.total]), [['stopped', 1]]);
-    assert.match(String(f.history.at(-1)!.reason), /before t2: self-improvement was switched off/);
+    assert.match(String(f.history.at(-1)!.reason), /before task 2 of \d+: self-improvement was switched off/);
     assert.equal((f.calls.find((c) => c.cmd === 'bench-start')!.body as { purpose: string }).purpose, purpose);
     const g = fakeBench({ settings: () => ({ selfImproveEnabled: false }) });
     assert.deepEqual(await runBench(g.fx, { strategy: STRATEGY, split: 'train', purpose }), { kind: 'stopped' });

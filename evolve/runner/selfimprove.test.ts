@@ -13,6 +13,7 @@ import {
 } from './selfimprove.ts';
 import type { EvidenceMission, StrategyBench } from './selfimprove.ts';
 import { courtesyOf, oneOffStep, stoppedToday } from './selfimprove.ts';
+import { youngLeaver } from './popcycle.ts';
 import { COURTESY_CLEARED, COURTESY_CLEARED_REASON, COURTESY_REASON } from './oneoff.ts';
 import type { PopulationMember, PopulationSetBody, RejudgeBody, SelectionBody } from './oneoff.ts';
 import { isQuotaError } from './limits.ts';
@@ -865,7 +866,7 @@ test('F3: a cycle past its 3 h wall-time limit ends stopped with no decision: be
   assert.deepEqual(a.decides, [], 'no decision: the candidate stays a candidate (refused at the next cycle\'s start)');
   assert.deepEqual(a.benchStarts.map((x) => `v${x.strategyVersion}:${x.split}`), ['v2:train']);
   assert.ok(a.calls.includes('benchEnd:v2:stopped'), a.calls.join(' '));
-  assert.match(String(a.history.filter((e) => e.event === 'bench').at(-1)!.reason), /^stopped before t151: the cycle reached its wall-time limit of 3 h$/);
+  assert.match(String(a.history.filter((e) => e.event === 'bench').at(-1)!.reason), /^stopped before task 2 of \d+: the cycle reached its wall-time limit of 3 h$/);
   assert.match(String(cycleLines(a.history).at(-1)!.reason), /^the candidate's train run stopped \(the cycle reached its wall-time limit of 3 h\); no decision$/);
   // past the limit in the active's last train task: no train-check refusal is written (the train check would refuse here)
   let advB: (ms: number) => void = () => {};
@@ -1514,6 +1515,95 @@ test('step 7: a child 2 behind joins the pool; the lowest member older than 3 da
   await popTick(h);
   assert.deepEqual(h.popSets.filter((p) => !/recomputed/.test(p.reason)), []);
   assert.match(String(cycleLines(h.history).at(-1)!.reason), /not admitted/);
+});
+
+test('S10-R7: a bench run stopped because a mission was claimable is not a stopped run of the day; other stops still count (2 hold the cycles)', async () => {
+  const day = '2026-11-29T';
+  const CLAIM = 'stopped before task 2 of 6: a mission is claimable: the loop claims it in the next tick';
+  const OTHER = 'stopped before task 3 of 6: paused in Settings › Evolution: owner away';
+  const ran = (run: string, purpose: string, end: string, hour: number, reason: string): HistoryEntry[] => [
+    { at: `${day}${hour}:00:00.000Z`, event: 'bench', run, outcome: 'start', split: 'train', purpose, strategyVersion: 2 },
+    { at: `${day}${hour}:20:00.000Z`, event: 'bench', run, outcome: end, solved: 0, total: 1, seconds: 60, reason },
+  ];
+  const at = Date.parse(`${day}12:00:00Z`);
+  // one claimable stop + one other stop → 1; two claimable stops → 0; an old line that named a task id counts the same (the phrase is the same)
+  assert.equal(stoppedToday([...ran('b1', 'cycle', 'stopped', 1, CLAIM), ...ran('b2', 'cycle', 'stopped', 2, OTHER)], 'cycle', at), 1);
+  assert.equal(stoppedToday([...ran('b1', 'cycle', 'stopped', 1, CLAIM), ...ran('b2', 'cycle', 'stopped', 2, CLAIM)], 'cycle', at), 0);
+  assert.equal(stoppedToday(ran('b1', 'repeat', 'stopped', 1, 'stopped before t148: a mission is claimable: the loop claims it in the next tick'), 'repeat', at), 0);
+  // the one-off (aa) and re-judge runs keep counting every stop
+  assert.equal(stoppedToday(ran('b1', 'aa', 'stopped', 1, CLAIM), 'aa', at), 1);
+  assert.equal(stoppedToday(ran('b1', 'rejudge', 'stopped', 1, CLAIM), 'rejudge', at), 1);
+  assert.equal(stoppedToday([...ran('b1', 'cycle', 'error', 1, 'bench-start failed'), ...ran('b2', 'cycle', 'stopped', 2, OTHER)], 'cycle', at), 2);
+  // two claimable stops today: the cycle still runs (nothing waits for tomorrow); two other stops hold it
+  const g = fake({ active: V2, list: LIST, margin: { margin: 2, flips: 0 }, members: [MEMBER(2)], runs: AA2(),
+    history: [...ran('b20261129010000-dddddd', 'cycle', 'stopped', 1, CLAIM), ...ran('b20261129020000-eeeeee', 'cycle', 'stopped', 2, CLAIM)] });
+  await popTick(g);
+  assert.ok(g.calls.includes('propose'), g.logs.join('\n'));
+  assert.ok(!g.logs.some((l) => /cycle runs stopped or failed today/.test(l)));
+  const h = fake({ active: V2, list: LIST, margin: { margin: 2, flips: 0 }, members: [MEMBER(2)], runs: AA2(),
+    history: [...ran('b20261129010000-dddddd', 'cycle', 'stopped', 1, OTHER), ...ran('b20261129020000-eeeeee', 'cycle', 'stopped', 2, CLAIM), ...ran('b20261129030000-ffffff', 'cycle', 'stopped', 3, OTHER)] });
+  assert.equal(await popTick(h), null);
+  assert.ok(h.logs.some((l) => /2 cycle runs stopped or failed today/.test(l)), h.logs.join('\n'));
+});
+
+test('S10-R1: youngLeaver is the weakest young non-active member, only when the child beats it by one task (1e-9 epsilon)', () => {
+  const NOWMS = 10 * DAY;
+  const m = (version: number, fitness: number | null, joinedAgo: number, active = false) => ({ version, fitness, novelty: 0, active, joinedAt: NOWMS - joinedAgo, engineerSeconds: null });
+  // N = 6: the active (0 of 6) is the weakest of all but never returned; v3 (1/6) is the weakest young member
+  const pool = [m(1, 3 / 6, DAY), m(2, 0, DAY, true), m(3, 1 / 6, DAY), m(4, 2 / 6, DAY), m(5, 4 / 6, DAY)];
+  // exactly one task above (2/6 vs 1/6, the float sum of sixths): returned
+  assert.deepEqual(youngLeaver(pool, NOWMS, { fitness: 2 / 6, novelty: 0 }, 6), { version: 3, childScore: 2 / 6, memberScore: 1 / 6 });
+  // a hair under one task: no
+  assert.equal(youngLeaver(pool, NOWMS, { fitness: 1 / 6 + 1 / 6 - 1e-6, novelty: 0 }, 6), null);
+  // half a task: no; the same score: no
+  assert.equal(youngLeaver(pool, NOWMS, { fitness: 1 / 6 + 1 / 12, novelty: 0 }, 6), null);
+  assert.equal(youngLeaver(pool, NOWMS, { fitness: 1 / 6, novelty: 0 }, 6), null);
+  // a null fitness counts 0; novelty counts with λ 0.5 on both sides
+  assert.equal(youngLeaver([m(7, null, DAY)], NOWMS, { fitness: 1 / 4, novelty: 0 }, 4)?.version, 7);
+  assert.equal(youngLeaver([{ ...m(7, 0, DAY), novelty: 1 }], NOWMS, { fitness: 1 / 4, novelty: 1 }, 4)?.version, 7, 'equal novelty cancels: exactly one task above');
+  assert.equal(youngLeaver([{ ...m(7, 0, DAY), novelty: 1 }], NOWMS, { fitness: 1 / 4, novelty: 0 }, 4), null, 'a member\'s novelty edge of 0.5 outweighs a task');
+  // the active alone, nobody young, or only old members: null
+  assert.equal(youngLeaver([m(2, 0, DAY, true)], NOWMS, { fitness: 1, novelty: 1 }, 6), null);
+  assert.equal(youngLeaver([], NOWMS, { fitness: 1, novelty: 1 }, 6), null);
+  assert.equal(youngLeaver([m(1, 0, 4 * DAY), m(2, 0, 5 * DAY)], NOWMS, { fitness: 1, novelty: 1 }, 6), null);
+  // a tie between two young members: the one evictee() ranks lower (more engineer seconds, then the higher version) leaves
+  const tie = [{ ...m(4, 0, DAY), engineerSeconds: 100 }, { ...m(5, 0, DAY), engineerSeconds: 100 }];
+  assert.equal(youngLeaver(tie, NOWMS, { fitness: 1, novelty: 0 }, 6)?.version, 5);
+});
+
+test('S10-R1: every member under 3 days old: a child at least one task above the weakest one replaces it; under the margin → pool full; an old member leaves first', async () => {
+  // v7 solved none, v1 and v3 one or two, v6 five: the child (3 of 6, one behind the active's 4) is admitted
+  const base: PopOpts = { pool: [1, 2, 3, 6, 7], activeSolved: T(1, 2, 3, 4), child: T(1, 2, 3), seeded: { 3: T(1, 2), 1: T(1), 6: T(1, 2, 3, 4, 5), 7: [] }, rejudged: [6] };
+  const young = { 1: DAY, 3: DAY, 6: DAY, 7: DAY };
+  const f = popFake({ ...base, joined: young });
+  assert.equal((await popTick(f))?.outcome, 'refused');
+  const child = childOf(f)!;
+  const sets = f.popSets.filter((p) => !/recomputed/.test(p.reason));
+  // v7 (the lowest f + λn of the young members) leaves with the S10-R1 reason, then the child joins; the pool holds 5
+  assert.deepEqual(sets.map((p) => [p.version, p.inPool]), [[7, false], [child, true]]);
+  assert.match(sets[0].reason, new RegExp(`^left the pool \\(replaced by v${child}: fitness \\+ 0\\.5 × novelty \\d\\.\\d\\d beats \\d\\.\\d\\d by at least one task, S10-R1\\)$`));
+  assert.ok(sets[0].reason.length <= 300);
+  assert.equal(f.members.filter((m) => m.inPool).length, 5);
+  assert.ok(f.members.find((m) => m.version === 2)!.inPool, 'the active never leaves');
+  // the history: a `left` line for v7 then the `joined` line; the cycle's end reason ends "; v7 left the pool"
+  const pops = f.history.filter((e) => e.event === 'population' && (e.outcome === 'left' || e.outcome === 'joined')).map((e) => [e.outcome, e.version]);
+  assert.deepEqual(pops, [['left', 7], ['joined', child]]);
+  assert.match(String(cycleLines(f.history).at(-1)!.reason), /; v7 left the pool$/);
+  // anti-gaming: no task id in the reason or the lines
+  assert.ok(!/\bt\d{3}\b/.test(JSON.stringify(f.history.filter((e) => e.event === 'population'))));
+
+  // under the margin (the child ties v1, v7 and v3 at 2 of 6; its novelty edge is below a task): pool full, nobody leaves
+  const g = popFake({ ...base, child: T(1, 2), seeded: { 3: T(1, 2), 1: T(1, 2), 6: T(1, 2, 3, 4, 5), 7: T(1, 2) }, joined: young });
+  assert.equal((await popTick(g))?.outcome, 'refused');
+  assert.deepEqual(g.popSets.filter((p) => !/recomputed/.test(p.reason)), []);
+  assert.match(String(cycleLines(g.history).at(-1)!.reason), /pool full/);
+
+  // one member 5 days old: it leaves by the old rule, never the young weakest
+  const h = popFake({ ...base, joined: { ...young, 6: 5 * DAY } });
+  await popTick(h);
+  const hs = h.popSets.filter((p) => !/recomputed/.test(p.reason));
+  assert.deepEqual(hs.map((p) => [p.version, p.inPool]), [[6, false], [childOf(h)!, true]]);
+  assert.doesNotMatch(hs[0].reason, /S10-R1/);
 });
 
 test('step 7: a pool member missing from strategy-list is skipped (logged; the draw and the cycle go on)', async () => {

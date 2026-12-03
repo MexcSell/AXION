@@ -179,6 +179,25 @@ export function leaver(pool: PoolEntry[], now: number, cap: boolean): { version:
   return any === null ? null : { version: any, byCap: true };
 }
 
+/**
+ * S10-R1: the member a child replaces in a pool where nobody may leave by the old rule: among the non-active members under
+ * `evictProtectMs` in the pool, the lowest `f + λn` (null fitness 0; ties as evictee()), only when the child's `f + λn` beats it by at
+ * least one train task (`1/trainTotal`, compared with a 1e-9 epsilon). null: nobody (the child is refused, "pool full"). Scores only.
+ */
+export function youngLeaver(pool: PoolEntry[], now: number, child: { fitness: number; novelty: number }, trainTotal: number)
+  : { version: number; childScore: number; memberScore: number } | null {
+  const young = pool.filter((p) => !p.active && now - p.joinedAt < POPULATION.evictProtectMs);
+  if (young.length === 0 || !(trainTotal > 0)) return null;
+  // evictee() ranks the members that are old enough; with joinedAt at minus infinity every young member is "old enough" to rank
+  const v = evictee(young.map((p) => ({ ...p, joinedAt: Number.NEGATIVE_INFINITY })), now);
+  const m = young.find((p) => p.version === v);
+  if (v === null || !m) return null;
+  const score = (p: { fitness: number | null; novelty: number }) => (p.fitness ?? 0) + POPULATION.lambda * p.novelty;
+  const childScore = score(child);
+  const memberScore = score(m);
+  return childScore - memberScore >= 1 / trainTotal - 1e-9 ? { version: v, childScore, memberScore } : null;
+}
+
 const leaveReason = (why: string, score: number, byCap: boolean) => byCap
   ? `left the pool (${why}; pool cap of ${POPULATION.poolMax}, S7-R21): the lowest fitness + ${POPULATION.lambda} × novelty (${score.toFixed(2)}) of the non-active members, whatever their time in the pool`
   : `left the pool (${why}): the lowest fitness + ${POPULATION.lambda} × novelty (${score.toFixed(2)}) of the members at least ${POPULATION.evictProtectMs / 86_400_000} days in the pool`;
@@ -220,8 +239,34 @@ export async function joinPool(fx: RunnerEffects, ctx: PopCycleCtx, pop: Populat
   const now = fx.now();
   // S7-R21: the active (force) joins a full pool by the cap: a non-active member leaves whatever its age
   const t = await trimPool(fx, ctx, pop, POPULATION.poolMax - 1, `for v${version}`, version, force);
-  const left = t.left.at(-1);
-  if (!t.ok) {
+  let left = t.left.at(-1);
+  let ok = t.ok;
+  if (!ok && !force) {
+    // S10-R1: every non-active member is under 3 days old; a child that beats the weakest one by a task replaces it (the pool holds
+    // exactly P then: it never goes over P). A refused write or any other case: "pool full" as before
+    const kids = pop.members.filter((x) => x.inPool && x.version !== version);
+    const me = pop.members.find((x) => x.version === version);
+    // an old member that could not leave (a refused write) keeps the old rule first: nobody young is replaced then
+    const oldStuck = kids.some((x) => !x.active && now - (x.joinedAt ?? now) >= POPULATION.evictProtectMs);
+    if (me && kids.length === POPULATION.poolMax && !oldStuck) {
+      const y = youngLeaver(kids.map((x) => ({ version: x.version, fitness: x.fitness, novelty: pop.novelty.get(x.version) ?? 0, active: x.active, joinedAt: x.joinedAt ?? now, engineerSeconds: x.engineerSeconds })),
+        now, { fitness: me.fitness ?? 0, novelty: pop.novelty.get(version) ?? 0 }, pop.trainIds.length);
+      if (y !== null) {
+        const reason = ctx.red(`left the pool (replaced by v${version}: fitness + ${POPULATION.lambda} × novelty ${y.childScore.toFixed(2)} beats ${y.memberScore.toFixed(2)} by at least one task, S10-R1)`).slice(0, 300);
+        const w = await fx.missions.populationSet({ benchBase: base, version: y.version, inPool: false, reason });
+        if (!w.ok) ctx.log(`v${y.version} could not leave the pool (${w.refusal.error})`);
+        else {
+          const out = pop.members.find((x) => x.version === y.version)!;
+          out.inPool = false;
+          out.joinedAt = null;
+          left = y.version;
+          ok = true;
+          await line(fx, ctx, { outcome: 'left', version: y.version, reason });
+        }
+      }
+    }
+  }
+  if (!ok) {
     const size = pop.members.filter((x) => x.inPool && x.version !== version).length;
     if (!force) return { joined: false, left, why: `pool full: ${size} members and none may leave (the active, or under ${POPULATION.evictProtectMs / 86_400_000} days in the pool)` };
     ctx.log(`the pool is full and no member may leave; v${version} joins as the active (the pool holds ${size + 1} until one may leave)`);

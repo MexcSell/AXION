@@ -237,6 +237,9 @@ const benchRef = (run: string, task: string) => `incoming/evolve-bench-${run}-${
 const hex6 = () => randomBytes(3).toString('hex');
 export const runIdAt = (now: number) => `b${new Date(now).toISOString().replace(/\D/g, '').slice(0, 14)}-${hex6()}`;
 
+/** S10-R7: the stop reason's phrase for "the loop could claim a mission now"; the stopped-runs rule (S7-R12) does not count such a stop */
+export const MISSION_CLAIMABLE = 'a mission is claimable';
+
 /**
  * C7: why a bench must stop now, or null. A stop signal, PAUSED, the quota pause or a run halt (stopReason), the Settings ›
  * Evolution pause, self-improvement switched off (m1: a cycle's run only), or the loop could claim now: `claimable` while the day's claims are under the cap in force. Anything that
@@ -265,7 +268,7 @@ export async function benchStopReason(fx: RunnerEffects, purpose?: BenchPurpose)
   try { h = await fx.readHistory(); } catch (e) { return `the runner history cannot be read (${msg(e).slice(0, 160)})`; }
   // the day cap: nothing could be claimed today. Step 9: no day cap (a stored 0) is never reached: a claimable mission stops the bench
   if (!underLimit(claimsToday(h, fx.now()), changesPerDay)) return null;
-  if (c.claimable) return 'a mission is claimable: the loop claims it in the next tick';
+  if (c.claimable) return `${MISSION_CLAIMABLE}: the loop claims it in the next tick`;
   return null;
 }
 
@@ -412,10 +415,10 @@ async function benchRun(fx: RunnerEffects, o: BenchRunOptions): Promise<BenchOut
   }
 
   try {
-    for (const t of tasks) {
-      if (o.deadline && fx.now() >= o.deadline.at) { await end('stopped', `stopped before ${t.id}: ${o.deadline.reason}`); return { kind: 'stopped' }; }
+    for (const [i, t] of tasks.entries()) {
+      if (o.deadline && fx.now() >= o.deadline.at) { await end('stopped', `stopped before task ${i + 1} of ${tasks.length}: ${o.deadline.reason}`); return { kind: 'stopped' }; }
       const why = await benchStopReason(fx, o.purpose);
-      if (why !== null) { await end('stopped', `stopped before ${t.id}: ${why}`); return { kind: 'stopped' }; }
+      if (why !== null) { await end('stopped', `stopped before task ${i + 1} of ${tasks.length}: ${why}`); return { kind: 'stopped' }; }
       let a: TaskAnswer;
       try {
         a = await runTask(fx, { run, task: t, base: set.benchBase, drop, guidance, secrets, capMs: benchCapMs(lim) });
