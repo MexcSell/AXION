@@ -8,6 +8,12 @@ import { normalize } from './selfimprove.ts';
 import { isQuotaError } from './limits.ts';
 import type { BenchRunRow } from './bench.ts';
 import type { HistoryEntry } from './loop.ts';
+import { repeatSubset, sequentialStep } from './calibrate.ts';
+import type { SeqStep } from './calibrate.ts';
+
+// Step 8 (design §5.1-§5.3): the sequential rule has one source, calibrate.ts.
+export { SEQUENTIAL, sequentialStep } from './calibrate.ts';
+export type { SeqStep } from './calibrate.ts';
 
 const DAY_MS = 24 * 3600 * 1000;
 
@@ -35,6 +41,12 @@ export const POPULATION = {
   stoppedPerPurposePerDay: 2,
   /** how many neighbour texts the proposer gets */
   neighbours: 2,
+  /** S8-R13: a cycle starts only when the week's engineer minutes plus this stay within `weeklyEngineerMin` */
+  cycleReserveMin: 70,
+  /** S8-R13: a re-judge member starts only when the week's engineer minutes plus this stay within `weeklyEngineerMin` */
+  rejudgeReserveMin: 45,
+  /** S8-R13: the engineer minutes the re-judge may spend on one base */
+  rejudgeCapMin: 60,
 } as const;
 
 // ---- behaviour and text descriptors ----
@@ -320,4 +332,199 @@ export function budgetCheck(o: { weekSeconds: number; oneOffSeconds: number; one
 /** only the runs of that bench base: a score of another base is never comparable */
 export function membersOf(runs: BenchRunRow[], benchBase: string): BenchRunRow[] {
   return runs.filter((r) => r.benchBase === benchBase);
+}
+
+// ---- step 8: the mean score (design §5.1-§5.3, S8-R11, S8-R13). Counts and means only in every reason. ----
+
+/** runs that cover every train task / runs that cover a subset; compared as strings: `BenchPurpose` gains the subset values in a later task */
+export const FULL_PURPOSES = ['cycle', 'manual', 'aa', 'seed'] as const;
+export const SUBSET_PURPOSES = ['repeat', 'rejudge'] as const;
+const isFull = (purpose: string): boolean => (FULL_PURPOSES as readonly string[]).includes(purpose);
+const isSubset = (purpose: string): boolean => (SUBSET_PURPOSES as readonly string[]).includes(purpose);
+
+/** Σ over `trainIds` of (solved / the runs that include the task); a task no run includes adds 0 */
+export function meanOf(trainIds: string[], runs: Map<string, boolean>[]): number {
+  let sum = 0;
+  for (const id of trainIds) {
+    let solved = 0;
+    let of = 0;
+    for (const r of runs) {
+      if (!r.has(id)) continue;
+      of++;
+      if (r.get(id)) solved++;
+    }
+    if (of > 0) sum += solved / of;
+  }
+  return sum;
+}
+
+export type MeanScore = {
+  /** the runs the mean is over: the used full runs + repeatRuns + rejudgeRuns */
+  runs: number;
+  /** every complete full train run of the version on the base (S8-R11's "exactly one") */
+  fullRuns: number;
+  repeatRuns: number;
+  rejudgeRuns: number;
+  mean: number;
+  /** the oldest used full run's solved count, and its per-task map and id */
+  firstSolved: number;
+  /** the mean of the used full runs' engineer seconds */
+  engineerSeconds: number;
+  first: Map<string, boolean>;
+  firstRun: string;
+};
+
+const startedMs = (r: BenchRunRow): number => Date.parse(r.startedAt);
+const oldestFirst = (a: BenchRunRow, b: BenchRunRow): number => startedMs(a) - startedMs(b) || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
+const resultMap = (r: BenchRunRow): Map<string, boolean> => new Map((r.results ?? []).map((x) => [x.taskId, x.solved] as [string, boolean]));
+
+/**
+ * §5.1: the version's score on the base from its `done` train runs. Full runs: a full purpose and results naming exactly `trainIds`.
+ * With 2 or more full `aa` runs the two newest `aa` runs are used (the active, also after it retired); otherwise the oldest full run
+ * (a later manual run never orphans a child's repeats). Subset runs (`repeat`, `rejudge`): results all in `trainIds`, started after the
+ * oldest used full run; the oldest 2. null without a full run.
+ */
+export function meanScore(runs: BenchRunRow[], o: { version: number; benchBase: string; trainIds: string[] }): MeanScore | null {
+  const mine = runs.filter((r) => r.strategyVersion === o.version && r.benchBase === o.benchBase && r.split === 'train' && r.state === 'done' && r.results !== null);
+  const train = new Set(o.trainIds);
+  const exact = (r: BenchRunRow): boolean => {
+    const ids = r.results!.map((x) => x.taskId);
+    return ids.length === train.size && new Set(ids).size === ids.length && ids.every((id) => train.has(id));
+  };
+  const full = mine.filter((r) => isFull(r.purpose) && exact(r)).sort(oldestFirst);
+  if (full.length === 0) return null;
+  const aa = full.filter((r) => r.purpose === 'aa');
+  const usedFull = aa.length >= 2 ? aa.slice(-2) : [full[0]!];
+  const firstRun = usedFull[0]!;
+  const subsets = mine
+    .filter((r) => isSubset(r.purpose) && r.results!.length > 0 && r.results!.every((x) => train.has(x.taskId)) && startedMs(r) > startedMs(firstRun))
+    .sort(oldestFirst)
+    .slice(0, 2);
+  const used = [...usedFull, ...subsets];
+  const first = resultMap(firstRun);
+  return {
+    runs: used.length,
+    fullRuns: full.length,
+    repeatRuns: subsets.filter((r) => r.purpose === 'repeat').length,
+    rejudgeRuns: subsets.filter((r) => r.purpose === 'rejudge').length,
+    mean: meanOf(o.trainIds, used.map(resultMap)),
+    firstSolved: o.trainIds.filter((id) => first.get(id) === true).length,
+    engineerSeconds: usedFull.reduce((s, r) => s + r.engineerSeconds, 0) / usedFull.length,
+    first,
+    firstRun: firstRun.id,
+  };
+}
+
+/** §5.3: T1's `repeatSubset` over `trainIds`; a task's known record is its share across `others` (every complete full train run on the base but the child's run 1); sorted */
+export function repeatSubsetOf(o: { trainIds: string[]; others: Map<string, boolean>[]; first: Map<string, boolean> }): string[] {
+  const known = (id: string): { solved: number; of: number } => {
+    let solved = 0;
+    let of = 0;
+    for (const r of o.others) {
+      if (!r.has(id)) continue;
+      of++;
+      if (r.get(id)) solved++;
+    }
+    return { solved, of };
+  };
+  return repeatSubset(o.trainIds, known, (id) => o.first.get(id) === true).sort();
+}
+
+/** §5.2: the sequential step after run k and its reason (counts and means only) */
+export function sequentialDecision(o: { k: 1 | 2 | 3; childMean: number; activeMean: number; activeRuns: number }): { step: SeqStep; d: number; reason: string } {
+  const d = o.childMean - o.activeMean;
+  const step = sequentialStep(o.k, d);
+  const C = o.childMean.toFixed(1);
+  const A = o.activeMean.toFixed(1);
+  const n = o.activeRuns;
+  let reason: string;
+  if (o.k === 1) {
+    reason = step === 'refuse'
+      ? `refused: mean ${C} over 1 run vs the active's ${A} over ${n} (+1 needed to continue)`
+      : `continue: mean ${C} over 1 run vs the active's ${A} over ${n} (+1 reached; a repeat run follows)`;
+  } else if (o.k === 2) {
+    reason = step === 'refuse'
+      ? `refused: mean ${C} over 2 runs vs the active's ${A} over ${n} (+2 needed to pass, +1 to continue)`
+      : step === 'continue'
+        ? `continue: mean ${C} over 2 runs vs the active's ${A} over ${n} (+1 reached, +2 needed to pass; a third run follows)`
+        : `train passed: mean ${C} over 2 runs vs ${A} (+2 needed)`;
+  } else {
+    reason = step === 'pass'
+      ? `train passed: mean ${C} over 3 runs vs ${A} (+1.33 needed)`
+      : `refused: mean ${C} over 3 runs vs the active's ${A} over ${n} (+1.33 needed to pass)`;
+  }
+  return { step, d, reason };
+}
+
+/** §5.2 step 4 (promoteCheck's second half): the same holdout task set, a holdout not worse, engineer minutes at most 1.5 × the active's */
+export function finalCheck(o: {
+  child: { holdout: number; holdoutTotal: number; minutes: number };
+  active: { holdout: number; holdoutTotal: number; minutes: number };
+}): { promote: boolean; reason: string } {
+  const { child, active } = o;
+  if (child.holdoutTotal !== active.holdoutTotal) {
+    return { promote: false, reason: `refused: the holdout totals differ (${child.holdoutTotal} vs ${active.holdoutTotal}): not the same task set` };
+  }
+  if (child.holdout < active.holdout) {
+    return { promote: false, reason: `refused: holdout ${child.holdout} vs the active's ${active.holdout} (not worse needed)` };
+  }
+  if (!(child.minutes <= 1.5 * active.minutes)) {
+    return { promote: false, reason: `refused: engineer ${fmt(child.minutes)} min vs the active's ${fmt(active.minutes)} min (at most 1.5×)` };
+  }
+  return { promote: true, reason: `holdout ${child.holdout} vs ${active.holdout}, engineer ${fmt(child.minutes)} vs ${fmt(active.minutes)} min` };
+}
+
+export const oneDecimal = (x: number): number => Math.round(x * 10) / 10;
+
+/** the pool row's aggregates from a mean score: `fitness` = mean / N clamped to 0..1 */
+export function poolAggregates(ms: MeanScore, trainTotal: number): {
+  fitness: number; trainSolved: number; trainTotal: number; engineerSeconds: number; runs: number; meanSolved: number;
+} {
+  const fitness = trainTotal > 0 ? Math.min(1, Math.max(0, ms.mean / trainTotal)) : 0;
+  return { fitness, trainSolved: ms.firstSolved, trainTotal, engineerSeconds: Math.round(ms.engineerSeconds), runs: ms.runs, meanSolved: ms.mean };
+}
+
+/**
+ * S8-R11: the pool members the re-judge goes over: in the pool, not the active, never re-judged, exactly one full run and no repeat
+ * run (a child already judged by the sequential rule is not re-judged), and a first run that clears run 1 of the rule. Highest d1
+ * first, then the lower version.
+ */
+export function rejudgeQueue(
+  members: { version: number; inPool: boolean; active: boolean; score: MeanScore | null; rejudgedAt: string | null }[],
+  activeMean: number,
+): { version: number; d1: number }[] {
+  const out: { version: number; d1: number }[] = [];
+  for (const m of members) {
+    if (!m.inPool || m.active || m.rejudgedAt !== null || m.score === null) continue;
+    if (m.score.fullRuns !== 1 || m.score.repeatRuns !== 0) continue;
+    const d1 = m.score.firstSolved - activeMean;
+    if (sequentialStep(1, d1) === 'continue') out.push({ version: m.version, d1 });
+  }
+  return out.sort((a, b) => b.d1 - a.d1 || a.version - b.version);
+}
+
+/** S8-R13: a cycle reserves `cycleReserveMin` more engineer minutes; over the week's cap it does not start */
+export function cycleBudget(weekSeconds: number): string | null {
+  const min = (s: number) => fmt(s / 60);
+  return weekSeconds + POPULATION.cycleReserveMin * 60 > POPULATION.weeklyEngineerMin * 60
+    ? `this week's engineer time is ${min(weekSeconds)} minutes; a cycle reserves ${POPULATION.cycleReserveMin} more (cap ${POPULATION.weeklyEngineerMin})` : null;
+}
+
+/** S8-R13: before a re-judge member starts (a started one finishes): the week's cap, then the re-judge's own cap on the base */
+export function rejudgeBudget(o: { weekSeconds: number; rejudgeSeconds: number; started: boolean }): { stop: 'week' | 'cap'; reason: string } | null {
+  if (o.started) return null;
+  const min = (s: number) => fmt(s / 60);
+  if (o.weekSeconds + POPULATION.rejudgeReserveMin * 60 > POPULATION.weeklyEngineerMin * 60) {
+    return {
+      stop: 'week',
+      reason: `this week's engineer time is ${min(o.weekSeconds)} minutes; a re-judge member reserves ${POPULATION.rejudgeReserveMin} more (cap ${POPULATION.weeklyEngineerMin})`,
+    };
+  }
+  if (o.rejudgeSeconds + POPULATION.rejudgeReserveMin * 60 > POPULATION.rejudgeCapMin * 60) {
+    return {
+      stop: 'cap',
+      reason: `the re-judge has used ${min(o.rejudgeSeconds)} of its ${POPULATION.rejudgeCapMin} engineer-minutes on this base; a member reserves ${POPULATION.rejudgeReserveMin}`,
+    };
+  }
+  return null;
 }

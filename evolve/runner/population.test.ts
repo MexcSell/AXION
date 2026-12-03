@@ -2,10 +2,14 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  POPULATION, admit, budgetCheck, distance, drawParent, evictee, flips, mergeAA, membersOf, neighbours, nearDuplicate, nextMargin,
+  POPULATION, SEQUENTIAL, admit, budgetCheck, distance, drawParent, evictee, flips, mergeAA, membersOf, neighbours, nearDuplicate, nextMargin,
   novelty, outcomeOf, paired, promoteCheck, quotaCourtesy, racedOut, textDistance, wordSet,
+  cycleBudget, finalCheck, meanOf, meanScore, oneDecimal, poolAggregates, rejudgeBudget, rejudgeQueue, repeatSubsetOf, sequentialDecision,
+  sequentialStep, FULL_PURPOSES, SUBSET_PURPOSES,
 } from './population.ts';
-import type { Member, TaskOutcome } from './population.ts';
+import * as population from './population.ts';
+import * as calibrate from './calibrate.ts';
+import type { Member, MeanScore, TaskOutcome } from './population.ts';
 import type { BenchRunRow } from './bench.ts';
 import type { HistoryEntry } from './loop.ts';
 
@@ -22,7 +26,7 @@ test('the constants are the design\'s', () => {
   assert.deepEqual(POPULATION, {
     poolMax: 5, k: 3, lambda: 0.5, activeMinWeight: 0.10, nearDuplicate: 0.15, admitBehind: 2, admitNovelFitness: 0.5,
     evictProtectMs: 3 * DAY, marginMin: 2, marginMax: 4, weeklyEngineerMin: 240, oneOffEngineerMin: 150, quotaCourtesyMs: DAY,
-    stoppedPerPurposePerDay: 2, neighbours: 2,
+    stoppedPerPurposePerDay: 2, neighbours: 2, cycleReserveMin: 70, rejudgeReserveMin: 45, rejudgeCapMin: 60,
   });
 });
 
@@ -388,4 +392,207 @@ test('scores of another base are ignored', () => {
   const runs = [run('a', 'base1'), run('b', 'base2'), run('c', 'base1')];
   assert.deepEqual(membersOf(runs, 'base1').map((r) => r.id), ['a', 'c']);
   assert.deepEqual(membersOf(runs, 'nope'), []);
+});
+
+// ---- step 8: the mean score, the sequential decision, the re-judge queue, the reserves ----
+
+const BASE = 'b'.repeat(40);
+const T = ['t1', 't2', 't3', 't4', 't5'];
+let seq = 0;
+/** a done train run of `version` on BASE over `tasks` (default the train ids), solving `solvedIds`; the start time rises with every call */
+function run(version: number, purpose: string, solvedIds: string[], o: { tasks?: string[]; state?: string; base?: string; seconds?: number; startedAt?: string } = {}): BenchRunRow {
+  seq++;
+  return {
+    id: `r${seq}`, strategyVersion: version, split: 'train', benchBase: o.base ?? BASE, state: o.state ?? 'done', purpose: purpose as BenchRunRow['purpose'],
+    solved: solvedIds.length, total: (o.tasks ?? T).length, engineerSeconds: o.seconds ?? 600,
+    startedAt: o.startedAt ?? new Date(Date.UTC(2026, 11, 1, 0, seq)).toISOString(), endedAt: null,
+    results: (o.tasks ?? T).map((taskId) => ({ taskId, solved: solvedIds.includes(taskId), failedStep: null, engineerSeconds: 1, filesChanged: 0 })),
+  };
+}
+const score = (runs: BenchRunRow[], version = 1) => meanScore(runs, { version, benchBase: BASE, trainIds: T.slice(0, 4) });
+const T4 = T.slice(0, 4);
+
+test('the sequential rule is calibrate.ts\'s (one source)', () => {
+  assert.equal(population.SEQUENTIAL, calibrate.SEQUENTIAL);
+  assert.equal(population.sequentialStep, calibrate.sequentialStep);
+  assert.equal(SEQUENTIAL, calibrate.SEQUENTIAL);
+  assert.equal(sequentialStep, calibrate.sequentialStep);
+  assert.deepEqual([...FULL_PURPOSES], ['cycle', 'manual', 'aa', 'seed']);
+  assert.deepEqual([...SUBSET_PURPOSES], ['repeat', 'rejudge']);
+});
+
+test('meanOf: a task counts its share over the runs that include it', () => {
+  const a = new Map([['t1', true], ['t2', true], ['t3', true], ['t4', false]]);
+  const b = new Map([['t2', true], ['t3', false]]);
+  near(meanOf(T4, [a, b]), 2.5);
+  near(meanOf(['t1', 't9'], [a, b]), 1);
+  assert.equal(meanOf(T4, []), 0);
+});
+
+test('meanScore: the active\'s two A/A runs are averaged', () => {
+  const oldest = run(1, 'aa', ['t4'], { tasks: T4 });
+  const aa1 = run(1, 'aa', ['t1', 't2'], { tasks: T4 });
+  const aa2 = run(1, 'aa', ['t1', 't3'], { tasks: T4 });
+  const ms = score([aa2, oldest, aa1])!;
+  near(ms.mean, 2);
+  assert.equal(ms.runs, 2);
+  assert.equal(ms.fullRuns, 3);
+  assert.equal(ms.firstSolved, 2);
+  assert.equal(ms.repeatRuns, 0);
+  assert.deepEqual([...ms.first.entries()], [['t1', true], ['t2', true], ['t3', false], ['t4', false]]);
+});
+
+test('meanScore: a child\'s run 1 and its repeat runs', () => {
+  const r1 = run(2, 'cycle', ['t1', 't2', 't3'], { tasks: T4, seconds: 700 });
+  const rep1 = run(2, 'repeat', ['t2'], { tasks: ['t2', 't3'] });
+  let ms = score([r1, rep1], 2)!;
+  near(ms.mean, 2.5);
+  assert.equal(ms.runs, 2);
+  assert.equal(ms.repeatRuns, 1);
+  assert.equal(ms.rejudgeRuns, 0);
+  assert.equal(ms.firstSolved, 3);
+  assert.equal(ms.engineerSeconds, 700);
+  const rep2 = run(2, 'repeat', ['t3'], { tasks: ['t2', 't3'] });
+  ms = score([rep2, rep1, r1], 2)!;
+  near(ms.mean, 1 + 2 / 3 + 2 / 3);
+  assert.equal(ms.runs, 3);
+  assert.equal(ms.repeatRuns, 2);
+  const rep3 = run(2, 'repeat', ['t2', 't3'], { tasks: ['t2', 't3'] });
+  assert.equal(score([r1, rep1, rep2, rep3], 2)!.runs, 3, 'only the oldest 2 subset runs count');
+});
+
+test('meanScore: a seed member with rejudge runs counts rejudgeRuns; a later manual run never orphans the repeats', () => {
+  const seed = run(3, 'seed', ['t1', 't2'], { tasks: T4 });
+  const rj = run(3, 'rejudge', ['t1'], { tasks: ['t1', 't2'] });
+  const manual = run(3, 'manual', ['t1', 't2', 't3', 't4'], { tasks: T4 });
+  const ms = score([manual, rj, seed], 3)!;
+  assert.equal(ms.rejudgeRuns, 1);
+  assert.equal(ms.repeatRuns, 0);
+  assert.equal(ms.fullRuns, 2);
+  assert.equal(ms.firstSolved, 2);
+  assert.equal(ms.runs, 2);
+  near(ms.mean, 1.5);
+});
+
+test('meanScore: ignores another base, a stopped repeat, a raced-out run, a repeat with a foreign task and a repeat older than the full run', () => {
+  const older = run(2, 'repeat', ['t2'], { tasks: ['t2', 't3'] });
+  const r1 = run(2, 'cycle', ['t1', 't2', 't3'], { tasks: T4 });
+  const otherBase = run(2, 'repeat', ['t2'], { tasks: ['t2', 't3'], base: 'c'.repeat(40) });
+  const stopped = run(2, 'repeat', ['t2'], { tasks: ['t2', 't3'], state: 'stopped' });
+  const raced = run(2, 'repeat', ['t2'], { tasks: ['t2', 't3'], state: 'raced-out' });
+  const foreign = run(2, 'repeat', ['t2'], { tasks: ['t2', 't9'] });
+  const otherVersion = run(5, 'repeat', ['t2'], { tasks: ['t2', 't3'] });
+  const racedFull = run(2, 'cycle', ['t1'], { tasks: T4, state: 'raced-out' });
+  const partialFull = run(2, 'cycle', ['t1'], { tasks: ['t1', 't2'] });
+  const ms = score([older, r1, otherBase, stopped, raced, foreign, otherVersion, racedFull, partialFull], 2)!;
+  assert.equal(ms.runs, 1);
+  assert.equal(ms.fullRuns, 1);
+  assert.equal(ms.repeatRuns, 0);
+  near(ms.mean, 3);
+});
+
+test('meanScore: one A/A run is the score; none is null', () => {
+  const aa = run(1, 'aa', ['t1', 't4'], { tasks: T4 });
+  const ms = score([aa])!;
+  near(ms.mean, 2);
+  assert.equal(ms.runs, 1);
+  assert.equal(score([]), null);
+  assert.equal(score([run(2, 'cycle', ['t1'], { tasks: T4 })], 1), null);
+  assert.equal(score([run(1, 'repeat', ['t1'], { tasks: ['t1'] })]), null);
+});
+
+test('repeatSubsetOf: T1\'s subset over the others\' shares, sorted', () => {
+  const m = (...solved: string[]) => new Map(T.map((id) => [id, solved.includes(id)] as [string, boolean]));
+  assert.deepEqual(repeatSubsetOf({ trainIds: T, others: [m('t1', 't2', 't5'), m('t1', 't5')], first: m('t1', 't3') }), ['t2', 't3', 't5']);
+  assert.deepEqual(repeatSubsetOf({ trainIds: T, others: [], first: m('t1') }), T);
+});
+
+test('sequentialDecision reasons hold counts and means only', () => {
+  const d = sequentialDecision;
+  assert.deepEqual(d({ k: 2, childMean: 6, activeMean: 5.5, activeRuns: 2 }), {
+    step: 'refuse', d: 0.5, reason: 'refused: mean 6.0 over 2 runs vs the active\'s 5.5 over 2 (+2 needed to pass, +1 to continue)',
+  });
+  const three = d({ k: 3, childMean: 23 / 3, activeMean: 5.5, activeRuns: 2 });
+  assert.equal(three.step, 'pass');
+  assert.equal(three.reason, 'train passed: mean 7.7 over 3 runs vs 5.5 (+1.33 needed)');
+  const all = [
+    d({ k: 1, childMean: 5, activeMean: 5.5, activeRuns: 2 }),
+    d({ k: 1, childMean: 7, activeMean: 5.5, activeRuns: 2 }),
+    d({ k: 2, childMean: 6, activeMean: 5.5, activeRuns: 1 }),
+    d({ k: 2, childMean: 6.5, activeMean: 5.5, activeRuns: 2 }),
+    d({ k: 2, childMean: 7.5, activeMean: 5.5, activeRuns: 2 }),
+    d({ k: 3, childMean: 6, activeMean: 5.5, activeRuns: 2 }),
+    d({ k: 3, childMean: 7, activeMean: 5.5, activeRuns: 2 }),
+  ];
+  assert.deepEqual(all.map((x) => x.step), ['refuse', 'continue', 'refuse', 'continue', 'pass', 'refuse', 'pass']);
+  assert.deepEqual(all.map((x) => x.reason), [
+    'refused: mean 5.0 over 1 run vs the active\'s 5.5 over 2 (+1 needed to continue)',
+    'continue: mean 7.0 over 1 run vs the active\'s 5.5 over 2 (+1 reached; a repeat run follows)',
+    'refused: mean 6.0 over 2 runs vs the active\'s 5.5 over 1 (+2 needed to pass, +1 to continue)',
+    'continue: mean 6.5 over 2 runs vs the active\'s 5.5 over 2 (+1 reached, +2 needed to pass; a third run follows)',
+    'train passed: mean 7.5 over 2 runs vs 5.5 (+2 needed)',
+    'refused: mean 6.0 over 3 runs vs the active\'s 5.5 over 2 (+1.33 needed to pass)',
+    'train passed: mean 7.0 over 3 runs vs 5.5 (+1.33 needed)',
+  ]);
+  for (const x of all) assert.doesNotMatch(x.reason, /\bt\d/);
+});
+
+test('finalCheck: the holdout and engineer-minute half of the promotion', () => {
+  const side = (holdout: number, minutes: number, holdoutTotal = 6) => ({ holdout, holdoutTotal, minutes });
+  assert.deepEqual(finalCheck({ child: side(3, 20), active: side(2, 25) }), { promote: true, reason: 'holdout 3 vs 2, engineer 20 vs 25 min' });
+  assert.equal(finalCheck({ child: side(2, 25), active: side(2, 25) }).promote, true);
+  assert.deepEqual(finalCheck({ child: side(1, 20), active: side(2, 25) }), { promote: false, reason: 'refused: holdout 1 vs the active\'s 2 (not worse needed)' });
+  assert.deepEqual(finalCheck({ child: side(3, 40), active: side(2, 25) }), { promote: false, reason: 'refused: engineer 40 min vs the active\'s 25 min (at most 1.5×)' });
+  assert.equal(finalCheck({ child: side(3, 37.5), active: side(2, 25) }).promote, true);
+  assert.deepEqual(finalCheck({ child: side(3, 20, 6), active: side(2, 25, 5) }), {
+    promote: false, reason: 'refused: the holdout totals differ (6 vs 5): not the same task set',
+  });
+});
+
+test('poolAggregates and oneDecimal', () => {
+  const ms: MeanScore = { runs: 2, fullRuns: 1, repeatRuns: 1, rejudgeRuns: 0, mean: 5.5, firstSolved: 5, engineerSeconds: 612.4, first: new Map(), firstRun: 'r1' };
+  assert.deepEqual(poolAggregates(ms, 14), { fitness: 5.5 / 14, trainSolved: 5, trainTotal: 14, engineerSeconds: 612, runs: 2, meanSolved: 5.5 });
+  assert.equal(poolAggregates({ ...ms, mean: 20 }, 14).fitness, 1);
+  assert.equal(poolAggregates(ms, 0).fitness, 0);
+  assert.equal(oneDecimal(7.666), 7.7);
+  assert.equal(oneDecimal(5.5), 5.5);
+});
+
+test('rejudgeQueue (S8-R11)', () => {
+  const sc = (firstSolved: number, o: Partial<MeanScore> = {}): MeanScore => ({
+    runs: 1, fullRuns: 1, repeatRuns: 0, rejudgeRuns: 0, mean: firstSolved, firstSolved, engineerSeconds: 0, first: new Map(), firstRun: 'x', ...o,
+  });
+  const mem = (version: number, score: MeanScore | null, o: { inPool?: boolean; active?: boolean; rejudgedAt?: string | null } = {}) =>
+    ({ version, inPool: true, active: false, rejudgedAt: null, score, ...o });
+  const out = rejudgeQueue([
+    mem(1, sc(7)),
+    mem(3, sc(6)),
+    mem(4, sc(7, { runs: 2, repeatRuns: 1 })),
+    mem(5, sc(8), { rejudgedAt: '2026-12-03T00:00:00Z' }),
+    mem(6, sc(8), { inPool: false }),
+    mem(7, sc(8)),
+    mem(8, sc(9), { active: true }),
+    mem(9, null),
+    mem(10, sc(7, { fullRuns: 2 })),
+    mem(11, sc(7, { runs: 2, rejudgeRuns: 1 })),
+    mem(12, sc(7)),
+  ], 5.5);
+  assert.deepEqual(out, [{ version: 7, d1: 2.5 }, { version: 1, d1: 1.5 }, { version: 11, d1: 1.5 }, { version: 12, d1: 1.5 }]);
+});
+
+test('cycleBudget: the 70-minute reserve', () => {
+  assert.equal(cycleBudget(170 * 60), null);
+  assert.equal(cycleBudget(170 * 60 + 1), 'this week\'s engineer time is 170 minutes; a cycle reserves 70 more (cap 240)');
+  assert.equal(cycleBudget(0), null);
+});
+
+test('rejudgeBudget: the week and the re-judge caps', () => {
+  assert.equal(rejudgeBudget({ weekSeconds: 195 * 60, rejudgeSeconds: 15 * 60, started: false }), null);
+  assert.deepEqual(rejudgeBudget({ weekSeconds: 195 * 60 + 1, rejudgeSeconds: 0, started: false }), {
+    stop: 'week', reason: 'this week\'s engineer time is 195 minutes; a re-judge member reserves 45 more (cap 240)',
+  });
+  assert.deepEqual(rejudgeBudget({ weekSeconds: 0, rejudgeSeconds: 15 * 60 + 1, started: false }), {
+    stop: 'cap', reason: 'the re-judge has used 15 of its 60 engineer-minutes on this base; a member reserves 45',
+  });
+  assert.equal(rejudgeBudget({ weekSeconds: 300 * 60, rejudgeSeconds: 100 * 60, started: true }), null);
 });
