@@ -1505,11 +1505,12 @@ test('step 7: a child 2 behind joins the pool; the lowest member older than 3 da
   assert.deepEqual([pool[1].fitness, pool[1].trainSolved], [2 / 6, 2]);
   assert.match(pool[1].reason, /^admitted: at most 2 tasks behind/);
   assert.equal(f.members.filter((m) => m.inPool).length, 5);
-  // S7-R18: every member under 3 days old → not admitted ("pool full"), nobody leaves
-  const g = popFake({ ...base, joined: { 1: DAY, 3: DAY, 6: DAY, 7: DAY } });
+  // S7-R18: every member under 3 days old → not admitted ("pool full"), nobody leaves (S10-R1, final review M2: no young member is a task
+  // behind the child: v1 and v7 solve 2 of 6 here, as the child does; with v1 and v7 at 1 of 6 the child would replace one of them)
+  const g = popFake({ ...base, seeded: { ...base.seeded, 1: T(1, 2), 7: T(1, 2) }, joined: { 1: DAY, 3: DAY, 6: DAY, 7: DAY } });
   assert.equal((await popTick(g))?.outcome, 'refused');
   assert.deepEqual(g.popSets.filter((p) => !/recomputed/.test(p.reason)), []);
-  assert.match(String(cycleLines(g.history).at(-1)!.reason), /pool full/);
+  assert.match(String(cycleLines(g.history).at(-1)!.reason), /pool full: 5 members and none may leave \(the active, or under 3 days in the pool and not beaten by at least one task, S10-R1\)/);
   // 3 behind and not novel enough → not admitted, the pool untouched
   const h = popFake({ ...base, child: T(1), joined: { 1: DAY, 3: DAY, 6: 5 * DAY, 7: 5 * DAY } });
   await popTick(h);
@@ -1546,13 +1547,13 @@ test('S10-R7: a bench run stopped because a mission was claimable is not a stopp
   assert.ok(h.logs.some((l) => /2 cycle runs stopped or failed today/.test(l)), h.logs.join('\n'));
 });
 
-test('S10-R1: youngLeaver is the weakest young non-active member, only when the child beats it by one task (1e-9 epsilon)', () => {
+test('S10-R1 (final review M2): youngLeaver is the weakest young non-active member by f + λn; it leaves only when the child is one task fitter (1e-9 epsilon) AND scores higher', () => {
   const NOWMS = 10 * DAY;
   const m = (version: number, fitness: number | null, joinedAgo: number, active = false) => ({ version, fitness, novelty: 0, active, joinedAt: NOWMS - joinedAgo, engineerSeconds: null });
   // N = 6: the active (0 of 6) is the weakest of all but never returned; v3 (1/6) is the weakest young member
   const pool = [m(1, 3 / 6, DAY), m(2, 0, DAY, true), m(3, 1 / 6, DAY), m(4, 2 / 6, DAY), m(5, 4 / 6, DAY)];
   // exactly one task above (2/6 vs 1/6, the float sum of sixths): returned
-  assert.deepEqual(youngLeaver(pool, NOWMS, { fitness: 2 / 6, novelty: 0 }, 6), { version: 3, childScore: 2 / 6, memberScore: 1 / 6 });
+  assert.deepEqual(youngLeaver(pool, NOWMS, { fitness: 2 / 6, novelty: 0 }, 6), { version: 3, childScore: 2 / 6, memberScore: 1 / 6, childFitness: 2 / 6, memberFitness: 1 / 6 });
   // a hair under one task: no
   assert.equal(youngLeaver(pool, NOWMS, { fitness: 1 / 6 + 1 / 6 - 1e-6, novelty: 0 }, 6), null);
   // half a task: no; the same score: no
@@ -1562,6 +1563,15 @@ test('S10-R1: youngLeaver is the weakest young non-active member, only when the 
   assert.equal(youngLeaver([m(7, null, DAY)], NOWMS, { fitness: 1 / 4, novelty: 0 }, 4)?.version, 7);
   assert.equal(youngLeaver([{ ...m(7, 0, DAY), novelty: 1 }], NOWMS, { fitness: 1 / 4, novelty: 1 }, 4)?.version, 7, 'equal novelty cancels: exactly one task above');
   assert.equal(youngLeaver([{ ...m(7, 0, DAY), novelty: 1 }], NOWMS, { fitness: 1 / 4, novelty: 0 }, 4), null, 'a member\'s novelty edge of 0.5 outweighs a task');
+  // final review M2: the margin is on fitness alone; novelty never makes up a task
+  const nov = (version: number, fitness: number, novelty: number) => ({ ...m(version, fitness, DAY), novelty });
+  assert.equal(youngLeaver([nov(7, 1 / 4, 0)], NOWMS, { fitness: 1 / 4, novelty: 1 }, 4), null, 'equal fitness, a far more novel child: no');
+  assert.equal(youngLeaver([nov(7, 1 / 4, 0)], NOWMS, { fitness: 1 / 4 + 1 / 4 - 1e-6, novelty: 1 }, 4), null, 'a hair under one task of fitness whatever the novelty: no');
+  assert.equal(youngLeaver([nov(7, 0, 1)], NOWMS, { fitness: 1 / 4, novelty: 0 }, 4), null, 'exactly one task fitter but a lower f + λn (much lower novelty): no');
+  assert.deepEqual(youngLeaver([nov(7, 0, 0)], NOWMS, { fitness: 1 / 4, novelty: 0 }, 4), { version: 7, childScore: 1 / 4, memberScore: 0, childFitness: 1 / 4, memberFitness: 0 }, 'exactly one task fitter and a higher score');
+  // the candidate is the lowest f + λn, not the member this child beats on fitness: v8 (fitness 0, novelty 1: 0.5) is not it, v7 (0.25) is
+  assert.equal(youngLeaver([nov(8, 0, 1), nov(7, 1 / 4, 0)], NOWMS, { fitness: 1 / 4, novelty: 1 }, 4), null, 'the candidate v7 is not beaten by a task, though v8 is');
+  assert.equal(youngLeaver([nov(8, 0, 1), nov(7, 1 / 4, 0)], NOWMS, { fitness: 1 / 2, novelty: 0 }, 4)?.version, 7);
   // the active alone, nobody young, or only old members: null
   assert.equal(youngLeaver([m(2, 0, DAY, true)], NOWMS, { fitness: 1, novelty: 1 }, 6), null);
   assert.equal(youngLeaver([], NOWMS, { fitness: 1, novelty: 1 }, 6), null);
@@ -1581,7 +1591,7 @@ test('S10-R1: every member under 3 days old: a child at least one task above the
   const sets = f.popSets.filter((p) => !/recomputed/.test(p.reason));
   // v7 (the lowest f + λn of the young members) leaves with the S10-R1 reason, then the child joins; the pool holds 5
   assert.deepEqual(sets.map((p) => [p.version, p.inPool]), [[7, false], [child, true]]);
-  assert.match(sets[0].reason, new RegExp(`^left the pool \\(replaced by v${child}: fitness \\+ 0\\.5 × novelty \\d\\.\\d\\d beats \\d\\.\\d\\d by at least one task, S10-R1\\)$`));
+  assert.match(sets[0].reason, new RegExp(`^left the pool \\(replaced by v${child}: it solves at least one task more on average \\(fitness \\d\\.\\d\\d vs \\d\\.\\d\\d\\) and scores higher with novelty, S10-R1\\)$`));
   assert.ok(sets[0].reason.length <= 300);
   assert.equal(f.members.filter((m) => m.inPool).length, 5);
   assert.ok(f.members.find((m) => m.version === 2)!.inPool, 'the active never leaves');
@@ -1596,7 +1606,7 @@ test('S10-R1: every member under 3 days old: a child at least one task above the
   const g = popFake({ ...base, child: T(1, 2), seeded: { 3: T(1, 2), 1: T(1, 2), 6: T(1, 2, 3, 4, 5), 7: T(1, 2) }, joined: young });
   assert.equal((await popTick(g))?.outcome, 'refused');
   assert.deepEqual(g.popSets.filter((p) => !/recomputed/.test(p.reason)), []);
-  assert.match(String(cycleLines(g.history).at(-1)!.reason), /pool full/);
+  assert.match(String(cycleLines(g.history).at(-1)!.reason), /pool full: 5 members and none may leave \(the active, or under 3 days in the pool and not beaten by at least one task, S10-R1\)/);
 
   // one member 5 days old: it leaves by the old rule, never the young weakest
   const h = popFake({ ...base, joined: { ...young, 6: 5 * DAY } });
@@ -1604,6 +1614,31 @@ test('S10-R1: every member under 3 days old: a child at least one task above the
   const hs = h.popSets.filter((p) => !/recomputed/.test(p.reason));
   assert.deepEqual(hs.map((p) => [p.version, p.inPool]), [[6, false], [childOf(h)!, true]]);
   assert.doesNotMatch(hs[0].reason, /S10-R1/);
+});
+
+test('S10-R1 (final review M2-2, M1): the turnover\'s leave write refused → "pool full", the child not joined, nothing else written, the refusal logged; an old member that cannot leave keeps the old wording', async () => {
+  const base: PopOpts = { pool: [1, 2, 3, 6, 7], activeSolved: T(1, 2, 3, 4), child: T(1, 2, 3), seeded: { 3: T(1, 2), 1: T(1), 6: T(1, 2, 3, 4, 5), 7: [] }, rejudged: [6] };
+  const young = { 1: DAY, 3: DAY, 6: DAY, 7: DAY };
+  // the store refuses v7's leave: the child is not admitted to the pool, no `left`/`joined` line, the pool unchanged
+  const f = popFake({ ...base, joined: young, popSet: (p) => (!p.inPool ? { ok: false as const, refusal: { error: 'conflict' } } as WriteResult : { ok: true as const }) });
+  assert.equal((await popTick(f))?.outcome, 'refused');
+  const writes = f.popSets.filter((p) => !/recomputed/.test(p.reason));
+  assert.deepEqual(writes.map((p) => [p.version, p.inPool]), [[7, false]], 'only the refused leave was attempted; the child was never written');
+  assert.ok(f.logs.some((l) => /v7 could not leave the pool \(conflict\)/.test(l)), f.logs.join('\n'));
+  assert.ok(!f.history.some((e) => e.event === 'population' && (e.outcome === 'left' || e.outcome === 'joined')), 'no left or joined line');
+  assert.equal(f.members.filter((m) => m.inPool).length, 5);
+  assert.ok(f.members.find((m) => m.version === 7)!.inPool, 'v7 keeps its place');
+  assert.ok(!f.members.some((m) => m.version === childOf(f)), 'the child did not join');
+  const why = String(cycleLines(f.history).at(-1)!.reason);
+  assert.match(why, /pool full/);
+  assert.doesNotMatch(why, /not beaten by at least one task/, 'the member was beaten: the refusal is not "not beaten"');
+  // an old member (5 days) whose own leave is refused: the S10-R1 branch does not apply, the old wording stays
+  const g = popFake({ ...base, joined: { ...young, 7: 5 * DAY }, popSet: (p) => (!p.inPool ? { ok: false as const, refusal: { error: 'conflict' } } as WriteResult : { ok: true as const }) });
+  assert.equal((await popTick(g))?.outcome, 'refused');
+  assert.deepEqual(g.popSets.filter((p) => !/recomputed/.test(p.reason)).map((p) => [p.version, p.inPool]), [[7, false]]);
+  const old = String(cycleLines(g.history).at(-1)!.reason);
+  assert.match(old, /pool full: 5 members and none may leave \(the active, or under 3 days in the pool\)/);
+  assert.doesNotMatch(old, /S10-R1/);
 });
 
 test('step 7: a pool member missing from strategy-list is skipped (logged; the draw and the cycle go on)', async () => {
