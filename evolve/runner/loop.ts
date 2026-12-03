@@ -275,11 +275,11 @@ export type HistoryEntry = {
     | 'population'
     /**
      * step 11 (S11-R3): approve replayed the held commit (`from`, on `base`) onto the live commit (`live`): the replayed commit
-     * (`commit`) at its own ref (`ref`), with the git patch id both sides share (`patchId`). Written before the mission's `approved`
+     * (`to` = `commit`) at its own ref (`ref`), with the git patch id both sides share (`patchId`). Written before the mission's `approved`
      */
     | 'replayed';
-  /** step 11 (S11-R3), on a replayed line: the held commit that was replayed and the live commit it was replayed onto */
-  from?: string; live?: string;
+  /** step 11 (S11-R3), on a replayed line: the held commit that was replayed, the replayed commit (also `commit`), the live commit it is on */
+  from?: string; to?: string; live?: string;
   /** step 7, on a population line: the promotion margin M and the A/A flips behind it */
   margin?: number; flips?: number;
   /**
@@ -1980,7 +1980,7 @@ async function replayOnto(fx: RunnerEffects, id: string, attempt: number, held: 
     }
     if (r.ok && r.heldPatchId === r.replayedPatchId) {
       try {
-        await fx.appendHistory({ event: 'replayed', mission: id, attempt, ref, commit: r.sha, from: held.commit, base: held.base, live, patchId: r.heldPatchId, by: 'approve' });
+        await fx.appendHistory({ event: 'replayed', mission: id, attempt, ref, commit: r.sha, from: held.commit, to: r.sha, base: held.base, live, patchId: r.heldPatchId, by: 'approve' });
       } catch (e) {
         fx.log(`approve ${id}: the replayed line was not written (${msg(e).slice(0, 200)})`);
         await fx.deleteRef(ref).catch(() => {});
@@ -2064,6 +2064,8 @@ export async function approve(fx: RunnerEffects, id: string, o: { waitMs?: numbe
   }
   /** I3/N2 (R41): a refused write or a finish that failed or was refused: settle and recover before the lock goes */
   let needSettle = false;
+  /** step 11 (S11-R3): a replay's ref while approve has not got the mission's `approved` (a refusal or an error then removes it) */
+  let unusedReplayRef: string | null = null;
   /** step 3: the limits in force (read before anything changes; unreadable → refused) */
   let limits: Limits | null = null;
   try {
@@ -2091,32 +2093,30 @@ export async function approve(fx: RunnerEffects, id: string, o: { waitMs?: numbe
       dep = { ref: rp.ref, commit: rp.sha, base: live };
       replayed = true;
     }
-    /** a refusal before the mission's `approved`: nothing changed on the mission; a replay's ref goes (the next approve replays again) */
-    const refused = async (r: { code: number; message: string }) => {
-      if (replayed) await fx.deleteRef(dep.ref).catch(() => {});
-      return r;
-    };
+    // a refusal or an error before the mission's `approved`: nothing changed on the mission; the replay's ref goes (finally below)
+    if (replayed) unusedReplayRef = dep.ref;
     const why = await stopReason(fx);
-    if (why) return await refused({ code: 1, message: `refused: ${why}` });
+    if (why) return { code: 1, message: `refused: ${why}` };
     try {
       limits = effectiveLimits((await fx.missions.config()).settings);
     } catch (e) {
-      return await refused({ code: 1, message: `refused: the Evolution settings cannot be read (${msg(e).slice(0, 200)}); nothing deployed` });
+      return { code: 1, message: `refused: the Evolution settings cannot be read (${msg(e).slice(0, 200)}); nothing deployed` };
     }
     const streak = await streakPause(fx, h, limits.rollbacksToPause);
-    if (streak !== null) return await refused({ code: 1, message: `refused: ${streak}; nothing deployed` });
+    if (streak !== null) return { code: 1, message: `refused: ${streak}; nothing deployed` };
     const secrets = await fx.secrets().catch(() => [] as string[]);
-    if (secrets.length === 0) return await refused({ code: 1, message: 'refused: the secrets (secrets/*.env) cannot be read, so nothing could be redacted; nothing deployed' });
+    if (secrets.length === 0) return { code: 1, message: 'refused: the secrets (secrets/*.env) cannot be read, so nothing could be redacted; nothing deployed' };
     // M5: a busy Guard changes nothing (the mission stays waiting, the change stays held): exit 4, try again later
-    if (await fx.guardBusy()) return await refused({ code: 4, message: `the Guard is busy (another deploy holds its lock); nothing changed, ${held.ref} stays held; try again later: axion-evolve approve ${id}` });
+    if (await fx.guardBusy()) return { code: 4, message: `the Guard is busy (another deploy holds its lock); nothing changed, ${held.ref} stays held; try again later: axion-evolve approve ${id}` };
     const ok = await fx.missions.approved(id);
     if (!ok.ok) {
       const hint = ok.refusal.error === 'mission_not_waiting'
         ? ` (status ${String(ok.refusal.status ?? '?')}: the mission is not waiting for approval; a pause/resume may have reopened the gate, so it sits running with needs_owner and nothing deploys it)`
         : '';
-      return await refused({ code: 1, message: `the mission refused the approval: ${ok.refusal.error}${hint}; nothing deployed` });
+      return { code: 1, message: `the mission refused the approval: ${ok.refusal.error}${hint}; nothing deployed` };
     }
     // S11-R3: from here on the replay is the change (its ref, re-held lines, end lines); the held commit's own ref is no longer needed
+    unusedReplayRef = null;
     if (replayed) await fx.deleteRef(held.ref).catch(() => {});
     const w = writer(fx, id, secrets);
     const since = new Date(fx.now()).toISOString();
@@ -2194,6 +2194,7 @@ export async function approve(fx: RunnerEffects, id: string, o: { waitMs?: numbe
     if (kind === 'unclear') await pauseUnclear(fx, id, a, w.red);
     return { code, message: w.red(fin[1].split('\n')[0]) };
   } finally {
+    if (unusedReplayRef) await fx.deleteRef(unusedReplayRef).catch(() => {});
     // still under runner.lock: reconcile, then recover when nothing is open (I3 in approve, N2)
     // step 9: limits never read → the host value; a read no-limit (null) stays no limit (never `??`: null would become the host 2)
     if (needSettle) await settleNow(fx, id, async () => (limits !== null ? limits.rollbacksToPause : HOST_LIMITS.rollbacksToPause));

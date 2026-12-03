@@ -2566,7 +2566,7 @@ test('S11-R3: main moved, a clean replay with equal git patch ids → replayed l
   // the replayed line is written before the mission hears of the approval (its first write)
   const rp = f.history.find((e) => e.event === 'replayed')!;
   assert.deepEqual({ ...rp, at: undefined }, { at: undefined, event: 'replayed', mission: 'M-1', attempt: 1, ref: 'incoming/evolve-M-1-a1-r1', commit: REPLAYED,
-    from: shaOf(1), base: BASE, live: MOVED, patchId: PID, by: 'approve' });
+    from: shaOf(1), to: REPLAYED, base: BASE, live: MOVED, patchId: PID, by: 'approve' });
   assert.equal(f.writes[0].kind, 'approved');
   assert.deepEqual(f.history.map((e) => e.event).filter((e) => e !== 'proof'), ['held', 'replayed', 'deploy', 'end']);
   // the proof and the deploy: the replayed commit, against the live commit
@@ -2664,6 +2664,26 @@ test('S11-R3 (Review Focus 4): a refusal after the replay and before approved (a
   assert.equal((await approve(w.fx, 'M-1')).code, 1);
   assert.deepEqual(w.refs, { 'incoming/evolve-M-1-a1': shaOf(1) });
   assert.ok(!w.calls.includes('deploy'));
+});
+
+test('S11-R3 (Review Focus 4): the replay succeeded and its ref was written, then the replayed line cannot be written, or approved/guardBusy throws → nothing on the mission (no requeue, no approval), the replay ref removed, the held ref kept', async () => {
+  const f = fake({ history: [heldAt()], refs: { 'incoming/evolve-M-1-a1': shaOf(1) }, liveSha: MOVED, replayHeld: sameId() });
+  const append = f.fx.appendHistory.bind(f.fx);
+  f.fx.appendHistory = async (e) => { if (e.event === 'replayed') throw new Error('ENOSPC'); return append(e); };
+  const r = await approve(f.fx, 'M-1');
+  assert.equal(r.code, 1);
+  assert.match(r.message, /the replay could not be recorded in runner-history; nothing changed, incoming\/evolve-M-1-a1 stays held/);
+  assert.deepEqual(f.writes, [], 'no requeue, no approval');
+  assert.ok(f.calls.includes('deleteRef:incoming/evolve-M-1-a1-r1'));
+  assert.deepEqual(f.refs, { 'incoming/evolve-M-1-a1': shaOf(1) });
+  for (const which of ['approved', 'guardBusy'] as const) {
+    const g = fake({ history: [heldAt()], refs: { 'incoming/evolve-M-1-a1': shaOf(1) }, liveSha: MOVED, replayHeld: sameId(),
+      ...(which === 'approved' ? { approved: () => { throw new Error('docker run failed'); } } : { guardBusy: () => { throw new Error('lock unreadable'); } }) });
+    await assert.rejects(approve(g.fx, 'M-1'), which);
+    assert.deepEqual(g.refs, { 'incoming/evolve-M-1-a1': shaOf(1) }, `${which}: the replay ref removed, the held ref kept`);
+    assert.ok(!g.calls.includes('deploy') && g.calls.at(-1) === 'unlock', which);
+    assert.ok(!g.writes.some((w) => w.kind === 'finish'), which);
+  }
 });
 
 test('S11-R3: a replay whose proof cannot run stays held as the replay (its ref, base = live); the next approve, main unchanged, deploys it without replaying again', async () => {
