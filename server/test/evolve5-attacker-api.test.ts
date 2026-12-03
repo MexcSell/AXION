@@ -84,7 +84,7 @@ describe('Settings › Evolution: the Attacker switch', () => {
     expect(check('GET /evolve/settings', evolveSettingsBody, g.body)).toEqual([]);
     const on = await A.admin.req('PUT', '/evolve/settings', { attackerEnabled: true });
     expect(on.status).toBe(200);
-    expect(on.body.settings).toMatchObject({ attackerEnabled: true, ideasEnabled: false, selfImproveEnabled: false, changesPerDay: 12 });
+    expect(on.body.settings).toMatchObject({ attackerEnabled: true, ideasEnabled: false, selfImproveEnabled: false, changesPerDay: 48 });
     expect((await A.admin.req('GET', '/evolve/settings')).body.settings.attackerEnabled).toBe(true);
     // another field alone keeps the switch
     expect((await A.admin.req('PUT', '/evolve/settings', { ideasEnabled: true })).body.settings).toMatchObject({ attackerEnabled: true, ideasEnabled: true });
