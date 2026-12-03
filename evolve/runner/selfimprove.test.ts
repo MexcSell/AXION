@@ -2712,16 +2712,17 @@ test('step 9: the budget line is written once per UTC day; with room for more cy
   const f = seqFake(SEQ_CASES[0], { usage: () => ({ weekSeconds: week, oneOffSeconds: 0 }) });
   const s = settings({ benchCyclesPerDay: 0 });
   assert.equal((await popTick(f, s))?.outcome, 'budget');
-  // no day cap: the next ticks the same day find the budget over again: no second line (a tick a minute would write hundreds)
+  // no day cap: the next ticks the same day find the budget over again: no second line (a tick a minute would write hundreds);
+  // fix round 1 (I2): within 15 min of the refusal they ask nothing at all; after that they read and refuse again, with no line
   f.advance(60_000);
-  assert.equal((await popTick(f, s))?.outcome, 'budget');
-  f.advance(60_000);
+  assert.equal(await popTick(f, s), null);
+  f.advance(15 * 60_000);
   assert.equal((await popTick(f, s))?.outcome, 'budget');
   assert.equal(cycleLines(f.history).filter((e) => e.outcome === 'budget').length, 1);
   assert.ok(!f.calls.includes('propose'));
-  // the week's minutes fell (a rolling week): the cycle runs the same day
+  // the week's minutes fell (a rolling week): the cycle runs the same day (at most 15 min after the last refusal)
   week = 100 * 60;
-  f.advance(60_000);
+  f.advance(15 * 60_000);
   assert.equal((await popTick(f, s))?.outcome, 'refused');
   assert.ok(f.calls.includes('propose'));
   // the next UTC day over the budget again: one more line
@@ -2733,9 +2734,9 @@ test('step 9: the budget line is written once per UTC day; with room for more cy
   const g = seqFake(SEQ_CASES[0], { usage: () => ({ weekSeconds: 171 * 60, oneOffSeconds: 0 }), history: cyclesOfToday(18) });
   const s20 = settings({ benchCyclesPerDay: 20 });
   assert.equal((await popTick(g, s20))?.outcome, 'budget');
-  g.advance(60_000);
+  g.advance(15 * 60_000);
   assert.equal((await popTick(g, s20))?.outcome, 'budget');
-  assert.equal(cyclesToday(g.history, NOW + 60_000), 19, 'one slot for the one budget line');
+  assert.equal(cyclesToday(g.history, NOW + 15 * 60_000), 19, 'one slot for the one budget line');
 });
 
 test('step 9 (S9-R5): no weekly budget → a re-judge member starts whatever the week used; its own 60-minute cap per base stays', async () => {
@@ -2780,4 +2781,36 @@ test('step 9: self-improve --now runs a qualifying re-judge at the day cap (it n
   assert.equal(off.code, 1);
   assert.match(off.err.at(-1)!, /refused: benchCyclesPerDay is missing or not a usable number in the settings/);
   assert.ok(!k.calls.includes('propose') && k.benchStarts.length === 0);
+});
+
+test('step 9 (fix round 1, I2): over the weekly budget with day slots left, an idle tick within 15 min of the refusal makes no CLI call; after 15 min (or a new budget) it reads again', async () => {
+  let week = 171 * 60;
+  const f = seqFake(SEQ_CASES[0], { usage: () => ({ weekSeconds: week, oneOffSeconds: 0 }) });
+  const s = settings({ benchCyclesPerDay: 0 });
+  assert.equal((await popTick(f, s))?.outcome, 'budget');
+  const n1 = f.calls.length;
+  assert.ok(f.calls.includes('benchUsage') && f.calls.includes('claimable'));
+  // two more idle ticks within 15 min: nothing asked of the mission CLI
+  f.advance(30_000);
+  assert.equal(await popTick(f, s), null);
+  f.advance(14 * 60_000);
+  assert.equal(await popTick(f, s), null);
+  assert.equal(f.calls.length, n1, f.calls.slice(n1).join(','));
+  assert.equal(cycleLines(f.history).filter((e) => e.outcome === 'budget').length, 1);
+  // 15 min after the refusal: read again (still over: still budget, no second line)
+  f.advance(60_000);
+  assert.equal((await popTick(f, s))?.outcome, 'budget');
+  assert.equal(f.calls.filter((c) => c === 'benchUsage').length, 2);
+  // the week frees: within 15 min of the last refusal the cycle waits; then it runs
+  week = 100 * 60;
+  f.advance(5 * 60_000);
+  assert.equal(await popTick(f, s), null);
+  f.advance(10 * 60_000);
+  assert.equal((await popTick(f, s))?.outcome, 'refused');
+  assert.ok(f.calls.includes('propose'));
+  // the owner changes the budget: read at once, not after 15 min
+  const g = seqFake(SEQ_CASES[0], { usage: () => ({ weekSeconds: 171 * 60, oneOffSeconds: 0 }) });
+  assert.equal((await popTick(g, s))?.outcome, 'budget');
+  g.advance(60_000);
+  assert.equal((await popTick(g, settings({ benchCyclesPerDay: 0, benchWeeklyMinutes: 600 })))?.outcome, 'refused');
 });

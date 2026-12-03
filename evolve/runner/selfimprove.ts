@@ -703,6 +703,9 @@ async function populationTick(fx: RunnerEffects, st: DbSettings, perDay: number 
     known = oneOffKnown(fx, set.benchBase);
     if (known === 'waiting') return { kind: 'self-improve', outcome: 'one-off', oneOff: 'skipped' };
     if (known === 'done' && !underLimit(Math.max(cyclesToday(h, now), mine0()), perDay) && rejudgeKnown(fx, set.benchBase) === 'none') return null;
+    // step 9 (fix round 1, I2): over the weekly budget with day slots left (cycles 0 or 20), an idle tick within BUDGET_QUIET_MS of the
+    // refusal (same base, same budget setting) asks the CLI nothing: no bench stop check, no population read, no bench-usage
+    if (known === 'done' && rejudgeKnown(fx, set.benchBase) === 'none' && budgetKnown(fx, set.benchBase, weeklyMin, now)) return null;
     if (coolingOff((st as Partial<DbSettings>).lastRollbackAt, now) !== null) return null;
     if ((await benchStopReason(fx)) !== null) return null;
   } catch (e) {
@@ -730,6 +733,8 @@ async function populationTick(fx: RunnerEffects, st: DbSettings, perDay: number 
       return null;
     }
     const why = cycleBudget((await fx.missions.benchUsage({ benchBase: set.benchBase })).weekSeconds, weeklyMin);
+    if (why !== null) budgetHeld.set(fx, { base: set.benchBase, at: now, weeklyMin });
+    else budgetHeld.delete(fx);
     if (why !== null && budgetLineToday(fx, h, now)) {
       // step 9: today's budget line is written (it took one slot): with more cycles a day, or none (no day cap), a tick every 30 s
       // must not write a line, nor use a slot, each time; the cycle runs once the week's minutes allow it again
@@ -750,6 +755,18 @@ async function populationTick(fx: RunnerEffects, st: DbSettings, perDay: number 
   }
   // Task 4b: the population cycle
   return runCycle(fx, { dryRun: false, population: true }).then((r) => r.result);
+}
+
+/** step 9 (fix round 1, I2): how long a weekly-budget refusal is trusted before bench-usage is read again (the cycle starts at most this late) */
+export const BUDGET_QUIET_MS = 15 * 60_000;
+
+/** step 9 (fix round 1, I2): the last weekly-budget refusal of this runner (in memory: a restart reads again) */
+const budgetHeld = new WeakMap<RunnerEffects, { base: string; at: number; weeklyMin: number | null }>();
+
+/** the budget refused a cycle on `base` under the same budget setting less than BUDGET_QUIET_MS ago */
+function budgetKnown(fx: RunnerEffects, base: string, weeklyMin: number | null, now: number): boolean {
+  const b = budgetHeld.get(fx);
+  return b !== undefined && b.base === base && b.weeklyMin === weeklyMin && now - b.at < BUDGET_QUIET_MS;
 }
 
 /** step 9: the UTC day this runner wrote a `budget` line (in memory too: a line that could not be written is not tried every tick) */

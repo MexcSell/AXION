@@ -163,6 +163,29 @@ test('step 9 (S9-R4): status prints "no limit" for a stored 0, and the set limit
   assert.match(out.join('\n'), /limits in force: 4 changes\/day, wall no limit, engineer 30 min, pause after 1 rolled back, ideas off/);
 });
 
+test('step 9 (exit check 1): status prints cycles per day and bench minutes per week: N, "no limit" for 0, "off" when self-improvement is off or the value is absent', async () => {
+  const base = { changesPerDay: 4, wallMinutes: 20, engineerMinutes: 30, rollbacksToPause: 1, ideasEnabled: false, paused: false, pauseReason: null, updatedAt: 'x', updatedBy: 'u' };
+  const statusOf = async (settings: Record<string, unknown> | null, throws = false) => {
+    const f = fakeFx({ config: () => { if (throws) throw new Error('exit 2'); return { settings, revertRequests: [], queuedIdeas: 0 }; } });
+    const out: string[] = [];
+    const deps = { env: { AXION_GUARD_ROOT: '/nonexistent-root' }, out: (s: string) => out.push(s), err: (s: string) => out.push(s), effects: () => f.fx, noSignals: true };
+    assert.equal(await main(['status'], deps), 0);
+    const t = out.join('\n');
+    const line = (k: string) => t.split('\n').find((l) => l.startsWith(k)) ?? '(missing)';
+    return [line('cycles per day: '), line('bench minutes per week: ')];
+  };
+  assert.deepEqual(await statusOf({ ...base, selfImproveEnabled: true, benchCyclesPerDay: 20, benchWeeklyMinutes: 600 }), ['cycles per day: 20', 'bench minutes per week: 600']);
+  assert.deepEqual(await statusOf({ ...base, selfImproveEnabled: true, benchCyclesPerDay: 0, benchWeeklyMinutes: 0 }), ['cycles per day: no limit', 'bench minutes per week: no limit']);
+  // off: the switch off, or the value absent (an older image); the weekly budget absent: 240 (S9-R3)
+  assert.deepEqual(await statusOf({ ...base, selfImproveEnabled: false, benchCyclesPerDay: 0 }), ['cycles per day: off', 'bench minutes per week: 240']);
+  assert.deepEqual(await statusOf({ ...base, selfImproveEnabled: true }), ['cycles per day: off', 'bench minutes per week: 240']);
+  assert.deepEqual(await statusOf(null), ['cycles per day: off', 'bench minutes per week: 240']);
+  const [c, w] = await statusOf({ ...base, selfImproveEnabled: true, benchCyclesPerDay: 1, benchWeeklyMinutes: -5 });
+  assert.equal(c, 'cycles per day: 1');
+  assert.match(w, /^bench minutes per week: \? \(.*negative.*; no cycle starts\)$/);
+  assert.deepEqual(await statusOf(null, true), ['cycles per day: ? (the settings cannot be read)', 'bench minutes per week: ? (the settings cannot be read)']);
+});
+
 // ---- step 3 (Task 5) ----
 
 test('status prints the effective limits, quota until, blocked areas; resume removes QUOTA-PAUSE.json too', async () => {

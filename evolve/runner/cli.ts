@@ -84,8 +84,8 @@ import { redactSecrets } from './gates.ts';
 import type { RunnerEffects, TickResult } from './loop.ts';
 import { makeEffects } from './effects.ts';
 import { runnerPaths } from './config.ts';
-import { effectiveLimits, limitText } from './limits.ts';
-import type { Limits } from './limits.ts';
+import { effectiveLimits, limitText, weeklyBudgetMin } from './limits.ts';
+import type { DbSettings, Limits } from './limits.ts';
 import { blockedAreas } from './churn.ts';
 import type { RunnerPaths } from './config.ts';
 import { capGuidance, SEED_STRATEGY } from './strategy.ts';
@@ -262,13 +262,32 @@ export function onceCode(r: TickResult): number {
 
 const minutes = (ms: number | null): number | null => (ms === null ? null : Math.round(ms / 60_000));
 
+/**
+ * step 9 (exit check 1): `cycles per day: N | no limit | off` (off: self-improvement off, or benchCyclesPerDay absent or unusable,
+ * S9-R3) and `bench minutes per week: N | no limit` (absent → 240, S9-R3; a value that cannot be read says so). `st` undefined: `config`
+ * could not be read.
+ */
+function selfImproveLimitLines(st: DbSettings | null | undefined): string[] {
+  if (st === undefined) return ['cycles per day: ? (the settings cannot be read)', 'bench minutes per week: ? (the settings cannot be read)'];
+  const perDay = cyclesPerDay(st);
+  const on = (st as Partial<DbSettings> | null)?.selfImproveEnabled === true;
+  let weekly: string;
+  try { weekly = limitText(weeklyBudgetMin(st), ''); } catch (e) { weekly = `? (${(e instanceof Error ? e.message : String(e)).slice(0, 160)}; no cycle starts)`; }
+  return [`cycles per day: ${!on || perDay === 'off' ? 'off' : limitText(perDay, '')}`, `bench minutes per week: ${weekly}`];
+}
+
 async function status(fx: RunnerEffects, paths: RunnerPaths): Promise<string> {
   const h = await fx.readHistory();
   const paused = await fx.paused();
   const lock = await readFile(paths.lock, 'utf8').then((t) => t.split('\n')[0].trim(), () => null);
   let limits: Limits | null = null;
   let why = '';
-  try { limits = effectiveLimits((await fx.missions.config()).settings); } catch (e) { why = e instanceof Error ? e.message : String(e); }
+  /** the settings as `config` answered them; undefined when `config` could not be read */
+  let st: DbSettings | null | undefined;
+  try {
+    st = (await fx.missions.config()).settings;
+    limits = effectiveLimits(st);
+  } catch (e) { why = e instanceof Error ? e.message : String(e); }
   const q = await fx.quotaPause();
   const blocked = blockedAreas(await fx.readChurn());
   const lines = [
@@ -282,6 +301,8 @@ async function status(fx: RunnerEffects, paths: RunnerPaths): Promise<string> {
         + `wall ${limitText(minutes(limits.wallMs), 'min')}, engineer ${limitText(minutes(limits.engineerMs), 'min')}, `
         + `${limits.rollbacksToPause === null ? 'no pause after rolled-back changes (no limit)' : `pause after ${limits.rollbacksToPause} rolled back`}, ideas ${limits.ideasEnabled ? 'on' : 'off'}`
       : `limits in force: the Evolution settings cannot be read (${why.slice(0, 200)}); the runner stays paused until they can`,
+    // step 9 (exit check 1): the two self-improvement numbers; 0 is "no limit", absent or self-improvement off is "off"
+    ...selfImproveLimitLines(st),
     `changes today (UTC): ${claimsToday(h, fx.now())} ${!limits ? 'of ?' : limits.changesPerDay === null ? '(no limit)' : `of ${limits.changesPerDay}`}`,
     `rolled back in a row: ${rollbackStreak(h)} (${!limits ? 'pauses at ?' : limits.rollbacksToPause === null ? 'never pauses: no limit' : `pauses at ${limits.rollbacksToPause}`})`,
     `blocked areas (anti-churn): ${blocked.length ? blocked.join(', ') : 'none'}`,

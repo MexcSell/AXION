@@ -107,8 +107,8 @@ function fakeBench(plan: Plan = {}) {
       calls.push({ cmd: 'prepare', body: o });
       return { changeDir: `/bench/${o.run}/${o.task}`, sha: `${o.task.length}`.padEnd(40, 'a') };
     },
-    async engineer(o: { changeDir: string; mission: { id: string; text: string }; guidance?: string; capMs: number }) {
-      calls.push({ cmd: 'engineer', body: { id: o.mission.id, text: o.mission.text, guidance: o.guidance, capMs: o.capMs } });
+    async engineer(o: { changeDir: string; mission: { id: string; text: string }; guidance?: string; capMs: number; noEngineerLimit?: true }) {
+      calls.push({ cmd: 'engineer', body: { id: o.mission.id, text: o.mission.text, guidance: o.guidance, capMs: o.capMs, ...('noEngineerLimit' in o ? { noEngineerLimit: o.noEngineerLimit } : {}) } });
       now += 90_000;
       return plan.engineer?.(taskOf(o.changeDir)) ?? { ok: true, report: '{"goal":"x"}', timedOut: false };
     },
@@ -227,16 +227,20 @@ test('step 9 (Review Focus 3): changesPerDay 0 (no limit): a claimable mission s
   assert.match(String(await benchStopReason(fakeBench({ settings: () => ({ changesPerDay: -1 }) }).fx)), /settings cannot be read/);
 });
 
-test('step 9 (S9-R4b): a bench task\'s engineer cap with no limit: the 4 h hang guard (never 60 s, never Infinity); one limit set: that one', async () => {
+test('step 9 (controller ruling): a bench task\'s cap never follows a 0 up: the host 30 min (comparable with the base\'s recorded runs), never the hang guard', async () => {
   const capOf = async (st: Partial<typeof SETTINGS>) => {
     const f = fakeBench({ settings: () => st });
     assert.equal((await runBench(f.fx, { strategy: STRATEGY, split: 'train', purpose: 'cycle' })).kind, 'done', JSON.stringify(st));
-    return f.calls.filter((c) => c.cmd === 'engineer').map((c) => (c.body as { capMs: number }).capMs);
+    const eng = f.calls.filter((c) => c.cmd === 'engineer').map((c) => c.body as { capMs: number; noEngineerLimit?: true });
+    assert.ok(eng.every((e) => !('noEngineerLimit' in e)), 'the Workshop keeps its 30-min clamp for bench runs');
+    return eng.map((e) => e.capMs);
   };
-  assert.deepEqual(await capOf({ engineerMinutes: 0, wallMinutes: 0 }), [HANG_GUARD_MS, HANG_GUARD_MS]);
-  assert.deepEqual(await capOf({ engineerMinutes: 0 }), [45 * 60_000, 45 * 60_000], 'the wall');
-  assert.deepEqual(await capOf({ wallMinutes: 0 }), [30 * 60_000, 30 * 60_000], 'the engineer minutes');
+  assert.deepEqual(await capOf({ engineerMinutes: 0, wallMinutes: 0 }), [30 * 60_000, 30 * 60_000]);
+  assert.deepEqual(await capOf({ engineerMinutes: 0 }), [30 * 60_000, 30 * 60_000]);
+  assert.deepEqual(await capOf({ wallMinutes: 0 }), [30 * 60_000, 30 * 60_000]);
   assert.deepEqual(await capOf({ engineerMinutes: 10, wallMinutes: 20 }), [10 * 60_000, 10 * 60_000]);
+  assert.deepEqual(await capOf({ engineerMinutes: 0, wallMinutes: 20 }), [20 * 60_000, 20 * 60_000], 'a set wall still tightens it');
+  assert.ok(![30, 10, 20].some((m) => m * 60_000 === HANG_GUARD_MS));
 });
 
 test('m1: switching self-improvement off, or the Settings pause, between tasks stops a cycle\'s run (stopped, never done); a manual run ignores the switch', async () => {
