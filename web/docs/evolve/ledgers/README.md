@@ -5,6 +5,9 @@ Copies of the working ledgers from `.superpowers/sdd/` (git-ignored), kept here 
 - `2026-12-01-step6-plan/`: step 6 (outcome metrics and simulated users). `progress.md` holds every ruling and parked finding.
 - `2026-12-02-step7-plan/`: step 7 (strategy population and novelty archive). `progress.md` holds rulings S7-R1..R21,
   go-live (X `ff8057ee`, 2026-12-02 13:02Z) and the parked findings; `final-findings.md` and `final-fix-report.md` hold the final review.
+- `2026-12-03-step8-plan/`: step 8 (the fair sequential judge). `progress.md` holds the ledger rulings, go-live (`4b1cd026`,
+  2026-12-03 04:54Z) and the parked findings; `fix-wave.md`, `fix-wave-report.md` hold the final review's fix wave. Archived at the
+  step 8 close. The `tN` ids in its briefs and reports are test-fixture ids from the committed runner tests.
 - `step7-prep/`: notes taken before the step 7 design.
 
 The review diffs were left out: each is `git diff <base>..<head>` for the range in its file name.

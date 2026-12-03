@@ -1,5 +1,16 @@
 # Improvement loop state (resume from here)
 
+## Evolution step 8 (a fair sequential judge): live 2026-12-03 04:54Z (`4b1cd026`, schema 71), report `web/docs/evolve/step8-report.md`, `release_1.5.0`
+- A strategy's score is its mean over train runs (A/A averaged, S8-R2). Sequential rule after run 1 / 2 / 3: go +1, pass +2
+  (stop under +1), pass +4/3; repeat runs only on varying tasks (S8-R4). Constants: `evolve/runner/calibrate.ts` (one source;
+  a task-set rebuild re-runs it, S8-R8). Re-judge once per member per base, 60 engineer-min cap, before cycles (S8-R11).
+  Weekly 240 checked by reserve (70 cycle, 45 re-judge member), never mid-run (S8-R13).
+- Exit checks 1-6 passed; 7 (a real change meeting a bench run) not seen on live. v1 re-judged and promoted (mean 7.3 over 3
+  vs 5.5); cycle `s20261203071020` child v7 raced out after run 1. Cycles per day 2 (set 05:26Z at the owner's instruction).
+- Evidence `web/docs/evolve/step8-evidence/` (collect.mjs read-only, rerunnable). Ledger `web/docs/evolve/ledgers/2026-12-03-step8-plan/`.
+- Next: step 9 (0 = no limit for every Settings › Evolution number, up to 20 cycles/day, `benchWeeklyMinutes`, S9-R9 cycles on
+  idle ticks with ideas on, `evolve/golive.sh`), branch `evolve-step9`, worktree `/home/luca/AXION-s9`.
+
 ## Evolution step 7 (a population of strategies with a novelty archive): live 2026-12-02 13:02Z (`ff8057ee`), exit installs `d48a3759` (S7-R22) and `ff79171f` (S7-R23), report `web/docs/evolve/step7-report.md`
 - Pool <= 5 strategies + novelty archive on task set v2 (20 tasks, 14 train / 6 holdout, base `b9d44181`). Each cycle draws the
   parent with weight (fitness + 0.5 novelty)^2 (active >= 10%), recorded in `evolve_selections`; the GM sees 2 neighbour texts.
@@ -14,10 +25,7 @@
   the newest 40 missions.
 - Ledgers archived in `web/docs/evolve/ledgers/`. Next: step 8, a fair sequential judge (`web/docs/evolve/2026-12-03-step8-design.md`):
   the traffic split was dropped (S8-R1); today's rule passes a 2-task-better child about 8% of the time.
-- **Step 8 in progress** (branch `evolve-step8`, not live): sequential promotion rule + repeat runs + one re-judge of the pool; evidence
-  collector `web/docs/evolve/step8-evidence/collect.mjs` (read-only; `calibration.md` = `node evolve/runner/calibrate.ts` on this commit).
-  S8-R8: a task-set rebuild re-runs the calibration (`node evolve/runner/calibrate.ts`); `calibrate.test.ts` fails until
-  `evolve/bench/calibration.json` names the new base.
+- Step 8 closed 2026-12-03 (see above).
 
 ## Evolution step 6 (outcome metrics and simulated users): live 2026-12-01 06:52Z (`b8e39881`), exit fixes live 2026-12-02 05:25Z (`2f30bfd2`), report `web/docs/evolve/step6-report.md`
 - After each engineer change goes live the runner measures new vs old on two copies of the live DB (from the Guard's pre-switch
