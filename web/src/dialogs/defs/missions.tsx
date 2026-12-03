@@ -1,7 +1,7 @@
 import { AnimatePresence, motion } from 'motion/react';
 import { isApi } from '@/api/mode';
 import { useMe, isAdmin } from '@/store/auth';
-import { useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import {
   Pencil, Trash2, Play, Pause, Square, RotateCcw, LayoutTemplate, Paperclip, Bot, GitBranch, ListChecks, Info,
@@ -255,6 +255,10 @@ function AttachDialog({ close, props }: DialogComponentProps<{ missionId: string
   const [files, setFiles] = useState<LocalFile[]>([]);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
+  // closed (attached or cancelled): free the previews still listed; the upload only uses the file data
+  const filesRef = useRef(files);
+  filesRef.current = files;
+  useEffect(() => () => { for (const f of filesRef.current) if (f.url) URL.revokeObjectURL(f.url); }, []);
   if (!m) return <Missing close={close} />;
   const tooMany = m.content.files.length + files.length > 10;
   const attach = async () => {
