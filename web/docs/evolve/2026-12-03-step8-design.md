@@ -123,19 +123,22 @@ repeat runs, §5.3):
 4. **Train check passed:** the holdout and the 1.5× engineer-minutes rule as today (child's holdout ≥ the active's; the
    child's minutes are its run 1's, the only run over all train tasks; the active's are the mean of its two A/A runs).
 
-**Calibration** (the committed simulation, recorded per-task rates of base `b9d44181`, 100 000 draws per row; the train part
-only, before the holdout):
+**Calibration** (the committed simulation `node evolve/runner/calibrate.ts`: recorded per-task rates of base `b9d44181`,
+100 000 draws, seed 20261203, thresholds compared in sixths; the train part only, before the holdout):
 
-| Child (true quality) | Passes the train part | Gets a 2nd run | Gets a 3rd run | Average engineer-minutes |
+| Child (true quality) | Passes the train part | Gets a 2nd run | Gets a 3rd run | Average engineer-minutes (train) |
 |---|---|---|---|---|
-| 1 task worse | 1.2% | 10% | 4% | 25 |
-| the same | 9.9% | 31% | 13% | 28 |
-| 1 task better | 35% | 59% | 23% | 32 |
-| 2 tasks better | 68% | 83% | 21% | 35 |
-| solves 1 task nobody solved | 26% | 51% | 20% | 32 |
-| solves 2 tasks nobody solved | 49% | 70% | 22% | 36 |
+| 1 task worse | 1.6% | 10.6% | 3.6% | 24.6 |
+| the same | 11.6% | 31.0% | 13.6% | 28.1 |
+| 1 task better | 38.9% | 59.0% | 23.4% | 32.5 |
+| 2 tasks better | 71.4% | 82.2% | 21.1% | 34.9 |
+| solves 1 task nobody solved | 29.2% | 51.3% | 20.5% | 32.3 |
+| solves 2 tasks nobody solved | 52.0% | 70.7% | 22.1% | 36.2 |
 
-Against today: 2 tasks better 8.1% → 68%; the same 0.7% → 9.9% (an equal strategy promoted is churn, not harm; the holdout
+(The first draft's table came from a script that compared decimals at the bars and so missed means exactly on them; the
+module's arithmetic is the rule as designed, ruling in the step 8 ledger.)
+
+Against today: 2 tasks better 8.1% → 71%; the same 0.7% → 12% (an equal strategy promoted is churn, not harm; the holdout
 rule removes roughly a third of those). The constants are `go = 1`, `pass2 = 2`, `continue2 = 1`, `pass3 = 4/3`.
 
 ### 5.3 Repeat runs (G3)
@@ -222,8 +225,8 @@ Plan → build (subagent-driven, task reviews, one whole-branch review) → owne
 - **S8-R2** A strategy's score is the mean over its runs; the active's two A/A runs are averaged, not merged (supersedes
   S7-R13's merge). Cost: the active looks weaker on the page (5.5 instead of 7); that is the honest number.
 - **S8-R3** The sequential rule of §5.2 with `go 1, pass2 2, continue2 1, pass3 4/3` replaces paired wins − losses ≥ M as the
-  train check (supersedes S7-R5's rule; M stays recorded). Cost: an equal child passes the train part about 10% of the time
-  (churn); a 1-task-worse child about 1%.
+  train check (supersedes S7-R5's rule; M stays recorded). Cost: an equal child passes the train part about 12% of the time
+  (churn); a 1-task-worse child about 1.6%.
 - **S8-R4** Repeat runs cover only the varying tasks and the tasks where the child broke a constant. Cost: a task that was
   constant in the 6 recorded runs but is not truly constant can hide a small difference.
 - **S8-R5** Purpose `repeat`, expand-only migration, counted in the weekly cap. Cost: one more owner-approved migration.
