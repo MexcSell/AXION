@@ -79,7 +79,7 @@ WE_PAUSED=0; SIGNALS=0; RESUME_RESULT=""
 TAILING=0
 emit() { # <line>
   [ "$TAILING" = 1 ] || echo "$1" || true
-  echo "$1" >>"$LOG" 2>/dev/null || true
+  { echo "$1" >>"$LOG"; } 2>/dev/null || true
 }
 say() { emit "golive: $1: $2"; }
 finish() { # <exit code> <meaning>
@@ -246,7 +246,10 @@ if ! es0=$(axion-evolve status 2>/dev/null) || ! grep -q '^paused: ' <<<"$es0"; 
   say 3 "refused: cannot tell whether the runner is paused (axion-evolve status is unreadable)"; finish 2 "refused, nothing changed"
 fi
 pl0=$(grep -m1 '^paused: ' <<<"$es0" || true)
-if [[ "$pl0" =~ :\ golive\ ([0-9a-f]{12})\)$ ]] && grep -q '^quota pause: no' <<<"$es0"; then
+# anchored to the format `axion-evolve pause` writes (paused by the owner at <ISO time>: <reason>): a free-text pause of the owner's
+# that merely ends in "golive <12 hex>" is not golive's to take over
+TAKEOVER_RE='^paused: YES \(paused by the owner at [0-9TZ:.-]+: golive ([0-9a-f]{12})\)$'
+if [[ "$pl0" =~ $TAKEOVER_RE ]] && grep -q '^quota pause: no' <<<"$es0"; then
   # S11-R4: the pause of an earlier golive (killed, or one that ended paused after a failed deploy; no other golive can run now, we
   # hold the lock). golive pauses again with its own reason and treats the pause as its own: resume_checked lifts it at the end, the
   # failure paths keep it. With a quota pause active the pause is left alone, like any other (axion-evolve resume would clear it).
@@ -337,7 +340,7 @@ run_critical() { # <command…>: its own session (no terminal signal reaches it)
   local off rc=0 tp
   off=$(wc -c <"$LOG" 2>/dev/null || echo 0)
   TAILING=1
-  tail -c +"$((off + 1))" -f "$LOG" 2>/dev/null & tp=$!
+  tail -c +"$((off + 1))" -f "$LOG" 2>/dev/null 9>&- & tp=$! # 9>&-: a tail orphaned by a kill -9 must not hold the lock
   setsid --wait "$@" </dev/null >>"$LOG" 2>&1 9>&- || rc=$?
   sleep 0.3; kill "$tp" 2>/dev/null || true; wait "$tp" 2>/dev/null || true
   TAILING=0

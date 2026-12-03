@@ -749,7 +749,8 @@ test('S11-R4: the pause of an earlier golive with a quota pause active is left a
 test('S11-R4: any other pause reason is left alone (the owner\'s, the runner\'s, a golive-like tail that is not <12 lowercase hex>)', () => {
   for (const why of [OWNER_PAUSE, 'paused by the owner at 2026-12-03T05:00:00.000Z: golive', 'paused by the owner at 2026-12-03T05:00:00.000Z: golive 0123456789a',
     'paused by the owner at 2026-12-03T05:00:00.000Z: golive 0123456789abc', 'paused by the owner at 2026-12-03T05:00:00.000Z: golive 0123456789AB',
-    'paused by the owner at 2026-12-03T05:00:00.000Z: golive 0123456789ab and more', 'paused after 2 rolled back changes in a row']) {
+    'paused by the owner at 2026-12-03T05:00:00.000Z: golive 0123456789ab and more', 'paused after 2 rolled back changes in a row',
+    'stop everything, golive 0123456789ab', 'paused by the owner at 2026-12-03T05:00:00.000Z: stop for the day: golive 0123456789ab']) {
     const w = world(base({ paused: true, pausedWhy: why }));
     const r = w.run();
     assert.equal(r.code, 0, r.err + r.out);
@@ -810,4 +811,23 @@ test('S11-R5: an unwritable log falls back to a temporary file and golive still 
   const r = w.run();
   assert.equal(r.code, 0, r.err + r.out);
   assert.match(r.out, /golive: done: /);
+});
+
+test('S11-R4: run_critical\'s children (the install, the tail that shows the log) do not hold the lock: a kill -9 of golive cannot leave it held', () => {
+  const w = world(base());
+  const wrap = join(w.dir, 'install-wrap.sh');
+  // a wrapper in place of install.sh: after the tail has started it lists the open fds of itself and of every process that tails the log
+  writeFileSync(wrap, `#!/usr/bin/env bash
+sleep 0.4
+{ echo "install: $(ls /proc/$$/fd | tr '\\n' ' ')"
+  for p in /proc/[0-9]*; do tr '\\0' ' ' <"$p/cmdline" 2>/dev/null | grep -q "^tail -c.*golive.log" && echo "tail: $(ls "$p/fd" | tr '\\n' ' ')"; done; } >"${w.dir}/fds"
+exec "${join(w.dir, 'install.sh')}" "$@"
+`);
+  chmodSync(wrap, 0o755);
+  const r = spawnSync('bash', [GOLIVE, '/repo/.git', NEW, REF], { encoding: 'utf8', env: { PATH: `${w.dir}:${process.env.PATH}`, FAKE_STATE: join(w.dir, 'state.json'), FAKE_LOG: join(w.dir, LOG_PREFIX), FAKE_HISTORY: join(w.dir, 'runner-history.jsonl'),
+    EVOLVE_ROOT: w.dir, GOLIVE_LOG: join(w.dir, 'golive.log'), AGENT_REPO: '/agent.git', INSTALL_SH: wrap, GOLIVE_POLL_S: '0.02', GOLIVE_WAIT_S: '5' } });
+  assert.equal(r.status, 0, r.stderr + r.stdout);
+  const lines = readFileSync(join(w.dir, 'fds'), 'utf8').trim().split('\n');
+  assert.ok(lines.some((l) => l.startsWith('install: ')) && lines.some((l) => l.startsWith('tail: ')), `both were seen: ${lines.join(' | ')}`);
+  for (const l of lines) assert.ok(!l.slice(l.indexOf(':') + 1).trim().split(/\s+/).includes('9'), `fd 9 (the lock) is closed in: ${l}`);
 });
