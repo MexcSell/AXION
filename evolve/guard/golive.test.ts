@@ -43,13 +43,15 @@ const tick = () => {
 if (me === 'id') say(String(st.uid ?? 0) + '\\n');
 if (me === 'axion-evolve') {
   if (a[0] === 'status') {
+    st.statusCalls = (st.statusCalls || 0) + 1; if (st.failStatusNth === st.statusCalls) die('status unreadable');
+    if (st.statusFailAfterResume && st.resumedOnce) { st.statusFailAfterResume = false; die('status unreadable'); }
     const was = busy(); tick();
     say('paused: ' + (st.paused ? 'YES (' + st.pausedWhy + ')' : 'no') + '\\n'
       + 'quota pause: ' + (st.quota ? 'until 2026-12-03T09:00:00.000Z (usage limit)' : 'no') + '\\n' + 'runner lock: ' + (was ? 'held by pid 1263716' : 'free') + '\\n'
       + 'guard: ' + (was && st.busyKind === 'guard' ? 'deploying (its lock is held)' : 'idle') + '\\n' + 'changes today: 3\\n');
   }
   if (a[0] === 'pause') { st.paused = true; st.pausedWhy = 'paused by the owner at 2026-12-03T05:00:00.000Z: ' + a.slice(1).join(' '); say(''); }
-  if (a[0] === 'resume') { st.paused = false; st.quota = false; if (st.pendingOutcome && st.outcomeDelayMs) { /* the runner measures it a little after the resume */
+  if (a[0] === 'resume') { st.resumedOnce = true; st.paused = false; st.quota = false; if (st.pendingOutcome && st.outcomeDelayMs) { /* the runner measures it a little after the resume */
       const line = JSON.stringify({ at: 'x', event: 'outcome', mission: st.pendingOutcome, outcome: 'kept' }) + '\\n';
       require('node:child_process').spawn(process.execPath, ['-e', 'setTimeout(() => require("fs").appendFileSync(process.argv[1], process.argv[2]), +process.argv[3])', process.env.FAKE_HISTORY, line, String(st.outcomeDelayMs)], { detached: true, stdio: 'ignore' }).unref();
     }
@@ -57,10 +59,13 @@ if (me === 'axion-evolve') {
 }
 if (me === 'axion-guard') {
   if (a[0] === 'status') {
+    const deploying = st.busyKind === 'guard' && busy();
+    const markerOn = st.unfinished || ((st.unfinishedForCalls || 0) > 0 && (st.unfinishedForCalls--, true));
     say('active slot: green\\n  image:    4b1cd0260628-20261203T044350Z\\n  commit:   ' + st.live + '\\n  checks:   5130 passed (3 skipped)\\n'
       + 'previous:   4d66b7f42346-20261203T035412Z (commit 4d66b7f423467def178d6a16794ec179a0facb40)\\nfront port: 5190\\ndatabase:   axion\\n'
-      + (st.unfinished ? 'UNFINISHED DEPLOY of ' + NEW_SHA + ' at step switch (started 2026-12-03T05:00:00.000Z): run \`axion-guard rollback\`\\n'
-        : st.guardPending ? 'pending (deploy in progress): front port 5190, database axion\\n' : 'no deploy in progress\\n'));
+      // like the real status: a running deploy prints the pending line AND the UNFINISHED DEPLOY line (the Guard writes deploying at every step)
+      + (st.guardPending || deploying ? 'pending (deploy in progress): front port 5190, database axion\\n' : '')
+      + (markerOn || deploying ? 'UNFINISHED DEPLOY of ' + NEW_SHA + ' at step switch (started 2026-12-03T05:00:00.000Z): run \`axion-guard rollback\`\\n' : 'no deploy in progress\\n'));
   }
   if (a[0] === 'deploy') {
     st.deployArgs = a;
@@ -90,7 +95,7 @@ die('fake: unexpected ' + line, 99);
 `;
 
 type State = {
-  uid?: number; live: string; installed?: string; paused?: boolean; pausedWhy?: string; quota?: boolean; quotaAfterWait?: boolean; unfinishedAfterWait?: boolean; liftPause?: boolean; foreignPause?: string;
+  uid?: number; live: string; installed?: string; paused?: boolean; pausedWhy?: string; quota?: boolean; quotaAfterWait?: boolean; unfinishedAfterWait?: boolean; liftPause?: boolean; statusFailAfterResume?: boolean; failStatusNth?: number; statusCalls?: number; unfinishedForCalls?: number; resumedOnce?: boolean; foreignPause?: string;
   unfinished?: boolean; pendingOutcome?: string; outcomeDelayMs?: number; installDelayMs?: number; deployDelayMs?: number; runner?: string; busyPolls?: number; busyKind?: string;
   guardPending?: boolean; liveAfterWait?: string; deployFails?: boolean; failOnce?: string[]; refs: Record<string, Record<string, string>>;
   commits: string[]; lineage: string[]; stoppedWhileBusy?: boolean; stoppedPaused?: boolean; startedPaused?: boolean; reloads?: number;
@@ -352,10 +357,10 @@ test('C1: an owner pause that replaced golive\'s during the wait is not resumed'
 test('C1: a quota pause that started during the wait is not cleared: golive\'s own pause stays, the last line says why', () => {
   const w = world(base({ busyPolls: 2, quotaAfterWait: true }));
   const r = w.run();
-  assert.equal(r.code, 0, r.err + r.out);
+  assert.equal(r.code, 5, r.err + r.out);
   assert.equal(has(w.log(), 'axion-evolve resume'), false); assert.equal(w.state().quota, true); assert.equal(w.state().paused, true);
   assert.match(r.out, /golive: 9: not resumed: a quota pause is active/);
-  assert.match(r.last, /PAUSED by golive and NOT resumed: a quota pause is active/);
+  assert.match(r.last, /golive's own pause was left in place.*\(exit 5\)\. Host: runner started; PAUSED by golive and NOT resumed: a quota pause is active/);
 });
 
 test('C1 on the exit-3-after-wait path: a foreign pause is not resumed either', () => {
@@ -462,12 +467,47 @@ test('I3: the overall GOLIVE_WAIT_S runs out while waiting for the outcome: exit
   assert.match(r.last, /\(exit 4\)\. Host: runner running \(untouched\); PAUSED by golive/);
 });
 
+// ---- fix round 2 ---------------------------------------------------------------------------------------------------------
+test('N1: a healthy Guard deploy (pending line AND UNFINISHED DEPLOY line, guard: deploying) is waited through at step 2 and in the wait', () => {
+  const w = world(base({ busyPolls: 6, busyKind: 'guard' }), { GOLIVE_WAIT_S: '30' });
+  const r = w.run();
+  assert.equal(r.code, 0, r.out);
+  assert.doesNotMatch(r.out, /UNFINISHED/);
+  assert.equal(w.state().stoppedWhileBusy, false);
+  assert.deepEqual(sideEffects(w.log()).slice(0, 2), [`axion-evolve pause golive ${NEW.slice(0, 12)}`, 'systemctl stop axion-evolve']);
+});
+
+test('N1: a marker that shows for one read only (a deploy just ending) is not stale: step 2 reads twice', () => {
+  const w = world(base({ unfinishedForCalls: 1 }));
+  const r = w.run();
+  assert.equal(r.code, 0, r.out);
+  assert.doesNotMatch(r.out, /UNFINISHED/);
+});
+
+test('N2: the status is unreadable right after the outcome wait: golive does not pause over it and does not resume: exit 4', () => {
+  const w = world(base({ pendingOutcome: 'M-9', outcomeDelayMs: 300, statusFailAfterResume: true }), {}, [END_LIVE]);
+  const r = w.run();
+  assert.equal(r.code, 4, r.out);
+  assert.match(r.out, /golive: 4: cannot tell whether the runner is paused/);
+  assert.deepEqual(sideEffects(w.log()), [`axion-evolve pause golive ${NEW.slice(0, 12)}`, 'axion-evolve resume']);
+  assert.match(r.last, /\(exit 4\)\. Host: runner running \(untouched\); pause state unknown/);
+});
+
+test('exit 5 for golive\'s own pause left in place when the status is unreadable at step 9 (same end state as a failed resume)', () => {
+  const w = world(base({ failStatusNth: 3 })); // status calls: step 3, one idle poll, then step 9's resume_checked
+  const r = w.run();
+  assert.equal(r.code, 5, r.out);
+  assert.equal(has(w.log(), 'axion-evolve resume'), false);
+  assert.match(r.last, /golive's own pause was left in place.*\(exit 5\)\. Host: runner started; pause state unknown/);
+  assert.equal(w.state().live, NEW);
+});
+
 // ---- minors -------------------------------------------------------------------------------------------------------------
 test('M1: an UNFINISHED DEPLOY in axion-guard status before the pause: exit 4 at once, nothing changed', () => {
   const w = world(base({ unfinished: true }));
   const r = w.run();
   assert.equal(r.code, 4);
-  assert.match(r.out, /golive: 2: refused: axion-guard status shows an UNFINISHED DEPLOY; the owner must look/);
+  assert.match(r.out, /golive: 2: refused: axion-guard status shows an UNFINISHED DEPLOY while the Guard is idle.*the owner must look/);
   assert.equal(sideEffects(w.log()).length, 0);
 });
 
@@ -475,7 +515,7 @@ test('M1: an UNFINISHED DEPLOY that appears during the wait: exit 4 at once (sti
   const w = world(base({ busyPolls: 2, unfinishedAfterWait: true }), { GOLIVE_WAIT_S: '30' });
   const r = w.run();
   assert.equal(r.code, 4, r.out);
-  assert.match(r.out, /golive: 4: axion-guard status shows an UNFINISHED DEPLOY/);
+  assert.match(r.out, /golive: 4: axion-guard status shows an UNFINISHED DEPLOY while the Guard is idle/);
   assert.equal(w.log().some((l) => l.startsWith('systemctl')), false); assert.equal(w.state().paused, true);
 });
 
