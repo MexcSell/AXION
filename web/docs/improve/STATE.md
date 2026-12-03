@@ -9,10 +9,11 @@
   (S7-R22). S7-R23: a cycle the usage limit refused before any bench work takes no daily slot.
 - Exit checks 1-6 passed 2026-12-02, 7 partly (3.4 h with ideas on; a real change meeting a bench run not seen on live) (one-off: A/A 5/14 + 6/14, M 3, v1 7/14, v3 6/14, v2 holdout 2/6; cycle 1 v4 5/14 refused,
   admitted; cycle 2 see the report). Evidence `web/docs/evolve/step7-evidence/` (collect.mjs is read-only, rerunnable).
-- **Open for the owner:** ideas were turned off for the exit check (`axion-evolve ideas --on`); TOKEN1 carries live chat AND all
+- Ideas back on 2026-12-03 ~00:10Z (owner). **Open for the owner:** TOKEN1 carries live chat AND all
   runner model work (second account, lower cap, or accept). Audit anchors not scheduled since 2026-11-24. GM context holds only
   the newest 40 missions.
-- Ledgers archived in `web/docs/evolve/ledgers/`. Next: step 8 (not designed yet).
+- Ledgers archived in `web/docs/evolve/ledgers/`. Next: step 8, a fair sequential judge (`web/docs/evolve/2026-12-03-step8-design.md`):
+  the traffic split was dropped (S8-R1); today's rule passes a 2-task-better child about 8% of the time.
 
 ## Evolution step 6 (outcome metrics and simulated users): live 2026-12-01 06:52Z (`b8e39881`), exit fixes live 2026-12-02 05:25Z (`2f30bfd2`), report `web/docs/evolve/step6-report.md`
 - After each engineer change goes live the runner measures new vs old on two copies of the live DB (from the Guard's pre-switch
