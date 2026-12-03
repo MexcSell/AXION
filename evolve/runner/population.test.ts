@@ -3,7 +3,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
   POPULATION, SEQUENTIAL, admit, budgetCheck, distance, drawParent, evictee, flips, mergeAA, membersOf, neighbours, nearDuplicate, nextMargin,
-  novelty, outcomeOf, paired, promoteCheck, quotaCourtesy, racedOut, textDistance, wordSet,
+  novelty, outcomeOf, paired, quotaCourtesy, racedOut, textDistance, wordSet,
   cycleBudget, finalCheck, meanOf, meanScore, oneDecimal, poolAggregates, rejudgeBudget, rejudgeQueue, repeatSubsetOf, sequentialDecision,
   sequentialStep, FULL_PURPOSES, SUBSET_PURPOSES,
 } from './population.ts';
@@ -229,50 +229,6 @@ test('paired: wins and losses over the active\'s keys', () => {
   // a task the child lacks counts as unsolved; a task only the child has is outside the pairing
   const child = new Map([['t0', true], ['extra', true]]);
   assert.deepEqual(paired(child, new Map([['t0', false], ['t1', true]])), { wins: 1, losses: 1 });
-});
-
-const side = (s: string, o: { holdout?: number; minutes?: number; trainTotal?: number } = {}) => ({
-  perTask: tasks(s), holdout: o.holdout, minutes: o.minutes ?? 10, trainTotal: o.trainTotal ?? s.length,
-});
-const act = (s: string, o: { holdout?: number; minutes?: number; trainTotal?: number } = {}) => ({
-  perTask: tasks(s), holdout: o.holdout ?? 3, minutes: o.minutes ?? 10, trainTotal: o.trainTotal ?? s.length,
-});
-
-test('promoteCheck: wins - losses >= margin', () => {
-  // child wins t0,t1,t2 (3), loses t3 (1): net 2
-  const ok = promoteCheck({ child: side('11101', { holdout: 3 }), active: act('00011'), margin: 2 });
-  assert.equal(ok.trainOk, true);
-  assert.equal(ok.promote, true);
-  assert.match(ok.reason, /3 wins/);
-  // wins 2 losses 1 against margin 2
-  const no = promoteCheck({ child: side('1101', { holdout: 3 }), active: act('0011'), margin: 2 });
-  assert.equal(no.trainOk, false);
-  assert.equal(no.promote, false);
-  assert.match(no.reason, /^refused/);
-  assert.equal(promoteCheck({ child: side('1101', { holdout: 3 }), active: act('0011'), margin: 1 }).promote, true);
-});
-
-test('promoteCheck: the holdout and the 1.5x minutes as in decide', () => {
-  const base = { child: side('1110', { holdout: 3, minutes: 15 }), active: act('0000', { holdout: 3, minutes: 10 }), margin: 2 };
-  assert.equal(promoteCheck(base).promote, true);
-  const noHold = promoteCheck({ ...base, child: { ...base.child, holdout: undefined } });
-  assert.deepEqual([noHold.promote, noHold.trainOk], [false, true]);
-  assert.match(noHold.reason, /no holdout/);
-  const worse = promoteCheck({ ...base, child: { ...base.child, holdout: 2 } });
-  assert.deepEqual([worse.promote, worse.trainOk], [false, true]);
-  assert.match(worse.reason, /holdout 2 vs the active's 3/);
-  const slow = promoteCheck({ ...base, child: { ...base.child, minutes: 15.1 } });
-  assert.deepEqual([slow.promote, slow.trainOk], [false, true]);
-  assert.match(slow.reason, /1\.5/);
-  // a holdout or minutes that is not a usable number never promotes
-  assert.equal(promoteCheck({ ...base, child: { ...base.child, minutes: Number.NaN } }).promote, false);
-  assert.equal(promoteCheck({ ...base, child: { ...base.child, holdout: 2.5 } }).promote, false);
-});
-
-test('promoteCheck: different train totals refuse', () => {
-  const r = promoteCheck({ child: side('1110', { holdout: 3, trainTotal: 12 }), active: act('0000', { trainTotal: 14 }), margin: 2 });
-  assert.deepEqual([r.promote, r.trainOk], [false, false]);
-  assert.match(r.reason, /not the same task set/);
 });
 
 test('admit: at most 2 behind', () => {

@@ -26,7 +26,7 @@ import { capGuidance, STRATEGY_HEADER } from './strategy.ts';
 import type { Strategy } from './strategy.ts';
 import { jsonObjects } from './prompts.ts';
 import type { WorkshopRun } from './workshop.ts';
-import { budgetCheck, POPULATION } from './population.ts';
+import { cycleBudget, POPULATION } from './population.ts';
 import { COURTESY_REASON, courtesyOf, isUsageLimitReason, onceADay, oneOffKnown, oneOffStep, stoppedToday } from './oneoff.ts';
 import type { OneOffResult } from './oneoff.ts';
 import { activeJoinsPool, afterScreen, beforeProposal, nearDuplicateReason } from './popcycle.ts';
@@ -604,7 +604,8 @@ export async function selfImproveTick(fx: RunnerEffects, _limits: Limits, config
   const courtesy = courtesyOf(h, now);
   if (courtesy !== null) return courtesySkip(fx, h, now, courtesy);
   // step 7 (C6): the population path only on an image that has its commands; otherwise the step 4 cycle, unchanged
-  if (config.population === true) return populationTick(fx, st, perDay, h, now);
+  // step 8 (rollout): the population path needs the sequential judge too (`sequential: true`); without it, it fails closed
+  if (config.population === true) return populationTick(fx, st, perDay, h, now, config.sequential === true);
   try {
     const mem = started.get(fx);
     const mine = mem && mem.day === dayOf(now) ? mem.n : 0;
@@ -634,25 +635,36 @@ async function courtesySkip(fx: RunnerEffects, h: HistoryEntry[], now: number, t
 /** final review F4: the population tick's fail-closed reason (a fixed text: no file content, no task) */
 export const TASK_SET_SKIP_REASON = 'the task set is not v2 or tasks-v1.json is missing';
 
-/** final review F4: the fail-closed skip; its `self-improve` line is written once per UTC day (it counts as the day's cycle in cyclesToday) */
-async function taskSetSkip(fx: RunnerEffects, h: HistoryEntry[], now: number): Promise<SelfImproveResult> {
+/**
+ * step 8 (the rollout, C6 pattern): an image whose `config` answers population: true but not sequential: true (a step 7 image after
+ * a Guard rollback: its strict schemas refuse `repeat`, `rejudge`, `runs` and `meanSolved`) fails closed (a fixed text)
+ */
+export const JUDGE_SKIP_REASON = 'the live image has no sequential judge (config sequential: true is missing)';
+
+/**
+ * final review F4 (step 8: also JUDGE_SKIP_REASON): the fail-closed skip; its `self-improve` line is written once per UTC day per
+ * reason (it counts as the day's cycle in cyclesToday)
+ */
+async function failClosed(fx: RunnerEffects, h: HistoryEntry[], now: number, reason: string): Promise<SelfImproveResult> {
   const today = (e: HistoryEntry) => typeof e.at === 'string' && e.at.slice(0, 10) === dayOf(now);
-  if (!h.some((e) => e.event === 'self-improve' && e.outcome === 'skipped' && e.reason === TASK_SET_SKIP_REASON && today(e))) {
-    await fx.appendHistory({ event: 'self-improve', cycle: `s${stamp(now)}`, outcome: 'skipped', reason: TASK_SET_SKIP_REASON, by: AGENTS.gm })
+  if (!h.some((e) => e.event === 'self-improve' && e.outcome === 'skipped' && e.reason === reason && today(e))) {
+    await fx.appendHistory({ event: 'self-improve', cycle: `s${stamp(now)}`, outcome: 'skipped', reason, by: AGENTS.gm })
       .catch((e: unknown) => fx.log(`self-improve: the skipped line failed (${msg(e).slice(0, 200)})`));
   }
-  onceADay(fx, 'task-set-skip', `self-improve: skipped: ${TASK_SET_SKIP_REASON}`);
-  return { kind: 'self-improve', outcome: 'skipped', reason: TASK_SET_SKIP_REASON };
+  onceADay(fx, `fail-closed:${reason}`, `self-improve: skipped: ${reason}`);
+  return { kind: 'self-improve', outcome: 'skipped', reason };
 }
 
 /**
- * step 7 (design §6, S7-R12, S7-R17): the tick on an image with the population commands: a task set that is not v2, or no
- * tasks-v1.json, fails closed (final review F4: nothing else runs) → the active's pre-join → the cooling-off and every bench stop →
- * the one-off go-live work (oneoff.ts; one bench run per tick, never counted as the day's cycle) → once it is done: the day cap
- * → 2 stopped or failed cycle runs today wait for tomorrow → the weekly budget (`bench-usage`, recorded as a `budget` cycle line:
- * it uses the day's cycle) → the cycle. Task 4b replaces runCycle's internals with the population cycle. Never throws.
+ * step 7 (design §6, S7-R12, S7-R17): the tick on an image with the population commands: step 8: an image without the sequential
+ * judge (`sequential` not true) fails closed (nothing else runs, no CLI call) → a task set that is not v2, or no tasks-v1.json,
+ * fails closed (final review F4: nothing else runs) → the active's pre-join → the cooling-off and every bench stop → the one-off
+ * go-live work (oneoff.ts; one bench run per tick, never counted as the day's cycle) → once it is done: the day cap → 2 stopped or
+ * failed cycle runs today wait for tomorrow → the weekly budget (step 8, S8-R13: the week's minutes plus the cycle's 70-minute
+ * reserve within 240; `bench-usage`, recorded as a `budget` cycle line: it uses the day's cycle) → the cycle. Never throws.
  */
-async function populationTick(fx: RunnerEffects, st: DbSettings, perDay: number, h: HistoryEntry[], now: number): Promise<SelfImproveResult | null> {
+async function populationTick(fx: RunnerEffects, st: DbSettings, perDay: number, h: HistoryEntry[], now: number, sequential: boolean): Promise<SelfImproveResult | null> {
+  if (!sequential) return failClosed(fx, h, now, JUDGE_SKIP_REASON);
   let set: BenchTaskSet;
   let key = '';
   let known: ReturnType<typeof oneOffKnown> = null;
@@ -661,7 +673,7 @@ async function populationTick(fx: RunnerEffects, st: DbSettings, perDay: number,
     set = parseTaskSet(await fx.benchTasks());
     // final review F4: fail closed: the population runs only on the rebuilt v2 set with the v1 set kept beside it (S7-R9, S7-R14);
     // otherwise no one-off, no pre-join and no cycle: one `skipped` line per UTC day
-    if (set.version !== 2 || (await fx.benchTasksV1()) === null) return await taskSetSkip(fx, h, now);
+    if (set.version !== 2 || (await fx.benchTasksV1()) === null) return await failClosed(fx, h, now, TASK_SET_SKIP_REASON);
     // ruling 3: the active is always in the pool: checked at this process's first tick and after every rollback (the config's
     // lastRollbackAt changes), before the one-off step (a rowless active would reopen it) and before the cooling-off (at once)
     key = `${set.benchBase}|${String((st as Partial<DbSettings>).lastRollbackAt ?? '')}`;
@@ -692,7 +704,7 @@ async function populationTick(fx: RunnerEffects, st: DbSettings, perDay: number,
       onceADay(fx, 'cycle-wait', `self-improve: waits for tomorrow: ${stopped} cycle runs stopped or failed today (at most ${POPULATION.stoppedPerPurposePerDay}, S7-R12)`);
       return null;
     }
-    const why = budgetCheck({ ...(await fx.missions.benchUsage({ benchBase: set.benchBase })), oneOff: false });
+    const why = cycleBudget((await fx.missions.benchUsage({ benchBase: set.benchBase })).weekSeconds);
     started.set(fx, { day: dayOf(now), n: mine + 1 });
     if (why !== null) {
       await fx.appendHistory({ event: 'self-improve', cycle: `s${stamp(now)}`, outcome: 'budget', reason: why, by: AGENTS.gm })
@@ -735,8 +747,8 @@ async function runCycle(fx: RunnerEffects, o: { dryRun: boolean; population?: bo
   const rec: Partial<Pick<HistoryEntry, 'evidenceSha256' | 'evidenceBytes' | 'removedPaths' | 'scrubbedFiles' | 'selection'>> = {};
   let version: number | undefined;
   let scores: CycleScores | undefined;
-  /** step 7: what popcycle.ts sets (the benched or the child's version, the aggregate scores) */
-  const popState: { version?: number; scores?: CycleScores } = {};
+  /** step 7: what popcycle.ts sets (the benched or the child's version, the aggregate scores; step 8: the repeat runs it started) */
+  const popState: { version?: number; scores?: CycleScores; repeatRuns?: number } = {};
   let dry: DryRun | undefined;
   let proposal: { engineerGuidance: string; rationale: string } | null = null;
   const end = async (outcome: SelfImproveOutcome, reason: string): Promise<CycleOut> => {
@@ -744,7 +756,8 @@ async function runCycle(fx: RunnerEffects, o: { dryRun: boolean; population?: bo
     if (version === undefined && popState.version !== undefined) version = popState.version;
     if (scores === undefined && popState.scores !== undefined) scores = popState.scores;
     if (!o.dryRun) {
-      await fx.appendHistory({ event: 'self-improve', cycle, outcome, reason: r, by: AGENTS.gm, ...rec, ...(version !== undefined ? { version } : {}), ...(scores ? { scores } : {}) })
+      await fx.appendHistory({ event: 'self-improve', cycle, outcome, reason: r, by: AGENTS.gm, ...rec, ...(version !== undefined ? { version } : {}), ...(scores ? { scores } : {}),
+        ...(popState.repeatRuns !== undefined ? { repeatRuns: popState.repeatRuns } : {}) })
         .catch((e: unknown) => fx.log(`self-improve ${cycle}: the history line failed (${red(msg(e)).slice(0, 200)})`));
     }
     fx.log(`self-improve ${cycle}: ${outcome}${version !== undefined ? ` v${version}` : ''} (${r.slice(0, 300)})`);

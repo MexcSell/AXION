@@ -1,6 +1,7 @@
 // Step 7 (Task 1): the pure population logic of the self-improvement runner: a pool of strategy texts, a parent drawn with a
-// novelty term, the near-duplicate refusal, racing, the paired promotion check, admission and eviction, the A/A margin and the
-// budget rules (design §5.3-§5.6, rulings S7-R15..R18). No I/O: every function takes its inputs and returns a value.
+// novelty term, the near-duplicate refusal, racing, admission and eviction, the A/A margin and the budget rules (design §5.3-§5.6,
+// rulings S7-R15..R18). Step 8: the mean score and the sequential decision replace the paired promotion check (S8-R3; `paired`
+// stays for the regressions count). No I/O: every function takes its inputs and returns a value.
 // Anti-gaming: a behaviour descriptor (per-task outcomes) lives only in these types, in memory; no function here puts one, a task
 // id or a per-task result into a returned `reason`. The reasons hold counts only.
 import { createHash } from 'node:crypto';
@@ -164,7 +165,7 @@ export function nearDuplicate(child: Set<string>, archive: Member[]): { version:
   return nearest && nearest.d < POPULATION.nearDuplicate - 1e-12 ? { version: nearest.version, distance: nearest.d } : null;
 }
 
-// ---- racing and promotion ----
+// ---- racing and the regressions count ----
 
 /**
  * S7-R16: the child can reach neither pool route nor promotion: even all `remaining` tasks solved leave it under
@@ -187,44 +188,7 @@ export function paired(child: Map<string, boolean>, active: Map<string, boolean>
   return { wins, losses };
 }
 
-const whole = (n: unknown): n is number => typeof n === 'number' && Number.isInteger(n) && n >= 0;
 const fmt = (m: number) => (Math.round(m * 10) / 10).toString();
-
-/**
- * §5.6: against the active on the same train tasks: paired wins − losses ≥ margin; then (as step 4's `decide`) a holdout at least
- * the active's and engineer minutes at most 1.5 × the active's. `trainOk` says whether the train part passed (the caller runs the
- * holdout only then). The reason holds counts only.
- */
-export function promoteCheck(o: {
-  child: { perTask: Map<string, boolean>; holdout?: number; minutes: number; trainTotal: number };
-  active: { perTask: Map<string, boolean>; holdout: number; minutes: number; trainTotal: number };
-  margin: number;
-}): { promote: boolean; trainOk: boolean; reason: string } {
-  const { child, active, margin } = o;
-  if (child.trainTotal !== active.trainTotal) {
-    return { promote: false, trainOk: false, reason: `refused: the train totals differ (${child.trainTotal} vs ${active.trainTotal}): not the same task set` };
-  }
-  const { wins, losses } = paired(child.perTask, active.perTask);
-  if (!Number.isFinite(margin) || wins - losses < margin) {
-    return { promote: false, trainOk: false, reason: `refused: ${wins} wins and ${losses} losses against the active (a net of ${margin} needed)` };
-  }
-  const train = `${wins} wins, ${losses} losses`;
-  if (child.holdout === undefined) return { promote: false, trainOk: true, reason: `refused: no holdout score (${train})` };
-  if (!whole(child.holdout) || !whole(active.holdout)) return { promote: false, trainOk: true, reason: 'refused: a holdout score is not a whole count' };
-  if (![child.minutes, active.minutes].every((m) => typeof m === 'number' && Number.isFinite(m) && m >= 0)) {
-    return { promote: false, trainOk: true, reason: 'refused: the engineer minutes are not usable' };
-  }
-  if (child.holdout < active.holdout) {
-    return { promote: false, trainOk: true, reason: `refused: holdout ${child.holdout} vs the active's ${active.holdout} (not worse needed)` };
-  }
-  if (!(child.minutes <= 1.5 * active.minutes)) {
-    return { promote: false, trainOk: true, reason: `refused: engineer ${fmt(child.minutes)} min vs the active's ${fmt(active.minutes)} min (at most 1.5×)` };
-  }
-  return {
-    promote: true, trainOk: true,
-    reason: `promoted: ${train}, holdout ${child.holdout} vs ${active.holdout}, engineer ${fmt(child.minutes)} vs ${fmt(active.minutes)} min`,
-  };
-}
 
 // ---- the pool ----
 
@@ -456,7 +420,7 @@ export function sequentialDecision(o: { k: 1 | 2 | 3; childMean: number; activeM
   return { step, d, reason };
 }
 
-/** §5.2 step 4 (promoteCheck's second half): the same holdout task set, a holdout not worse, engineer minutes at most 1.5 × the active's */
+/** §5.2 step 4 (step 7's promoteCheck's second half): the same holdout task set, a holdout not worse, engineer minutes at most 1.5 × the active's */
 export function finalCheck(o: {
   child: { holdout: number; holdoutTotal: number; minutes: number };
   active: { holdout: number; holdoutTotal: number; minutes: number };

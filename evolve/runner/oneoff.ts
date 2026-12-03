@@ -13,11 +13,13 @@
 // The cap branch runs once, also when the cap is crossed by the last seed run: it is over only once it joined the A/A's active
 // (oneOffOver, final review I1); its `ended` line is written once.
 // S7-R12: after 2 stopped (or failed) runs of one purpose in a UTC day (runner-history), that purpose waits for the next day.
+// Step 8 (S8-R2): a pool row's aggregates are the version's mean score over its runs (poolAggregates: fitness = mean / N, the
+// first run's count, runs, the mean), as the cycle writes them; the behaviour (novelty) stays step 7's (S8-R14).
 // Anti-gaming: per-task results are read here only to compute aggregates, flips and the novelty (population.ts); no history
 // line, population reason or log names a task. Everything goes through RunnerEffects; oneOffStep never throws.
 
-import { budgetCheck, flips, mergeAA, membersOf, nextMargin, novelty, outcomeOf, POPULATION, quotaCourtesy, wordSet } from './population.ts';
-import type { Member, TaskOutcome } from './population.ts';
+import { budgetCheck, flips, FULL_PURPOSES, meanScore, mergeAA, membersOf, nextMargin, novelty, oneDecimal, outcomeOf, POPULATION, poolAggregates, quotaCourtesy, wordSet } from './population.ts';
+import type { MeanScore, Member, TaskOutcome } from './population.ts';
 import { runBench } from './bench.ts';
 import type { BenchOutcome, BenchPurpose, BenchRunRow, BenchTaskSet } from './bench.ts';
 import type { HistoryEntry, RunnerEffects, WriteResult } from './loop.ts';
@@ -171,11 +173,24 @@ export const sameIds = (r: BenchRunRow, ids: string[]): boolean => {
   return got.every((x, i) => x === ids[i]);
 };
 
-/** the complete train runs (done, every train task judged) of `version` among `runs`, newest first */
+/**
+ * the complete train runs (done, every train task judged) of `version` among `runs`, newest first; step 8: of a full-set purpose
+ * only (a `repeat` or `rejudge` run that happens to cover every train task never stands in for a full run, §5.3)
+ */
 export function completeRuns(runs: BenchRunRow[], version: number, base: string, trainIds: string[]): BenchRunRow[] {
-  return membersOf(runs, base).filter((r) => r.strategyVersion === version && r.split === 'train' && r.state === 'done' && sameIds(r, trainIds))
+  return membersOf(runs, base).filter((r) => r.strategyVersion === version && r.split === 'train' && r.state === 'done' && (FULL_PURPOSES as readonly string[]).includes(r.purpose)
+    && sameIds(r, trainIds))
     .sort((a, b) => Date.parse(b.startedAt) - Date.parse(a.startedAt));
 }
+
+/** step 8: the mean score of one complete train run that is not read back (yet): its count over 1 run */
+export function runScore(trainIds: string[], r: { perTask: Map<string, boolean>; engineerSeconds: number; run?: string }): MeanScore {
+  const solved = trainIds.filter((id) => r.perTask.get(id) === true).length;
+  return { runs: 1, fullRuns: 1, repeatRuns: 0, rejudgeRuns: 0, mean: solved, firstSolved: solved, engineerSeconds: r.engineerSeconds, first: r.perTask, firstRun: r.run ?? '' };
+}
+
+/** step 8: "mean 2.5 over 2 runs" (counts only) */
+export const meanText = (ms: { mean: number; runs: number }): string => `mean ${ms.mean.toFixed(1)} over ${ms.runs} run${ms.runs === 1 ? '' : 's'}`;
 
 /**
  * a strategy's train result on a base from its complete runs (newest first): for the active (S7-R13, S7-R19) its two A/A runs merged,
@@ -294,6 +309,8 @@ export async function oneOffStep(fx: RunnerEffects, set: BenchTaskSet): Promise<
     const activeRuns = await runsOf(active.version);
     const aa = activeRuns.filter((r) => r.purpose === 'aa').slice(0, 2);
     const activeScore = (): Score | null => trainScoreOf(activeRuns, true);
+    /** step 8: a version's mean score from its complete runs here */
+    const meanOfRuns = (v: number, rs: BenchRunRow[]): MeanScore | null => meanScore(rs, { version: v, benchBase: base, trainIds });
 
     /** the margin from the two A/A runs' flips (raise-only, S7-R13), or M = 3 when the cap ended the A/A (S7-R17) */
     const writeMargin = async (f: number | null): Promise<boolean> => {
@@ -328,16 +345,14 @@ export async function oneOffStep(fx: RunnerEffects, set: BenchTaskSet): Promise<
       return Number.isFinite(n) ? Math.min(1, Math.max(0, n)) : null;
     };
 
-    /** a pool join with the aggregates (fitness = solved / N) and the novelty; true when the CLI took it */
-    const join = async (version: number, score: Score | null, reason: string): Promise<boolean> => {
+    /** a pool join with the aggregates (step 8: poolAggregates of the mean score, fitness = mean / N) and the novelty (the behaviour); true when the CLI took it */
+    const join = async (version: number, score: Score | null, ms: MeanScore | null, reason: string): Promise<boolean> => {
       const body: PopulationSetBody = { benchBase: base, version, inPool: true, reason: red(reason).slice(0, 300) || 'one-off' };
       let solved: number | undefined;
-      if (score) {
-        solved = trainIds.filter((id) => score.perTask.get(id) === true).length;
-        body.fitness = solved / N;
-        body.trainSolved = solved;
-        body.trainTotal = N;
-        body.engineerSeconds = Math.max(0, Math.round(score.engineerSeconds));
+      if (score && ms) {
+        const a = poolAggregates(ms, N);
+        solved = a.trainSolved;
+        Object.assign(body, { ...a, engineerSeconds: Math.max(0, a.engineerSeconds) });
         const nv = await noveltyOf(version, score);
         if (nv !== null) body.novelty = nv;
       }
@@ -346,13 +361,14 @@ export async function oneOffStep(fx: RunnerEffects, set: BenchTaskSet): Promise<
       members.push({ version, inPool: true, joinedAt: new Date(fx.now()).toISOString(), leftAt: null, leftReason: null, fitness: body.fitness ?? null,
         novelty: body.novelty ?? null, trainSolved: body.trainSolved ?? null, trainTotal: body.trainTotal ?? null, engineerSeconds: body.engineerSeconds ?? 0,
         runs: body.runs ?? null, meanSolved: body.meanSolved ?? null, rejudgedAt: null, rejudgeReason: null });
-      await line({ outcome: 'joined', version, ...(solved !== undefined ? { solved, total: N } : {}), reason: body.reason });
-      log(`v${version} joined the pool (${solved !== undefined ? `train ${solved}/${N}` : 'no train result'})`);
+      const scored = solved !== undefined && body.runs !== undefined && body.meanSolved !== undefined ? { runs: body.runs, mean: body.meanSolved } : null;
+      await line({ outcome: 'joined', version, ...(scored ? { solved, total: N, runs: scored.runs, mean: oneDecimal(scored.mean) } : {}), reason: body.reason });
+      log(`v${version} joined the pool (${scored ? meanText(scored) : 'no train result'})`);
       return true;
     };
     const joinActive = async (why: string): Promise<boolean> => {
       const s = activeScore();
-      return join(active.version, s, `one-off: the active strategy, ${s ? s.how : 'no train result on this base yet'}${why}`);
+      return join(active.version, s, meanOfRuns(active.version, activeRuns), `one-off: the active strategy, ${s ? s.how : 'no train result on this base yet'}${why}`);
     };
     /** S7-R12: a purpose with 2 stopped or failed runs today waits for the next day */
     const waits = (p: BenchPurpose): boolean => {
@@ -394,7 +410,7 @@ export async function oneOffStep(fx: RunnerEffects, set: BenchTaskSet): Promise<
       for (const t of targets) {
         if (has(t.version)) continue;
         const rs = await runsOf(t.version);
-        if (rs.length > 0) await join(t.version, scoreOfRun(rs[0], 'seeded before the one-off cap'), `one-off seeding: v${t.version}, its train run on this base`);
+        if (rs.length > 0) await join(t.version, scoreOfRun(rs[0], 'seeded before the one-off cap'), meanOfRuns(t.version, rs), `one-off seeding: v${t.version}, its train run on this base`);
       }
       if (!has(active.version) && !(await joinActive(' (the one-off cap ended the work)'))) return 'skipped';
       await line({ outcome: 'ended', reason: red(`the one-off work ended at its cap: ${over}; versions not seeded stay out of the pool`).slice(0, 300) });
@@ -417,7 +433,7 @@ export async function oneOffStep(fx: RunnerEffects, set: BenchTaskSet): Promise<
       if (has(t.version)) continue;
       const rs = await runsOf(t.version);
       if (rs.length > 0) {
-        if (!(await join(t.version, scoreOfRun(rs[0], 'its train run'), `one-off seeding: v${t.version}, its train run on this base`))) return 'skipped';
+        if (!(await join(t.version, scoreOfRun(rs[0], 'its train run'), meanOfRuns(t.version, rs), `one-off seeding: v${t.version}, its train run on this base`))) return 'skipped';
         continue;
       }
       if (waits('seed')) return 'skipped';
@@ -426,10 +442,10 @@ export async function oneOffStep(fx: RunnerEffects, set: BenchTaskSet): Promise<
       const score: Score = { perTask: r.perTask, behaviour: new Map(), engineerSeconds: r.engineerSeconds, how: 'its seeding run' };
       // the run's per-task outcomes for the behaviour (read back: runBench returns solved/unsolved only)
       cache.delete(t.version);
-      const back = (await runsOf(t.version))[0];
-      if (back) score.behaviour = behaviourOfRun(back);
+      const back = await runsOf(t.version);
+      if (back[0]) score.behaviour = behaviourOfRun(back[0]);
       else score.behaviour = new Map([...r.perTask].map(([id, ok]) => [id, ok ? 'solved' : 'other']));
-      await join(t.version, score, `one-off seeding: v${t.version}, a train run on this base`);
+      await join(t.version, score, meanOfRuns(t.version, back) ?? runScore(trainIds, r), `one-off seeding: v${t.version}, a train run on this base`);
       return 'ran';
     }
 
