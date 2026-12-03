@@ -1,5 +1,5 @@
 import { AnimatePresence, motion } from 'motion/react';
-import { useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import {
   Target, Image as ImageIcon, Music, Film, FileText, FileType2, FileCode, X, Send, Users, Lock, Crown, UserCog, Bot, Activity, ArrowRight, Paperclip, Sparkles, Upload, File as FileIcon,
@@ -63,6 +63,11 @@ function MissionAdd({ close, props }: DialogComponentProps<{ text?: string; clon
   const pick = useRef<HTMLInputElement>(null);
   const taRef = useRef<HTMLTextAreaElement>(null);
   const empty = !text.trim() && files.length === 0;
+  // closed without adding: free the previews still attached (an added mission keeps its files' URLs)
+  const filesRef = useRef(files);
+  filesRef.current = files;
+  const added = useRef(false);
+  useEffect(() => () => { if (!added.current) for (const f of filesRef.current) if (f.url) URL.revokeObjectURL(f.url); }, []);
 
   const addFiles = (list: FileList | File[]) => {
     const arr = Array.from(list).map((f): MissionFile => {
@@ -88,6 +93,7 @@ function MissionAdd({ close, props }: DialogComponentProps<{ text?: string; clon
     window.setTimeout(async () => {
       try {
         const m = await add({ text, files, shared, ...(canImprove && improve ? { improve: true } : {}) }, me);
+        added.current = true;
         const appointed = AGENT_BY_ID[m.executorId ?? plan.executorId] ?? exec;
         toast({ tone: 'success', title: `${m.id} added`, body: `The General Manager is appointing ${appointed?.name ?? 'an executor'}, who will bring the agents.` });
         close();
@@ -139,7 +145,7 @@ function MissionAdd({ close, props }: DialogComponentProps<{ text?: string; clon
       <AnimatePresence initial={false}>
         {files.length > 0 && (
           <motion.div className="ma-files" initial={{ opacity: 0, height: 0 }} animate={{ opacity: 1, height: 'auto' }} exit={{ opacity: 0, height: 0 }}>
-            <AnimatePresence>{files.map((f) => <FileCard key={f.id} f={f} onRemove={() => setFiles(files.filter((x) => x.id !== f.id))} />)}</AnimatePresence>
+            <AnimatePresence>{files.map((f) => <FileCard key={f.id} f={f} onRemove={() => { if (f.url) URL.revokeObjectURL(f.url); setFiles(files.filter((x) => x.id !== f.id)); }} />)}</AnimatePresence>
           </motion.div>
         )}
       </AnimatePresence>

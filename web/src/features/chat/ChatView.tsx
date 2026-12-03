@@ -168,7 +168,8 @@ export function ChatComposer({ modes, initialMode, toName, draftKey, disabled, d
               <motion.span key={f.id} className="cf" layout initial={{ scale: .7, opacity: 0 }} animate={{ scale: 1, opacity: 1 }}>
                 {f.url && f.type.startsWith('image/') ? <img src={f.url} alt={f.name} /> : f.type.startsWith('audio/') ? <Music size={16} /> : f.type.startsWith('video/') ? <Film size={16} /> : <FileText size={16} />}
                 <span className="ellipsis">{f.name}</span>
-                <button aria-label={`Remove ${f.name}`} onClick={() => setFiles(files.filter((x) => x.id !== f.id))}><X size={11} /></button>
+                {/* removed before sending: free its preview (a sent file's URL is handed to the message and kept) */}
+                <button aria-label={`Remove ${f.name}`} onClick={() => { if (f.url) URL.revokeObjectURL(f.url); setFiles(files.filter((x) => x.id !== f.id)); }}><X size={11} /></button>
               </motion.span>
             ))}
           </motion.div>
