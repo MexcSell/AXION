@@ -4,6 +4,7 @@ import { Crown, Dna, Dices, GitBranch, RefreshCw, Sparkles, Sprout, TriangleAler
 import { HelpTrigger } from '@/components/ui/HelpTrigger';
 import { LiveStatus } from '@/components/ui/LiveStatus';
 import { cx } from '@/lib/format';
+import { EVOLVE_SEQUENTIAL_PASS3 } from '@contracts';
 import type { PopulationDto, PopulationMemberDto, SelectionDto, StrategyState } from '@contracts';
 import { STATE } from './StrategyPanel';
 
@@ -11,7 +12,7 @@ import { STATE } from './StrategyPanel';
  * Evolution step 7 (Task 5): the Population card of the Strategy section (design §5.8): the pool as chips (version, fitness x/N, novelty, a
  * crown on the active, the live counts of step 6 as small text), the lineage tree (parent → child; refused versions out of the pool as faded
  * leaves; the rest of the archive behind "Show all"), the last parent draw (the weights as a thin stacked bar, the pick highlighted, the
- * seed) and the promotion margin M with the "saturated" note (S7-R13). Display only; aggregates only (the API carries no per-task data).
+ * seed) and the A/A margin M (recorded only since step 8) with the "no child can pass" note (S8-R12, S8-R15: chips show the mean over the runs). Display only; aggregates only (the API carries no per-task data).
  * Protected (evolve/protected.txt: web/src/features/evolution/**): an agent must not hide the pool or a draw.
  */
 
@@ -20,13 +21,26 @@ export const REFUSED_LEAVES = 3;
 
 export interface LineageNode { version: number; parent: number | null; state: StrategyState; inPool: boolean; faded: boolean; active: boolean }
 
-/** S7-R13: the active's unsolved train tasks on this base, and whether the margin is more than that (no promotion possible). */
-export function saturation(d: PopulationDto): { margin: number; unsolved: number; saturated: boolean } | null {
+/**
+ * S8-R15: a member's score on this bench base: its mean train tasks solved over its `runs` (step 8), else (an older row) its first run's
+ * `trainSolved` over 1 run, else null (unscored). Counts and means only (anti-gaming).
+ */
+export function memberScore(m: PopulationMemberDto): { mean: number; runs: number } | null {
+  if (m.meanSolved != null && m.runs != null) return { mean: m.meanSolved, runs: m.runs };
+  if (m.trainSolved != null) return { mean: m.trainSolved, runs: 1 };
+  return null;
+}
+
+/**
+ * S8-R12 (was S7-R13): "saturated" = the sequential rule's last bar can no longer be reached: the active's mean is within 4/3 of N, so no
+ * child can pass (its third-run lead must be at least 4/3 over the active's mean) until the task set changes.
+ */
+export function saturation(d: PopulationDto): { mean: number; total: number; saturated: boolean } | null {
   const active = d.lineage.find((l) => l.state === 'active')?.version;
   const m = d.members.find((x) => x.version === active);
-  if (d.margin == null || !m || m.trainSolved == null || m.trainTotal == null) return null;
-  const unsolved = Math.max(0, m.trainTotal - m.trainSolved);
-  return { margin: d.margin, unsolved, saturated: d.margin > unsolved };
+  const sc = m ? memberScore(m) : null;
+  if (!m || !sc || m.trainTotal == null) return null;
+  return { mean: sc.mean, total: m.trainTotal, saturated: m.trainTotal - sc.mean < EVOLVE_SEQUENTIAL_PASS3 - 1e-9 };
 }
 
 /**
@@ -84,23 +98,33 @@ const DRAW_HUES = [205, 265, 38, 320, 175, 95];
 type Live = { built: number; kept: number; reverted: number };
 const liveText = (l: Live) => `${l.built} built · ${l.kept} kept · ${l.reverted} reverted`;
 
-/** One pool member: crown (the active), version, fitness x/N with a thin bar, novelty, and the live counts as small text. */
+const runsText = (k: number) => `${k} run${k === 1 ? '' : 's'}`;
+
+/**
+ * One pool member: crown (the active), version, its mean score x.x/N with a thin bar at mean/N and the number of runs behind it,
+ * novelty, and the live counts as small text. A re-judged member (S8-R11) is marked and its reason (counts only) is in the tooltip.
+ */
 function PoolChip({ m, active, live, i, reduce }: { m: PopulationMemberDto; active: boolean; live: Live; i: number; reduce: boolean }) {
-  const solved = m.trainSolved, total = m.trainTotal;
-  const fit = solved != null && total ? Math.max(0, Math.min(1, solved / total)) : 0;
+  const sc = memberScore(m), total = m.trainTotal;
+  const fit = sc && total ? Math.max(0, Math.min(1, sc.mean / total)) : 0;
+  const score = sc && total != null ? `${sc.mean.toFixed(1)}/${total}` : '—';
   return (
-    <motion.li className={cx('evo-pop-chip', active && 'active')} style={{ ['--h' as string]: active ? STATE.active.hue : 205 }} data-pool-chip={m.version} data-active={active ? '1' : undefined}
-      title={`v${m.version}${active ? ' (active)' : ''} · train ${solved ?? '—'}/${total ?? '—'} · novelty ${m.novelty != null ? m.novelty.toFixed(2) : '—'} · live changes: ${liveText(live)}`}
+    <motion.li className={cx('evo-pop-chip', active && 'active')} style={{ ['--h' as string]: active ? STATE.active.hue : 205 }} data-pool-chip={m.version} data-active={active ? '1' : undefined} data-rejudged={m.rejudgedAt ? '' : undefined}
+      title={`v${m.version}${active ? ' (active)' : ''} · mean ${score}${sc ? ` over ${runsText(sc.runs)}` : ''} · novelty ${m.novelty != null ? m.novelty.toFixed(2) : '—'} · live changes: ${liveText(live)}${m.rejudgedAt ? ` · re-judged: ${m.rejudgeReason ?? 'no reason recorded'}` : ''}`}
       initial={reduce ? false : { opacity: 0, y: 4 }} animate={{ opacity: 1, y: 0 }} transition={reduce ? { duration: 0 } : { delay: .05 + i * .05, duration: .3 }}>
       <span className="evo-pop-chip-l1">
         {active && <Crown size={12} className="evo-pop-crown" aria-label="active" data-crown="" />}
         <b className="tnum">v{m.version}</b>
-        <span className="evo-pop-fit tnum" title="Fitness: train tasks solved on this bench base">{solved != null && total != null ? `${solved}/${total}` : '—'}
+        <span className="evo-pop-fit tnum" data-mean={sc ? sc.mean.toFixed(1) : undefined} title="Mean score: train tasks solved on this bench base, averaged over its benchmark runs">{score}
           <span className="evo-ratio-bar" aria-hidden><motion.i initial={reduce ? false : { width: 0 }} animate={{ width: `${fit * 100}%` }} transition={reduce ? { duration: 0 } : { duration: .6, delay: .15 + i * .05 }} /></span>
         </span>
         <span className="evo-pop-nov tnum" title="Novelty (0–1): how different it is from its nearest neighbours"><Sparkles size={11} aria-hidden />{m.novelty != null ? m.novelty.toFixed(2) : '—'}</span>
       </span>
-      <span className="evo-pop-live dim tnum" data-live="" title="Live changes made with this version (step 6): built, kept and reverted by the outcome check">{liveText(live)}</span>
+      {/* line 2: the runs behind the mean (always visible), then the live counts (they truncate with an ellipsis; the tooltip has them whole) */}
+      <span style={{ display: 'flex', gap: 5, minWidth: 0 }}>
+        {sc && <span className="evo-pop-live dim tnum" style={{ flex: 'none' }} data-runs={sc.runs} title="Benchmark runs behind the mean">{runsText(sc.runs)} ·</span>}
+        <span className="evo-pop-live dim tnum" style={{ minWidth: 0 }} data-live="" title="Live changes made with this version (step 6): built, kept and reverted by the outcome check">{liveText(live)}</span>
+      </span>
     </motion.li>
   );
 }
@@ -131,7 +155,7 @@ function LineageTree({ nodes, d, live, reduce }: { nodes: LineageNode[]; d: Popu
           // final review F3: a version with a decision (any state but candidate) and no pool row is "not in the pool": it may have bench
           // results on this base (a refused child, a version the one-off did not seed); "not scored" only when nothing is known of it
           const tip = [`v${n.version}`, STATE[n.state]?.label ?? n.state, n.inPool ? 'in the pool' : m ? 'in the archive (left the pool' + (m.leftReason ? `: ${m.leftReason}` : '') + ')' : n.state !== 'candidate' || l ? 'not in the pool' : 'not scored on this bench base',
-            n.parent != null ? `from v${n.parent}` : 'a root', m?.trainSolved != null ? `train ${m.trainSolved}/${m.trainTotal}` : '', l ? `live: ${liveText(l)}` : ''].filter(Boolean).join(' · ');
+            n.parent != null ? `from v${n.parent}` : 'a root', m && memberScore(m) ? `mean ${memberScore(m)!.mean.toFixed(1)}/${m.trainTotal} over ${runsText(memberScore(m)!.runs)}` : '', l ? `live: ${liveText(l)}` : ''].filter(Boolean).join(' · ');
           return (
             <motion.g key={n.version} data-node={n.version} data-parent={n.parent ?? undefined} data-state={n.state} data-faded={n.faded ? '' : undefined} data-in-pool={n.inPool ? '' : undefined}
               className={cx('evo-pop-node', n.faded && 'faded', n.inPool && 'pool', n.active && 'active')} style={{ ['--h' as string]: hue }}
@@ -197,15 +221,15 @@ export function PopulationCard({ data, error, loading, onRetry }: { data: Popula
       <div className="row evo-strat-h">
         <Dna size={13} className="info" aria-hidden /><span>Population</span><HelpTrigger k="evolve.population" />
         {data && !empty && (
-          <span className="dim evo-pop-sub" data-margin="" title="The promotion margin M of this bench base: a child must solve at least M more train tasks than the active. It is raised from the A/A runs' flips.">
-            {data.margin != null ? <>margin M {data.margin}</> : <>margin not set yet</>} · {data.flips} A/A flip{data.flips === 1 ? '' : 's'}
+          <span className="dim evo-pop-sub" data-margin="" title="The margin M from the A/A runs' flips is still recorded, but M no longer decides: the sequential rule does (see the ? help).">
+            {data.flips} A/A flip{data.flips === 1 ? '' : 's'} · {data.margin != null ? <>M {data.margin} recorded</> : <>M not set yet</>}
           </span>
         )}
         {data?.benchBase && !empty && <span className="dim evo-pop-base" title={`Bench base ${data.benchBase}`}>· base <code>{data.benchBase.slice(0, 7)}</code></span>}
         <span className="spacer" />
         {sat?.saturated && (
-          <span className="chip evo-pop-sat" data-population-saturated="" title="No child can beat the active by the margin on so few unsolved train tasks: no promotion is possible on this bench base until the task set changes.">
-            <TriangleAlert size={12} aria-hidden />Saturated: M {sat.margin} &gt; {sat.unsolved} unsolved
+          <span className="chip evo-pop-sat" data-population-saturated="" title="A child needs a lead of at least 4/3 tasks over the active's mean after its third run, and the active's mean leaves less than that: no promotion is possible on this bench base until the task set changes.">
+            <TriangleAlert size={12} aria-hidden />No child can pass: the active's mean is within 4/3 of {sat.total}
           </span>
         )}
       </div>

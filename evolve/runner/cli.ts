@@ -43,8 +43,9 @@
 //                                         toward it); else prints why. Prints the result as one JSON line. Exit 0 ran, 1 refused/error/nothing ran, 4 busy
 //   axion-evolve self-improve --clear-courtesy   S7-R22: the owner ends the 24 h quota courtesy now (one runner-history line,
 //                                         population/courtesy-cleared); a later usage-limit error starts it again. Exit 0 (prints the reason)
-//   axion-evolve population               step 7 (Task 4b): the bench base, the promotion margin and its A/A flips, the pool (version,
-//                                         fitness x/N, novelty, joined), the archive count and the last draw (runner-history); reads only
+//   axion-evolve population               step 7 (Task 4b), step 8: the bench base, the judge (the sequential rule; the margin M and its A/A
+//                                         flips, recorded only), the pool (version, mean x/N over its runs, novelty, joined, a re-judge's
+//                                         reason), the re-judge's engineer minutes, the archive count and the last draw; reads only
 //   axion-evolve attacker --on | --off    step 5: Settings › Evolution's Attacker on/off from the host (the mission CLI's settings-set,
 //                                         as the first approved administrator; only when the live image knows the switch, C6); --on
 //                                         also starts the brake's window afresh (D4); prints the stored settings
@@ -89,6 +90,7 @@ import { capGuidance, SEED_STRATEGY } from './strategy.ts';
 import { benchStopReason, closeLeftoverBenchRuns, parseTaskSet, runBench } from './bench.ts';
 import { coolingOff, cyclesPerDay, cyclesToday, proposeDryRun, selfImproveTick } from './selfimprove.ts';
 import { COURTESY_CLEARED, COURTESY_CLEARED_REASON } from './oneoff.ts';
+import { POPULATION } from './population.ts';
 import type { HistoryEntry } from './loop.ts';
 import { ATTACKER_OFF, ATTACKER_ON, attackerState } from './attack.ts';
 import type { BenchOutcome, BenchSplit } from './bench.ts';
@@ -119,7 +121,7 @@ export const USAGE = `usage: axion-evolve <command>
   axion-evolve self-improve --on | --off   (Settings › Evolution: the self-improvement cycle on or off)
   axion-evolve self-improve --now       (one self-improvement tick now, when the day's cap allows; prints one JSON line)
   axion-evolve self-improve --clear-courtesy   (end the 24 h wait after a usage-limit error now; a new error starts it again)
-  axion-evolve population               (the bench base, the margin, the pool, the archive count and the last draw)
+  axion-evolve population               (the bench base, the judge, the pool with each member's mean over its runs, the re-judge minutes, the archive count and the last draw)
   axion-evolve attacker --on | --off    (Settings › Evolution: the Attacker on or off)
   axion-evolve outcomes --on | --off    (Settings › Evolution: the outcome check on or off)
   axion-evolve chat-check --on | --off | --now   (Settings › Evolution: the daily chat check on or off; --now runs it at once)
@@ -331,12 +333,21 @@ async function populationText(fx: RunnerEffects): Promise<{ code: number; text: 
   const h: HistoryEntry[] = await fx.readHistory().catch(() => [] as HistoryEntry[]);
   const last = [...h].reverse().find((e) => e.event === 'self-improve' && e.selection);
   const sel = last?.selection;
+  const usage = await fx.missions.benchUsage({ benchBase: base }).catch(() => null);
+  const rejudgeLine = usage ? `re-judge: ${(usage.rejudgeSeconds / 60).toFixed(1)} of ${POPULATION.rejudgeCapMin} engineer-minutes used on this base`
+    : 're-judge: not known (the live image does not report the re-judge minutes)';
   const lines = [
     `bench base: ${base} (task set v${set.version ?? 1}, built ${set.built || 'unknown'}; ${N} train tasks)`,
-    `margin: ${m.margin === null ? 'not set yet (the one-off work is not done)' : `${m.margin} (A/A flips ${m.flips})`}`,
+    `judge: sequential (+1 to continue after run 1; +2 passes after run 2, under +1 refused; +4/3 passes after run 3); `
+      + `${m.margin === null ? 'M not set yet (the one-off work is not done)' : `M ${m.margin} recorded (A/A flips ${m.flips})`}, no longer decides`,
     `pool (${pool.length} of 5):`,
-    ...(pool.length === 0 ? ['  (empty)'] : pool.map((r) => `  v${r.version}${r.version === active ? ' (active)' : ''}  fitness ${r.trainSolved === null || r.trainTotal === null ? '?' : `${r.trainSolved}/${r.trainTotal}`}`
-      + `  novelty ${r.novelty === null ? '?' : r.novelty.toFixed(2)}  joined ${r.joinedAt}`)),
+    // S8-R15: the mean over the runs; an older row (no runs, no mean) reads as its first run over 1 run. Counts and means only, never a task id
+    ...(pool.length === 0 ? ['  (empty)'] : pool.map((r) => {
+      const runs = r.runs ?? 1, mean = r.meanSolved ?? r.trainSolved;
+      return `  v${r.version}${r.version === active ? ' (active)' : ''}  mean ${mean === null ? '?' : mean.toFixed(1)}/${N} over ${runs} run${runs === 1 ? '' : 's'}`
+        + `  novelty ${r.novelty === null ? '?' : r.novelty.toFixed(2)}  joined ${r.joinedAt}${r.rejudgedAt && r.rejudgeReason ? `  re-judged: ${r.rejudgeReason.slice(0, 120)}` : ''}`;
+    })),
+    rejudgeLine,
     `archive: ${archive} strategies with a train run on this base`,
     sel ? `last draw: ${last!.at} (cycle ${last!.cycle ?? '?'}, seed ${sel.seed}): v${sel.chosen} chosen; weights ${sel.versions.map((v, i) => `v${v} ${(sel.weights[i] ?? 0).toFixed(2)}`).join(', ')}`
       : 'last draw: none yet',

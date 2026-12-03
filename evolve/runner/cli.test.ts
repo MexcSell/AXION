@@ -524,11 +524,16 @@ function popFx(o: { population?: boolean; history?: HistoryEntry[]; settings?: R
     async populationList() {
       calls.push('populationList');
       return [
-        { version: 2, inPool: true, joinedAt: '2026-11-20T10:00:00.000Z', leftAt: null, leftReason: null, fitness: 2 / 3, novelty: 0.4216, trainSolved: 2, trainTotal: 3, engineerSeconds: 120 },
-        { version: 5, inPool: true, joinedAt: '2026-11-26T10:00:00.000Z', leftAt: null, leftReason: null, fitness: 1 / 3, novelty: 0.9, trainSolved: 1, trainTotal: 3, engineerSeconds: 90 },
-        { version: 4, inPool: false, joinedAt: '2026-11-21T10:00:00.000Z', leftAt: '2026-11-26T10:00:00.000Z', leftReason: 'left', fitness: 0, novelty: 0.5, trainSolved: 0, trainTotal: 3, engineerSeconds: 30 },
+        // v2: two runs (mean 2.5 of 3) and a re-judge; v5: an older row (no runs, no mean: its first run over 1 run)
+        { version: 2, inPool: true, joinedAt: '2026-11-20T10:00:00.000Z', leftAt: null, leftReason: null, fitness: 2 / 3, novelty: 0.4216, trainSolved: 2, trainTotal: 3, engineerSeconds: 120,
+          runs: 2, meanSolved: 2.5, rejudgedAt: '2026-11-25T10:00:00.000Z', rejudgeReason: `re-judged on 2 more runs: mean ${'x'.repeat(200)}` },
+        { version: 5, inPool: true, joinedAt: '2026-11-26T10:00:00.000Z', leftAt: null, leftReason: null, fitness: 1 / 3, novelty: 0.9, trainSolved: 1, trainTotal: 3, engineerSeconds: 90,
+          runs: null, meanSolved: null, rejudgedAt: null, rejudgeReason: null },
+        { version: 4, inPool: false, joinedAt: '2026-11-21T10:00:00.000Z', leftAt: '2026-11-26T10:00:00.000Z', leftReason: 'left', fitness: 0, novelty: 0.5, trainSolved: 0, trainTotal: 3, engineerSeconds: 30,
+          runs: 1, meanSolved: 0, rejudgedAt: null, rejudgeReason: null },
       ];
     },
+    async benchUsage() { calls.push('benchUsage'); return { weekSeconds: 0, oneOffSeconds: 0, rejudgeSeconds: 1350 }; },
     async strategyActive() { return { version: 2, engineerGuidance: 'g', ideaGuidance: 'i' }; },
     async strategyList() { calls.push('strategyList'); return [6, 5, 4, 3, 2, 1].map((version) => ({ version, engineerGuidance: 'g', ideaGuidance: 'i', state: version === 2 ? 'active' : 'refused' })); },
     async benchResults(q: { strategyVersion: number }) {
@@ -550,7 +555,7 @@ test('step 7: parseArgs population and self-improve --now', () => {
   assert.match(USAGE, /self-improve --now/);
 });
 
-test('step 7: population prints the pool (base, margin and flips, members with fitness x/N, novelty and joined, the archive count, the last draw)', async () => {
+test("population prints each member's mean over its runs (an older row: its first run over 1 run), the judge line and the re-judge minutes", async () => {
   const draw: HistoryEntry = { at: '2026-11-27T09:00:00.000Z', event: 'self-improve', cycle: 's20261127090000', outcome: 'refused',
     selection: { versions: [2, 5], weights: [0.62, 0.38], seed: 's20261127090000', chosen: 5 } };
   const f = popFx({ history: [{ at: '2026-11-26T09:00:00.000Z', event: 'self-improve', cycle: 's20261126090000', outcome: 'refused', selection: { versions: [2], weights: [1], seed: 's20261126090000', chosen: 2 } }, draw] });
@@ -560,10 +565,15 @@ test('step 7: population prints the pool (base, margin and flips, members with f
   assert.equal(await main(['population'], deps), 0, err.join('\n'));
   const text = out.join('\n');
   assert.match(text, new RegExp(`bench base: ${BASE7}`));
-  assert.match(text, /margin: 3 \(A\/A flips 2\)/);
+  assert.ok(text.split('\n').includes('judge: sequential (+1 to continue after run 1; +2 passes after run 2, under +1 refused; +4/3 passes after run 3); M 3 recorded (A/A flips 2), no longer decides'), text);
+  assert.ok(!/^margin:/m.test(text), 'the old margin line is gone');
   assert.match(text, /pool \(2 of 5\):/);
-  assert.match(text, /v2 \(active\)\s+fitness 2\/3\s+novelty 0\.42\s+joined 2026-11-20T10:00:00\.000Z/);
-  assert.match(text, /v5\s+fitness 1\/3\s+novelty 0\.90\s+joined 2026-11-26T10:00:00\.000Z/);
+  assert.match(text, /^ {2}v2 \(active\) {2}mean 2\.5\/3 over 2 runs {2}novelty 0\.42 {2}joined 2026-11-20T10:00:00\.000Z {2}re-judged: re-judged on 2 more runs: mean x+$/m);
+  const rj = /re-judged: (.*)$/m.exec(text)![1]!;
+  assert.ok(rj.length <= 120, `the reason is cut to 120 characters (${rj.length})`);
+  assert.match(text, /^ {2}v5 {2}mean 1\.0\/3 over 1 run {2}novelty 0\.90 {2}joined 2026-11-26T10:00:00\.000Z$/m);
+  assert.ok(!/over 1 runs/.test(text) && !/v5 .*re-judged/.test(text));
+  assert.match(text, /^re-judge: 22\.5 of 60 engineer-minutes used on this base$/m);
   assert.ok(!/v4 .*fitness/.test(text), 'a member that left is not in the pool list');
   assert.match(text, /archive: 4 strategies with a train run on this base/);
   assert.match(text, /last draw: 2026-11-27T09:00:00\.000Z \(cycle s20261127090000, seed s20261127090000\): v5 chosen; weights v2 0\.62, v5 0\.38/);
@@ -572,6 +582,13 @@ test('step 7: population prints the pool (base, margin and flips, members with f
   assert.equal(await main(['population'], { ...deps, effects: () => g.fx }), 1);
   assert.match(err.at(-1)!, /older than step 7/);
   assert.deepEqual(g.calls, []);
+  // M not set yet: the judge line says so
+  const u = popFx();
+  (u.fx.missions as unknown as { benchMargin: () => Promise<unknown> }).benchMargin = async () => ({ margin: null, flips: 0 });
+  const out2: string[] = [];
+  assert.equal(await main(['population'], { ...deps, out: (s: string) => out2.push(s), effects: () => u.fx }), 0);
+  assert.match(out2.join('\n'), /\+4\/3 passes after run 3\); M not set yet \(the one-off work is not done\), no longer decides$/m);
+  assert.match(USAGE, /axion-evolve population .*mean.*runs/i);
 });
 
 test('S7-R22: self-improve --clear-courtesy writes one population/courtesy-cleared line (no quota text) and ends the courtesy', async () => {

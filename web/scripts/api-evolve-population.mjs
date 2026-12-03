@@ -2,18 +2,19 @@
 // the live counts per version). The Strategy section keeps its versions view by default (active · history · bench runs, so the strategy and
 // outcomes scripts see the same page); the "Population" switch in its header shows the card in the place of the history and the runs, at
 // the same fixed height. The e2e-only harness server/src/cli/e2e-strategy-fixture.ts (it refuses any database that is not axion_e2e*) seeds
-// the pool v1 (active, 7/12, novelty 0.62) and v3 (9/12, 0.41), v2 out of the pool (refused), margin 3 with 2 A/A flips and one draw
-// (seed e2e-cycle-1, v3 chosen); with the argument `saturated` the active's pool row is 10/12 (2 unsolved < margin 3). An administrator sees:
+// the pool v1 (active, mean 6.5/12 over 2 runs, novelty 0.62) and v3 (an older row: its first run, 9.0/12 over 1 run, 0.41, re-judged), v2 out
+// of the pool (refused), margin 3 with 2 A/A flips (recorded only: the sequential rule decides) and one draw (seed e2e-cycle-1, v3 chosen);
+// with the argument `saturated` the active's mean is 11 (12 - 11 < 4/3: no child can pass). An administrator sees:
 //  - before any bench run: the card's empty state "No population yet: it starts after the A/A runs";
-//  - the fixture: the pool chips (version, fitness x/N, novelty to 2 decimals, a crown on the active only, live counts as small text), the
+//  - the fixture: the pool chips (version, mean x.x/N and its runs, novelty to 2 decimals, a crown on the active only, live counts as small text), the
 //    lineage with one edge per child (v2 refused: a faded leaf), the last draw with the chosen version marked and the seed in mono, M and the
-//    flips, no "saturated" note; three ? helps; no entry animation under reduced motion; the page still fits 1440×900 with the full scorecard;
+//    flips as "M 3 recorded", no "No child can pass" note; three ? helps, the first one explains the sequential rule (+4/3); no task id in the section; no entry animation under reduced motion; the page still fits 1440×900 with the full scorecard;
 //  - a mocked worst case (5 in the pool, an archive, a long lineage, live counts, a saturated margin): the "Show all" toggle adds the archive,
 //    a decided version without a pool row reads "not in the pool" in its tooltip (a candidate: "not scored on this bench base"),
 //    every child keeps exactly one edge, and nothing in the card is clipped or scrolls at 1440×900;
 //  - a failed read: role=alert with Retry; no read before the click; the Retry click itself re-reads and the card recovers;
 //  - a 403 (the server's answer for anyone but an administrator): no switch, no card, no alert; a real member gets 403 and sees neither;
-//  - the fixture with `saturated`: the note "saturated" with the margin and the unsolved count.
+//  - the fixture with `saturated`: the note "No child can pass: the active's mean is within 4/3 of 12".
 // Run: ./scripts/api-e2e.sh api-evolve-population.mjs  (SHOT_DIR=<dir> also saves screenshots of the card)
 import { chromium } from 'playwright';
 import { execFileSync } from 'node:child_process';
@@ -79,10 +80,11 @@ const scoreRe = /\/api\/v1\/evolve\/scorecard(\?|$)/;
 const popRe = /\/api\/v1\/evolve\/population(\?|$)/;
 // the worst case the card must hold at 1440×900: a full pool (poolMax 5), two archive members, refused leaves, a candidate, 11 versions
 const ago = (h) => new Date(Date.now() - h * 3600_000).toISOString();
-const m = (version, inPool, solved, novelty, leftReason = null) => ({ version, inPool, joinedAt: ago(200 - version * 10), leftAt: inPool ? null : ago(20), leftReason, fitness: solved / 14, novelty, trainSolved: solved, trainTotal: 14, engineerSeconds: 1500 + version * 60 });
+const m = (version, inPool, solved, novelty, leftReason = null, more = {}) => ({ version, inPool, joinedAt: ago(200 - version * 10), leftAt: inPool ? null : ago(20), leftReason, fitness: solved / 14, novelty, trainSolved: solved, trainTotal: 14, engineerSeconds: 1500 + version * 60,
+  runs: null, meanSolved: null, rejudgedAt: null, rejudgeReason: null, ...more });
 const wide = {
   benchBase: 'c'.repeat(40), margin: 4, flips: 5,
-  members: [m(1, true, 11, 0.62), m(2, false, 9, 0.05, 'near duplicate of v1'), m(3, true, 12, 0.41), m(4, false, 8, 0.33, 'evicted: 2 behind the active'), m(5, true, 10, 0.57), m(6, true, 12, 0.38), m(7, true, 9, 0.71)],
+  members: [m(1, true, 11, 0.62, null, { runs: 3, meanSolved: 12.7 }), m(2, false, 9, 0.05, 'near duplicate of v1'), m(3, true, 12, 0.41), m(4, false, 8, 0.33, 'evicted: 2 behind the active'), m(5, true, 10, 0.57), m(6, true, 12, 0.38), m(7, true, 9, 0.71)],
   lineage: [
     { version: 1, parent: null, state: 'active' }, { version: 2, parent: 1, state: 'refused' }, { version: 3, parent: 1, state: 'retired' }, { version: 4, parent: 3, state: 'retired' },
     { version: 5, parent: 3, state: 'refused' }, { version: 6, parent: 4, state: 'refused' }, { version: 7, parent: 5, state: 'refused' }, { version: 8, parent: 1, state: 'refused' },
@@ -119,11 +121,19 @@ try {
   check('Population: the history and the bench runs make room for the card (same row)', !(await sec.locator('tr[data-version="1"]').isVisible().catch(() => false)) && (await sec.locator('[data-active-version="1"]').isVisible()));
   check('Pool: one chip per pool member (v1, v3), none for v2 (out of the pool)', (await card.locator('[data-pool-chip]').count()) === 2 && (await chip(1).count()) === 1 && (await chip(3).count()) === 1 && (await chip(2).count()) === 0, String(await card.locator('[data-pool-chip]').count()));
   check('Pool: the active v1 wears the crown, v3 does not', (await chip(1).locator('[data-crown]').count()) === 1 && (await chip(3).locator('[data-crown]').count()) === 0 && (await chip(1).getAttribute('data-active')) === '1');
-  check('Pool: v1 shows fitness 7/12 and novelty 0.62', /v1/.test(await text(chip(1))) && (await text(chip(1))).includes('7/12') && (await text(chip(1))).includes('0.62'), await text(chip(1)));
-  check('Pool: v3 shows fitness 9/12 and novelty 0.41', (await text(chip(3))).includes('9/12') && (await text(chip(3))).includes('0.41'), await text(chip(3)));
+  check('Pool: v1 shows its mean 6.5/12 over 2 runs and novelty 0.62', /v1/.test(await text(chip(1))) && (await text(chip(1))).includes('6.5/12') && /2 runs/.test(await text(chip(1))) && (await text(chip(1))).includes('0.62')
+    && (await chip(1).locator('[data-mean]').getAttribute('data-mean')) === '6.5' && (await chip(1).locator('[data-runs]').getAttribute('data-runs')) === '2', await text(chip(1)));
+  check('Pool: v3 (an older row) shows its first run 9.0/12 over 1 run (singular) and novelty 0.41', (await text(chip(3))).includes('9.0/12') && /1 run(?!s)/.test(await text(chip(3))) && (await text(chip(3))).includes('0.41')
+    && (await chip(3).locator('[data-runs]').getAttribute('data-runs')) === '1', await text(chip(3)));
+  check('Pool: the ratio bar of v1 is at mean/N (6.5/12 = 54 %)', await chip(1).locator('.evo-ratio-bar i').evaluate((e) => Math.abs(e.getBoundingClientRect().width / e.parentElement.getBoundingClientRect().width - 6.5 / 12) < 0.03).catch(() => false));
+  check('Pool: v3 carries data-rejudged with its reason in the tooltip, v1 does not', (await chip(3).getAttribute('data-rejudged')) !== null && (await chip(1).getAttribute('data-rejudged')) === null
+    && /re-judged: re-judged on 2 more runs/.test((await chip(3).getAttribute('title')) ?? '') && !/re-judged/.test((await chip(1).getAttribute('title')) ?? ''), (await chip(3).getAttribute('title')) ?? '');
   check('Pool: live counts as small text (0 built · 0 kept · 0 reverted)', /0 built\s*·\s*0 kept\s*·\s*0 reverted/.test(await text(chip(1).locator('[data-live]'))), await text(chip(1).locator('[data-live]')));
-  check('Population: the margin M 3 and its 2 A/A flips', /M\s*3/.test(await text(card.locator('[data-margin]'))) && /2 A\/A flips/.test(await text(card.locator('[data-margin]'))), await text(card.locator('[data-margin]')));
-  check('Population: not saturated (margin 3, 5 unsolved)', (await card.locator('[data-population-saturated]').count()) === 0);
+  check('Population: the header shows 2 A/A flips and M 3 recorded', /2 A\/A flips · M 3 recorded/.test(await text(card.locator('[data-margin]'))) && /no longer decides/.test((await card.locator('[data-margin]').getAttribute('title')) ?? ''), await text(card.locator('[data-margin]')));
+  check('Population: not saturated by default (the active\'s mean 6.5 of 12)', (await card.locator('[data-population-saturated]').count()) === 0);
+  // anti-gaming: the Strategy section (the card, the tooltips, the versions) names no task id of the fixture's runs (task-1 … task-12)
+  const secText = await sec.evaluate((e) => e.textContent + ' ' + [...e.querySelectorAll('[title]')].map((x) => x.getAttribute('title')).join(' ') + ' ' + [...e.querySelectorAll('title')].map((x) => x.textContent).join(' '));
+  check('Population: no task id in the Strategy section (text and tooltips)', !/task-\d+/.test(secText), (secText.match(/task-\d+/) ?? [''])[0]);
   const e1 = await edgeCheck().catch((e) => ({ ok: false, err: String(e) }));
   check('Lineage: 3 versions, one edge per child (1→2, 1→3)', e1.ok && e1.nodes === 3 && e1.edges === 2, JSON.stringify(e1));
   check('Lineage: v2 (refused, out of the pool) is a faded leaf; v1 and v3 are not faded', (await lineage.locator('[data-node="2"][data-faded]').count()) === 1 && (await lineage.locator('[data-node="1"][data-faded]').count()) === 0 && (await lineage.locator('[data-node="3"][data-faded]').count()) === 0);
@@ -134,6 +144,10 @@ try {
   const seed = draw.locator('[data-seed]');
   check('Last draw: the seed e2e-cycle-1 in mono', (await text(seed)) === 'e2e-cycle-1' && /mono/i.test(await seed.evaluate((e) => getComputedStyle(e).fontFamily)), `${await text(seed)} ${await seed.evaluate((e) => getComputedStyle(e).fontFamily).catch(() => '')}`);
   check('Last draw: the neighbours (v1)', /neighbours?\s*v1/i.test(await text(draw)), await text(draw));
+  const helpBtn = card.locator('[data-help-key="evolve.population"]');
+  await helpBtn.click().catch(() => {});
+  check('Population: the ? help explains the sequential rule (+4/3, mean over runs)', await until(async () => { const t = await p.locator('.help-pop').first().innerText({ timeout: 1000 }); return t.includes('+4/3') && t.includes('averaged over its benchmark runs'); }, 8000));
+  await p.keyboard.press('Escape'); await p.mouse.move(5, 5);
   check('Population: ? help on the card, the lineage and the draw', (await card.locator('[data-help-key="evolve.population"]').count()) === 1 && (await card.locator('[data-help-key="evolve.population.lineage"]').count()) === 1 && (await card.locator('[data-help-key="evolve.population.draw"]').count()) === 1);
   check('Fit (fixture, full scorecard): the page fits 1440×900 (main does not scroll)', (await fits()) <= 2, String(await fits()));
   const region = await p.evaluate(() => { const r = [...document.querySelectorAll('main .fit-scroll')].find((e) => e.offsetParent); return r ? r.scrollHeight - r.clientHeight : -1; });
@@ -152,7 +166,8 @@ try {
   check('Wide: the card is ready', await until(async () => (await ready.count()) === 1, 10000));
   check('Wide: 5 pool chips (v1, v3, v5, v6, v7), the crown on v1 only', (await card.locator('[data-pool-chip]').count()) === 5 && (await card.locator('[data-crown]').count()) >= 1 && (await card.locator('[data-pool-chip] [data-crown]').count()) === 1 && (await chip(1).locator('[data-crown]').count()) === 1, String(await card.locator('[data-pool-chip]').count()));
   check('Wide: v1 live counts 4 built · 3 kept · 1 reverted', /4 built\s*·\s*3 kept\s*·\s*1 reverted/.test(await text(chip(1).locator('[data-live]'))), await text(chip(1).locator('[data-live]')));
-  check('Wide: novelty to 2 decimals (v7 0.71)', (await text(chip(7))).includes('0.71') && (await text(chip(7))).includes('9/14'), await text(chip(7)));
+  check('Wide: novelty to 2 decimals (v7 0.71), an older row 9.0/14 over 1 run; v1 12.7/14 over 3 runs', (await text(chip(7))).includes('0.71') && (await text(chip(7))).includes('9.0/14') && /1 run(?!s)/.test(await text(chip(7)))
+    && (await text(chip(1))).includes('12.7/14') && /3 runs/.test(await text(chip(1))), `${await text(chip(7))} | ${await text(chip(1))}`);
   const w0 = await edgeCheck().catch((e) => ({ ok: false, err: String(e) }));
   check('Wide: the pool view has one edge per child and hides part of the lineage', w0.ok && w0.nodes > 0 && w0.nodes < 11, JSON.stringify(w0));
   check('Wide: the pool view keeps every pool member and its ancestors (v4 is v6\'s parent)', (await lineage.locator('[data-node]').evaluateAll((ns) => ns.map((n) => Number(n.getAttribute('data-node'))))).filter((v) => [1, 3, 4, 5, 6, 7].includes(v)).length === 6);
@@ -167,7 +182,8 @@ try {
   check('Wide: the tooltip of a candidate with no pool row (v11) says "not scored on this bench base"', /not scored on this bench base/.test(await tip(11)), await tip(11));
   check('Wide: refused versions out of the pool are faded (v2, v8, v9, v10), a refused pool member is not (v5)', (await lineage.locator('[data-faded]').evaluateAll((ns) => ns.map((n) => n.getAttribute('data-node')).sort().join(','))) === '10,2,8,9' && (await lineage.locator('[data-node="5"][data-faded]').count()) === 0,
     await lineage.locator('[data-faded]').evaluateAll((ns) => ns.map((n) => n.getAttribute('data-node')).join(',')).catch(() => ''));
-  check('Wide: saturated note (margin 4 > 3 unsolved of the active)', /saturated/i.test(await text(card.locator('[data-population-saturated]'))) && /4/.test(await text(card.locator('[data-population-saturated]'))) && /3 unsolved/.test(await text(card.locator('[data-population-saturated]'))), await text(card.locator('[data-population-saturated]')));
+  check('Wide: the note "No child can pass" (the active\'s mean 12.7 of 14, within 4/3)', /No child can pass: the active's mean is within 4\/3 of 14/.test(await text(card.locator('[data-population-saturated]'))), await text(card.locator('[data-population-saturated]')));
+  check('Wide: the header shows 5 A/A flips and M 4 recorded', /5 A\/A flips · M 4 recorded/.test(await text(card.locator('[data-margin]'))), await text(card.locator('[data-margin]')));
   check('Wide: the switch shows the saturated warning too', (await sw.locator('[data-population-saturated-dot]').count()) === 1);
   check('Wide: last draw marks v6 among 5 segments', (await draw.getAttribute('data-chosen')) === '6' && (await draw.locator('[data-draw-seg]').count()) === 5 && (await draw.locator('[data-draw-seg="6"][data-chosen]').count()) === 1);
   check('Wide: the long seed is shown whole (hover title) and inside the card', (await draw.locator('[data-seed]').getAttribute('title')) === 'cycle-2026-12-02T03:00:00Z-7f3a9c' && await within('[data-seed]'));
@@ -237,15 +253,15 @@ try {
   check('Member: no Population switch and no card', (await mp.locator('[data-population-switch]').count()) === 0 && (await mp.locator('[data-population]').count()) === 0);
   await mctx.close();
 
-  // 6. saturated (the fixture): margin 3 > the active's 2 unsolved train tasks
+  // 6. saturated (the fixture): the active's mean 11 of 12 is within 4/3 of N
   const sx = fixture('saturated');
-  check('the saturated fixture: the active solves 10/12', sx?.population?.activeSolved === 10 && sx?.population?.saturated === true, JSON.stringify(sx?.population));
+  check('the saturated fixture: the active\'s mean is 11 over 2 runs', sx?.population?.activeMean === 11 && sx?.population?.activeRuns === 2 && sx?.population?.saturated === true, JSON.stringify(sx?.population));
   await goto('/evolve?tab=scorecard');
   await openPopulation();
   check('Saturated: the card is ready', await until(async () => (await ready.count()) === 1, 10000));
   const sat = card.locator('[data-population-saturated]');
-  check('Saturated: the note says saturated with M 3 and 2 unsolved', /saturated/i.test(await text(sat)) && /3/.test(await text(sat)) && /2 unsolved/.test(await text(sat)), await text(sat));
-  check('Saturated: v1 shows 10/12', (await text(chip(1))).includes('10/12'), await text(chip(1)));
+  check('Saturated: the note reads "No child can pass" (data-population-saturated)', /No child can pass: the active's mean is within 4\/3 of 12/.test(await text(sat)), await text(sat));
+  check('Saturated: v1 shows 11.0/12 over 2 runs', (await text(chip(1))).includes('11.0/12') && /2 runs/.test(await text(chip(1))), await text(chip(1)));
   check('no page errors', errors.length === 0, errors.join(' | ').slice(0, 200));
 } catch (e) { check('script ran to the end', false, String(e.stack ?? e).split('\n').slice(0, 3).join(' | ')); }
 await b.close();
