@@ -62,9 +62,10 @@ if (me === 'axion-evolve') {
     const rows = fs.readFileSync(H, 'utf8').split('\\n').filter(Boolean).map((l) => JSON.parse(l));
     let i = -1; rows.forEach((r, k) => { if (r.event === 'end' && r.outcome === 'live') i = k; });
     const m = i >= 0 ? rows[i].mission : null;
-    if (!m || rows.slice(i + 1).some((r) => r.event === 'outcome' && r.mission === m)) say(JSON.stringify({ mission: null }) + '\\n');
+    if (st.outcomeNull || !m || rows.slice(i + 1).some((r) => r.event === 'outcome' && r.mission === m)) say(JSON.stringify({ mission: null }) + '\\n');
     const v = st.outcomeVerdict || 'kept';
     fs.appendFileSync(H, JSON.stringify({ at: 'x', event: 'outcome', mission: m, outcome: v }) + '\\n');
+    if (st.outcomeFailAfterLine) die('axion-evolve outcome --now: outcomes.jsonl: EIO', 1); /* the history line is written first */
     if (v === 'reverted') fs.appendFileSync(H, JSON.stringify({ at: 'x', event: 'outcome', mission: m, outcome: 'revert_filed', revertMission: 'M-70' }) + '\\n');
     say(JSON.stringify({ mission: m, outcome: v, ...(v === 'reverted' ? { revert: 'M-70' } : {}) }) + '\\n');
   }
@@ -110,7 +111,7 @@ die('fake: unexpected ' + line, 99);
 
 type State = {
   uid?: number; live: string; installed?: string; paused?: boolean; pausedWhy?: string; quota?: boolean; quotaAfterWait?: boolean; unfinishedAfterWait?: boolean; pendingAfterWait?: boolean; liftPause?: boolean; failStatusNth?: number; statusCalls?: number; unfinishedForCalls?: number; foreignPause?: string;
-  outcomeBusy?: number; outcomeOld?: boolean; outcomeExit?: number; outcomeVerdict?: string; outcomeCalls?: number; outcomePausedAt?: boolean[]; deployDoubleFault?: boolean;
+  outcomeBusy?: number; outcomeOld?: boolean; outcomeExit?: number; outcomeVerdict?: string; outcomeFailAfterLine?: boolean; outcomeNull?: boolean; outcomeCalls?: number; outcomePausedAt?: boolean[]; deployDoubleFault?: boolean;
   unfinished?: boolean; installDelayMs?: number; deployDelayMs?: number; runner?: string; busyPolls?: number; busyKind?: string;
   guardPending?: boolean; liveAfterWait?: string; deployFails?: boolean; failOnce?: string[]; refs: Record<string, Record<string, string>>;
   commits: string[]; lineage: string[]; stoppedWhileBusy?: boolean; stoppedPaused?: boolean; startedPaused?: boolean; reloads?: number;
@@ -542,6 +543,23 @@ test('I1: outcome --now refused (exit 1, e.g. the Settings pause): a warning wit
   const r = w.run();
   assert.equal(r.code, 0, r.out);
   assert.match(r.out, /golive: 4: WARNING: M-9 was not measured \(axion-evolve outcome --now exit 1: axion-evolve outcome --now: refused: paused in Settings › Evolution\); it goes unmeasured/);
+  assert.equal(w.state().live, NEW);
+});
+
+test('I1: outcome --now wrote a reverted line and then failed (exit 1): still exit 3 before step 6 (the history line is the truth)', () => {
+  const w = world(base({ outcomeVerdict: 'reverted', outcomeFailAfterLine: true }), {}, [END_LIVE]);
+  const r = w.run();
+  assert.equal(r.code, 3, r.out);
+  assert.doesNotMatch(historyOf(w), /revert_filed/, 'only the reverted line was written');
+  assert.deepEqual(sideEffects(w.log()), [PAUSE_LINE, 'axion-evolve resume']);
+  assert.match(r.last, /^golive: a revert was filed for M-9; let it land, then merge evolve\/main and run golive again \(exit 3\)/);
+});
+
+test('I1: outcome --now exit 0 with {mission: null} while M-9 still has no outcome line: a warning that it goes unmeasured, and golive goes on', () => {
+  const w = world(base({ outcomeNull: true }), {}, [END_LIVE]);
+  const r = w.run();
+  assert.equal(r.code, 0, r.out);
+  assert.match(r.out, /golive: 4: WARNING: M-9 still has no outcome line \(\{"mission":null\}\); it goes unmeasured/);
   assert.equal(w.state().live, NEW);
 });
 
