@@ -267,6 +267,7 @@ function fake(plan: Plan = {}) {
     async benchTasksV1() { return 'v1' in plan ? plan.v1 ?? null : popImage ? { ...SET(tasks), built: plan.built ?? BUILT } : null; },
     stopping: () => false,
     async paused() { return plan.paused?.() ?? null; },
+    async approveWaiting() { return null; },
     async quotaPause() { return quota; },
     async writeQuotaPause(until: number, reason: string) { calls.push('writeQuotaPause'); quota = { until, reason }; },
     async clearQuotaPause() { quota = null; },
@@ -1535,6 +1536,11 @@ test('S10-R7: a bench run stopped because a mission was claimable is not a stopp
   assert.equal(stoppedToday(ran('b1', 'aa', 'stopped', 1, CLAIM), 'aa', at), 1);
   assert.equal(stoppedToday(ran('b1', 'rejudge', 'stopped', 1, CLAIM), 'rejudge', at), 1);
   assert.equal(stoppedToday([...ran('b1', 'cycle', 'error', 1, 'bench-start failed'), ...ran('b2', 'cycle', 'stopped', 2, OTHER)], 'cycle', at), 2);
+  // S11-R2: a stop because an approve waits is not counted either (cycle runs); the one-off runs keep counting it
+  const WAIT = 'stopped before task 2 of 6: an approve is waiting: the runner yields the lock to it';
+  assert.equal(stoppedToday([...ran('b1', 'cycle', 'stopped', 1, WAIT), ...ran('b2', 'cycle', 'stopped', 2, OTHER)], 'cycle', at), 1);
+  assert.equal(stoppedToday([...ran('b1', 'repeat', 'stopped', 1, WAIT), ...ran('b2', 'cycle', 'stopped', 2, WAIT)], 'repeat', at), 0);
+  assert.equal(stoppedToday(ran('b1', 'aa', 'stopped', 1, WAIT), 'aa', at), 1);
   // two claimable stops today: the cycle still runs (nothing waits for tomorrow); two other stops hold it
   const g = fake({ active: V2, list: LIST, margin: { margin: 2, flips: 0 }, members: [MEMBER(2)], runs: AA2(),
     history: [...ran('b20261129010000-dddddd', 'cycle', 'stopped', 1, CLAIM), ...ran('b20261129020000-eeeeee', 'cycle', 'stopped', 2, CLAIM)] });

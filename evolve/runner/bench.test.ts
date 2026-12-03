@@ -7,7 +7,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
-import { benchStopReason, closeLeftoverBenchRuns, judgeArgs, MANUAL_BENCH_PER_DAY, MISSION_CLAIMABLE, parseTaskSet, runBench } from './bench.ts';
+import { APPROVE_WAITING, benchStopReason, closeLeftoverBenchRuns, judgeArgs, MANUAL_BENCH_PER_DAY, MISSION_CLAIMABLE, parseTaskSet, runBench } from './bench.ts';
 import { HANG_GUARD_MS } from './limits.ts';
 import { parseTestEnd } from './proof.ts';
 import type { BenchTask, GuardTestAnswer } from './bench.ts';
@@ -58,6 +58,8 @@ type Plan = {
   diffThrows?: boolean;
   typecheckRan?: boolean;
   paused?: (n: number) => string | null;
+  /** S11-R2: before the n-th stop check: is an approve waiting? */
+  approveWaiting?: (n: number) => boolean;
   revertRequests?: number;
   /** the Settings the CLI answers before the n-th claimable check (m1) */
   settings?: (n: number) => Partial<Omit<typeof SETTINGS, 'pauseReason'> & { pauseReason: string | null }>;
@@ -92,6 +94,7 @@ function fakeBench(plan: Plan = {}) {
     async killWorkers() { calls.push({ cmd: 'kill-workers' }); return []; },
     stopping: () => false,
     async paused() { return plan.paused?.(checks) ?? null; },
+    async approveWaiting() { return plan.approveWaiting?.(checks) ? { mission: 'M-1', pid: process.pid, since: new Date(now).toISOString() } : null; },
     async quotaPause() { return quota; },
     async writeQuotaPause(until: number, reason: string) { quota = { until, reason }; },
     async clearQuotaPause() { quota = null; },
@@ -221,6 +224,27 @@ test('S10-R8: the stop reason names "task i of n", never a task id; S10-R7: the 
   assert.ok(reason.includes(MISSION_CLAIMABLE), reason);
   const ids = results(f.calls).map((r) => String(r.taskId));
   assert.ok(ids.length > 0 && !ids.some((id) => reason.includes(id)), `no task id in: ${reason}`);
+});
+
+test('S11-R2: an approve waiting stops a bench between tasks ("task i of n", no task id, the APPROVE_WAITING phrase); before the start it is not started and takes no run', async () => {
+  const f = fakeBench({ approveWaiting: (n) => n >= 2 });
+  assert.deepEqual(await runBench(f.fx, { strategy: STRATEGY, split: 'train', purpose: 'cycle' }), { kind: 'stopped' });
+  const reason = String(f.history.at(-1)!.reason);
+  assert.match(reason, /^stopped before task \d+ of \d+: /);
+  assert.ok(reason.includes(APPROVE_WAITING), reason);
+  assert.ok(!/M-1/.test(reason), 'no mission id either');
+  assert.ok(results(f.calls).length > 0, 'it ran at least one task first');
+  const ids = results(f.calls).map((r) => String(r.taskId));
+  assert.ok(!ids.some((id) => reason.includes(id)), `no task id in: ${reason}`);
+  assert.deepEqual(ends(f.calls).map((e) => e.state), ['stopped']);
+  // a waiting approve at the start: not started, no bench-start, no run row
+  const g = fakeBench({ approveWaiting: () => true });
+  assert.match(String(await benchStopReason(g.fx, 'manual')), new RegExp(APPROVE_WAITING));
+  assert.deepEqual(await runBench(g.fx, { strategy: STRATEGY, split: 'train', purpose: 'manual' }), { kind: 'stopped' });
+  assert.ok(!g.calls.some((c) => c.cmd === 'bench-start'));
+  // no day cap exemption: a capped day does not hide it
+  const h = fakeBench({ approveWaiting: () => true, claimsToday: 500 });
+  assert.match(String(await benchStopReason(h.fx)), new RegExp(APPROVE_WAITING));
 });
 
 test('S10-R8/F1/F2 (final review): a quota pause reason, a stop reason, an error reason and the returned error text name "task i of n", never a task id of the fixture set', async () => {

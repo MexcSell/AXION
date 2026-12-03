@@ -464,6 +464,24 @@ export function parseEnvValues(text: string): string[] {
  * whose reason can carry a candidate's test output). Display only: the decision is the exit code plus the Guard's
  * history.jsonl record. null when the first JSON line is not a result.
  */
+/**
+ * S11-R2: the APPROVE-WAITING marker's content, or null when it does not count: unparsable, a pid that is dead (process.kill(pid, 0):
+ * ESRCH; EPERM is alive), `since` older than TIMING.approveMarkerMaxMs or more than 5 min ahead. Never throws.
+ */
+export function parseApproveMarker(text: string, now: number): { mission: string; pid: number; since: string } | null {
+  let v: Record<string, unknown>;
+  try { v = JSON.parse(text) as Record<string, unknown>; } catch { return null; }
+  if (v === null || typeof v !== 'object') return null;
+  const { mission, pid, since } = v;
+  if (typeof mission !== 'string' || !/^[A-Za-z0-9][A-Za-z0-9-]{0,40}$/.test(mission)) return null;
+  if (typeof pid !== 'number' || !Number.isInteger(pid) || pid <= 0) return null;
+  if (typeof since !== 'string') return null;
+  const t = Date.parse(since);
+  if (!Number.isFinite(t) || now - t > TIMING.approveMarkerMaxMs || t - now > 5 * 60_000) return null;
+  try { process.kill(pid, 0); } catch (e) { if ((e as NodeJS.ErrnoException).code !== 'EPERM') return null; }
+  return { mission, pid, since };
+}
+
 export function parseGuardResult(stdout: string): GuardResult | null {
   const first = stdout.split('\n').map((l) => l.trim()).find((l) => l.startsWith('{'));
   if (!first) return null;
@@ -1711,6 +1729,30 @@ export function makeEffects(o: EffectsOptions): RunnerEffects {
     },
     async clearQuotaPause() {
       await rm(P.quota, { force: true });
+    },
+
+    // ---- step 11 (S11-R2): the approve's waiting marker ----
+    async approveWaiting() {
+      let text: string;
+      try { text = await readFile(P.approveWaiting, 'utf8'); } catch { return null; }
+      const m = parseApproveMarker(text, Date.now());
+      if (m === null) await rm(P.approveWaiting, { force: true }).catch(() => {});
+      return m;
+    },
+    async markApproveWaiting(m) {
+      await mkdir(P.root, { recursive: true });
+      const tmp = `${P.approveWaiting}.${process.pid}.tmp`;
+      await writeFile(tmp, `${JSON.stringify({ mission: m.mission, pid: m.pid, since: m.since })}\n`, { mode: 0o600 });
+      await chmod(tmp, 0o600);
+      await rename(tmp, P.approveWaiting);
+    },
+    async clearApproveWaiting(pid) {
+      let text: string;
+      try { text = await readFile(P.approveWaiting, 'utf8'); } catch { return; }
+      let v: unknown;
+      try { v = JSON.parse(text); } catch { v = null; }
+      // a file naming another pid is another approve's; an unreadable one is left to the tick (it removes what does not count)
+      if ((v as { pid?: unknown } | null)?.pid === pid) await rm(P.approveWaiting, { force: true });
     },
 
     async readChurn() {

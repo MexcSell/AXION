@@ -9,7 +9,7 @@
 //   axion-evolve once --inject-defect     step 5 (S5-R10, P7): removes a line of the engineer's product code (one attempt); the
 //                                         attacker must find it; the change ends failed right after the attack (found: defect, else
 //                                         missed), never held or deployed. Refused while the Attacker is off. Never from `run`.
-//   axion-evolve approve <mission>        deploy the change held for the owner (Claude Code / the owner only)
+//   axion-evolve approve <mission> [--wait <min>]   deploy the change held for the owner (Claude Code / the owner only); waits for the runner lock (S11-R2)
 //   axion-evolve status                   PAUSED, the quota pause, locks, the limits in force, day count, rollback streak,
 //                                         blocked areas, the last history lines
 //   axion-evolve pause [reason…]          write PAUSED (a running change stops at its next step, `failed`); reason ≤ 200
@@ -115,7 +115,7 @@ export const USAGE = `usage: axion-evolve <command>
   axion-evolve once --inject-defect     (one change with a planted defect the attacker must find; a demo only; needs the Attacker on)
   axion-evolve once --inject-slowdown   (one change with a 1.5 s delay the outcome check must find; goes live, always reverted; needs the outcome check on)
   axion-evolve once --inject-chat-break (one change without the GM's company context; goes live, always reverted; needs the outcome check on and a persona run left today)
-  axion-evolve approve <mission>        (deploy the change held for the owner's approval)
+  axion-evolve approve <mission> [--wait <minutes>]   (deploy the change held for the owner's approval; waits for the runner lock, default 60, 0 = no wait, at most 240)
   axion-evolve status
   axion-evolve pause [reason…]
   axion-evolve pause --settings [reason…]   (the Settings › Evolution pause, from the host)
@@ -141,7 +141,7 @@ export const USAGE = `usage: axion-evolve <command>
 exit codes: 0 live/noop/done, 1 failed/refused/error, 2 usage, 3 needs the owner's approval, 4 busy, 5 nothing claimed (bench: stopped)`;
 
 export type Command =
-  | { cmd: 'help' } | { cmd: 'run' } | { cmd: 'once'; inject: boolean; vacuous?: true; defect?: true; outcomeDemo?: OutcomeDemo } | { cmd: 'approve'; mission: string }
+  | { cmd: 'help' } | { cmd: 'run' } | { cmd: 'once'; inject: boolean; vacuous?: true; defect?: true; outcomeDemo?: OutcomeDemo } | { cmd: 'approve'; mission: string; waitMin?: number }
   | { cmd: 'status' } | { cmd: 'pause'; reason: string; settings?: true } | { cmd: 'resume'; settings?: true } | { cmd: 'sweep' }
   | { cmd: 'file'; owner: string; text: string } | { cmd: 'ideas'; mode: 'dry-run' | 'on' | 'off' }
   | { cmd: 'strategy'; action: 'status' } | { cmd: 'strategy'; action: 'propose' } | { cmd: 'strategy'; action: 'rollback'; version: number }
@@ -156,6 +156,10 @@ export const PAUSE_REASON_MAX = 200;
 /** M6: the mission CLI's own cap (server CAPS.missionText) */
 export const FILE_TEXT_MAX = 20_000;
 const OWNER_RE = /^[^\s\-\p{Cc}][^\p{Cc}]{0,63}$/u;
+
+/** S11-R2: `approve --wait <minutes>`: the default and the most */
+export const APPROVE_WAIT_DEFAULT_MIN = 60;
+export const APPROVE_WAIT_MAX_MIN = 240;
 
 export class UsageError extends Error {}
 
@@ -175,9 +179,16 @@ export function parseArgs(argv: string[]): Command {
       if (rest[0] === '--inject-slowdown') return { cmd: 'once', inject: false, outcomeDemo: 'slowdown' };
       if (rest[0] === '--inject-chat-break') return { cmd: 'once', inject: false, outcomeDemo: 'chat-break' };
       return { cmd: 'once', inject: rest[0] === '--inject-failure' };
-    case 'approve':
-      if (rest.length !== 1) throw new UsageError('approve takes one mission id');
-      return { cmd: 'approve', mission: rest[0] };
+    case 'approve': {
+      // S11-R2: `approve <mission> [--wait <minutes>]`, 0..240 whole minutes (the CLI's default is APPROVE_WAIT_DEFAULT_MIN)
+      const i = rest.indexOf('--wait');
+      const ids = i < 0 ? rest : rest.filter((_, k) => k !== i && k !== i + 1);
+      if (ids.length !== 1 || ids[0].startsWith('--') || (i >= 0 && rest.indexOf('--wait', i + 1) >= 0)) throw new UsageError('approve takes one mission id and optionally --wait <minutes>');
+      if (i < 0) return { cmd: 'approve', mission: ids[0] };
+      const w = rest[i + 1];
+      if (w === undefined || !/^\d{1,3}$/.test(w) || Number(w) > APPROVE_WAIT_MAX_MIN) throw new UsageError(`approve: --wait takes whole minutes, 0 to ${APPROVE_WAIT_MAX_MIN}`);
+      return { cmd: 'approve', mission: ids[0], waitMin: Number(w) };
+    }
     case 'status': none(); return { cmd: 'status' };
     case 'pause': {
       const settings = rest[0] === '--settings';
@@ -526,6 +537,8 @@ export async function main(argv: string[], deps: MainDeps = {}): Promise<number>
       err(`axion-evolve: ${sig}: stopping after the current step; removing this runner's Workshop and typecheck containers (never the Guard)`);
       stopping = true;
       ac.abort();
+      // S11-R2: Ctrl-C ends an approve's wait at once: its marker goes now (the runner may run again); a second signal exits without the loop
+      if (c.cmd === 'approve') void fx.clearApproveWaiting(process.pid).catch(() => { /* a stale marker is removed by the next tick */ });
       // only this process's own workers: a process that does not hold runner.lock (waiting for it, or approve before it
       // got it) must not remove the containers of the runner that does
       if (!fx.holdsLock()) { err('axion-evolve: not holding runner.lock: no containers removed'); return; }
@@ -580,7 +593,7 @@ export async function main(argv: string[], deps: MainDeps = {}): Promise<number>
       return onceCode(r);
     }
     case 'approve': {
-      const r = await approve(fx, c.mission);
+      const r = await approve(fx, c.mission, { waitMs: (c.waitMin ?? APPROVE_WAIT_DEFAULT_MIN) * 60_000 });
       (r.code === 0 ? out : err)(`axion-evolve approve ${c.mission}: ${r.message}`);
       return r.code;
     }

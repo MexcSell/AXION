@@ -107,6 +107,10 @@ type Script = {
   halted: () => { halted: boolean; reason?: string };
   paused: () => string | null;
   lockFree: boolean;
+  /** S11-R2: the lock is busy while this answers true (called at each lock attempt); `lockFree: false` is busy for good */
+  lockBusy: () => boolean;
+  /** S11-R2: the APPROVE-WAITING marker the real effects would report as counting (live pid, fresh); null = none */
+  approveMarker: () => { mission: string; pid: number; since: string } | null;
   engineer: (o: { attempt: number; feedback?: string }) => EngineerResult;
   commit: (attempt: number) => string | null;
   /** `base` (Task 7): a revert's diffs are on the live commit (the revert) and on the target's parent (the target's own diff) */
@@ -223,6 +227,7 @@ function fake(s: Partial<Script> = {}) {
   let patchN = 0;
   let now = T0;
   let paused: string | null = null;
+  let marker: { mission: string; pid: number; since: string } | null = null;
   let progressN = 0;
   const engineerInputs: { attempt: number; feedback?: string; capMs?: number; guidance?: string; noEngineerLimit?: true }[] = [];
   const reviewerDiffs: string[] = [];
@@ -334,6 +339,9 @@ function fake(s: Partial<Script> = {}) {
     async paused() { return s.paused?.() ?? paused; },
     async writePaused(reason) { calls.push('writePaused'); paused = reason; },
     async clearPaused() { const was = paused !== null; paused = null; return was; },
+    async approveWaiting() { return marker ?? s.approveMarker?.() ?? null; },
+    async markApproveWaiting(m) { calls.push('markApprove'); marker = { ...m }; },
+    async clearApproveWaiting(pid) { calls.push('clearApprove'); if (marker?.pid === pid) marker = null; },
     async readHistory() { return history.map((e) => ({ ...e })); },
     async appendHistory(e) {
       if (e.event === 'end' && e.outcome === 'live' && e.mission && e.commit) wentLive.push({ mission: e.mission, commit: e.commit, at: new Date(now).toISOString() });
@@ -360,7 +368,7 @@ function fake(s: Partial<Script> = {}) {
     async injectChatBreak(o) { calls.push('injectChatBreak'); assert.equal(o.parent, shaOf(attemptNow)); return BREAK_SHA; },
     async lock() {
       calls.push('lock');
-      if (s.lockFree === false) return null;
+      if (s.lockFree === false || s.lockBusy?.()) return null;
       return async () => { calls.push('unlock'); };
     },
     async sweep() { calls.push('sweep'); return []; },
@@ -494,7 +502,7 @@ function fake(s: Partial<Script> = {}) {
   };
   const finish = () => writes.filter((w) => w.kind === 'finish');
   return { fx, calls, writes, history, refs, engineerInputs, reviewerDiffs, deployInputs, finish, isPaused: () => paused, ideaInputs, judgeInputs, filed, reviewerMissions,
-    churn, syncs, logs, guard, quota: () => quota, revertInputs, revertsFiled, strategyCalls, guardTests, siCalls, guardRollbacks, advance: (ms: number) => { now += ms; }, now: () => now,
+    churn, syncs, logs, guard, marker: () => marker, quota: () => quota, revertInputs, revertsFiled, strategyCalls, guardTests, siCalls, guardRollbacks, advance: (ms: number) => { now += ms; }, now: () => now,
     attackerInputs, planted, outcomes, measures, outcomeWrites, chatAlerts, nextOpts,
     /** the owner's Retry (or any re-queue): the mission is claimable again */
     requeue: (m: Mission) => { queue.push(m); } };
@@ -863,6 +871,62 @@ test('approve refuses (nothing deployed) when the ref moved, evolve/main moved, 
   assert.ok(!moved.calls.includes('approved') && !based.calls.includes('approved'), 'approved only after the checks');
   assert.equal((await approve(fake().fx, '../x')).code, 2);
   assert.equal((await approve(fake({ lockFree: false }).fx, 'M-1')).code, 4);
+});
+
+test('S11-R2: approve with the lock held and no wait: exit 4 as before, no marker; with a wait and the lock freed after 2 polls: marker up while waiting, then it proceeds and the marker is gone', async () => {
+  const held: HistoryEntry = { at: '2026-11-27T09:00:00Z', event: 'held', mission: 'M-1', attempt: 1, ref: 'incoming/evolve-M-1-a1', commit: shaOf(1), base: BASE };
+  const refs = { 'incoming/evolve-M-1-a1': shaOf(1) };
+  const none = fake({ history: [held], refs, lockFree: false });
+  assert.equal((await approve(none.fx, 'M-1')).code, 4);
+  assert.equal((await approve(none.fx, 'M-1', { waitMs: 0 })).code, 4);
+  assert.ok(!none.calls.includes('markApprove') && !none.calls.some((c) => c.startsWith('sleep:')));
+
+  let tries = 0;
+  let seen: unknown[] = [];
+  const f: ReturnType<typeof fake> = fake({ history: [held], refs, lockBusy: () => { seen.push(f.marker()); return ++tries <= 3; } });
+  const r = await approve(f.fx, 'M-1', { waitMs: 10 * 60_000 });
+  assert.equal(r.code, 0, r.message);
+  // the first attempt and two polls fail, the third poll gets it
+  assert.equal(tries, 4);
+  assert.deepEqual(f.calls.filter((c) => c.startsWith('sleep:')), ['sleep:5000', 'sleep:5000', 'sleep:5000']);
+  assert.equal((seen[1] as { mission: string; pid: number }).mission, 'M-1');
+  assert.equal((seen[1] as { pid: number }).pid, process.pid);
+  assert.equal(f.marker(), null, 'the marker is removed');
+  assert.ok(f.calls.indexOf('markApprove') < f.calls.indexOf('approved') && f.calls.indexOf('clearApprove') < f.calls.indexOf('approved'));
+  assert.ok(f.logs.some((l) => /waiting for the runner to finish its current step.*Ctrl-C leaves the change held/.test(l)));
+});
+
+test('S11-R2: approve whose lock is never freed: exit 4 "waited N min", the marker is removed, history unchanged, nothing written to the mission; a stop signal ends the wait too', async () => {
+  const held: HistoryEntry = { at: '2026-11-27T09:00:00Z', event: 'held', mission: 'M-1', attempt: 1, ref: 'incoming/evolve-M-1-a1', commit: shaOf(1), base: BASE };
+  const f = fake({ history: [held], refs: { 'incoming/evolve-M-1-a1': shaOf(1) }, lockFree: false });
+  const before = JSON.stringify(f.history);
+  const r = await approve(f.fx, 'M-1', { waitMs: 12 * 60_000 });
+  assert.equal(r.code, 4);
+  assert.match(r.message, /waited 12 min/);
+  assert.match(r.message, /stays held/);
+  assert.equal(f.marker(), null);
+  assert.equal(JSON.stringify(f.history), before);
+  assert.deepEqual(f.writes, []);
+  assert.ok(f.logs.filter((l) => /still waiting/.test(l)).length >= 1, 'a line every 5 minutes');
+  let polls = 0;
+  const g = fake({ history: [held], lockFree: false, stopping: () => ++polls > 3 });
+  const s = await approve(g.fx, 'M-1', { waitMs: 60 * 60_000 });
+  assert.equal(s.code, 4);
+  assert.match(s.message, /stopped while waiting/);
+  assert.equal(g.marker(), null);
+});
+
+test('S11-R2: a tick with a live approve marker yields before any claim, idea or cycle ("an approve of M-x is waiting"); the marker never authorizes anything (no deploy, no approval)', async () => {
+  const held: HistoryEntry = { at: '2026-11-27T09:00:00Z', event: 'held', mission: 'M-1', attempt: 1, ref: 'incoming/evolve-M-1-a1', commit: shaOf(1), base: BASE };
+  const f = fake({ history: [held], refs: { 'incoming/evolve-M-1-a1': shaOf(1) }, approveMarker: () => ({ mission: 'M-7', pid: process.pid, since: '2026-11-27T11:59:00.000Z' }) });
+  const r = await once(f.fx, { inject: false });
+  assert.deepEqual(r, { kind: 'halted', reason: 'an approve of M-7 is waiting' });
+  assert.ok(!f.calls.some((c) => c === 'claim' || c.startsWith('engineer') || c === 'deploy' || c === 'approved' || c.startsWith('export')), f.calls.join(','));
+  assert.deepEqual(f.writes, []);
+  assert.ok(!f.siCalls.includes('claimable'));
+  // no marker: the tick goes on and claims
+  const g = fake();
+  assert.equal((await once(g.fx, { inject: false })).kind, 'change');
 });
 
 test('startup reconciles a deploy a killed runner left running: the Guard\'s outcome finishes the mission before recover', async () => {

@@ -354,6 +354,14 @@ export interface RunnerEffects extends BenchEffects, SelfImproveEffects {
   paused(): Promise<string | null>;
   writePaused(reason: string): Promise<void>;
   clearPaused(): Promise<boolean>;
+  /**
+   * step 11 (S11-R2): APPROVE-WAITING in the runner root: an `axion-evolve approve` is waiting for the runner lock. null = none, or one that does
+   * not count (unreadable, a dead pid, older than 3 h; such a file is removed here). It only makes the runner idle; it never authorizes anything.
+   */
+  approveWaiting(): Promise<{ mission: string; pid: number; since: string } | null>;
+  markApproveWaiting(m: { mission: string; pid: number; since: string }): Promise<void>;
+  /** removes the marker only when it names `pid` (never another approve's) */
+  clearApproveWaiting(pid: number): Promise<void>;
   readHistory(): Promise<HistoryEntry[]>;
   appendHistory(e: Omit<HistoryEntry, 'at'>): Promise<void>;
   /** the runner lock (R24); null = another runner process (an approve) holds it */
@@ -1644,6 +1652,10 @@ async function tickBody(fx: RunnerEffects, inject: boolean, cadence: boolean, t:
   if (p !== null) return { kind: 'paused', reason: p.trim() };
   const q = await quotaReason(fx);
   if (q !== null) return { kind: 'paused', reason: q };
+  // step 11 (S11-R2): an `axion-evolve approve` waits for the runner lock: yield at once (runForever ticks again without sleeping after a
+  // change, so only this check, before any claim, idea or cycle, guarantees the approve the lock). The marker authorizes nothing.
+  const aw = await fx.approveWaiting();
+  if (aw !== null) return { kind: 'halted', reason: `an approve of ${aw.mission} is waiting` };
   if (s0.pending) return { kind: 'halted', reason: 'a Guard deploy of an earlier change still runs; it is settled once the Guard ends' };
   // M2: an unfinished Guard deploy (state.json `deploying`, e.g. a killed Guard): never claim on top of it
   const dep = await fx.guardDeploying();
@@ -1925,13 +1937,47 @@ export async function runForever(fx: RunnerEffects, o: { maxTicks?: number } = {
  * → Guard deploy --approve <sha> --approve-base <live> → end line → finish. Exit codes: 0 live, 1 refused/failed, 2 usage,
  * 3 needs owner, 4 busy (the runner lock, or the Guard: before `approved` nothing changes; a Guard still busy after the
  * 30 min wait puts the mission back to waiting and keeps the change held, M5).
+ * Step 11 (S11-R2): `o.waitMs` > 0 waits for the runner lock (retry every 5 s) with APPROVE-WAITING up, so the runner's tick yields and a bench
+ * stops between tasks; a lock still held at the end is exit 4 with nothing changed. The marker is removed when the wait ends, whatever the end.
  */
-export async function approve(fx: RunnerEffects, id: string): Promise<{ code: number; message: string }> {
+export async function approve(fx: RunnerEffects, id: string, o: { waitMs?: number } = {}): Promise<{ code: number; message: string }> {
   if (!ID_RE.test(id)) return { code: 2, message: `not a mission id: ${JSON.stringify(id)}` };
-  const release = await fx.lock();
+  let release = await fx.lock();
   if (!release) {
-    return { code: 4, message: 'the runner lock is held (a change, a self-improvement cycle or another approve is running; a cycle can hold it for hours: '
-      + '`axion-evolve pause` ends it between bench tasks); try again later' };
+    const waitMs = Math.max(0, o.waitMs ?? 0);
+    const busyText = 'the runner lock is held (a change, a self-improvement cycle or another approve is running; a cycle can hold it for hours: '
+      + '`axion-evolve pause` ends it between bench tasks); try again later';
+    if (waitMs === 0) return { code: 4, message: busyText };
+    // S11-R2: wait for the lock, with the marker up so the runner's tick yields and a bench stops between tasks. The marker is removed
+    // as soon as the wait ends (the lock held: no tick can run; or no lock: nothing to wait for); never left behind.
+    const start = fx.now();
+    const pid = process.pid;
+    let marked = false;
+    try {
+      await fx.markApproveWaiting({ mission: id, pid, since: new Date(start).toISOString() });
+      marked = true;
+    } catch (e) {
+      fx.log(`approve ${id}: the waiting marker was not written (${msg(e).slice(0, 160)}); waiting without it (the runner may not yield)`);
+    }
+    try {
+      fx.log(`approve ${id}: waiting for the runner to finish its current step (a cycle can take up to an hour; Ctrl-C leaves the change held)`);
+      let nextNote = start + TIMING.approveNoteMs;
+      while (!release) {
+        if (fx.stopping()) return { code: 4, message: `stopped while waiting for the runner lock; nothing changed, the change stays held; try again: axion-evolve approve ${id}` };
+        const left = start + waitMs - fx.now();
+        if (left <= 0) {
+          return { code: 4, message: `the runner lock is still held; waited ${Math.round((fx.now() - start) / 60_000)} min; nothing changed, the change stays held; try again: axion-evolve approve ${id}` };
+        }
+        await fx.sleep(Math.min(TIMING.approvePollMs, left));
+        release = await fx.lock();
+        if (!release && fx.now() >= nextNote) {
+          nextNote += TIMING.approveNoteMs;
+          fx.log(`approve ${id}: still waiting for the runner to finish its current step (${Math.round((fx.now() - start) / 60_000)} min so far; Ctrl-C leaves the change held)`);
+        }
+      }
+    } finally {
+      if (marked) await fx.clearApproveWaiting(pid).catch((e: unknown) => fx.log(`approve ${id}: the waiting marker was not removed (${msg(e).slice(0, 160)}); the next tick removes it once this process ends`));
+    }
   }
   /** I3/N2 (R41): a refused write or a finish that failed or was refused: settle and recover before the lock goes */
   let needSettle = false;

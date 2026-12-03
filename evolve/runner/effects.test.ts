@@ -454,6 +454,40 @@ test('paused / writePaused / clearPaused', async () => {
   assert.equal(await w.fx.paused(), null);
 });
 
+test('S11-R2: the approve marker: written 0600 in the runner root, read while its pid lives; a dead pid, an old or unparsable file is ignored and removed; clear removes only its own pid', async () => {
+  const w = world();
+  const file = join(w.root, 'APPROVE-WAITING');
+  const fresh = () => new Date().toISOString();
+  assert.equal(await w.fx.approveWaiting(), null);
+  await w.fx.markApproveWaiting({ mission: 'M-7', pid: process.pid, since: fresh() });
+  assert.equal(statSync(file).mode & 0o777, 0o600);
+  const m = await w.fx.approveWaiting();
+  assert.deepEqual({ mission: m?.mission, pid: m?.pid }, { mission: 'M-7', pid: process.pid });
+  // another pid's clear leaves it; its own removes it
+  await w.fx.clearApproveWaiting(process.pid + 1);
+  assert.ok(existsSync(file));
+  await w.fx.clearApproveWaiting(process.pid);
+  assert.ok(!existsSync(file));
+  // a dead pid (a process that has ended)
+  const dead = spawnSync(process.execPath, ['-e', 'process.stdout.write(String(process.pid))'], { encoding: 'utf8' });
+  await w.fx.markApproveWaiting({ mission: 'M-7', pid: Number(dead.stdout), since: fresh() });
+  assert.equal(await w.fx.approveWaiting(), null);
+  assert.ok(!existsSync(file), 'the stale file is removed');
+  // older than 3 h, though the pid lives
+  await w.fx.markApproveWaiting({ mission: 'M-7', pid: process.pid, since: new Date(Date.now() - 4 * 3_600_000).toISOString() });
+  assert.equal(await w.fx.approveWaiting(), null);
+  assert.ok(!existsSync(file));
+  // just under 3 h still counts
+  await w.fx.markApproveWaiting({ mission: 'M-7', pid: process.pid, since: new Date(Date.now() - 2.9 * 3_600_000).toISOString() });
+  assert.ok(await w.fx.approveWaiting());
+  // unparsable or malformed
+  for (const text of ['not json', '{"mission":"M-7"}', JSON.stringify({ mission: 'M 7;x', pid: process.pid, since: fresh() }), JSON.stringify({ mission: 'M-7', pid: process.pid, since: 'yesterday' })]) {
+    writeFileSync(file, text);
+    assert.equal(await w.fx.approveWaiting(), null, text);
+    assert.ok(!existsSync(file), text);
+  }
+});
+
 test('sweep: removes only the runner\'s own leftover containers and every change tree', async () => {
   const f = dockerFake((args) => (args[0] === 'ps'
     ? { code: 0, stdout: 'axion-front\naxion-blue\naxion-workshop-M-1-a1\naxion-evolve-tc-M-1-a1\naxion-evolve-cli-0a1b2c3d\naxion-egress\nother\n' }

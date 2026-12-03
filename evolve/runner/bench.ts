@@ -239,10 +239,12 @@ export const runIdAt = (now: number) => `b${new Date(now).toISOString().replace(
 
 /** S10-R7: the stop reason's phrase for "the loop could claim a mission now"; the stopped-runs rule (S7-R12) does not count such a stop */
 export const MISSION_CLAIMABLE = 'a mission is claimable';
+/** S11-R2: the stop reason's phrase for "an `axion-evolve approve` waits for the runner lock"; like MISSION_CLAIMABLE it is not counted as a stopped run */
+export const APPROVE_WAITING = 'an approve is waiting';
 
 /**
  * C7: why a bench must stop now, or null. A stop signal, PAUSED, the quota pause or a run halt (stopReason), the Settings ›
- * Evolution pause, self-improvement switched off (m1: a cycle's run only), or the loop could claim now: `claimable` while the day's claims are under the cap in force. Anything that
+ * Evolution pause, an approve waiting for the lock (S11-R2), self-improvement switched off (m1: a cycle's run only), or the loop could claim now: `claimable` while the day's claims are under the cap in force. Anything that
  * cannot be read is a stop (fail closed: a real change may wait). A thumbs-down revert request in `config` is NOT a stop: one
  * the runner cannot file stays listed (parked in memory only), and would stop every bench for good; a filed one is claimable.
  */
@@ -258,6 +260,9 @@ export async function benchStopReason(fx: RunnerEffects, purpose?: BenchPurpose)
     return `the Evolution settings cannot be read (${msg(e).slice(0, 160)})`;
   }
   if (cfg.settings?.paused) return `paused in Settings › Evolution: ${String(cfg.settings.pauseReason ?? 'no reason given').slice(0, 160)}`;
+  // S11-R2: an approve waits for the runner lock: stop between tasks (no day cap applies; the owner's approval comes first). Never names the mission.
+  // An unreadable marker is no marker (the effect never throws on a bad file; a throw is a stop, fail closed).
+  try { if ((await fx.approveWaiting()) !== null) return `${APPROVE_WAITING}: the runner yields the lock to it`; } catch (e) { return `the approve marker cannot be read (${msg(e).slice(0, 160)})`; }
   // m1: a cycle's run also stops when self-improvement is switched off (absent = off); a manual run does not need it on
   // step 7 (S7-R11): so do the one-off runs (aa, seed)
   if (purpose !== undefined && SELF_IMPROVE_PURPOSES.includes(purpose) && (cfg.settings as { selfImproveEnabled?: unknown } | null)?.selfImproveEnabled !== true) return 'self-improvement was switched off';

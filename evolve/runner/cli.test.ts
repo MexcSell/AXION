@@ -16,6 +16,14 @@ test('parseArgs: the commands; run takes nothing (never --inject-failure); once 
   assert.deepEqual(parseArgs(['once', '--inject-failure']), { cmd: 'once', inject: true });
   assert.deepEqual(parseArgs(['once', '--inject-vacuous']), { cmd: 'once', inject: false, vacuous: true });
   assert.deepEqual(parseArgs(['approve', 'M-12']), { cmd: 'approve', mission: 'M-12' });
+  // S11-R2: --wait <minutes>, 0..240, either side of the id
+  assert.deepEqual(parseArgs(['approve', 'M-1', '--wait', '0']), { cmd: 'approve', mission: 'M-1', waitMin: 0 });
+  assert.deepEqual(parseArgs(['approve', 'M-1', '--wait', '240']), { cmd: 'approve', mission: 'M-1', waitMin: 240 });
+  assert.deepEqual(parseArgs(['approve', '--wait', '5', 'M-1']), { cmd: 'approve', mission: 'M-1', waitMin: 5 });
+  for (const bad of [['approve', 'M-1', '--wait', '241'], ['approve', 'M-1', '--wait'], ['approve', 'M-1', '--wait', '-1'], ['approve', 'M-1', '--wait', '1.5'], ['approve', 'M-1', '--wait', 'x'],
+    ['approve', '--wait', '5'], ['approve', 'M-1', '--wait', '5', '--wait', '6'], ['approve', 'M-1', '--now']]) {
+    assert.throws(() => parseArgs(bad), UsageError, bad.join(' '));
+  }
   assert.deepEqual(parseArgs(['pause', 'owner', ' says  so']), { cmd: 'pause', reason: 'owner says so' });
   assert.deepEqual(parseArgs([]), { cmd: 'help' });
   assert.deepEqual(parseArgs(['sweep']), { cmd: 'sweep' });
@@ -53,6 +61,9 @@ function fakeFx(o: { config?: () => unknown; quota?: { until: number; reason: st
     async clearPaused() { const w = paused !== null; paused = null; return w; },
     async readHistory() { return hist; },
     async appendHistory(e: Omit<HistoryEntry, 'at'>) { hist.push({ at: '2026-11-27T00:00:00Z', ...e }); },
+    async approveWaiting() { return null; },
+    async markApproveWaiting() {},
+    async clearApproveWaiting() {},
     async guardBusy() { return false; },
     now: () => Date.parse('2026-11-27T12:00:00Z'),
     lockFree: false,

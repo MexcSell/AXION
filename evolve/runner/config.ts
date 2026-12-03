@@ -123,6 +123,10 @@ export const TIMING = {
   /** the Guard answered busy (exit 4): wait, then deploy again, for at most busyMaxMs */
   busyWaitMs: 60_000,
   busyMaxMs: 30 * 60_000,
+  /** step 11 (S11-R2): an approve waiting for the runner lock retries this often; its marker counts for this long (a dead pid never counts) */
+  approvePollMs: 5_000,
+  approveNoteMs: 5 * 60_000,
+  approveMarkerMaxMs: 3 * 60 * 60_000,
   /** while the Guard deploys: how often history.jsonl is read for step lines to mirror */
   mirrorMs: 3_000,
   /** at start: how long to wait for a Guard deploy a previous runner left running before reconciling it */
@@ -185,6 +189,8 @@ export type RunnerPaths = {
   guardCommitFile: string;
   /** step 3: <root>/QUOTA-PAUSE.json {until, reason}: the quota pause (B8); removed when it ends or by `axion-evolve resume` */
   quota: string;
+  /** step 11 (S11-R2): <root>/APPROVE-WAITING {mission, pid, since}: an `axion-evolve approve` waits for the runner lock; the runner yields (mode 600) */
+  approveWaiting: string;
   /** step 3: <root>/churn.jsonl: anti-churn entries (rejected, rolled back, reverted changes); append-only, never trimmed, mode 600 */
   churn: string;
   /** step 3: <root>/scorecard.json: the last scorecard payload the runner synced (host evidence), mode 600 */
@@ -211,6 +217,7 @@ export function runnerPaths(env: Record<string, string | undefined> = process.en
     guardLock: join(root, 'guard.lock'),
     guardCommitFile: join(root, 'guard', 'INSTALLED_COMMIT'),
     quota: join(root, 'QUOTA-PAUSE.json'),
+    approveWaiting: join(root, 'APPROVE-WAITING'),
     churn: join(root, 'churn.jsonl'),
     scorecard: join(root, 'scorecard.json'),
     outcomes: join(root, 'outcomes.jsonl'),
