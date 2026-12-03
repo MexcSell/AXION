@@ -15,7 +15,7 @@
 #     prints it and is waited through) on two reads -> exit 4, nothing changed
 #   3 axion-evolve status must be readable (else exit 2); remember whether the runner was already paused;
 #     axion-evolve pause "golive <sha12>" unless it was
-#   4 wait until the runner lock is free, the guard is idle and no deploy is in progress                  -> exit 4 (still paused)
+#   4 wait until the runner lock is free, the guard is idle and no deploy is in progress                  -> exit 4 (paused by golive; see the last line)
 #     Then the outcome check: the runner measures a change that went live ("outcome" history line) only at the start of a tick,
 #     and not while paused. If the newest live "end" line of $EVOLVE_ROOT/runner-history.jsonl has no later "outcome" line
 #     of the same mission, golive (when the pause is its own) resumes, waits for that line (GOLIVE_OUTCOME_WAIT_S), pauses
@@ -26,7 +26,7 @@
 #   8 axion-guard deploy <incoming-ref> --approve <sha> --approve-base <live>; on failure the Guard has rolled back to the old
 #     live by itself: install.sh <git-dir> <old live> again (installed = live), start the runner, stay paused -> exit 7
 #   9 systemctl daemon-reload + start axion-evolve; resume (see below)                                     -> exit 0
-#     (a failing daemon-reload or start, a failed resume, or golive's own pause left in place because a quota pause is active or the
+#     (a failing daemon-reload or start, a failed resume, or golive not resuming its own pause because a quota pause is active or the
 #     status is unreadable, also exit 5: the deploy itself succeeded, see the last line; a pause somebody else made is left alone: exit 0)
 # Exit 130: interrupted by a signal before step 6 (nothing stopped; the pause stays, the last line says how to lift it).
 # Resume rule: golive resumes only a pause that is still its own: `axion-evolve status` is read again and the paused line must
@@ -99,8 +99,9 @@ live_commit() { # the commit: line directly under "active slot:" (not the "previ
   echo "$c"
 }
 is_ancestor() { git --git-dir="$GIT_DIR_ARG" merge-base --is-ancestor "$1" "$SHA" 2>/dev/null; }
-# none | pending | unfinished | unreadable. A healthy deploy prints BOTH the pending line and the UNFINISHED DEPLOY line (the Guard writes
-# `deploying` at every step under its lock), so "pending" wins; "unfinished" alone is a marker left by a deploy that is not running
+# none | pending | unfinished | unreadable: what axion-guard status says about a deploy. The Guard CLI writes `pending` before a deploy and the
+# core writes `deploying` at every step, so a RUNNING deploy and a KILLED one both print the pending line AND the UNFINISHED DEPLOY line;
+# only `axion-evolve status` (guard: idle = the Guard lock is free) tells them apart (see stale_marker)
 guard_state() {
   local gs; gs=$(axion-guard status 2>/dev/null) || { echo unreadable; return; }
   if grep -q '^pending (deploy in progress)' <<<"$gs"; then echo pending
@@ -112,10 +113,13 @@ idle_now() { # 0 when the runner lock is free, the guard is idle and no deploy i
   local es; es=$(axion-evolve status 2>/dev/null) || return 1
   grep -q '^runner lock: free' <<<"$es" && grep -q '^guard: idle' <<<"$es" && [ "$(guard_state)" = none ]
 }
-# 0 when the UNFINISHED DEPLOY marker shows while the Guard lock is free (`guard: idle`): nobody is deploying, the marker is stale
+# 0 when the UNFINISHED DEPLOY line shows (with or without the pending line) while the Guard lock is free (`guard: idle`): nobody is
+# deploying, so the marker is left by a killed deploy. A running deploy holds the lock (guard: deploying) and is waited through.
 stale_marker() {
-  [ "$(guard_state)" = unfinished ] || return 1
-  local es; es=$(axion-evolve status 2>/dev/null) || return 1
+  local gs es
+  gs=$(axion-guard status 2>/dev/null) || return 1
+  grep -q '^UNFINISHED DEPLOY' <<<"$gs" || return 1
+  es=$(axion-evolve status 2>/dev/null) || return 1
   grep -q '^guard: idle' <<<"$es"
 }
 STALE_MSG="axion-guard status shows an UNFINISHED DEPLOY while the Guard is idle (no deploy is running); the owner must look (axion-guard status, then axion-guard rollback)"
@@ -164,7 +168,8 @@ resume_checked() { # <step>
   if axion-evolve resume >/dev/null; then RESUME_RESULT=resumed; PAUSE="not paused (golive resumed its own pause)"; say "$1" "resumed (golive's own pause)"
   else RESUME_RESULT=failed; PAUSE="PAUSED by golive (resume failed: run axion-evolve resume)"; say "$1" "axion-evolve resume FAILED"; fi
 }
-paused_now() { local es; es=$(axion-evolve status 2>/dev/null) || return 2; grep -q '^paused: YES' <<<"$es"; }
+# 0 paused, 1 not paused, 2 cannot tell (status unreadable or without a paused: line)
+paused_now() { local es; es=$(axion-evolve status 2>/dev/null) || return 2; grep -q '^paused: ' <<<"$es" || return 2; grep -q '^paused: YES' <<<"$es"; }
 
 # ---- 2 live must be an ancestor of <sha> --------------------------------------------------------------------------------
 LIVE_FULL=$(live_commit || true)
@@ -186,7 +191,9 @@ fi
 if grep -q '^paused: YES' <<<"$es0"; then
   say 3 "the runner was already paused (not by golive): it will not be resumed by golive"; PAUSE="paused (already paused before golive; left as it was)"
 else
-  if ! axion-evolve pause golive "$SHA12" >/dev/null; then say 3 "axion-evolve pause FAILED"; finish 2 "refused, nothing changed"; fi
+  # a signal handled right after the pause command returns must not report "not paused": the state is unknown until we have looked
+  PAUSE="pause state unknown (golive was pausing it; check axion-evolve status)"
+  if ! axion-evolve pause golive "$SHA12" >/dev/null; then PAUSE="not paused by golive"; say 3 "axion-evolve pause FAILED"; finish 2 "refused, nothing changed"; fi
   WE_PAUSED=1; PAUSE="PAUSED by golive"; say 3 "paused (golive $SHA12)"
 fi
 
@@ -238,6 +245,7 @@ while :; do
     WE_PAUSED=0; PAUSE="PAUSED by someone else while golive waited for the outcome; golive will not resume it"
     say 4 "the runner got paused by someone else meanwhile; golive keeps hands off"
   else
+    PAUSE="pause state unknown (golive was pausing it again; check axion-evolve status)"
     if ! axion-evolve pause golive "$SHA12" >/dev/null; then
       say 4 "axion-evolve pause FAILED (to pause again)"; PAUSE="NOT paused (pausing again failed)"
       finish 2 "could not pause again after waiting for the outcome; nothing stopped, nothing installed"
@@ -320,6 +328,6 @@ RUNNER="started"; say 9 "daemon-reload, started axion-evolve"
 if [ "$WE_PAUSED" = 1 ]; then
   resume_checked 9
   [ "$RESUME_RESULT" != failed ] || finish 5 "deployed and started, but resume failed"
-  [ "$RESUME_RESULT" != left ] || finish 5 "deployed and started, but golive's own pause was left in place (see the pause state)"
+  [ "$RESUME_RESULT" != left ] || finish 5 "deployed and started, but golive did not resume (a quota pause is active, or the pause state could not be read; see the pause state)"
 else say 9 "no resume (the pause was not golive's)"; fi
 finish 0 "done: $SHA12 is installed and live"
