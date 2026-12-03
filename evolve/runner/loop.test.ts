@@ -922,11 +922,114 @@ test('S11-R2: approve whose lock is never freed: exit 4 "waited N min", the mark
   assert.deepEqual(f.writes, []);
   assert.ok(f.logs.filter((l) => /still waiting/.test(l)).length >= 1, 'a line every 5 minutes');
   let polls = 0;
-  const g = fake({ history: [held], lockFree: false, stopping: () => ++polls > 3 });
+  const g = fake({ history: [held], refs: { 'incoming/evolve-M-1-a1': shaOf(1) }, lockFree: false, stopping: () => ++polls > 3 });
   const s = await approve(g.fx, 'M-1', { waitMs: 60 * 60_000 });
   assert.equal(s.code, 4);
   assert.match(s.message, /stopped while waiting/);
   assert.equal(g.marker(), null);
+});
+
+test('F1: PAUSED (or a quota pause) appears during the approve wait → the wait ends at once: the lock is never taken, the marker is removed, nothing changed ("approve again after it is resumed")', async () => {
+  const held: HistoryEntry = { at: '2026-11-27T09:00:00Z', event: 'held', mission: 'M-1', attempt: 1, ref: 'incoming/evolve-M-1-a1', commit: shaOf(1), base: BASE };
+  const refs = { 'incoming/evolve-M-1-a1': shaOf(1) };
+  const REFUSED = /^refused: the runner is paused \(.*\); nothing changed, the change stays held; approve again after it is resumed$/;
+  // PAUSED written by a golive after two polls; the lock would be free from then on (a runner finishing its step)
+  let sleeps = 0;
+  let lockCalls = 0;
+  const f: ReturnType<typeof fake> = fake({ history: [held], refs, liveSha: MOVED, replayHeld: () => { throw new Error('never replayed'); },
+    paused: () => (sleeps >= 2 ? 'golive 0123456789ab: install' : null), lockBusy: () => { lockCalls++; return sleeps < 2; } });
+  const origSleep = f.fx.sleep.bind(f.fx);
+  f.fx.sleep = async (ms: number) => { sleeps++; return origSleep(ms); };
+  const r = await approve(f.fx, 'M-1', { waitMs: 60 * 60_000 });
+  assert.equal(r.code, 1);
+  assert.match(r.message, REFUSED);
+  assert.match(r.message, /PAUSED: golive 0123456789ab/);
+  assert.equal(lockCalls, 2, 'the first attempt and the first poll only: the lock is never taken once the pause shows');
+  assert.ok(!f.calls.includes('unlock'));
+  assert.equal(f.marker(), null, 'the marker is removed');
+  assert.ok(f.calls.includes('markApprove') && f.calls.includes('clearApprove'));
+  assert.deepEqual(f.writes, []);
+  assert.deepEqual(f.history, [held]);
+  assert.deepEqual(f.replays, []);
+  // a quota pause ends it the same way
+  let q = 0;
+  const g = fake({ history: [held], refs, lockFree: false });
+  const gs = g.fx.sleep.bind(g.fx);
+  g.fx.sleep = async (ms: number) => { if (++q === 2) await g.fx.writeQuotaPause(g.now() + 3_600_000, 'the limit'); return gs(ms); };
+  const qr = await approve(g.fx, 'M-1', { waitMs: 60 * 60_000 });
+  assert.equal(qr.code, 1);
+  assert.match(qr.message, REFUSED);
+  assert.match(qr.message, /usage limit/);
+  assert.equal(g.marker(), null);
+  assert.deepEqual(g.writes, []);
+  // already paused when the approve starts with the lock busy: refused before any marker
+  const p = fake({ history: [held], refs, lockFree: false, paused: () => 'by the owner' });
+  const pr = await approve(p.fx, 'M-1', { waitMs: 60 * 60_000 });
+  assert.equal(pr.code, 1);
+  assert.match(pr.message, REFUSED);
+  assert.ok(!p.calls.includes('markApprove') && !p.calls.some((c) => c.startsWith('sleep:')));
+});
+
+test('F1: the lock is free, PAUSED, main moved → refused before any replay: replayHeld never called, no history line, no ref, no mission write, not even the requeue', async () => {
+  const f = fake({ history: [heldAt()], refs: { 'incoming/evolve-M-1-a1': shaOf(1) }, liveSha: MOVED, paused: () => 'golive 0123456789ab: install',
+    replayHeld: () => { throw new Error('never replayed'); } });
+  const r = await approve(f.fx, 'M-1');
+  assert.equal(r.code, 1);
+  assert.match(r.message, /^refused: the runner is paused \(PAUSED: golive 0123456789ab: install\)$/);
+  assert.deepEqual(f.replays, []);
+  assert.ok(!f.calls.some((c) => c.startsWith('replay:')));
+  assert.deepEqual(f.history, [heldAt()], 'no history line');
+  assert.deepEqual(f.refs, { 'incoming/evolve-M-1-a1': shaOf(1) }, 'no ref');
+  assert.deepEqual(f.writes, [], 'no mission write');
+  assert.equal(f.calls.at(-1), 'unlock');
+  // the other refusals that read no mission state: a run halt, unreadable settings, no secrets
+  for (const [what, s] of [
+    ['halt', { halted: () => ({ halted: true, reason: 'x' }) }],
+    ['config', { config: () => { throw new Error('db down'); } }],
+    ['secrets', { secrets: () => [] }],
+  ] as const) {
+    const g = fake({ history: [heldAt()], refs: { 'incoming/evolve-M-1-a1': shaOf(1) }, liveSha: MOVED, replayHeld: () => { throw new Error('never replayed'); }, ...(s as object) });
+    const x = await approve(g.fx, 'M-1');
+    assert.equal(x.code, 1, what);
+    assert.deepEqual(g.history, [heldAt()], what);
+    assert.deepEqual(g.writes, [], what);
+    assert.ok(!g.calls.some((c) => c.startsWith('replay:')), what);
+  }
+});
+
+test('F2: nothing to approve (a typo id, an already-handled mission, an injected held line, a moved ref) with the lock busy and a wait → refused at once: no marker ever written, no sleep, a running bench not stopped', async () => {
+  const held = heldAt();
+  const refs = { 'incoming/evolve-M-1-a1': shaOf(1) };
+  const cases: [string, string, HistoryEntry[], Record<string, string>, RegExp][] = [
+    ['typo', 'M-2', [held], refs, /no change is held for M-2/],
+    ['handled', 'M-1', [held, { at: '2026-12-03T10:00:00Z', event: 'deploy', mission: 'M-1', attempt: 1, ref: 'incoming/evolve-M-1-a1', commit: shaOf(1), base: BASE }], refs, /already handled/],
+    ['ended', 'M-1', [held, { at: '2026-12-03T10:00:00Z', event: 'end', mission: 'M-1', attempt: 1, ref: 'incoming/evolve-M-1-a1-r1', commit: shaOf(2), outcome: 'live' }], refs, /already handled/],
+    ['injected', 'M-1', [heldAt({ injected: true })], refs, /injected demo run/],
+    ['ref moved', 'M-1', [held], { 'incoming/evolve-M-1-a1': shaOf(2) }, /not the held commit/],
+    ['no history', 'M-1', [], refs, /no change is held/],
+  ];
+  for (const [what, id, history, r0, re] of cases) {
+    const f = fake({ history, refs: r0, lockFree: false });
+    const r = await approve(f.fx, id, { waitMs: 60 * 60_000 });
+    assert.equal(r.code, 1, what);
+    assert.match(r.message, re, what);
+    assert.ok(!f.calls.includes('markApprove') && !f.calls.includes('clearApprove'), `${what}: no marker file ever written`);
+    assert.equal(f.marker(), null, what);
+    assert.ok(!f.calls.some((c) => c.startsWith('sleep:')), `${what}: no wait`);
+    assert.deepEqual(f.writes, [], what);
+    assert.deepEqual(f.history, history, what);
+  }
+  // the pre-check never replaces the checks under the lock: the held line closes while the approve waits
+  let tries = 0;
+  const f: ReturnType<typeof fake> = fake({ history: [held], refs, lockBusy: () => {
+    if (++tries === 2) f.history.push({ at: '2026-12-03T10:00:00Z', event: 'deploy', mission: 'M-1', attempt: 1, ref: 'incoming/evolve-M-1-a1', commit: shaOf(1), base: BASE });
+    return tries < 3;
+  } });
+  const r = await approve(f.fx, 'M-1', { waitMs: 60 * 60_000 });
+  assert.equal(r.code, 1);
+  assert.match(r.message, /already handled/);
+  assert.equal(f.marker(), null);
+  assert.ok(!f.calls.includes('approved'));
 });
 
 test('S11-R2: a tick with a live approve marker yields before any claim, idea or cycle ("an approve of M-x is waiting"); the marker never authorizes anything (no deploy, no approval)', async () => {
@@ -2560,7 +2663,7 @@ test('S11-R3: main moved, a clean replay with equal git patch ids → replayed l
   const r = await approve(f.fx, 'M-1');
   assert.equal(r.code, 0, r.message);
   assert.deepEqual(f.replays, [{ commit: shaOf(1), base: BASE, onto: MOVED, ref: 'incoming/evolve-M-1-a1-r1' }]);
-  inOrder(f.calls, ['lock', 'replay:incoming/evolve-M-1-a1-r1', 'config', 'approved', 'deleteRef:incoming/evolve-M-1-a1', `baseWithTests:${NEW_TEST}`,
+  inOrder(f.calls, ['lock', 'config', 'replay:incoming/evolve-M-1-a1-r1', 'approved', 'deleteRef:incoming/evolve-M-1-a1', `baseWithTests:${NEW_TEST}`,
     `guardTest:${REPLAYED}`, 'deploy', 'finish:completed', 'deleteRef:incoming/evolve-M-1-a1-r1', 'unlock']);
   assert.equal(f.writes.filter((w) => w.kind === 'approved').length, 1);
   // the replayed line is written before the mission hears of the approval (its first write)
@@ -2645,14 +2748,21 @@ test('S11-R3: main unchanged → no replay (today\'s path)', async () => {
 });
 
 test('S11-R3 (Review Focus 4): a refusal after the replay and before approved (a busy Guard) → exit 4, nothing written to the mission, the replay ref removed, the held ref kept; the next approve replays again as -r2 and deploys it', async () => {
+  // the Guard turns busy while the replay runs: the first check (before the replay) passes, the one right before `approved` does not
   let busyGuard = true;
-  const f = fake({ history: [heldAt()], refs: { 'incoming/evolve-M-1-a1': shaOf(1) }, liveSha: MOVED, replayHeld: sameId(), guardBusy: () => busyGuard });
+  let checks = 0;
+  const f = fake({ history: [heldAt()], refs: { 'incoming/evolve-M-1-a1': shaOf(1) }, liveSha: MOVED, replayHeld: sameId(), guardBusy: () => busyGuard && ++checks >= 2 });
   const r = await approve(f.fx, 'M-1');
   assert.equal(r.code, 4, r.message);
   assert.match(r.message, /nothing changed, incoming\/evolve-M-1-a1 stays held/);
   assert.deepEqual(f.writes, [], 'nothing on the mission');
   assert.deepEqual(f.refs, { 'incoming/evolve-M-1-a1': shaOf(1) });
   assert.ok(f.calls.includes('deleteRef:incoming/evolve-M-1-a1-r1'));
+  // a Guard busy from the start never replays
+  const early = fake({ history: [heldAt()], refs: { 'incoming/evolve-M-1-a1': shaOf(1) }, liveSha: MOVED, replayHeld: sameId(), guardBusy: () => true });
+  assert.equal((await approve(early.fx, 'M-1')).code, 4);
+  assert.deepEqual(early.replays, []);
+  assert.ok(!early.history.some((e) => e.event === 'replayed'));
   busyGuard = false;
   const again = await approve(f.fx, 'M-1');
   assert.equal(again.code, 0, again.message);
@@ -2678,7 +2788,7 @@ test('S11-R3 (Review Focus 4): the replay succeeded and its ref was written, the
   assert.deepEqual(f.refs, { 'incoming/evolve-M-1-a1': shaOf(1) });
   for (const which of ['approved', 'guardBusy'] as const) {
     const g = fake({ history: [heldAt()], refs: { 'incoming/evolve-M-1-a1': shaOf(1) }, liveSha: MOVED, replayHeld: sameId(),
-      ...(which === 'approved' ? { approved: () => { throw new Error('docker run failed'); } } : { guardBusy: () => { throw new Error('lock unreadable'); } }) });
+      ...(which === 'approved' ? { approved: () => { throw new Error('docker run failed'); } } : { guardBusy: (() => { let n = 0; return () => { if (++n >= 2) throw new Error('lock unreadable'); return false; }; })() }) });
     await assert.rejects(approve(g.fx, 'M-1'), which);
     assert.deepEqual(g.refs, { 'incoming/evolve-M-1-a1': shaOf(1) }, `${which}: the replay ref removed, the held ref kept`);
     assert.ok(!g.calls.includes('deploy') && g.calls.at(-1) === 'unlock', which);

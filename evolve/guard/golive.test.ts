@@ -89,6 +89,8 @@ if (me === 'axion-guard') {
     st.live = a[a.indexOf('--approve') + 1]; say('deployed\\n');
   }
 }
+if (me === 'install.sh' && st.installRefuse === 'early') { process.stderr.write('install: the runner is running (axion-evolve.service, or an axion-evolve once/approve holding /srv/axion-evolve/runner.lock); stop it first (systemctl stop axion-evolve), then start it again after the install\\n'); process.exit(2); }
+if (me === 'install.sh' && st.installRefuse === 'late') { process.stdout.write('== 0. the native site is retired\\n'); process.stderr.write("install: refused: the slots' user axion must not be a login account (see above)\\n"); process.exit(2); }
 if (me === 'install.sh') { if (st.installDelayMs) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, st.installDelayMs); st.installed = a[1]; say('install: done (guard ' + a[1] + ')\\n'); }
 if (me === 'systemctl') {
   if (a[0] === 'stop') { st.stoppedWhileBusy = busy() || !!st.guardPending; st.stoppedPaused = st.paused; st.runner = 'stopped'; say(''); }
@@ -115,7 +117,7 @@ type State = {
   unfinished?: boolean; installDelayMs?: number; deployDelayMs?: number; runner?: string; busyPolls?: number; busyKind?: string;
   guardPending?: boolean; liveAfterWait?: string; deployFails?: boolean; failOnce?: string[]; refs: Record<string, Record<string, string>>;
   commits: string[]; lineage: string[]; stoppedWhileBusy?: boolean; stoppedPaused?: boolean; startedPaused?: boolean; reloads?: number;
-  deployArgs?: string[];
+  deployArgs?: string[]; installRefuse?: 'early' | 'late';
 };
 
 const OWNER_PAUSE = 'paused by the owner at 2026-12-03T03:59:57.643Z';
@@ -317,6 +319,26 @@ test('exit 6: install.sh fails: runner stays stopped and paused, no deploy, no s
   assert.deepEqual(sideEffects(w.log()), [`axion-evolve pause golive ${NEW.slice(0, 12)}`, 'systemctl stop axion-evolve', `install.sh /repo/.git ${NEW}`]);
   const st = w.state(); assert.equal(st.paused, true); assert.equal(st.runner, 'stopped');
   assert.match(r.last, /send this output to Claude Code.*\(exit 6\)\. Host: runner stopped; PAUSED by golive; installed = UNKNOWN.*live = 4b1cd0260628\.$/);
+});
+
+test('F5: install.sh refuses before changing anything (exit 2, its runner-running line): exit 6, but the text says nothing was changed and to run golive again; no "mixed tree" wording; no deploy, no start', () => {
+  const w = world(base({ installRefuse: 'early' }));
+  const r = w.run();
+  assert.equal(r.code, 6);
+  assert.match(r.out, /golive: 7: install\.sh refused before changing anything \(the runner is running \(axion-evolve\.service, or an axion-evolve once\/approve holding .*runner\.lock\)/);
+  assert.match(r.last, /^golive: install\.sh refused before changing anything \(the runner is running .*\); the runner stays stopped and paused; run golive again \(exit 6\)\. Host: runner stopped; PAUSED by golive; installed = unchanged.*live = 4b1cd0260628\.$/);
+  assert.doesNotMatch(r.out, /mixed|do not restart anything|install\.sh FAILED/);
+  assert.deepEqual(sideEffects(w.log()), [`axion-evolve pause golive ${NEW.slice(0, 12)}`, 'systemctl stop axion-evolve', `install.sh /repo/.git ${NEW}`]);
+  const st = w.state(); assert.equal(st.paused, true); assert.equal(st.runner, 'stopped');
+});
+
+test('F5: an install.sh exit 2 after its first step (a changed tree: a refused login user) keeps the "mixed tree" text', () => {
+  const w = world(base({ installRefuse: 'late' }));
+  const r = w.run();
+  assert.equal(r.code, 6);
+  assert.match(r.out, /golive: 7: install\.sh FAILED/);
+  assert.match(r.last, /the tree may be mixed|send this output to Claude Code, do not restart anything/);
+  assert.doesNotMatch(r.last, /refused before changing anything/);
 });
 
 test('exit 5 (after a good deploy): systemctl start fails: installed = live, the pause is kept', () => {

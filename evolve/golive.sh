@@ -40,6 +40,7 @@
 #   5 read live again; moved and no longer an ancestor of <sha>: resume (see below), exit 3                -> exit 3
 #   6 systemctl stop axion-evolve                                                                          -> exit 5 (paused)
 #   7 install.sh <git-dir> <sha> (a failed install may leave a mixed tree: runner stays stopped, paused)  -> exit 6
+#     (install.sh exit 2 before its first step, i.e. a refusal that changed nothing: the text says so, run golive again; still exit 6)
 #   8 axion-guard deploy <incoming-ref> --approve <sha> --approve-base <live>; on failure the Guard has normally rolled back to
 #     the old live by itself (axion-guard status: no deploy in progress, live = old): install.sh <git-dir> <old live> again
 #     (installed = live), start the runner, stay paused                                                    -> exit 7
@@ -356,7 +357,20 @@ fi
 RUNNER="stopped"; say 6 "stopped axion-evolve"
 
 # ---- 7 install ------------------------------------------------------------------------------------------------------------
-if ! run_critical "$INSTALL_SH" "$GIT_DIR_ARG" "$SHA"; then
+INSTALL_OFF=$(wc -c <"$LOG" 2>/dev/null || echo 0)
+INSTALL_RC=0
+run_critical "$INSTALL_SH" "$GIT_DIR_ARG" "$SHA" || INSTALL_RC=$?
+if [ "$INSTALL_RC" != 0 ]; then
+  # F5: install.sh exits 2 for its refusals, but some come after its first step (a changed tree). Only a 2 whose output has no "== <step>"
+  # line, so before step 0, changed nothing (its runner-running, Guard-deploying and root checks): the rerun is clean
+  INSTALL_OUT=$(tail -c +"$((INSTALL_OFF + 1))" "$LOG" 2>/dev/null || true)
+  if [ "$INSTALL_RC" = 2 ] && ! grep -q '^== ' <<<"$INSTALL_OUT"; then
+    REFUSAL=$(grep '^install: ' <<<"$INSTALL_OUT" | tail -n 1 | cut -c 1-300 || true)
+    [ -n "$REFUSAL" ] || REFUSAL="install: no reason line"
+    INSTALLED="unchanged (install.sh refused before changing anything)"
+    say 7 "install.sh refused before changing anything (${REFUSAL#install: })"
+    finish 6 "install.sh refused before changing anything (${REFUSAL#install: }); the runner stays stopped and paused; run golive again"
+  fi
   INSTALLED="UNKNOWN (install.sh failed partway; the tree may be mixed)"
   say 7 "install.sh FAILED"
   finish 6 "install failed; the runner stays stopped and paused; send this output to Claude Code, do not restart anything"

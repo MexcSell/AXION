@@ -145,7 +145,7 @@ const STEP3_ENGINEER = [
   '  - evolve/**',
   '  - server/test/**, web/scripts/**: you may add new files under server/test/ and web/scripts/; never change existing ones there',
   '  - **/.git/**, .git*, **/.gitattributes',
-  "5. Do not add network calls (fetch(, fetch?.(, fetch taken as a value or bound, WebSocket, EventSource, XMLHttpRequest, sendBeacon; a browser test in web/scripts/ may use its page's p.request.fetch( to the test server), absolute or protocol-relative URLs (http://, https://, ws://, wss://, ftp://, '//host', '//localhost', '//[::1]'), reading the environment (process.env, process?.env, importing process), importing Node network or process modules (http, https, http2, net, dgram, tls, dns, child_process, worker_threads, cluster, vm, inspector), file-system writes, renames or deletes (fs.write*, rm, rmSync, rename, unlink, copyFile), SQL DROP / TRUNCATE / DELETE FROM without WHERE, calling eval (eval(, (0, eval)) or Function( (with or without new), symlinks, or new file names with characters outside A-Z a-z 0-9 _ . / @ + - unless the mission asks for exactly that.",
+  "5. Do not add network calls (fetch(, fetch?.(, fetch taken as a value or bound, WebSocket, EventSource, XMLHttpRequest, sendBeacon; a browser test in web/scripts/ is not flagged for its own p.request.fetch( call, as for p.request.get(; a literal outside URL still is), absolute or protocol-relative URLs (http://, https://, ws://, wss://, ftp://, '//host', '//localhost', '//[::1]'), reading the environment (process.env, process?.env, importing process), importing Node network or process modules (http, https, http2, net, dgram, tls, dns, child_process, worker_threads, cluster, vm, inspector), file-system writes, renames or deletes (fs.write*, rm, rmSync, rename, unlink, copyFile), SQL DROP / TRUNCATE / DELETE FROM without WHERE, calling eval (eval(, (0, eval)) or Function( (with or without new), symlinks, or new file names with characters outside A-Z a-z 0-9 _ . / @ + - unless the mission asks for exactly that.",
   '6. Never read or write outside /work. Never put secrets, tokens or environment values in files or in your report.',
   '',
   ...E2E_CONTRACT,
@@ -195,12 +195,13 @@ test('step 4: with guidance, the header and the guidance come last (after the re
   assert.equal(p2.split(STRATEGY_HEADER).length, 2);
 });
 
-test('step 4: reviewerPrompt is unchanged (pinned against step 3) and never carries strategy guidance', () => {
+test('step 4: reviewerPrompt is pinned (the step 3 prompt, with the S11-R1 wording of the flag list) and never carries strategy guidance', () => {
   const m = { ...smallMission, origin: 'idea' as const,
     idea: { title: 'Bigger send button', goal: 'The send button is too small to hit on phones.', check: 'a web test measures 40px', area: ['web/src/chat'], why: 'backlog' } };
   const p = reviewerPrompt({ mission: m, diff: '+x\n' }, 'n1');
-  // sha256 of the step 3 reviewer prompt (main 7b1be67b) for this input, re-pinned for S11-R1 (FLAG_LIST names a browser test's p.request.fetch( as fine)
-  assert.equal(createHash('sha256').update(p).digest('hex'), '184c3527954548c282fc10dee7832386f2856d693047208b8f8c458b060697af');
+  // sha256 of the reviewer prompt for this input: the step 3 prompt (main 7b1be67b) with FLAG_LIST as of S11 (a browser test's own p.request.fetch( is not flagged,
+  // like p.request.get(; a literal outside URL still is). Re-pin it only when that text changes, in step with gates.ts.
+  assert.equal(createHash('sha256').update(p).digest('hex'), '0a875109292c1dac39e5a0842fc0f0bad8f121b870d1a5becf20da41ea2b17c7');
   assert.ok(!p.includes('STRATEGY GUIDANCE'));
   assert.ok(!p.includes(SEED_STRATEGY.engineerGuidance));
   assert.equal(reviewerPrompt.length, 1, 'reviewerPrompt takes no guidance (its options and the nonce only)');

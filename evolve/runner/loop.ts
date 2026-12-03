@@ -2012,6 +2012,28 @@ async function replayOnto(fx: RunnerEffects, id: string, attempt: number, held: 
 }
 
 /**
+ * approve's checks of the held change itself (runner-history and the ref; no mission state, no lock needed): a held line that is not an
+ * injected demo run, still open (no later claim, deploy or end of it or of a replay of it), its ref at the held commit. Run once before
+ * the wait (F2: nothing to approve is answered before any marker) and again under the lock.
+ */
+async function heldChange(fx: RunnerEffects, id: string, h: HistoryEntry[]):
+  Promise<{ ok: true; held: HistoryEntry & { ref: string; commit: string; base: string } } | { ok: false; message: string }> {
+  const held = [...h].reverse().find((e) => e.event === 'held' && e.mission === id);
+  if (!held || !held.ref || !held.commit || !held.base) return { ok: false, message: `no change is held for ${id} (runner-history has no held entry)` };
+  // C12: any injected demo run (--inject-failure, --inject-vacuous, --inject-defect) marks its lines injected
+  if (held.injected) return { ok: false, message: `the held entry of ${id} comes from an injected demo run; an injected commit is never approved` };
+  const later = h.slice(h.lastIndexOf(held) + 1);
+  // step 11 (S11-R3): an end of a replay of this change (its ref with -r<k>), or a deploy of the mission after the held line, closes it too
+  if (later.some((e) => e.mission === id && (e.event === 'claim' || e.event === 'deploy'
+    || (e.event === 'end' && (e.ref === held.ref || (e.ref !== undefined && changeRefOf(e.ref) === changeRefOf(held.ref))))))) {
+    return { ok: false, message: `the held change ${held.ref} of ${id} was already handled or replaced by a newer claim` };
+  }
+  const at = await fx.resolveRef(held.ref);
+  if (at !== held.commit) return { ok: false, message: `${held.ref} is at ${at ?? 'nothing'}, not the held commit ${held.commit}; nothing deployed` };
+  return { ok: true, held: held as HistoryEntry & { ref: string; commit: string; base: string } };
+}
+
+/**
  * `axion-evolve approve <mission>` (Claude Code / the owner only), under the runner lock: the change the runner holds for the
  * mission (runner-history `held`, never an injected one) must still be at its ref and on the live commit; then `approved`
  * → Guard deploy --approve <sha> --approve-base <live> → end line → finish. Exit codes: 0 live, 1 refused/failed, 2 usage,
@@ -2031,6 +2053,24 @@ export async function approve(fx: RunnerEffects, id: string, o: { waitMs?: numbe
     const busyText = 'the runner lock is held (a change, a self-improvement cycle or another approve is running; a cycle can hold it for hours: '
       + '`axion-evolve pause` ends it between bench tasks); try again later';
     if (waitMs === 0) return { code: 4, message: busyText };
+    // F2: nothing held to approve (a typo, an already-handled mission, an injected demo run) is answered at once, before the marker is
+    // written: the marker stops a running bench (or a counted one-off run) and a wait would be for nothing. The same checks run again
+    // under the lock (the history may change while waiting). An unreadable history is not a refusal here: the locked read decides.
+    try {
+      const pre = await heldChange(fx, id, await fx.readHistory());
+      if (!pre.ok) return { code: 1, message: pre.message };
+    } catch (e) {
+      fx.log(`approve ${id}: the held change could not be checked before the wait (${msg(e).slice(0, 160)}); the check under the lock decides`);
+    }
+    /** F1: a pause (PAUSED, golive's, or a quota pause) ends the wait: the same readers as the tick; never take the lock under a pause */
+    const pausedNow = async (): Promise<{ code: number; message: string } | null> => {
+      const p = await fx.paused();
+      const why = p !== null ? `PAUSED: ${p.trim().slice(0, 200)}` : await quotaReason(fx);
+      return why === null ? null
+        : { code: 1, message: `refused: the runner is paused (${why}); nothing changed, the change stays held; approve again after it is resumed` };
+    };
+    const early = await pausedNow();
+    if (early) return early;
     // S11-R2: wait for the lock, with the marker up so the runner's tick yields and a bench stops between tasks. The marker is removed
     // as soon as the wait ends (the lock held: no tick can run; or no lock: nothing to wait for); never left behind.
     const start = fx.now();
@@ -2052,6 +2092,8 @@ export async function approve(fx: RunnerEffects, id: string, o: { waitMs?: numbe
           return { code: 4, message: `the runner lock is still held; waited ${Math.round((fx.now() - start) / 60_000)} min; nothing changed, the change stays held; try again: axion-evolve approve ${id}` };
         }
         await fx.sleep(Math.min(TIMING.approvePollMs, left));
+        const paused = await pausedNow();
+        if (paused) return paused;
         release = await fx.lock();
         if (!release && fx.now() >= nextNote) {
           nextNote += TIMING.approveNoteMs;
@@ -2070,31 +2112,13 @@ export async function approve(fx: RunnerEffects, id: string, o: { waitMs?: numbe
   let limits: Limits | null = null;
   try {
     const h = await fx.readHistory();
-    const held = [...h].reverse().find((e) => e.event === 'held' && e.mission === id);
-    if (!held || !held.ref || !held.commit || !held.base) return { code: 1, message: `no change is held for ${id} (runner-history has no held entry)` };
-    // C12: any injected demo run (--inject-failure, --inject-vacuous, --inject-defect) marks its lines injected
-    if (held.injected) return { code: 1, message: `the held entry of ${id} comes from an injected demo run; an injected commit is never approved` };
-    const later = h.slice(h.lastIndexOf(held) + 1);
-    // step 11 (S11-R3): an end of a replay of this change (its ref with -r<k>), or a deploy of the mission after the held line, closes it too
-    if (later.some((e) => e.mission === id && (e.event === 'claim' || e.event === 'deploy'
-      || (e.event === 'end' && (e.ref === held.ref || (e.ref !== undefined && changeRefOf(e.ref) === changeRefOf(held.ref))))))) {
-      return { code: 1, message: `the held change ${held.ref} of ${id} was already handled or replaced by a newer claim` };
-    }
-    const at = await fx.resolveRef(held.ref);
-    if (at !== held.commit) return { code: 1, message: `${held.ref} is at ${at ?? 'nothing'}, not the held commit ${held.commit}; nothing deployed` };
+    const hc = await heldChange(fx, id, h);
+    if (!hc.ok) return { code: 1, message: hc.message };
+    const held = hc.held;
     const live = await fx.liveSha();
     const attempt = held.attempt ?? 1;
-    /** what is proved and deployed: the held change, or (S11-R3) its replay onto the live commit (the same patch by git patch-id) */
-    let dep = { ref: held.ref, commit: held.commit, base: held.base };
-    let replayed = false;
-    if (live !== held.base) {
-      const rp = await replayOnto(fx, id, attempt, { ref: held.ref, commit: held.commit, base: held.base }, live, h);
-      if (!rp.ok) return { code: 1, message: rp.message };
-      dep = { ref: rp.ref, commit: rp.sha, base: live };
-      replayed = true;
-    }
-    // a refusal or an error before the mission's `approved`: nothing changed on the mission; the replay's ref goes (finally below)
-    if (replayed) unusedReplayRef = dep.ref;
+    // F1: every refusal that reads no mission state comes before the replay: a paused, halted or refused approve never replays, writes no
+    // history line and no ref (golive's pause is the common case), and holds the lock for milliseconds
     const why = await stopReason(fx);
     if (why) return { code: 1, message: `refused: ${why}` };
     try {
@@ -2106,8 +2130,21 @@ export async function approve(fx: RunnerEffects, id: string, o: { waitMs?: numbe
     if (streak !== null) return { code: 1, message: `refused: ${streak}; nothing deployed` };
     const secrets = await fx.secrets().catch(() => [] as string[]);
     if (secrets.length === 0) return { code: 1, message: 'refused: the secrets (secrets/*.env) cannot be read, so nothing could be redacted; nothing deployed' };
-    // M5: a busy Guard changes nothing (the mission stays waiting, the change stays held): exit 4, try again later
-    if (await fx.guardBusy()) return { code: 4, message: `the Guard is busy (another deploy holds its lock); nothing changed, ${held.ref} stays held; try again later: axion-evolve approve ${id}` };
+    // M5: a busy Guard changes nothing (the mission stays waiting, the change stays held): exit 4, try again later (checked again right before `approved`)
+    const guardBusyText = `the Guard is busy (another deploy holds its lock); nothing changed, ${held.ref} stays held; try again later: axion-evolve approve ${id}`;
+    if (await fx.guardBusy()) return { code: 4, message: guardBusyText };
+    /** what is proved and deployed: the held change, or (S11-R3) its replay onto the live commit (the same patch by git patch-id) */
+    let dep = { ref: held.ref, commit: held.commit, base: held.base };
+    let replayed = false;
+    if (live !== held.base) {
+      const rp = await replayOnto(fx, id, attempt, { ref: held.ref, commit: held.commit, base: held.base }, live, h);
+      if (!rp.ok) return { code: 1, message: rp.message };
+      dep = { ref: rp.ref, commit: rp.sha, base: live };
+      replayed = true;
+    }
+    // a refusal or an error before the mission's `approved`: nothing changed on the mission; the replay's ref goes (finally below)
+    if (replayed) unusedReplayRef = dep.ref;
+    if (replayed && await fx.guardBusy()) return { code: 4, message: guardBusyText };
     const ok = await fx.missions.approved(id);
     if (!ok.ok) {
       const hint = ok.refusal.error === 'mission_not_waiting'

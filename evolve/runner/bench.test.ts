@@ -247,6 +247,19 @@ test('S11-R2: an approve waiting stops a bench between tasks ("task i of n", no 
   assert.match(String(await benchStopReason(h.fx)), new RegExp(APPROVE_WAITING));
 });
 
+test('F4: a bench waiting for a busy Guard yields to an approve: stopped in the task ("while waiting for the busy Guard", the APPROVE_WAITING phrase, no task id or mission), no second Guard call', async () => {
+  let waiting = false;
+  const f = fakeBench({ approveWaiting: () => waiting, guard: () => { waiting = true; return { kind: 'busy' }; } });
+  assert.deepEqual(await runBench(f.fx, { strategy: STRATEGY, split: 'train', purpose: 'cycle' }), { kind: 'stopped' });
+  const reason = String(f.history.at(-1)!.reason);
+  assert.match(reason, /^stopped in task 1 of \d+: /);
+  assert.ok(reason.includes(APPROVE_WAITING) && reason.includes('(while waiting for the busy Guard)'), reason);
+  assert.ok(!/M-1|\bt1\b/.test(reason), reason);
+  assert.equal(f.guardCalls.length, 1, 'the wait ended at the first check; the Guard was not asked again');
+  assert.deepEqual(ends(f.calls).map((e) => e.state), ['stopped']);
+  assert.equal(results(f.calls).length, 0);
+});
+
 test('S10-R8/F1/F2 (final review): a quota pause reason, a stop reason, an error reason and the returned error text name "task i of n", never a task id of the fixture set', async () => {
   const ids = ['t1', 't2'];
   const noId = (text: string, what: string) => assert.ok(!ids.some((id) => new RegExp(`\\b${id}\\b`).test(text)), `${what}: ${text}`);

@@ -305,6 +305,11 @@ function fakeRunner(plan: Plan = {}) {
     async injectSlowdown() { return 'd'.repeat(40); },
     async injectChatBreak() { return 'd'.repeat(40); },
     async lock() { return async () => {}; },
+    // step 11: the approve marker and the replay (no approve runs in these tests)
+    async approveWaiting() { return null; },
+    async markApproveWaiting() {},
+    async clearApproveWaiting() {},
+    async replayHeld() { return { ok: false, reason: 'not used' }; },
     async sweep() { return []; },
     async killWorkers() { return []; },
     holdsLock: () => true,

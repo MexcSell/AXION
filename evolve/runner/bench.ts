@@ -552,7 +552,8 @@ async function guardTestWaiting(fx: RunnerEffects, ref: string, judge: string[],
     if (a.kind !== 'busy') return a;
     if (fx.now() - t0 + TIMING.busyWaitMs > TIMING.busyMaxMs) return { kind: 'error', text: `the Guard stayed busy for ${Math.round(TIMING.busyMaxMs / 60_000)} min` };
     await fx.sleep(TIMING.busyWaitMs);
-    const why = await stopReason(fx);
+    // every between-task stop, the waiting approve (S11-R2) included: a bench waiting for a busy Guard yields the lock like one between tasks
+    const why = await benchStopReason(fx);
     if (why !== null) return { kind: 'stop', why: `${why} (while waiting for the busy Guard)` };
   }
 }
