@@ -34,6 +34,9 @@
 //   recorded too, so it does not run again every tick) → `chat-alert` when the score is below 3.0 or 3 answers failed. Never a revert.
 // manualMeasure (S6-P14, `axion-evolve measure`, under runner.lock): prints the verdict, records `kind: 'manual'` (it counts toward the
 //   persona cap, never the brake), never files a revert and never writes a mission.
+// `axion-evolve outcome --now` (step 9, final review I1; cli.ts, under runner.lock): this same outcomeTick with `ignorePaused` (PAUSED is
+//   not a stop: measuring is not new work; the Settings pause, the quota pause, the run halt and a stop still are). It reports what the
+//   tick found (`pending`) and the outcome line it wrote (`wrote`), and claims, files ideas or starts nothing else.
 // Metrics come only from the Guard's history end line (effects.ts guardMeasure), never from stdout or a container (invariant 6).
 
 import { redactSecrets } from './gates.ts';
@@ -176,8 +179,11 @@ export function boundedAnswers(personas: { persona: string; answers: { turn: num
 
 type Ctx = { fx: RunnerEffects; secrets: string[]; red: (s: string, n?: number) => string };
 
-/** the busy wait of §4.5: ask again every 60 s for at most 30 min; a pause or a stop between asks ends the wait (nothing recorded) */
-async function measureWaiting(fx: RunnerEffects, o: { cand: string; base: string; personas?: boolean }):
+/**
+ * the busy wait of §4.5: ask again every 60 s for at most 30 min; a pause or a stop between asks ends the wait (nothing recorded).
+ * `ignorePaused` (outcome --now): PAUSED does not end it
+ */
+async function measureWaiting(fx: RunnerEffects, o: { cand: string; base: string; personas?: boolean }, ignorePaused = false):
   Promise<MeasureAnswer | { kind: 'stopped'; why: string } | { kind: 'busyTimeout' }> {
   const t0 = fx.now();
   for (;;) {
@@ -185,7 +191,7 @@ async function measureWaiting(fx: RunnerEffects, o: { cand: string; base: string
     if (a.kind !== 'busy') return a;
     if (fx.now() - t0 + TIMING.busyWaitMs > OUTCOME_LIMITS.guardBusyMaxMs) return { kind: 'busyTimeout' };
     await fx.sleep(TIMING.busyWaitMs);
-    const why = await stopReason(fx);
+    const why = await stopReason(fx, { ignorePaused });
     if (why) return { kind: 'stopped', why };
   }
 }
@@ -326,22 +332,36 @@ function outcomeLine(rec: OutcomeRecord): Omit<HistoryEntry, 'at'> {
 export type PendingRevert = { mission: string; commit: string };
 
 /**
+ * What one outcomeTick did (step 9, `outcome --now` reads `pending` and `wrote`; the loop reads `measured` and `revertPending`).
+ * `pending`: the newest live change still without an outcome when the tick looked ({mission, commit}), null when there is none,
+ * absent when the tick could not tell (unsupported image, the Settings pause, no secrets, a stop, an error before it looked).
+ * `wrote`: the change's outcome line this tick wrote (set right after the runner-history line, the truth first), with the revert it
+ * filed for that change (null: none filed).
+ */
+export type OutcomeTickResult = {
+  measured: boolean; revertPending: PendingRevert | null;
+  pending?: { mission: string; commit: string } | null;
+  wrote?: { mission: string; commit: string; outcome: OutcomeVerdict; revert: string | null };
+};
+type TickRes = Omit<OutcomeTickResult, 'revertPending'>;
+
+/**
  * The outcome check of the newest live change (see the header). Never throws. `measured`: a measurement ran (minutes passed), so the
  * caller reads the pauses again before it files or claims anything. `revertPending` (I1, final review): a needed revert is not filed yet
  * and is still tried (pendingRevert, read again after the tick from the files: every path, a thrown append included); the caller then
  * claims only reverts. Files that cannot be read report none (fail open: the tick still claims, as before).
  */
-export async function outcomeTick(fx: RunnerEffects, o: { cfg: CliConfig; limits?: OutcomeLimits }): Promise<{ measured: boolean; revertPending: PendingRevert | null }> {
+export async function outcomeTick(fx: RunnerEffects, o: { cfg: CliConfig; limits?: OutcomeLimits; ignorePaused?: boolean }): Promise<OutcomeTickResult> {
   const st = outcomeState(o.cfg);
   if (!st.supported) return { measured: false, revertPending: null };
   // C3: the tick also calls it on the day cap, before its own Settings pause check: measuring stops while Settings › Evolution is paused
   if (o.cfg.settings?.paused === true) return { measured: false, revertPending: null };
-  const res = { measured: false };
+  const res: TickRes = { measured: false };
   let secrets: string[] = [];
   try {
     secrets = await fx.secrets().catch(() => [] as string[]);
     if (secrets.length === 0) fx.log('outcome check skipped: the secrets cannot be read, so nothing could be redacted');
-    else await tick(fx, st.enabled, o.limits ?? OUTCOME_LIMITS, secrets, res);
+    else await tick(fx, st.enabled, o.limits ?? OUTCOME_LIMITS, secrets, res, o.ignorePaused === true);
   } catch (e) {
     fx.log(`outcome check failed (tried again at the next tick): ${secrets.length ? cleanText(msg(e), secrets, 300) : '(details withheld)'}`);
   }
@@ -396,7 +416,7 @@ export function pendingRevert(records: OutcomeRecord[], h: HistoryEntry[], gs: {
   return null;
 }
 
-async function tick(fx: RunnerEffects, enabled: boolean, limits: OutcomeLimits, secrets: string[], res: { measured: boolean }): Promise<void> {
+async function tick(fx: RunnerEffects, enabled: boolean, limits: OutcomeLimits, secrets: string[], res: TickRes, ignorePaused: boolean): Promise<void> {
   if (fx.stopping()) return;
   const x: Ctx = { fx, secrets, red: (s, n = REASON_MAX) => cleanText(s, secrets, n) };
   let records = await fx.readOutcomes();
@@ -406,11 +426,12 @@ async function tick(fx: RunnerEffects, enabled: boolean, limits: OutcomeLimits, 
   // I1: a needed revert whose filing failed comes first, whatever went live since
   await retryRevert(x, records, h, gs);
   const wl = await fx.lastWentLive();
-  if (!wl || !SHA_RE.test(wl.commit) || !MISSION_RE.test(wl.mission)) return;
+  if (!wl || !SHA_RE.test(wl.commit) || !MISSION_RE.test(wl.mission)) { res.pending = null; return; }
   const live = gs !== null && gs.activeSha === wl.commit;
   const done = records.some((r) => r.kind === 'change' && r.commit === wl.commit)
     || h.some((e) => e.event === 'outcome' && e.commit === wl.commit && typeof e.outcome === 'string' && VERDICTS.includes(e.outcome));
-  if (done) return;
+  if (done) { res.pending = null; return; }
+  res.pending = { mission: wl.mission, commit: wl.commit };
 
   const now = fx.now();
   const at = () => new Date(fx.now()).toISOString();
@@ -433,10 +454,13 @@ async function tick(fx: RunnerEffects, enabled: boolean, limits: OutcomeLimits, 
   if (skip !== null) {
     const rec = skipRec(skip);
     await fx.appendHistory(outcomeLine(rec));
+    const wrote = { mission: wl.mission, commit: wl.commit, outcome: 'skipped' as const, revert: null as string | null };
+    res.wrote = wrote;
     await fx.appendOutcome(rec);
     fx.log(`outcome check: ${wl.mission} (${short(wl.commit)}) not measured: ${skip}`);
     // S6-R11: a demo is cleaned up whatever happened to its measurement (only while it is live)
     const fr = demo && live ? await fileOutcomeRevert(x, { mission: wl.mission, commit: wl.commit, why: 'demo' }) : null;
+    wrote.revert = fr?.id ?? null;
     // T5-M3: never on a revert mission; an injected non-outcome demo's mission is not a live change; an unknown deploy line: unknown origin.
     // FW-a: the switch off is recorded in runner-history and outcomes.jsonl only (a demo still says what happened to its revert)
     const switchOff = skip === SKIP_SWITCH_OFF && demo === undefined;
@@ -457,7 +481,7 @@ async function tick(fx: RunnerEffects, enabled: boolean, limits: OutcomeLimits, 
   if (await runHalted(fx)) return;
   res.measured = true;
   fx.log(`outcome check: measuring ${wl.mission} (${short(wl.commit)} against ${short(base!)}${personas ? ', with the personas' : chat ? ', journeys only: the persona cap of today is used up' : ''})`);
-  const a = await measureWaiting(fx, { cand: wl.commit, base: base!, ...(personas ? { personas: true } : {}) });
+  const a = await measureWaiting(fx, { cand: wl.commit, base: base!, ...(personas ? { personas: true } : {}) }, ignorePaused);
   if (a.kind === 'stopped') { fx.log(`outcome check of ${wl.mission} stopped: ${a.why}; it is measured at a later tick`); return; }
   let v: { verdict: 'kept' | 'reverted' | 'error'; reason: string; rule?: Rule; journey?: string; numbers?: Record<string, number> };
   let uncounted = false;
@@ -484,10 +508,13 @@ async function tick(fx: RunnerEffects, enabled: boolean, limits: OutcomeLimits, 
     ...(demo ? { injected: true, demo } : {}), ...(uncounted ? { uncounted: true } : {}),
   };
   await fx.appendHistory(outcomeLine(rec));
+  const wrote = { mission: wl.mission, commit: wl.commit, outcome: v.verdict, revert: null as string | null };
+  res.wrote = wrote;
   await fx.appendOutcome(rec);
   fx.log(`outcome check: ${wl.mission} (${short(wl.commit)}) ${rec.verdict}${rec.rule ? ` (${rec.rule})` : ''}: ${rec.reason}`);
   const needsRevert = v.verdict === 'reverted' || demo !== undefined;
   const fr = needsRevert ? await fileOutcomeRevert(x, { mission: wl.mission, commit: wl.commit, why: demo ? 'demo' : v.rule ?? 'broken' }) : null;
+  wrote.revert = fr?.id ?? null;
   await writeMission(x, wl.mission, wl.commit, rec, fr?.id ?? null, needsRevert, fr?.gaveUp);
   if (!demo && !uncounted) await applyOutcomeBrake(x, [...records, rec]);
 }

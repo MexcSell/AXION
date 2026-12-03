@@ -60,6 +60,13 @@
 //                                         brake's window afresh; prints the stored settings
 //   axion-evolve chat-check --on | --off | --now   step 6: the daily chat check on/off (as above); --now runs it at once under runner.lock
 //                                         (whatever the switch and the day), prints its record as one JSON line
+//   axion-evolve outcome --now            step 9 (final review I1; golive.sh): the outcome check a tick runs at its start, once, under
+//                                         runner.lock, also while PAUSED (measuring is not new work): the newest live change without an
+//                                         outcome is measured (or skipped, e.g. with the outcome check off, as the tick would) and its
+//                                         revert filed when the check says so. Nothing is claimed, no idea round, no cycle. Refused while
+//                                         Settings › Evolution or a quota pause is on, or on an image without the outcome check. Prints one
+//                                         JSON line {mission, outcome[, revert]} or {mission: null} (nothing pending). Exit 0 measured or
+//                                         nothing pending, 1 refused or not measured (see the log), 4 busy
 //   axion-evolve measure <cand> [--base <sha>] [--personas]   step 6 (S6-P14): one `axion-guard measure` under runner.lock; prints the
 //                                         verdict as one JSON line, records it `manual` in outcomes.jsonl (it counts toward the persona cap,
 //                                         never the brake), never files a revert or writes a mission. The base defaults to the previous live
@@ -78,7 +85,7 @@
 import { realpathSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
-import { approve, claimsToday, once, rollbackStreak, runForever } from './loop.ts';
+import { approve, claimsToday, once, quotaReason, rollbackStreak, runForever } from './loop.ts';
 import { ideasDryRun } from './ideas.ts';
 import { redactSecrets } from './gates.ts';
 import type { RunnerEffects, TickResult } from './loop.ts';
@@ -96,7 +103,7 @@ import { POPULATION } from './population.ts';
 import type { HistoryEntry } from './loop.ts';
 import { ATTACKER_OFF, ATTACKER_ON, attackerState } from './attack.ts';
 import type { BenchOutcome, BenchSplit } from './bench.ts';
-import { chatCheckTick, manualMeasure, outcomeState, personaRunsLeft } from './outcome-tick.ts';
+import { chatCheckTick, manualMeasure, outcomeState, outcomeTick, personaRunsLeft } from './outcome-tick.ts';
 import type { OutcomeDemo } from './outcome-tick.ts';
 import { OUTCOME_LIMITS } from './config.ts';
 
@@ -127,6 +134,7 @@ export const USAGE = `usage: axion-evolve <command>
   axion-evolve attacker --on | --off    (Settings › Evolution: the Attacker on or off)
   axion-evolve outcomes --on | --off    (Settings › Evolution: the outcome check on or off)
   axion-evolve chat-check --on | --off | --now   (Settings › Evolution: the daily chat check on or off; --now runs it at once)
+  axion-evolve outcome --now            (the outcome check of the newest live change now, also while paused; claims nothing; prints one JSON line)
   axion-evolve measure <cand> [--base <sha>] [--personas]   (one outcome measurement; prints the verdict; never reverts)
   axion-evolve bench --strategy <v> [--split train|holdout]   (one manual replay-benchmark run; at most 2 per UTC day)
 exit codes: 0 live/noop/done, 1 failed/refused/error, 2 usage, 3 needs the owner's approval, 4 busy, 5 nothing claimed (bench: stopped)`;
@@ -138,7 +146,7 @@ export type Command =
   | { cmd: 'strategy'; action: 'status' } | { cmd: 'strategy'; action: 'propose' } | { cmd: 'strategy'; action: 'rollback'; version: number }
   | { cmd: 'self-improve'; on: boolean } | { cmd: 'self-improve'; now: true } | { cmd: 'self-improve'; clearCourtesy: true } | { cmd: 'population' }
   | { cmd: 'attacker'; on: boolean }
-  | { cmd: 'outcomes'; on: boolean } | { cmd: 'chat-check'; mode: 'on' | 'off' | 'now' }
+  | { cmd: 'outcomes'; on: boolean } | { cmd: 'chat-check'; mode: 'on' | 'off' | 'now' } | { cmd: 'outcome'; now: true }
   | { cmd: 'measure'; cand: string; base?: string; personas: boolean }
   | { cmd: 'bench'; strategy: number; split: BenchSplit };
 
@@ -218,6 +226,9 @@ export function parseArgs(argv: string[]): Command {
     case 'outcomes':
       if (rest.length !== 1 || (rest[0] !== '--on' && rest[0] !== '--off')) throw new UsageError('outcomes takes exactly one of --on, --off');
       return { cmd: 'outcomes', on: rest[0] === '--on' };
+    case 'outcome':
+      if (rest.length !== 1 || rest[0] !== '--now') throw new UsageError('outcome takes exactly --now');
+      return { cmd: 'outcome', now: true };
     case 'chat-check': {
       const modes = { '--on': 'on', '--off': 'off', '--now': 'now' } as const;
       if (rest.length !== 1 || !Object.hasOwn(modes, rest[0])) throw new UsageError('chat-check takes exactly one of --on, --off, --now');
@@ -437,6 +448,34 @@ async function selfImproveNow(fx: RunnerEffects, out: (s: string) => void, err: 
 }
 
 /** the bench command's JSON line: per-task results for a train run only (C9: holdout shows aggregates only) */
+/**
+ * `axion-evolve outcome --now` (step 9, final review I1): golive.sh measures the newest live change while the runner is paused, instead
+ * of resuming it into a full tick (which could claim and then lose a revert, a mission or a cycle). Under runner.lock; exactly the
+ * tick's outcomeTick (with PAUSED not a stop), so what it writes, files and skips is the tick's; nothing else of a tick runs.
+ */
+async function outcomeNow(fx: RunnerEffects, out: (s: string) => void, err: (s: string) => void): Promise<number> {
+  const name = 'axion-evolve outcome --now';
+  const release = await fx.lock();
+  if (!release) { err(`${name}: the runner lock is held (a change or an approve is running); try again later`); return 4; }
+  try {
+    const cfg = await fx.missions.config();
+    // C6: an image without the outcome check never measures (the tick does nothing there either)
+    if (!outcomeState(cfg).supported) { err(`${name}: refused: the live image has no outcome check (its config does not report outcomeEnabled)`); return 1; }
+    // the tick measures nothing while these hold (outcomeTick's own Settings check; the tick's quota check comes before it)
+    if (cfg.settings?.paused === true) { err(`${name}: refused: paused in Settings › Evolution (the outcome check does not measure while it is)`); return 1; }
+    const q = await quotaReason(fx);
+    if (q !== null) { err(`${name}: refused: ${q}`); return 1; }
+    const r = await outcomeTick(fx, { cfg, ignorePaused: true });
+    if (r.wrote) {
+      out(JSON.stringify({ mission: r.wrote.mission, outcome: r.wrote.outcome, ...(r.wrote.revert ? { revert: r.wrote.revert } : {}) }));
+      return 0;
+    }
+    if (r.pending === null) { out(JSON.stringify({ mission: null })); return 0; }
+    err(`${name}: ${r.pending ? `${r.pending.mission} was not measured` : 'the outcome check did not run'} (a run halt, a stop, unreadable secrets or an error; see the log)`);
+    return 1;
+  } finally { await release(); }
+}
+
 export function benchLine(r: BenchOutcome, split: BenchSplit, version: number): Record<string, unknown> {
   if (r.kind !== 'done') return { strategy: version, split, ...r };
   return { kind: 'done', strategy: version, split, solved: r.solved, total: r.total, engineerSeconds: r.engineerSeconds,
@@ -724,6 +763,7 @@ export async function main(argv: string[], deps: MainDeps = {}): Promise<number>
       out(`axion-evolve: ${what} ${on ? 'on' : 'off'} in Settings › Evolution; stored settings: ${JSON.stringify(stored)}`);
       return 0;
     }
+    case 'outcome': return outcomeNow(fx, out, err);
     case 'measure': {
       const release = await fx.lock();
       if (!release) { err('axion-evolve measure: the runner lock is held (a change or an approve is running); try again later'); return 4; }

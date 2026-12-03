@@ -549,6 +549,145 @@ test('step 6 (S6-P14): measure runs under runner.lock, prints the verdict JSON, 
   assert.equal(await main(['measure', C], deps), 4);
 });
 
+// ---- step 9 (final review I1): axion-evolve outcome --now ----
+
+const LIVE9 = 'c'.repeat(40);
+const BASE9 = 'b'.repeat(40);
+/** a world with M-9 live (deployed on BASE9 an hour ago, no outcome yet) and every effect the outcome check uses; `next`/`finish` throw */
+function outcomeWorld(o: { settings?: Record<string, unknown> | null; measure?: (n: number) => unknown; outcomeLine?: boolean; paused?: string; quota?: { until: number; reason: string } } = {}) {
+  const settings = o.settings === undefined ? { outcomeEnabled: true, paused: false } : o.settings;
+  const f = fakeFx({ config: () => ({ settings, revertRequests: [], queuedIdeas: 0 }), quota: o.quota ?? null });
+  (f.fx as unknown as { lockFree: boolean }).lockFree = true;
+  if (o.paused) void f.fx.writePaused(o.paused);
+  const now = Date.parse('2026-11-27T12:00:00Z');
+  const wentAt = new Date(now - 3_600_000).toISOString();
+  f.hist.push({ at: wentAt, event: 'deploy', mission: 'M-9', commit: LIVE9, base: BASE9, origin: 'owner' } as HistoryEntry,
+    { at: wentAt, event: 'end', mission: 'M-9', outcome: 'live', commit: LIVE9 } as HistoryEntry);
+  if (o.outcomeLine) f.hist.push({ at: wentAt, event: 'outcome', mission: 'M-9', commit: LIVE9, outcome: 'kept', reason: 'kept' } as HistoryEntry);
+  const recs: OutcomeRecord[] = [];
+  const calls: string[] = [];
+  const journeys = (bad: boolean) => (['base', 'cand'] as const).flatMap((side) => [1, 2, 3].map((round) => ({ round, side, journey: 'overview',
+    ok: !(bad && side === 'cand'), readyMs: 1000 + round, failedRequests: 0, consoleErrors: [] })));
+  let measures = 0;
+  Object.assign(f.fx, {
+    async secrets() { return ['a-secret-value-of-24-chars']; },
+    async guardState() { return { activeSha: LIVE9, previousSha: BASE9 }; },
+    async lastWentLive() { return { at: wentAt, mission: 'M-9', commit: LIVE9 }; },
+    async readOutcomes() { return recs; },
+    async appendOutcome(r: OutcomeRecord) { recs.push(r); },
+    async diff() { return { files: [{ path: 'web/src/x.ts' }] }; },
+    async sleep() { calls.push('sleep'); },
+    stopping: () => false,
+    async guardMeasure(m: { cand: string; base: string }) {
+      calls.push('measure');
+      const a = o.measure?.(++measures);
+      if (a) return a;
+      return { kind: 'ok', metrics: { v: 1, kind: 'ab', cand: m.cand, base: m.base, order: [], journeys: journeys(false), chat: null, facts: null, seconds: 200 } };
+    },
+  });
+  Object.assign(f.fx.missions, {
+    async halted() { return { halted: false }; },
+    async fileRevert() { calls.push('fileRevert'); return { id: 'M-70' }; },
+    async recordOutcome() { calls.push('recordOutcome'); return { ok: true }; },
+    async next() { calls.push('next'); throw new Error('outcome --now must never claim'); },
+    async finish() { calls.push('finish'); throw new Error('outcome --now must never finish a mission'); },
+    async settingsSet() { calls.push('settingsSet'); },
+  });
+  const out: string[] = [];
+  const errs: string[] = [];
+  const deps = { env: { AXION_GUARD_ROOT: '/nonexistent-root' }, out: (x: string) => out.push(x), err: (x: string) => errs.push(x), effects: () => f.fx, noSignals: true };
+  return { ...f, recs, calls, out, errs, deps, badJourneys: () => journeys(true) };
+}
+const outcomeLinesOf = (h: HistoryEntry[]) => h.filter((e) => e.event === 'outcome');
+const noWorkLines = (h: HistoryEntry[]) => assert.deepEqual(h.filter((e) => ['claim', 'start', 'idea', 'bench', 'population'].includes(e.event as string)), []);
+
+test('step 9: parseArgs outcome --now (nothing else); the usage text and the header name it', () => {
+  assert.deepEqual(parseArgs(['outcome', '--now']), { cmd: 'outcome', now: true });
+  for (const bad of [['outcome'], ['outcome', '--on'], ['outcome', '--now', 'x'], ['outcome', 'now']]) assert.throws(() => parseArgs(bad), UsageError, bad.join(' '));
+  assert.match(USAGE, /axion-evolve outcome --now/);
+  const head = readFileSync(new URL('./cli.ts', import.meta.url), 'utf8').split('\nimport ')[0];
+  assert.ok(head.includes('axion-evolve outcome --now'));
+});
+
+test('step 9: outcome --now measures the pending live change (kept) under runner.lock, writes its outcome line, claims nothing', async () => {
+  const w = outcomeWorld();
+  let locked = 0;
+  const lock = w.fx.lock.bind(w.fx);
+  (w.fx as { lock: unknown }).lock = async () => { locked++; const r = await lock(); return r ? async () => { locked--; await r(); } : r; };
+  assert.equal(await main(['outcome', '--now'], w.deps), 0, w.errs.join('\n'));
+  assert.equal(locked, 0, 'the lock was taken and released');
+  assert.deepEqual(JSON.parse(w.out.at(-1)!), { mission: 'M-9', outcome: 'kept' });
+  assert.deepEqual(outcomeLinesOf(w.hist).map((e) => [e.mission, e.commit, e.outcome]), [['M-9', LIVE9, 'kept']]);
+  assert.deepEqual(w.recs.filter((r) => r.kind === 'change').map((r) => [r.mission, r.verdict]), [['M-9', 'kept']]);
+  assert.deepEqual(w.calls.filter((c) => c !== 'recordOutcome'), ['measure'], 'one measurement, no claim, no revert');
+  noWorkLines(w.hist);
+});
+
+test('step 9: outcome --now with a reverted verdict files the revert as the tick would (and still claims it not)', async () => {
+  const w = outcomeWorld();
+  (w.fx as { guardMeasure: unknown }).guardMeasure = async (m: { cand: string; base: string }) => ({ kind: 'ok', metrics: { v: 1, kind: 'ab', cand: m.cand, base: m.base, order: [], journeys: w.badJourneys(), chat: null, facts: null, seconds: 200 } });
+  assert.equal(await main(['outcome', '--now'], w.deps), 0, w.errs.join('\n'));
+  assert.deepEqual(JSON.parse(w.out.at(-1)!), { mission: 'M-9', outcome: 'reverted', revert: 'M-70' });
+  assert.deepEqual(outcomeLinesOf(w.hist).map((e) => [e.mission, e.outcome]), [['M-9', 'reverted'], ['M-9', 'revert_filed']]);
+  assert.ok(w.calls.includes('fileRevert'));
+  assert.equal(w.calls.includes('next'), false);
+  noWorkLines(w.hist);
+});
+
+test('step 9: outcome --now with nothing pending prints {mission: null}, exit 0, measures nothing', async () => {
+  const w = outcomeWorld({ outcomeLine: true });
+  assert.equal(await main(['outcome', '--now'], w.deps), 0, w.errs.join('\n'));
+  assert.deepEqual(JSON.parse(w.out.at(-1)!), { mission: null });
+  assert.equal(w.calls.length, 0);
+  assert.equal(outcomeLinesOf(w.hist).length, 1, 'no new line');
+});
+
+test('step 9: outcome --now while the runner lock is held: exit 4, nothing measured', async () => {
+  const w = outcomeWorld();
+  (w.fx as unknown as { lockFree: boolean }).lockFree = false;
+  assert.equal(await main(['outcome', '--now'], w.deps), 4);
+  assert.match(w.errs.at(-1)!, /runner lock is held/);
+  assert.equal(w.calls.length, 0);
+  assert.equal(outcomeLinesOf(w.hist).length, 0);
+});
+
+test('step 9: outcome --now measures while PAUSED: a busy Guard is waited through (PAUSED is no stop for it), the line is written', async () => {
+  const w = outcomeWorld({ paused: 'paused by the owner at 2026-11-27T11:00:00.000Z: golive cccccccccccc', measure: (n) => (n === 1 ? { kind: 'busy' } : undefined) });
+  assert.equal(await main(['outcome', '--now'], w.deps), 0, w.errs.join('\n'));
+  assert.deepEqual(w.calls.filter((c) => c !== 'recordOutcome'), ['measure', 'sleep', 'measure'], 'asked again after the busy wait');
+  assert.deepEqual(JSON.parse(w.out.at(-1)!), { mission: 'M-9', outcome: 'kept' });
+  assert.notEqual(w.isPaused(), null, 'PAUSED is left as it was');
+  noWorkLines(w.hist);
+});
+
+test('step 9: outcome --now with the outcome check off writes the tick\'s skipped line (switch off), exit 0', async () => {
+  const w = outcomeWorld({ settings: { outcomeEnabled: false, paused: false } });
+  assert.equal(await main(['outcome', '--now'], w.deps), 0, w.errs.join('\n'));
+  assert.deepEqual(JSON.parse(w.out.at(-1)!), { mission: 'M-9', outcome: 'skipped' });
+  const [line] = outcomeLinesOf(w.hist);
+  assert.equal(line.outcome, 'skipped'); assert.match(line.reason ?? '', /off/);
+  assert.equal(w.calls.includes('measure'), false);
+  assert.equal(w.calls.includes('recordOutcome'), false, 'FW-a: the switch off is not written on the mission (as the tick)');
+});
+
+test('step 9: outcome --now refuses (exit 1, nothing written) on an image without the outcome check, under the Settings pause or a quota pause; a run halt is "not measured"', async () => {
+  for (const [o, why] of [
+    [{ settings: { ideasEnabled: true } }, /no outcome check/],
+    [{ settings: { outcomeEnabled: true, paused: true, pauseReason: 'x' } }, /paused in Settings › Evolution/],
+    [{ quota: { until: Date.parse('2026-11-27T15:00:00Z'), reason: 'usage limit' } }, /usage limit was reached/],
+  ] as [Parameters<typeof outcomeWorld>[0], RegExp][]) {
+    const w = outcomeWorld(o);
+    assert.equal(await main(['outcome', '--now'], w.deps), 1, JSON.stringify(o));
+    assert.match(w.errs.at(-1)!, why);
+    assert.equal(outcomeLinesOf(w.hist).length, 0); assert.equal(w.calls.length, 0);
+  }
+  const h = outcomeWorld();
+  (h.fx.missions as { halted: unknown }).halted = async () => ({ halted: true, reason: 'owner halt' });
+  assert.equal(await main(['outcome', '--now'], h.deps), 1);
+  assert.match(h.errs.at(-1)!, /M-9 was not measured/);
+  assert.equal(outcomeLinesOf(h.hist).length, 0); assert.equal(h.calls.includes('measure'), false);
+});
+
 // ---- step 7 (Task 4b): axion-evolve population and self-improve --now ----
 
 const BASE7 = 'b'.repeat(40);

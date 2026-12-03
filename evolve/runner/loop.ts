@@ -597,7 +597,7 @@ const isoOf = (t: number) => { try { return new Date(t).toISOString(); } catch {
  * Step 3 (B8): the quota pause's reason while it lasts. An expired one is removed with one `note` line ("quota pause ended"),
  * never a `resume` line (a quota pause is not the owner's resume: the rollback streak goes on) and never touching PAUSED.
  */
-async function quotaReason(fx: RunnerEffects): Promise<string | null> {
+export async function quotaReason(fx: RunnerEffects): Promise<string | null> {
   const q = await fx.quotaPause();
   if (q === null) return null;
   if (q.until > fx.now()) return `Claude 1's usage limit was reached: paused until ${isoOf(q.until)} (${q.reason.slice(0, 120)})`;
@@ -607,10 +607,13 @@ async function quotaReason(fx: RunnerEffects): Promise<string | null> {
   return null;
 }
 
-/** Every pause source, in order (C2): stopping → PAUSED → the quota pause → the run halt or the Settings › Evolution pause (`halted`) */
-export async function stopReason(fx: RunnerEffects): Promise<string | null> {
+/**
+ * Every pause source, in order (C2): stopping → PAUSED → the quota pause → the run halt or the Settings › Evolution pause (`halted`).
+ * `ignorePaused` (step 9, `axion-evolve outcome --now`): PAUSED is not a stop (measuring is not new work); every other source still is.
+ */
+export async function stopReason(fx: RunnerEffects, o: { ignorePaused?: boolean } = {}): Promise<string | null> {
   if (fx.stopping()) return 'the runner is stopping';
-  const p = await fx.paused();
+  const p = o.ignorePaused ? null : await fx.paused();
   if (p !== null) return `the runner is paused (PAUSED: ${p.trim().slice(0, 200)})`;
   const q = await quotaReason(fx);
   if (q !== null) return q;
