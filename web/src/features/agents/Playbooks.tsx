@@ -229,6 +229,8 @@ export function PlaybookPanel() {
   ], [pb.data, version, waiting.length, sk.data]);
   if (!agent) return <div>No agents in the catalog.</div>;
   const loading = view === 'skills' ? !sk.data : view === 'candidates' ? !ls.data : !pb.data;
+  /** A failed refresh after an earlier success: the kept data stays, but an empty list is not shown as "No … yet". */
+  const stale = !!err && !loading;
   return (
     <Panel icon={BookMarked} titleSize="lg" title="Playbooks and skills" help="playbook.panel" delay={.15} data-dev-playbooks={loading && !err ? 'loading' : err ? 'error' : 'ready'}
       sub="Reviewed lessons per agent role, with their evidence. Records only: no agent reads them yet."
@@ -254,14 +256,16 @@ export function PlaybookPanel() {
           {!admin && <Chip hue={225} icon={Lock} size="sm" title="Anyone can propose; only administrators decide">Propose only</Chip>}
           <HelpTrigger k={view === 'playbook' ? 'playbook.current' : view === 'candidates' ? 'playbook.candidates' : view === 'history' ? 'playbook.history' : 'skills.panel'} />
         </div>
-        {err && <div className="oa-banner" role="alert"><AlertOctagon size={15} /><span>Not loaded: {err}</span><button className="btn sm" onClick={retry}>Retry</button></div>}
+        {err && (stale
+          ? <div className="oa-banner" role="alert" data-playbooks-stale=""><AlertOctagon size={15} /><span>Not refreshed: {err}. The {view === 'skills' ? 'skills' : view === 'candidates' ? 'lessons' : view === 'history' ? 'versions' : 'items'} shown may be out of date.</span><button type="button" className="btn sm" onClick={retry}>Retry</button></div>
+          : <div className="oa-banner" role="alert"><AlertOctagon size={15} /><span>Not loaded: {err}</span><button className="btn sm" onClick={retry}>Retry</button></div>)}
         {view === 'candidates' && pb.error && !pb.data && <div className="oa-banner" role="alert" data-playbook-unloaded><AlertOctagon size={15} /><span>Playbook not loaded: {pb.error}. Accept waits for the current version.</span><button type="button" className="btn sm" data-playbook-unloaded-retry="" onClick={pb.retry}>Retry</button></div>}
         {loading && !err ? <LiveStatus className="dim" style={{ padding: 12 }}>Loading…</LiveStatus> : null}
         {!loading && view === 'playbook' && pb.data && (pb.data.playbook.items.length === 0
-          ? <EmptyState icon={BookMarked} title={`No playbook for ${agent.name} yet`} body="A playbook starts with its first accepted lesson. Propose one with its evidence; a different administrator accepts it." />
+          ? stale ? null : <EmptyState icon={BookMarked} title={`No playbook for ${agent.name} yet`} body="A playbook starts with its first accepted lesson. Propose one with its evidence; a different administrator accepts it." />
           : <ol className="col" style={{ gap: 8, margin: 0, padding: 0 }} aria-label={`Playbook of ${agent.name}`} data-playbook-version-now={version}>{pb.data.playbook.items.map((it, i) => <ItemRow key={it.lessonId} it={it} n={i + 1} index={i} />)}</ol>)}
         {!loading && view === 'candidates' && ls.data && (waiting.length === 0 && decided.length === 0
-          ? <EmptyState icon={ListChecks} title={`No candidate lessons for ${agent.name}`} body="Lessons wait here until a person other than the proposer accepts or rejects them." />
+          ? stale ? null : <EmptyState icon={ListChecks} title={`No candidate lessons for ${agent.name}`} body="Lessons wait here until a person other than the proposer accepts or rejects them." />
           : <ol className="col" style={{ gap: 8, margin: 0, padding: 0 }} aria-label="Candidate lessons"><AnimatePresence>
             {waiting.map((l, i) => <CandidateCard key={l.id} l={l} admin={admin} index={i} baseVersion={pb.data ? version : null} atCap={atCap} />)}
             {decided.slice(0, 4).map((l) => (
@@ -271,11 +275,11 @@ export function PlaybookPanel() {
               </li>))}
           </AnimatePresence></ol>)}
         {!loading && view === 'history' && pb.data && (pb.data.versions.length === 0
-          ? <EmptyState icon={History} title="No versions yet" body="Every accepted lesson and every rollback adds a version. None is ever edited or deleted." />
+          ? stale ? null : <EmptyState icon={History} title="No versions yet" body="Every accepted lesson and every rollback adds a version. None is ever edited or deleted." />
           : <ol className="col" style={{ gap: 8, margin: 0, padding: 0 }} aria-label="Playbook versions">{pb.data.versions.map((v, i) => <VersionRow key={v.version} v={v} current={v.version === version} agentId={agentId} admin={admin} index={i} />)}</ol>)}
         {view === 'skills' && <RetirementStrip admin={admin} />}
         {!loading && view === 'skills' && sk.data && (sk.data.length === 0
-          ? <EmptyState icon={Wand2} title="No skills yet" body="A skill is a named list of plain steps with its sources. Propose one; another administrator approves it." />
+          ? stale ? null : <EmptyState icon={Wand2} title="No skills yet" body="A skill is a named list of plain steps with its sources. Propose one; another administrator approves it." />
           : <ol className="col" style={{ gap: 8, margin: 0, padding: 0 }} aria-label="Skill library"><AnimatePresence>{sk.data.map((s, i) => <SkillRow key={s.id} s={s} admin={admin} index={i} />)}</AnimatePresence></ol>)}
       </div>
     </Panel>
