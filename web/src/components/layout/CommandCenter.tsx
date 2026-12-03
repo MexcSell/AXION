@@ -104,6 +104,10 @@ export function CompanyScorecard() {
           options={(['7d', '30d', '90d'] as const).map((k) => ({ key: k, label: k, title: shown && k === win ? `${WINDOW_LABEL[k]}: ${range(shown)}` : WINDOW_LABEL[k] }))} />
       </header>
       <div className="sc-rows" role="table" aria-label={`Company scorecard, ${WINDOW_LABEL[win]}${shown ? ` (${range(shown)})` : ''}`}>
+        {/* a failed refresh while the rows of an earlier read are still shown says so (the rows stay) */}
+        {shown && error && (
+          <LiveStatus kind="error" className="dim sc-empty" data-scorecard-stale="1">Scorecard refresh failed: {error}. The rows below may be out of date. <button type="button" className="btn sm ghost" data-scorecard-stale-retry onClick={bumpScorecard}>Retry</button></LiveStatus>
+        )}
         {(shown?.rows ?? []).map((r, i) => {
           const Icon = ROW_ICON[r.key];
           return (
@@ -125,6 +129,9 @@ export function CompanyScorecard() {
         {/* a failed metric-guard read says so (instead of every gameable mark silently missing) */}
         {mg.error && (
           <LiveStatus kind="error" className="dim sc-empty" data-guard-error="1">Gameable marks hidden: metric guard not loaded: {mg.error} <button type="button" className="btn sm ghost" data-guard-retry onClick={mg.retry}>Retry</button></LiveStatus>
+        )}
+        {tput && tputError && (
+          <LiveStatus kind="error" className="dim sc-empty" data-tput-stale="1">Weekly throughput refresh failed: {tputError}. The chart may be out of date. <button type="button" className="btn sm ghost" data-tput-stale-retry onClick={bumpScorecard}>Retry</button></LiveStatus>
         )}
         {tput && (
           <div className="sc-tput" data-tput-ready="1" aria-label="Weekly throughput">
