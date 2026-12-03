@@ -244,7 +244,8 @@ const scoreFields = (b: Pick<PopulationSetBody, 'trainSolved' | 'trainTotal' | '
 /**
  * S7-R10 (ruling 4): the stored values of every member that is in the pool now (its row says so) are rewritten with this load's
  * values when they differ (step 8: the fitness from the mean, the runs and the mean too); reason `recomputed at <tag>` (the cycle:
- * `cycle <id>`). A row out of the pool is never written (inPool true would re-admit it). Never throws (a failure is logged).
+ * `cycle <id>`). A row out of the pool is never written (inPool true would re-admit it). Never throws (a failure is logged, redacted
+ * here: it is exported and the re-judge calls it too).
  */
 export async function rewriteStored(fx: RunnerEffects, o: { base: string; tag: string; log: (m: string) => void }, pop: Population): Promise<void> {
   for (const r of pop.rows) {
@@ -261,7 +262,11 @@ export async function rewriteStored(fx: RunnerEffects, o: { base: string; tag: s
     try {
       const w = await fx.missions.populationSet({ benchBase: o.base, version: r.version, inPool: true, reason: `recomputed at ${o.tag}`, ...a });
       if (!w.ok) o.log(`the recomputed values of v${r.version} were refused (${w.refusal.error})`);
-    } catch (e) { o.log(`the recomputed values of v${r.version} could not be written (${msg(e).slice(0, 160)})`); }
+    } catch (e) {
+      // final review F5: redacted here, whatever `log` the caller gives (an error text can hold a secret); no secrets → withheld
+      const secrets = await fx.secrets().catch(() => [] as string[]);
+      o.log(`the recomputed values of v${r.version} could not be written (${secrets.length ? capGuidance(msg(e), secrets).slice(0, 160) : 'details withheld: no secrets to redact them with'})`);
+    }
   }
 }
 

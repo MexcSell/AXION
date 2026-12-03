@@ -40,14 +40,14 @@ import { isScriptTestPath, isServerTestPath, isTestPath } from '../guard/test-ru
 // ---- the task set (evolve/bench/tasks.json) ----
 
 export type BenchSplit = 'train' | 'holdout';
-/**
- * step 7: `aa` (the active's two A/A runs at go-live, S7-R13) and `seed` (seeding the pool, §5.5) obey the self-improvement
- * switch and the stop reasons like `cycle`, never the manual cap (S7-R11)
- */
 /** every purpose a run row may hold: the one list (effects.ts's benchRunOf checks a run row against it); `repeat` and `rejudge` are step 8's */
 export const BENCH_PURPOSES = ['cycle', 'manual', 'aa', 'seed', 'repeat', 'rejudge'] as const;
 export type BenchPurpose = (typeof BENCH_PURPOSES)[number];
-/** the purposes a self-improvement tick starts (the switch stops them; a manual run does not need it on) */
+/**
+ * the purposes a self-improvement tick starts (the switch stops them; a manual run does not need it on). Step 7: `aa` (the active's
+ * two A/A runs at go-live, S7-R13) and `seed` (seeding the pool, §5.5) obey the self-improvement switch and the stop reasons like
+ * `cycle`, never the manual cap (S7-R11); step 8: so do `repeat` and `rejudge`
+ */
 export const SELF_IMPROVE_PURPOSES: readonly BenchPurpose[] = ['cycle', 'aa', 'seed', 'repeat', 'rejudge'];
 export type BenchTask = {
   /** t<mission number>[-<mission number>…] (a same-file stack is one task, S4-R13) */

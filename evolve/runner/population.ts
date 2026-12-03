@@ -300,7 +300,7 @@ export function membersOf(runs: BenchRunRow[], benchBase: string): BenchRunRow[]
 
 // ---- step 8: the mean score (design §5.1-§5.3, S8-R11, S8-R13). Counts and means only in every reason. ----
 
-/** runs that cover every train task / runs that cover a subset; compared as strings: `BenchPurpose` gains the subset values in a later task */
+/** runs that cover every train task / runs that cover a subset (step 8's `repeat` and `rejudge`); compared as strings */
 export const FULL_PURPOSES = ['cycle', 'manual', 'aa', 'seed'] as const;
 export const SUBSET_PURPOSES = ['repeat', 'rejudge'] as const;
 const isFull = (purpose: string): boolean => (FULL_PURPOSES as readonly string[]).includes(purpose);

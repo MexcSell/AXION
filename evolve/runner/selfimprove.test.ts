@@ -28,6 +28,7 @@ import { pruneProposerTree } from './effects.ts';
 import { secretForms } from './gates.ts';
 import { main, parseArgs, UsageError } from './cli.ts';
 import { REJUDGE_QUIET_MS } from './rejudge.ts';
+import { loadPopulation, rewriteStored } from './popcycle.ts';
 
 const SECRET = ['sk', 'ant', 'oat01', randomBytes(24).toString('base64url')].join('-');
 const BASE = 'b'.repeat(40);
@@ -2078,6 +2079,10 @@ test('step 8: no task id, per-task result or repeat subset in any reason', async
     rjFake({ 1: [T(2, 3, 4)] }, { runs: slowV1 }),
     rjFake({ 1: [T(2, 3, 4)] }, { rejudge: (b) => (b.outcome === 'active' ? { ok: false as const, refusal: { error: 'idea_changed' } } : undefined) }),
     rjFake({ 1: [T(2, 3, 4)] }, { usage: () => ({ weekSeconds: 0, oneOffSeconds: 0, rejudgeSeconds: 15 * 60 + 1 }) }),
+    // final review F2: the give-up (v1's first rejudge start line 2 UTC days ago, never decided): refused with a counts-only reason
+    rjFake({ 1: [T(2, 3, 4)] }, { history: [
+      { at: new Date(NOW - 2 * DAY).toISOString(), event: 'bench', run: 'b20261127100000-rjv1g1', outcome: 'start', split: 'train', purpose: 'rejudge', strategyVersion: 1, reason: `3 tasks on ${BASE.slice(0, 12)}` },
+      { at: new Date(NOW - 2 * DAY + 60_000).toISOString(), event: 'bench', run: 'b20261127100000-rjv1g1', outcome: 'stopped', solved: 0, total: 1, seconds: 60 }] }),
   ];
   for (const f of rj) await popTick(f);
   fakes.push(...rj);
@@ -2103,7 +2108,9 @@ test('step 8: no task id, per-task result or repeat subset in any reason', async
     assert.deepEqual(leaks(f.logs.filter((l) => l.startsWith('rejudge'))), []);
   }
   // every re-judge path above was taken
-  assert.deepEqual(rj.map((f) => f.rejudges.map((r) => r.outcome).join('+')), ['active', 'refused', 'active', 'refused', 'active+refused', '']);
+  assert.deepEqual(rj.map((f) => f.rejudges.map((r) => r.outcome).join('+')), ['active', 'refused', 'active', 'refused', 'active+refused', '', 'refused']);
+  assert.equal(rj[6].rejudges[0].reason, 're-judged: refused: the re-judge could not be completed in 2 days (1 of up to 3 runs done)');
+  assert.deepEqual([rj[6].benchStarts, rejudgeLines(rj[6].history).length], [[], 1]);
   assert.match(rj[3].rejudges[0].reason, /^re-judged: refused: engineer 15 min vs the active's 6 min on train \(at most 1\.5×\); no holdout run; train passed/);
   assert.ok(rj.slice(0, 5).every((f) => rejudgeLines(f.history).length === 1));
   assert.equal(popLines(rj[5].history).filter((e) => e.outcome === 'rejudge-ended').length, 1);
@@ -2359,4 +2366,212 @@ test('step 8: S4-R30 on the re-judge: self-improvement switched off during the m
   assert.deepEqual([f.rejudges, rejudgeLines(f.history), cycleLines(f.history)], [[], [], []]);
   assert.equal(f.members.find((m) => m.version === 1)!.rejudgedAt, null);
   assert.ok(f.logs.some((l) => /^rejudge .*v1 not promoted: self-improvement was switched off; nothing written/.test(l)), f.logs.join('\n'));
+});
+
+// ---- step 8 final review (fix wave F1–F3, F5–F7): the re-judge always ends; the stopped-runs rule; the race against a mean ----
+
+const isoOf = (t: number) => new Date(t).toISOString();
+/** the bench's own start line of a rejudge run of version `v` (its reason names the base's first 12 characters), and its end line */
+const rjStart = (o: { run: string; v: number; at: number; base?: string; end?: string }): HistoryEntry[] => [
+  { at: isoOf(o.at), event: 'bench', run: o.run, outcome: 'start', split: 'train', purpose: 'rejudge', strategyVersion: o.v, reason: `3 tasks on ${(o.base ?? BASE).slice(0, 12)}` },
+  ...(o.end ? [{ at: isoOf(o.at + 60_000), event: 'bench' as const, run: o.run, outcome: o.end, solved: 0, total: 1, seconds: 480 }] : []),
+];
+const GIVE_UP = (k: number) => `re-judged: refused: the re-judge could not be completed in 2 days (${k} of up to 3 runs done)`;
+/** the CLI calls a waiting tick makes besides the tick's own bench-stop check */
+const readsOf = (f: ReturnType<typeof fake>) => f.calls.filter((c) => c !== 'claimable').length;
+
+test('step 8 (final review F1): two stopped rejudge runs past 15 minutes never cut the started member: the next day it continues and is decided', async () => {
+  let claim = false;
+  // v1's runs 1 and 2 here stop after their first task (a claimable mission); run 3 solves its subset; run 4 is its holdout
+  const f = rjFake({}, { claimable: () => claim, seconds: () => 480, solveRun: (v, t, n) => {
+    if (v === 1 && n <= 2 && t === 't202') claim = true;
+    return t === 't207' || (v === 1 && n === 3 && T(2, 3, 4).includes(t));
+  } });
+  assert.equal((await popTick(f))?.rejudge, 'stopped');
+  claim = false;
+  assert.equal((await popTick(f))?.rejudge, 'stopped');
+  claim = false;
+  const stopped = f.runs.filter((r) => r.purpose === 'rejudge');
+  assert.deepEqual(stopped.map((r) => [r.strategyVersion, r.state]), [[1, 'stopped'], [1, 'stopped']]);
+  assert.ok(stopped.reduce((s, r) => s + r.engineerSeconds, 0) > 15 * 60, 'over 15 of the base\'s 60 re-judge minutes: a member that has not started would not start');
+  assert.equal((await popTick(f))?.rejudge, 'skipped', 'two stopped today: it waits');
+  f.advance(DAY);
+  assert.deepEqual(await popTick(f), { kind: 'self-improve', outcome: 'rejudge', rejudge: 'decided' });
+  assert.deepEqual(popLines(f.history).filter((e) => e.outcome === 'rejudge-ended'), []);
+  assert.deepEqual(f.rejudges.map((r) => [r.version, r.outcome, r.bench.runs, r.bench.meanSolved]), [[1, 'active', 2, 4]]);
+});
+
+test('step 8 (final review F1): a started member is taken first and never cut by a budget, even when another has the higher d1; a start line on another base does not count', async () => {
+  // v3 (d1 1) has a rejudge start line yesterday on this base; v1 (d1 2) only one on another base, 3 days ago
+  const history = [...rjStart({ run: 'b20261128200000-rjv3a1', v: 3, at: NOW - 14 * 3_600_000, end: 'stopped' }),
+    ...rjStart({ run: 'b20261126100000-rjv1x1', v: 1, at: NOW - 3 * DAY, base: 'c'.repeat(40), end: 'stopped' })];
+  const f = rjFake({ 3: [T(1, 2, 3, 4, 5, 6)] }, { history, usage: () => ({ weekSeconds: 230 * 60, oneOffSeconds: 0, rejudgeSeconds: 16 * 60 }) });
+  assert.equal((await popTick(f))?.outcome, 'rejudge');
+  assert.deepEqual(f.benchStarts[0] && [f.benchStarts[0].strategyVersion, f.benchStarts[0].purpose], [3, 'rejudge']);
+  assert.ok(f.benchStarts.every((b) => b.strategyVersion === 3), JSON.stringify(f.benchStarts));
+  assert.deepEqual(f.rejudges.map((r) => r.version), [3]);
+  assert.deepEqual(popLines(f.history).filter((e) => e.outcome === 'rejudge-ended'), []);
+});
+
+test('step 8 (final review F2): a throw in a re-judge call waits for the next UTC day (no CLI read until then); the next day it runs', async () => {
+  let boom = true;
+  const f = rjFake({ 1: [T(2, 3, 4)] }, { usage: () => { if (boom) throw new Error('bench-usage failed'); return { weekSeconds: 0, oneOffSeconds: 0 }; } });
+  assert.deepEqual(await popTick(f), { kind: 'self-improve', outcome: 'rejudge', rejudge: 'skipped' });
+  assert.ok(f.logs.some((l) => /^rejudge .*not finished: bench-usage failed; the re-judge waits for tomorrow/.test(l)), f.logs.join('\n'));
+  const before = readsOf(f);
+  assert.equal((await popTick(f))?.rejudge, 'skipped');
+  assert.equal(readsOf(f), before, 'a waiting tick reads no population command');
+  boom = false;
+  f.advance(DAY);
+  assert.equal((await popTick(f))?.rejudge, 'decided');
+});
+
+test('step 8 (final review F2): a run that fails before bench-start (no start line) waits for the next UTC day; the next day it runs', async () => {
+  let none = true;
+  const f = rjFake({ 1: [T(2, 3, 4)] });
+  // the bench refuses to start without secrets to redact with: an error before its start line (S7-R12 never counts it)
+  Object.assign(f.fx, { async secrets() { return none ? [] : [SECRET]; } });
+  assert.equal((await popTick(f))?.rejudge, 'stopped');
+  assert.deepEqual(f.benchStarts, []);
+  assert.ok(f.logs.some((l) => /^rejudge .*v1's re-judge run failed before it started; the re-judge waits for tomorrow/.test(l)), f.logs.join('\n'));
+  const before = readsOf(f);
+  assert.equal((await popTick(f))?.rejudge, 'skipped');
+  assert.equal(readsOf(f), before, 'never a second try the same day');
+  none = false;
+  f.advance(DAY);
+  assert.equal((await popTick(f))?.rejudge, 'decided');
+});
+
+test('step 8 (final review F2): a run missing from its read-back waits for the day; 2 UTC days after its first start the member is given up durably; the queue moves on and cycles run', async () => {
+  const f = rjFake({ 1: [T(2, 3, 4), T(2, 3, 4)] }, { rejudged: [3] });
+  // the CLI never shows v1's rejudge runs (each read-back misses the run just done)
+  const m = f.fx.missions as unknown as { benchResults: (q: { strategyVersion: number; benchBase: string; split: 'train' }) => Promise<BenchRunRow[]> };
+  const orig = m.benchResults;
+  m.benchResults = async (q) => (await orig(q)).filter((r) => r.purpose !== 'rejudge');
+  assert.equal((await popTick(f))?.rejudge, 'skipped');
+  assert.equal(f.benchStarts.length, 1);
+  const before = readsOf(f);
+  assert.equal((await popTick(f))?.rejudge, 'skipped');
+  assert.equal(readsOf(f), before, 'it waits for tomorrow');
+  // the next day: one more try (a day since its first start)
+  f.advance(DAY);
+  assert.equal((await popTick(f))?.rejudge, 'skipped');
+  assert.equal(f.benchStarts.length, 2);
+  assert.equal(f.rejudges.length, 0);
+  // 2 UTC days after the first start: given up with no bench run: strategy-rejudge refused (counts only), the pool row, one rejudge line
+  f.advance(DAY);
+  assert.deepEqual(await popTick(f), { kind: 'self-improve', outcome: 'rejudge', rejudge: 'decided' });
+  assert.equal(f.benchStarts.length, 2);
+  assert.deepEqual(f.rejudges.map((r) => [r.version, r.outcome, r.reason, r.bench.runs, r.bench.holdoutSolved]), [[1, 'refused', GIVE_UP(1), 1, null]]);
+  assert.ok(f.members.find((x) => x.version === 1)!.rejudgedAt !== null, 'durable: rejudged_at is set');
+  assert.deepEqual(rejudgeLines(f.history).map((e) => [e.version, e.runs, e.reason]), [[1, 1, GIVE_UP(1)]]);
+  // the queue is empty: the day's cycle runs
+  await popTick(f);
+  assert.ok(f.calls.includes('propose'), 'a cycle ran');
+});
+
+test('step 8 (final review F2): a member whose runs keep failing is given up 2 UTC days after its first start; a failed give-up write skips it for that day only', async () => {
+  let refuse = true;
+  const f = rjFake({}, { rejudged: [3], guard: (v) => (v === 1 ? { kind: 'error' as const, text: 'the Guard faulted' } : undefined),
+    rejudge: () => (refuse ? { ok: false as const, refusal: { error: 'internal' } } : undefined) });
+  for (let day = 0; day < 2; day++) {
+    assert.deepEqual([(await popTick(f))?.rejudge, (await popTick(f))?.rejudge, (await popTick(f))?.rejudge], ['stopped', 'stopped', 'skipped'], `day ${day}`);
+    f.advance(DAY);
+  }
+  assert.equal(f.benchStarts.length, 4);
+  assert.ok(!f.calls.includes('propose'), 'cycles waited');
+  // the give-up write is refused (an unknown refusal): logged, the member skipped for the day; the queue is empty, so the cycle runs
+  const r = await popTick(f);
+  assert.ok(r && r.outcome !== 'rejudge', JSON.stringify(r));
+  assert.ok(f.calls.includes('propose'), 'the cycle ran');
+  assert.deepEqual(f.rejudges.map((x) => [x.version, x.outcome, x.reason]), [[1, 'refused', GIVE_UP(1)]]);
+  assert.ok(f.logs.some((l) => /^rejudge .*v1 could not be given up \(strategy-rejudge refused: internal\); skipped for today/.test(l)), f.logs.join('\n'));
+  assert.equal(f.benchStarts.filter((b) => b.strategyVersion === 1).length, 4, 'no run of v1 after its 2 days');
+  // the next day the give-up is written
+  refuse = false;
+  f.advance(DAY);
+  assert.deepEqual(await popTick(f), { kind: 'self-improve', outcome: 'rejudge', rejudge: 'decided' });
+  assert.deepEqual(f.rejudges.at(-1)!.reason, GIVE_UP(1));
+  assert.ok(f.members.find((x) => x.version === 1)!.rejudgedAt !== null);
+  assert.equal(f.benchStarts.filter((b) => b.strategyVersion === 1).length, 4);
+});
+
+test('step 8 (final review F3): the re-judge holdouts are reused within the UTC day: an owner stop after both holdouts, then the next call runs no holdout and writes', async () => {
+  let off = false;
+  let once = false;
+  // switched off once, while the member's holdout is judged (the active's holdout comes from the cache): the stop is read at the write
+  const f = rjFake({ 1: [T(2, 3, 4)] }, { settingsNow: () => settings({ selfImproveEnabled: !off }), onJudge: (v, t) => { if (v === 1 && t === 't207' && !once) off = once = true; } });
+  assert.equal((await popTick(f))?.rejudge, 'skipped');
+  assert.deepEqual(seqStarts(f), [[1, 'train', 'rejudge'], [1, 'holdout', 'rejudge']]);
+  assert.equal(f.rejudges.length, 0);
+  const hold = f.runs.find((x) => x.strategyVersion === 1 && x.split === 'holdout')!;
+  off = false;
+  const n = f.benchStarts.length;
+  assert.equal((await popTick(f))?.rejudge, 'decided');
+  assert.deepEqual(seqStarts(f).slice(n), [], 'no holdout run again');
+  assert.deepEqual(f.rejudges.map((r) => [r.version, r.outcome, r.bench.holdoutSolved, r.bench.holdoutTotal]), [[1, 'active', 1, 1]]);
+  assert.ok(f.rejudges[0].bench.runIds.includes(hold.id), 'the reused holdout keeps its run id');
+});
+
+test('step 8 (final review F5): rewriteStored redacts what it logs, whatever log it is given', async () => {
+  const f = rjFake({}, { popSet: (p) => { if (p.reason.startsWith('recomputed')) throw new Error(`refused near ${SECRET}`); return { ok: true as const }; } });
+  f.popImage();
+  const pop = await loadPopulation(f.fx, SET(POP_TASKS));
+  const logs: string[] = [];
+  await rewriteStored(f.fx, { base: BASE, tag: 'test', log: (m) => logs.push(m) }, pop);
+  assert.ok(logs.length > 0 && logs.every((l) => /could not be written/.test(l)), logs.join('\n'));
+  noSecret(logs);
+});
+
+test('step 8 (final review F6): a stopped repeat run counts as a stopped cycle run (S7-R12): one of each today waits for tomorrow; one alone does not', async () => {
+  const ran = (run: string, purpose: string, hour: number): HistoryEntry[] => [
+    { at: `2026-11-29T0${hour}:00:00.000Z`, event: 'bench', run, outcome: 'start', split: 'train', purpose, strategyVersion: 4 },
+    { at: `2026-11-29T0${hour}:20:00.000Z`, event: 'bench', run, outcome: 'stopped', solved: 0, total: 1, seconds: 60 },
+  ];
+  const f = seqFake(SEQ_CASES[0], { history: [...ran('b20261129010000-cccccc', 'cycle', 1), ...ran('b20261129020000-rrrrrr', 'repeat', 2)] });
+  assert.equal(await popTick(f), null);
+  assert.ok(!f.calls.includes('propose'));
+  assert.equal(cyclesToday(f.history, NOW), 0, 'not the day cap');
+  assert.ok(f.logs.some((l) => /waits for tomorrow: 2 cycle runs stopped or failed today/.test(l)), f.logs.join('\n'));
+  const g = seqFake(SEQ_CASES[0], { history: ran('b20261129020000-rrrrrr', 'repeat', 2) });
+  assert.equal((await popTick(g))?.outcome, 'refused');
+  assert.ok(g.calls.includes('propose'));
+});
+
+// 8 train tasks (so ceil(0.5 · N) = 4 is above the active's floor − 2) and one holdout
+const R8_TASKS = [1, 2, 3, 4, 5, 6, 7, 8].map((n) => task(`t30${n}`, 'train', `web/scripts/api-r8-${n}.mjs`)).concat([task('t309', 'holdout', 'web/scripts/api-r8-9.mjs')]);
+const R8_TRAIN = R8_TASKS.filter((t) => t.split === 'train').map((t) => t.id);
+const r8Run = (o: { id: string; v: number; purpose: BenchRunRow['purpose']; solved: string[]; at: number; split?: 'train' | 'holdout' }): BenchRunRow => {
+  const split = o.split ?? 'train';
+  const ids = R8_TASKS.filter((t) => t.split === split).map((t) => t.id);
+  return { id: o.id, strategyVersion: o.v, split, benchBase: BASE, state: 'done', purpose: o.purpose, solved: ids.filter((x) => o.solved.includes(x)).length, total: ids.length,
+    engineerSeconds: 480, startedAt: isoOf(o.at), endedAt: isoOf(o.at + 600_000),
+    results: split === 'train' ? ids.map((taskId) => ({ taskId, solved: o.solved.includes(taskId), failedStep: o.solved.includes(taskId) ? null : 'judge', engineerSeconds: 60, filesChanged: 1 })) : null };
+};
+
+test('step 8 (final review F7): the race against a mean that is not whole (5.5 → floor 5): raced out exactly when solved + remaining < min(ceil(N/2), 5 − 2); a scored rowless active joins with its mean', async () => {
+  // the active v2's A/A runs solve 5 and 6 of 8: mean 5.5, floor 5, bar min(4, 3) = 3 (rounded up, 6 would give 4; unfloored, 3.5)
+  const runs = (): BenchRunRow[] => [
+    r8Run({ id: 'b20261128080000-a8a8a1', v: 2, purpose: 'aa', solved: R8_TRAIN.slice(0, 5), at: NOW - 2 * DAY }),
+    r8Run({ id: 'b20261128090000-a8a8a2', v: 2, purpose: 'aa', solved: R8_TRAIN.slice(0, 6), at: NOW - 2 * DAY + 3_600_000 }),
+    r8Run({ id: 'b20261128100000-h8h8h8', v: 2, purpose: 'seed', split: 'holdout', solved: ['t309'], at: NOW - 2 * DAY + 7_200_000 }),
+  ];
+  const raced = async (solves: string[]) => {
+    const f = popFake({ pool: [2], seeded: {}, tasks: R8_TASKS, runs: runs(), solveRun: (v, t) => v === SEQ_CHILD && solves.includes(t) });
+    assert.equal((await popTick(f))?.outcome, 'refused');
+    const r = f.runs.find((x) => x.strategyVersion === SEQ_CHILD)!;
+    assert.equal(r.state, 'raced-out');
+    const end = f.history.find((e) => e.event === 'bench' && e.run === r.id && e.outcome === 'raced-out')!;
+    return [r.results!.length, end.reason];
+  };
+  // nothing solved: out once 0 + remaining < 3, i.e. after 6 of 8 (2 left); one solved: after 7 (1 left)
+  assert.deepEqual(await raced([]), [6, 'raced out: 0 solved with 2 left can no longer reach 3 of 8']);
+  assert.deepEqual(await raced(['t301']), [7, 'raced out: 1 solved with 1 left can no longer reach 3 of 8']);
+  // activeJoinsPool: a rowless active with a score on the base (a rollback target with its own seed run) joins with its mean
+  const list = [row(3, 'refused', TXT[3]), row(2, 'retired', TXT[2]), row(1, 'active', TXT[1])];
+  const v1 = { version: 1, engineerGuidance: TXT[1], ideaGuidance: SEED_STRATEGY.ideaGuidance };
+  const c = popFake({ active: v1, list, pool: [2, 3], runs: [...RJ_RUNS().filter((r) => r.strategyVersion !== 3)] });
+  assert.equal(await popTick(c, settings({ lastRollbackAt: new Date(NOW - 3_600_000).toISOString() })), null);
+  assert.deepEqual(c.popSets.map((p) => [p.version, p.inPool, p.fitness, p.trainSolved, p.runs, p.meanSolved]), [[1, true, 4 / 6, 4, 1, 4]]);
+  assert.match(c.popSets[0].reason, /^the active strategy is always in the pool \(mean 4\.0 over 1 run\)$/);
 });

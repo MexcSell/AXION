@@ -40,7 +40,7 @@
 //                                         mission CLI's settings-set, as the first approved administrator); prints the stored settings
 //   axion-evolve self-improve --now       step 7 (Task 4b, §5.7): one self-improvement tick now under runner.lock (the one-off work or the
 //                                         cycle, as an idle tick would run it; step 8: or the re-judge of a pool member) when the switch is on and the
-//                                         day's cap allows (it counts toward it); else prints why. Prints the result as one JSON line. Exit 0 ran,
+//                                         day's cap allows (a cycle counts toward it; the one-off work and a re-judge never do); else prints why. Prints the result as one JSON line. Exit 0 ran,
 //                                         1 refused/error/nothing ran (a skipped re-judge too), 4 busy
 //   axion-evolve self-improve --clear-courtesy   S7-R22: the owner ends the 24 h quota courtesy now (one runner-history line,
 //                                         population/courtesy-cleared); a later usage-limit error starts it again. Exit 0 (prints the reason)

@@ -714,9 +714,10 @@ async function populationTick(fx: RunnerEffects, st: DbSettings, perDay: number,
   try {
     const mine = mine0();
     if (Math.max(cyclesToday(h, now), mine) >= perDay) return null;
-    const stopped = stoppedToday(h, 'cycle', now);
+    // final review F6: a stopped or failed repeat run is part of its cycle: it counts as a stopped cycle run (S7-R12)
+    const stopped = stoppedToday(h, 'cycle', now) + stoppedToday(h, 'repeat', now);
     if (stopped >= POPULATION.stoppedPerPurposePerDay) {
-      onceADay(fx, 'cycle-wait', `self-improve: waits for tomorrow: ${stopped} cycle runs stopped or failed today (at most ${POPULATION.stoppedPerPurposePerDay}, S7-R12)`);
+      onceADay(fx, 'cycle-wait', `self-improve: waits for tomorrow: ${stopped} cycle runs stopped or failed today (a repeat run counts as its cycle's; at most ${POPULATION.stoppedPerPurposePerDay}, S7-R12)`);
       return null;
     }
     const why = cycleBudget((await fx.missions.benchUsage({ benchBase: set.benchBase })).weekSeconds);
@@ -1025,10 +1026,10 @@ function agg(train: Extract<BenchOutcome, { kind: 'done' }>, hold: Extract<Bench
  * days) when it matches the task set (a train run: its results name exactly the split's tasks; a holdout run: its total), else
  * a fresh cycle run (which becomes the cache). A failing cache read is a fresh run. Step 8 (S8-R11): the re-judge's holdouts
  * (rejudge.ts) come from here too, with `purpose` rejudge for a fresh run (`bench-cached` never returns a rejudge run), `who`
- * naming the strategy and `log` the caller's (redacting) log.
+ * naming the strategy, `log` the caller's (redacting) log and `onStart` (runBench's: called once the run's start line is written).
  */
 export async function cachedOrRun(fx: RunnerEffects, o: { strategy: Strategy; split: BenchSplit; set: BenchTaskSet; tasks: string[]; deadline: BenchDeadline;
-  purpose?: BenchPurpose; who?: string; log?: (m: string) => void }): Promise<BenchOutcome & { cached?: true }> {
+  purpose?: BenchPurpose; who?: string; log?: (m: string) => void; onStart?: (run: string) => void }): Promise<BenchOutcome & { cached?: true }> {
   const who = o.who ?? 'the active';
   const log = o.log ?? ((m: string) => fx.log(`self-improve: ${m}`));
   try {
@@ -1051,7 +1052,7 @@ export async function cachedOrRun(fx: RunnerEffects, o: { strategy: Strategy; sp
   } catch (e) {
     log(`the cached score of ${who} v${o.strategy.version} cannot be read (${msg(e).slice(0, 200)}); it is benched now`);
   }
-  return runBench(fx, { strategy: o.strategy, split: o.split, purpose: o.purpose ?? 'cycle', deadline: o.deadline });
+  return runBench(fx, { strategy: o.strategy, split: o.split, purpose: o.purpose ?? 'cycle', deadline: o.deadline, ...(o.onStart ? { onStart: o.onStart } : {}) });
 }
 
 /**
