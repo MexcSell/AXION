@@ -27,7 +27,7 @@ import { SEED_STRATEGY, STRATEGY_HEADER } from './strategy.ts';
 import { pruneProposerTree } from './effects.ts';
 import { secretForms } from './gates.ts';
 import { main, parseArgs, UsageError } from './cli.ts';
-import { REJUDGE_QUIET_MS } from './rejudge.ts';
+import { REJUDGE_QUIET_MS, rejudgeStarts } from './rejudge.ts';
 import { loadPopulation, rewriteStored } from './popcycle.ts';
 
 const SECRET = ['sk', 'ant', 'oat01', randomBytes(24).toString('base64url')].join('-');
@@ -2083,7 +2083,11 @@ test('step 8: no task id, per-task result or repeat subset in any reason', async
     rjFake({ 1: [T(2, 3, 4)] }, { history: [
       { at: new Date(NOW - 2 * DAY).toISOString(), event: 'bench', run: 'b20261127100000-rjv1g1', outcome: 'start', split: 'train', purpose: 'rejudge', strategyVersion: 1, reason: `3 tasks on ${BASE.slice(0, 12)}` },
       { at: new Date(NOW - 2 * DAY + 60_000).toISOString(), event: 'bench', run: 'b20261127100000-rjv1g1', outcome: 'stopped', solved: 0, total: 1, seconds: 60 }] }),
+    // final review F2 (clarified): a failure before any start yesterday (its rejudge-error line) and again today: given up at once
+    rjFake({ 1: [T(2, 3, 4)] }, { history: [{ at: new Date(NOW - DAY).toISOString(), event: 'population', base: BASE, outcome: 'rejudge-error', version: 1,
+      reason: 'v1\'s re-judge run failed before it started; the re-judge waits for tomorrow' }] }),
   ];
+  Object.assign(rj[7].fx, { async secrets() { return []; } });
   for (const f of rj) await popTick(f);
   fakes.push(...rj);
   // a stopped rejudge run writes no line: its logs and the bench's own lines only
@@ -2108,7 +2112,8 @@ test('step 8: no task id, per-task result or repeat subset in any reason', async
     assert.deepEqual(leaks(f.logs.filter((l) => l.startsWith('rejudge'))), []);
   }
   // every re-judge path above was taken
-  assert.deepEqual(rj.map((f) => f.rejudges.map((r) => r.outcome).join('+')), ['active', 'refused', 'active', 'refused', 'active+refused', '', 'refused']);
+  assert.deepEqual(rj.map((f) => f.rejudges.map((r) => r.outcome).join('+')), ['active', 'refused', 'active', 'refused', 'active+refused', '', 'refused', 'refused']);
+  assert.deepEqual([rj[7].rejudges[0].reason, rj[7].benchStarts.length, popLines(rj[7].history).filter((e) => e.outcome === 'rejudge-error').length], [GIVE_UP(1), 0, 2]);
   assert.equal(rj[6].rejudges[0].reason, 're-judged: refused: the re-judge could not be completed in 2 days (1 of up to 3 runs done)');
   assert.deepEqual([rj[6].benchStarts, rejudgeLines(rj[6].history).length], [[], 1]);
   assert.match(rj[3].rejudges[0].reason, /^re-judged: refused: engineer 15 min vs the active's 6 min on train \(at most 1\.5×\); no holdout run; train passed/);
@@ -2413,61 +2418,88 @@ test('step 8 (final review F1): a started member is taken first and never cut by
   assert.deepEqual(popLines(f.history).filter((e) => e.outcome === 'rejudge-ended'), []);
 });
 
-test('step 8 (final review F2): a throw in a re-judge call waits for the next UTC day (no CLI read until then); the next day it runs', async () => {
+/** the re-judge's failure lines (final review F2, the controller's clarification): the version and a counts-only reason */
+const errLines = (f: ReturnType<typeof fake>) => popLines(f.history).filter((e) => e.outcome === 'rejudge-error').map((e) => [e.version, e.reason]);
+const rejudgeRuns = (f: ReturnType<typeof fake>) => f.benchStarts.filter((b) => b.purpose === 'rejudge').length;
+const proposals = (f: ReturnType<typeof fake>) => f.calls.filter((c) => c === 'propose').length;
+
+test('step 8 (final review F2): a throw in a re-judge call pauses the re-judge for the UTC day: the day\'s cycle runs; the next day it runs', async () => {
   let boom = true;
-  const f = rjFake({ 1: [T(2, 3, 4)] }, { usage: () => { if (boom) throw new Error('bench-usage failed'); return { weekSeconds: 0, oneOffSeconds: 0 }; } });
+  const f = rjFake({ 1: [T(2, 3, 4)] }, { usage: () => { if (boom) { boom = false; throw new Error('bench-usage failed'); } return { weekSeconds: 0, oneOffSeconds: 0 }; } });
   assert.deepEqual(await popTick(f), { kind: 'self-improve', outcome: 'rejudge', rejudge: 'skipped' });
-  assert.ok(f.logs.some((l) => /^rejudge .*not finished: bench-usage failed; the re-judge waits for tomorrow/.test(l)), f.logs.join('\n'));
-  const before = readsOf(f);
-  assert.equal((await popTick(f))?.rejudge, 'skipped');
-  assert.equal(readsOf(f), before, 'a waiting tick reads no population command');
-  boom = false;
+  assert.ok(f.logs.some((l) => /^rejudge .*not finished: bench-usage failed; the re-judge waits for tomorrow \(cycles may run\)/.test(l)), f.logs.join('\n'));
+  // the line holds no error text: the version and a fixed reason
+  assert.deepEqual(errLines(f), [[1, 'the re-judge of v1 stopped on an error; the re-judge waits for tomorrow']]);
+  // the same UTC day: the re-judge answers none, so the day's cycle runs (no rejudge run)
+  const r = await popTick(f);
+  assert.ok(r && r.outcome !== 'rejudge', JSON.stringify(r));
+  assert.equal(proposals(f), 1);
+  assert.equal(rejudgeRuns(f), 0);
   f.advance(DAY);
   assert.equal((await popTick(f))?.rejudge, 'decided');
 });
 
-test('step 8 (final review F2): a run that fails before bench-start (no start line) waits for the next UTC day; the next day it runs', async () => {
+test('step 8 (final review F2): a member that fails before any start pauses the re-judge (the day\'s cycle runs); on its second failing UTC day it is given up durably, then cycles run', async () => {
   let none = true;
-  const f = rjFake({ 1: [T(2, 3, 4)] });
+  const f = rjFake({ 1: [T(2, 3, 4)] }, { rejudged: [3] });
   // the bench refuses to start without secrets to redact with: an error before its start line (S7-R12 never counts it)
   Object.assign(f.fx, { async secrets() { return none ? [] : [SECRET]; } });
   assert.equal((await popTick(f))?.rejudge, 'stopped');
-  assert.deepEqual(f.benchStarts, []);
-  assert.ok(f.logs.some((l) => /^rejudge .*v1's re-judge run failed before it started; the re-judge waits for tomorrow/.test(l)), f.logs.join('\n'));
-  const before = readsOf(f);
-  assert.equal((await popTick(f))?.rejudge, 'skipped');
-  assert.equal(readsOf(f), before, 'never a second try the same day');
+  assert.equal(rejudgeRuns(f), 0);
+  assert.ok(f.logs.some((l) => /^rejudge .*v1's re-judge run failed before it started; the re-judge waits for tomorrow \(cycles may run\)/.test(l)), f.logs.join('\n'));
+  assert.deepEqual(errLines(f), [[1, 'v1\'s re-judge run failed before it started; the re-judge waits for tomorrow']]);
+  // the same UTC day: the cycle runs; the re-judge is not tried again
   none = false;
+  const r = await popTick(f);
+  assert.ok(r && r.outcome !== 'rejudge', JSON.stringify(r));
+  assert.equal(proposals(f), 1);
+  // the next UTC day it fails before starting again: its second failing day → given up at once (durable), never a run
+  none = true;
   f.advance(DAY);
-  assert.equal((await popTick(f))?.rejudge, 'decided');
+  assert.deepEqual(await popTick(f), { kind: 'self-improve', outcome: 'rejudge', rejudge: 'decided' });
+  assert.deepEqual(f.rejudges.map((x) => [x.version, x.outcome, x.reason, x.bench.runs]), [[1, 'refused', GIVE_UP(1), 1]]);
+  assert.ok(f.members.find((x) => x.version === 1)!.rejudgedAt !== null);
+  assert.equal(errLines(f).length, 2);
+  assert.equal(rejudgeRuns(f), 0);
+  // then cycles run
+  none = false;
+  await popTick(f);
+  assert.equal(proposals(f), 2, 'the next day\'s cycle ran');
 });
 
-test('step 8 (final review F2): a run missing from its read-back waits for the day; 2 UTC days after its first start the member is given up durably; the queue moves on and cycles run', async () => {
+test('step 8 (final review F2): a run missing from its read-back pauses the re-judge (the day\'s cycle runs); its second failing UTC day gives it up durably; then cycles run', async () => {
   const f = rjFake({ 1: [T(2, 3, 4), T(2, 3, 4)] }, { rejudged: [3] });
   // the CLI never shows v1's rejudge runs (each read-back misses the run just done)
   const m = f.fx.missions as unknown as { benchResults: (q: { strategyVersion: number; benchBase: string; split: 'train' }) => Promise<BenchRunRow[]> };
   const orig = m.benchResults;
   m.benchResults = async (q) => (await orig(q)).filter((r) => r.purpose !== 'rejudge');
   assert.equal((await popTick(f))?.rejudge, 'skipped');
-  assert.equal(f.benchStarts.length, 1);
-  const before = readsOf(f);
-  assert.equal((await popTick(f))?.rejudge, 'skipped');
-  assert.equal(readsOf(f), before, 'it waits for tomorrow');
-  // the next day: one more try (a day since its first start)
-  f.advance(DAY);
-  assert.equal((await popTick(f))?.rejudge, 'skipped');
-  assert.equal(f.benchStarts.length, 2);
-  assert.equal(f.rejudges.length, 0);
-  // 2 UTC days after the first start: given up with no bench run: strategy-rejudge refused (counts only), the pool row, one rejudge line
+  assert.equal(rejudgeRuns(f), 1);
+  assert.deepEqual(errLines(f), [[1, 'the re-judge of v1 stopped on an error; the re-judge waits for tomorrow']]);
+  // the same day: paused; the day's cycle runs
+  const r = await popTick(f);
+  assert.ok(r && r.outcome !== 'rejudge', JSON.stringify(r));
+  assert.equal(proposals(f), 1);
+  assert.equal(rejudgeRuns(f), 1);
+  // the next day: one more try, the same failure: the second failing day → given up at once (durable: rejudged_at, one rejudge line)
   f.advance(DAY);
   assert.deepEqual(await popTick(f), { kind: 'self-improve', outcome: 'rejudge', rejudge: 'decided' });
-  assert.equal(f.benchStarts.length, 2);
-  assert.deepEqual(f.rejudges.map((r) => [r.version, r.outcome, r.reason, r.bench.runs, r.bench.holdoutSolved]), [[1, 'refused', GIVE_UP(1), 1, null]]);
+  assert.equal(rejudgeRuns(f), 2);
+  assert.deepEqual(f.rejudges.map((x) => [x.version, x.outcome, x.reason, x.bench.runs, x.bench.holdoutSolved]), [[1, 'refused', GIVE_UP(1), 1, null]]);
   assert.ok(f.members.find((x) => x.version === 1)!.rejudgedAt !== null, 'durable: rejudged_at is set');
   assert.deepEqual(rejudgeLines(f.history).map((e) => [e.version, e.runs, e.reason]), [[1, 1, GIVE_UP(1)]]);
   // the queue is empty: the day's cycle runs
   await popTick(f);
-  assert.ok(f.calls.includes('propose'), 'a cycle ran');
+  assert.equal(proposals(f), 2);
+});
+
+test('step 8 (final review F1): the bench start line names its base the way rejudgeStarts reads it (`<n> tasks on <base[0..12]>`)', async () => {
+  const f = rjFake({ 1: [T(2, 3, 4)] });
+  assert.equal((await popTick(f))?.rejudge, 'decided');
+  const starts = f.history.filter((e) => e.event === 'bench' && e.outcome === 'start' && e.purpose === 'rejudge');
+  assert.deepEqual(starts.map((e) => [e.strategyVersion, e.split, e.reason]), [[1, 'train', `3 tasks on ${BASE.slice(0, 12)}`], [1, 'holdout', `1 tasks on ${BASE.slice(0, 12)}`]]);
+  assert.deepEqual([...rejudgeStarts(f.history, BASE).keys()], [1]);
+  assert.equal(rejudgeStarts(f.history, 'c'.repeat(40)).size, 0);
 });
 
 test('step 8 (final review F2): a member whose runs keep failing is given up 2 UTC days after its first start; a failed give-up write skips it for that day only', async () => {

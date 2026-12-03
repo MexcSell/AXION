@@ -15,9 +15,11 @@
 // One member per call, its whole sequence in that call (a started member is never cut, S8-R13); its done runs are kept and counted
 // by the next call after a stop or a restart (meanScore reads them back), so a run is never repeated. The tick (selfimprove.ts) runs
 // it in idle ticks before any cycle; it never writes a `self-improve` line and never uses the day's cycle slot (S8-R11).
-// Every way it can fail to progress ends (final review F2): a throw in a call, a run that fails before its start line, an unknown
-// or thrown write refusal: the re-judge waits for the next UTC day (in memory); a member that cannot be finished is given up after
-// 2 UTC days (above).
+// Every way it can fail to progress ends (final review F2, as the controller clarified it): a throw in a call, a run that fails
+// before its start line, an unknown or thrown write refusal: the re-judge pauses for the UTC day (in memory; it answers `none`, so
+// the day's cycle may run; only S7-R12's wait holds cycles) and, once a member is known, writes one `population` line
+// `rejudge-error` (the version, a counts-only reason); a member with such lines on 2 UTC days, or started 2 UTC days ago and not
+// decided, is given up durably (above).
 // The decision flow is popcycle.ts afterScreen's, through the same pure functions (sequentialDecision, repeatSubsetOf, finalCheck,
 // minutesRefusal, judgedReason); the reasons are T5's with `re-judged: ` in front.
 // Anti-gaming: the per-task results and the repeat subset live here, in memory; every reason, history line and pool row holds
@@ -53,8 +55,12 @@ const dayIndex = (t: number) => Math.floor(t / 86_400_000);
 
 /** per base: when a call last returned `none` (in memory: a restart reads the CLI again) */
 const noneAt = new WeakMap<RunnerEffects, Map<string, number>>();
-/** per base: the UTC day the re-judge waits out (2 stopped runs today, a throw, a run that failed before it started, a failed write), so a waiting tick reads no CLI */
-const waitDay = new WeakMap<RunnerEffects, Map<string, string>>();
+/**
+ * per base: the UTC day the re-judge waits out, so a waiting tick reads no CLI. `hold` (S7-R12: 2 stopped or failed rejudge runs
+ * today): the call answers `skipped` and cycles wait too; otherwise (a throw, a run that failed before it started, a failed write;
+ * final review F2 as the controller clarified it) the re-judge only pauses: the call answers `none` and the day's cycle may run
+ */
+const waitDay = new WeakMap<RunnerEffects, Map<string, { day: string; hold: boolean }>>();
 /** per `base|version`: the UTC day a member is skipped (its give-up write failed, final review F2) */
 const skipDay = new WeakMap<RunnerEffects, Map<string, string>>();
 /** final review F3: per `base|version|day`: a done re-judge holdout (the member's or the active's), reused within the UTC day */
@@ -64,8 +70,8 @@ const mapOf = <V>(w: WeakMap<RunnerEffects, Map<string, V>>, fx: RunnerEffects):
   w.set(fx, m);
   return m;
 };
-/** the re-judge on `base` waits for the next UTC day */
-const waitForTomorrow = (fx: RunnerEffects, base: string) => mapOf(waitDay, fx).set(base, dayOf(fx.now()));
+/** the re-judge on `base` waits for the next UTC day (`hold`: cycles wait too) */
+const waitForTomorrow = (fx: RunnerEffects, base: string, hold = false) => mapOf(waitDay, fx).set(base, { day: dayOf(fx.now()), hold });
 
 /**
  * final review F1: the first `bench` start line of purpose `rejudge` per version on `base` (runner-history, any outcome; the bench's
@@ -104,7 +110,7 @@ export async function rejudgeStep(fx: RunnerEffects, set: BenchTaskSet, o: { own
   try {
     r = await step(fx, set, o, { red, log });
   } catch (e) {
-    // final review F2: never again in this UTC day (a throw every tick would hold the cycles at every tick)
+    // final review F2: a throw before a member is chosen (a member's own throw is step's `failed`): paused for this UTC day
     waitForTomorrow(fx, base);
     quietLog(fx, 'rejudge-failed', `rejudge ${base.slice(0, 12)}: not finished: ${red(msg(e)).slice(0, 300)}; the re-judge waits for tomorrow`);
     r = 'skipped';
@@ -122,7 +128,8 @@ type Io = { red: (s: string) => string; log: (m: string) => void };
 async function step(fx: RunnerEffects, set: BenchTaskSet, o: { ownerStop: () => Promise<string | null> }, io: Io): Promise<RejudgeResult | 'unread'> {
   const { red, log } = io;
   const base = set.benchBase;
-  if (mapOf(waitDay, fx).get(base) === dayOf(fx.now())) return 'skipped';
+  const waiting = mapOf(waitDay, fx).get(base);
+  if (waiting?.day === dayOf(fx.now())) return waiting.hold ? 'skipped' : 'none';
   const line = (e: Omit<HistoryEntry, 'at' | 'event' | 'base'>) => fx.appendHistory({ event: 'population', base, ...e })
     .catch((x: unknown) => log(`the population line failed (${msg(x).slice(0, 160)})`));
 
@@ -136,8 +143,9 @@ async function step(fx: RunnerEffects, set: BenchTaskSet, o: { ownerStop: () => 
   }
   const N = pop.trainIds.length;
   // an active with no score on the base (a rollback target) is benched by the cycle first, which then rewrites the rows itself
-  const A = pop.means.get(pop.active.version);
-  if (!A) return 'none';
+  const activeMean = pop.means.get(pop.active.version);
+  if (!activeMean) return 'none';
+  const A: MeanScore = activeMean;
   await rewriteStored(fx, { base, tag: 'rejudge', log }, pop);
 
   // ---- 2. the queue (S8-R11); strategy-rejudge takes only a refused or retired member, so no other is ever queued (never re-run) ----
@@ -191,9 +199,7 @@ async function step(fx: RunnerEffects, set: BenchTaskSet, o: { ownerStop: () => 
     } catch (e) {
       if (giveUp) return skipToday(`strategy-rejudge failed: ${msg(e).slice(0, 160)}`);
       // the outcome is unknown: no second decision today (it would run the holdouts again)
-      waitForTomorrow(fx, base);
-      log(`strategy-rejudge ${outcome} v${v} failed (${msg(e).slice(0, 200)}); the re-judge waits for tomorrow`);
-      return 'skipped';
+      return failed(v, `strategy-rejudge ${outcome} for v${v} failed`, 'skipped', `strategy-rejudge ${outcome} v${v} failed (${msg(e).slice(0, 200)})`);
     }
     if (!w.ok) {
       const err = w.refusal.error;
@@ -205,7 +211,9 @@ async function step(fx: RunnerEffects, set: BenchTaskSet, o: { ownerStop: () => 
       }
       if (err === 'idea_changed' && outcome === 'active') return write(v, ms, 'refused', `refused at the decision (idea_changed); it would have been ${reason}`, bench);
       // the member left the pool, was re-judged or is gone (the next load leaves it out of the queue); anything else waits a day
-      if (!['not_in_pool', 'already_rejudged', 'no_such_strategy', 'not_rejudgeable'].includes(err)) waitForTomorrow(fx, base);
+      if (!['not_in_pool', 'already_rejudged', 'no_such_strategy', 'not_rejudgeable'].includes(err)) {
+        return failed(v, `strategy-rejudge ${outcome} for v${v} was refused (${err}); nothing written`, 'skipped');
+      }
       log(`strategy-rejudge ${outcome} v${v} was refused (${err}); nothing written`);
       return 'skipped';
     }
@@ -221,131 +229,162 @@ async function step(fx: RunnerEffects, set: BenchTaskSet, o: { ownerStop: () => 
     return 'decided';
   };
 
-  // ---- final review F2: a started member not decided 2 UTC days after its first rejudge start line is given up (durable) ----
+  /** final review F2: the durable give-up (strategy-rejudge refused, counts only); `failed`: the member is skipped for the day */
+  const giveUp = async (v: number): Promise<RejudgeResult | 'failed'> => {
+    const { ms, rejudgeIds } = await scoreOf(v);
+    const reason = `refused: the re-judge could not be completed in ${REJUDGE_GIVE_UP_DAYS} days (${ms.runs} of up to 3 runs done)`;
+    log(`v${v} is given up: ${reason}`);
+    return write(v, ms, 'refused', reason, benchOf(ms, rejudgeIds, null), true);
+  };
+  /** the UTC days with a `rejudge-error` line of version `v` on the base (runner-history: durable across restarts) */
+  const errorDays = (v: number): Set<string> => new Set(h.filter((e) => e.event === 'population' && e.outcome === 'rejudge-error' && e.version === v && e.base === base)
+    .map((e) => String(e.at).slice(0, 10)));
+  /**
+   * final review F2 (the controller's clarification): a failure that ends a call (a throw, a run that failed before its start line,
+   * a failed or unknown write): the re-judge pauses for the UTC day (`none` until then: the day's cycle may run), one `population`
+   * line `rejudge-error` (the version, a counts-only reason; never an error text), and on the member's second UTC day with such a
+   * line it is given up at once. `logText` (redacted by `log`) may hold the error text.
+   */
+  const failed = async (v: number, reason: string, result: RejudgeResult, logText = reason): Promise<RejudgeResult> => {
+    waitForTomorrow(fx, base);
+    log(`${logText}; the re-judge waits for tomorrow (cycles may run)`);
+    await line({ outcome: 'rejudge-error', version: v, reason: red(`${reason}; the re-judge waits for tomorrow`).slice(0, 300) });
+    const days = errorDays(v).add(today);
+    if (days.size < REJUDGE_GIVE_UP_DAYS) return result;
+    const g = await giveUp(v);
+    return g === 'failed' ? result : g;
+  };
+
+  // ---- final review F2: a member not decided 2 UTC days after its first rejudge start line, or with failures (`rejudge-error`)
+  // on 2 UTC days, is given up (durable) ----
   let head: { version: number; d1: number } | undefined;
   for (const q of order) {
     const at = starts.get(q.version);
-    if (at === undefined || dayIndex(fx.now()) - dayIndex(at) < REJUDGE_GIVE_UP_DAYS) { head = q; break; }
-    const { ms, rejudgeIds } = await scoreOf(q.version);
-    const reason = `refused: the re-judge could not be completed in ${REJUDGE_GIVE_UP_DAYS} days (${ms.runs} of up to 3 runs done)`;
-    log(`v${q.version} is given up: ${reason}`);
-    const r = await write(q.version, ms, 'refused', reason, benchOf(ms, rejudgeIds, null), true);
+    const startedLong = at !== undefined && dayIndex(fx.now()) - dayIndex(at) >= REJUDGE_GIVE_UP_DAYS;
+    if (!startedLong && errorDays(q.version).size < REJUDGE_GIVE_UP_DAYS) { head = q; break; }
+    const r = await giveUp(q.version);
     if (r !== 'failed') return r;
   }
   if (head === undefined) return 'none';
   const v = head.version;
-  const first = pop.means.get(v)!;
-  const started = isStarted(v);
-  const usage = await fx.missions.benchUsage({ benchBase: base });
-  const over = rejudgeBudget({ weekSeconds: usage.weekSeconds, rejudgeSeconds: usage.rejudgeSeconds, started });
-  if (over !== null) {
-    if (over.stop === 'cap') {
-      // one line per base: the cap never falls (rejudge minutes of any age count)
-      if (!h.some((e) => e.event === 'population' && e.outcome === 'rejudge-ended' && e.base === base)) {
-        await line({ outcome: 'rejudge-ended', reason: red(`the re-judge ended at its cap: ${over.reason}; members not yet re-judged keep their one run`).slice(0, 300) });
+  try {
+    return await judge(v);
+  } catch (e) {
+    // a throw while v is judged (a CLI read, a read-back that misses the run just done): v's failure (rejudgeStep's catch takes the rest)
+    return await failed(v, `the re-judge of v${v} stopped on an error`, 'skipped', `not finished: ${msg(e).slice(0, 300)}`);
+  }
+
+  /** the rest of the call for the head member `v` (the budget, S7-R12, the runs, the holdouts, the decision) */
+  async function judge(v: number): Promise<RejudgeResult> {
+    /**
+     * a run that did not end done: no write (its done runs are kept and counted by the next call). Never the bench's error text.
+     * final review F2: an error before the run's start line (S7-R12 never counts it) is v's failure: the re-judge pauses for the day.
+     */
+    const notDone = async (who: string, r: Exclude<BenchOutcome, { kind: 'done' }>, began: boolean): Promise<RejudgeResult> => {
+      if (r.kind === 'error' && !began) return failed(v, `${who} failed before it started`, 'stopped');
+      log(`${who} ${r.kind === 'error' ? 'failed (see the bench run\'s lines)' : r.kind}; no decision`);
+      return 'stopped';
+    };
+    const first = pop.means.get(v)!;
+    const started = isStarted(v);
+    const usage = await fx.missions.benchUsage({ benchBase: base });
+    const over = rejudgeBudget({ weekSeconds: usage.weekSeconds, rejudgeSeconds: usage.rejudgeSeconds, started });
+    if (over !== null) {
+      if (over.stop === 'cap') {
+        // one line per base: the cap never falls (rejudge minutes of any age count)
+        if (!h.some((e) => e.event === 'population' && e.outcome === 'rejudge-ended' && e.base === base)) {
+          await line({ outcome: 'rejudge-ended', reason: red(`the re-judge ended at its cap: ${over.reason}; members not yet re-judged keep their one run`).slice(0, 300) });
+        }
       }
+      // the week: the cycle's own 70-minute reserve records `budget`
+      onceADay(fx, `rejudge-${over.stop}`, `rejudge ${base.slice(0, 12)}: no member starts: ${over.reason}`);
+      return 'none';
     }
-    // the week: the cycle's own 70-minute reserve records `budget`
-    onceADay(fx, `rejudge-${over.stop}`, `rejudge ${base.slice(0, 12)}: no member starts: ${over.reason}`);
-    return 'none';
-  }
 
-  // ---- 3. S7-R12: 2 stopped or failed rejudge runs today wait for tomorrow (cycles wait too) ----
-  const stopped = stoppedToday(h, 'rejudge', fx.now());
-  if (stopped >= POPULATION.stoppedPerPurposePerDay) {
-    waitForTomorrow(fx, base);
-    onceADay(fx, 'rejudge-wait', `rejudge ${base.slice(0, 12)}: waits for tomorrow: ${stopped} rejudge runs stopped or failed today (at most ${POPULATION.stoppedPerPurposePerDay}, S7-R12)`);
-    return 'skipped';
-  }
-
-  // ---- 4. the sequential decision from run k = 1 + its done rejudge runs (afterScreen's flow, purpose rejudge) ----
-  const memberRow = listed.get(v)!;
-  const activeRow = listed.get(pop.active.version)!;
-  const member = { version: v, engineerGuidance: memberRow.engineerGuidance, ideaGuidance: memberRow.ideaGuidance };
-  const activeS = { version: activeRow.version, engineerGuidance: activeRow.engineerGuidance, ideaGuidance: activeRow.ideaGuidance };
-  const deadline: BenchDeadline = { at: fx.now() + SELF_IMPROVE_WALL_MS, reason: `the re-judge reached its wall-time limit of ${SELF_IMPROVE_WALL_MS / 3_600_000} h` };
-  let { ms, rejudgeIds } = first.rejudgeRuns >= 1 ? await readBack(v) : { ms: first, rejudgeIds: [] as string[] };
-  const kOf = (s: MeanScore) => Math.min(3, Math.max(1, s.runs)) as 1 | 2 | 3;
-  const decideNow = (k: 1 | 2 | 3) => sequentialDecision({ k, childMean: ms.mean, activeMean: A.mean, activeRuns: A.runs });
-  let dec = decideNow(kOf(ms));
-  log(`v${v} is re-judged against the active v${pop.active.version} (${meanText(ms)} vs ${meanText(A)})`);
-  while (dec.step === 'continue') {
-    // the member's own first run is no known record (by id): every other complete full train run on the base is
-    const subset = repeatSubsetOf({ trainIds: pop.trainIds, others: pop.fullRuns.filter((r) => r.run !== ms.firstRun).map((r) => r.perTask), first: ms.first });
-    if (subset.length === 0) {
-      log('the repeat subset is empty; the train check is decided on the runs so far');
-      dec = decideNow(3);
-      break;
+    // ---- 3. S7-R12: 2 stopped or failed rejudge runs today wait for tomorrow (cycles wait too) ----
+    const stopped = stoppedToday(h, 'rejudge', fx.now());
+    if (stopped >= POPULATION.stoppedPerPurposePerDay) {
+      waitForTomorrow(fx, base, true);
+      onceADay(fx, 'rejudge-wait', `rejudge ${base.slice(0, 12)}: waits for tomorrow: ${stopped} rejudge runs stopped or failed today (at most ${POPULATION.stoppedPerPurposePerDay}, S7-R12)`);
+      return 'skipped';
     }
-    let began = false;
-    const r = await runBench(fx, { strategy: member, split: 'train', purpose: 'rejudge', tasks: subset, deadline, onStart: () => { began = true; } });
-    if (r.kind !== 'done') return notDone(fx, base, log, `v${v}'s re-judge run`, r, began);
-    const back = await readBack(v);
-    // never a further run on a read that does not show this one (it would repeat it); the throw waits for tomorrow (rejudgeStep)
-    if (back.ms.runs <= ms.runs) throw new Error(`the re-judge run of v${v} is not in its runs read back`);
-    ({ ms, rejudgeIds } = back);
-    dec = decideNow(kOf(ms));
-  }
 
-  /** the decision's write (the member's score as it stands; `written` never `failed`: only a give-up answers that) */
-  const decide = async (outcome: 'active' | 'refused', reason: string, hold: Extract<BenchOutcome, { kind: 'done' }> | null): Promise<RejudgeResult> => {
-    const r = await write(v, ms, outcome, reason, benchOf(ms, [...rejudgeIds, ...holdRuns], hold));
-    return r === 'failed' ? 'skipped' : r;
-  };
-  const holdRuns: string[] = [];
+    // ---- 4. the sequential decision from run k = 1 + its done rejudge runs (afterScreen's flow, purpose rejudge) ----
+    const memberRow = listed.get(v)!;
+    const activeRow = listed.get(pop.active.version)!;
+    const member = { version: v, engineerGuidance: memberRow.engineerGuidance, ideaGuidance: memberRow.ideaGuidance };
+    const activeS = { version: activeRow.version, engineerGuidance: activeRow.engineerGuidance, ideaGuidance: activeRow.ideaGuidance };
+    const deadline: BenchDeadline = { at: fx.now() + SELF_IMPROVE_WALL_MS, reason: `the re-judge reached its wall-time limit of ${SELF_IMPROVE_WALL_MS / 3_600_000} h` };
+    let { ms, rejudgeIds } = first.rejudgeRuns >= 1 ? await readBack(v) : { ms: first, rejudgeIds: [] as string[] };
+    const kOf = (s: MeanScore) => Math.min(3, Math.max(1, s.runs)) as 1 | 2 | 3;
+    const decideNow = (k: 1 | 2 | 3) => sequentialDecision({ k, childMean: ms.mean, activeMean: A.mean, activeRuns: A.runs });
+    let dec = decideNow(kOf(ms));
+    log(`v${v} is re-judged against the active v${pop.active.version} (${meanText(ms)} vs ${meanText(A)})`);
+    while (dec.step === 'continue') {
+      // the member's own first run is no known record (by id): every other complete full train run on the base is
+      const subset = repeatSubsetOf({ trainIds: pop.trainIds, others: pop.fullRuns.filter((r) => r.run !== ms.firstRun).map((r) => r.perTask), first: ms.first });
+      if (subset.length === 0) {
+        log('the repeat subset is empty; the train check is decided on the runs so far');
+        dec = decideNow(3);
+        break;
+      }
+      let began = false;
+      const r = await runBench(fx, { strategy: member, split: 'train', purpose: 'rejudge', tasks: subset, deadline, onStart: () => { began = true; } });
+      if (r.kind !== 'done') return await notDone(`v${v}'s re-judge run`, r, began);
+      const back = await readBack(v);
+      // never a further run on a read that does not show this one (it would repeat it); the throw is v's failure (below)
+      if (back.ms.runs <= ms.runs) throw new Error(`the re-judge run of v${v} is not in its runs read back`);
+      ({ ms, rejudgeIds } = back);
+      dec = decideNow(kOf(ms));
+    }
 
-  if (dec.step !== 'pass') return decide('refused', dec.reason, null);
-  // ---- 5. the 1.5× rule on train before any holdout (the member's first full run vs the active's A/A mean) ----
-  const minutes = { child: ms.engineerSeconds / 60, active: A.engineerSeconds / 60 };
-  const slow = minutesRefusal(minutes, dec.reason);
-  if (slow !== null) return decide('refused', slow, null);
-  const holdIds = set.tasks.filter((t) => t.split === 'holdout').map((t) => t.id);
-  /** final review F3: a holdout done today in this process is reused (bench-cached never returns a rejudge run); else cachedOrRun */
-  const memo = mapOf(holdMemo, fx);
-  const holdout = async (s: typeof member, who: string): Promise<{ r: BenchOutcome; began: boolean }> => {
-    const key = `${base}|${s.version}|${dayOf(fx.now())}`;
-    const kept = memo.get(key);
-    if (kept) {
-      log(`${who} v${s.version}'s holdout of today is reused (${kept.run ?? 'no run id'})`);
-      return { r: kept, began: true };
+    /** the decision's write (the member's score as it stands; `written` never `failed`: only a give-up answers that) */
+    const decide = async (outcome: 'active' | 'refused', reason: string, hold: Extract<BenchOutcome, { kind: 'done' }> | null): Promise<RejudgeResult> => {
+      const r = await write(v, ms, outcome, reason, benchOf(ms, [...rejudgeIds, ...holdRuns], hold));
+      return r === 'failed' ? 'skipped' : r;
+    };
+    const holdRuns: string[] = [];
+
+    if (dec.step !== 'pass') return await decide('refused', dec.reason, null);
+    // ---- 5. the 1.5× rule on train before any holdout (the member's first full run vs the active's A/A mean) ----
+    const minutes = { child: ms.engineerSeconds / 60, active: A.engineerSeconds / 60 };
+    const slow = minutesRefusal(minutes, dec.reason);
+    if (slow !== null) return await decide('refused', slow, null);
+    const holdIds = set.tasks.filter((t) => t.split === 'holdout').map((t) => t.id);
+    /** final review F3: a holdout done today in this process is reused (bench-cached never returns a rejudge run); else cachedOrRun */
+    const memo = mapOf(holdMemo, fx);
+    const holdout = async (s: typeof member, who: string): Promise<{ r: BenchOutcome; began: boolean }> => {
+      const key = `${base}|${s.version}|${dayOf(fx.now())}`;
+      const kept = memo.get(key);
+      if (kept) {
+        log(`${who} v${s.version}'s holdout of today is reused (${kept.run ?? 'no run id'})`);
+        return { r: kept, began: true };
+      }
+      let began = false;
+      const r = await cachedOrRun(fx, { strategy: s, split: 'holdout', set, tasks: holdIds, deadline, purpose: 'rejudge', who, log, onStart: () => { began = true; } });
+      if (r.kind === 'done') {
+        for (const k of memo.keys()) if (!k.endsWith(`|${dayOf(fx.now())}`)) memo.delete(k);
+        memo.set(key, r);
+      }
+      return { r, began };
+    };
+    const m = await holdout(member, 'the member');
+    if (m.r.kind !== 'done') return await notDone(`v${v}'s holdout run`, m.r, m.began);
+    const mHold = m.r;
+    if (mHold.run) holdRuns.push(mHold.run);
+    const a = await holdout(activeS, 'the active');
+    if (a.r.kind !== 'done') return await notDone(`the active v${activeS.version}'s holdout run`, a.r, a.began);
+    const aHold = a.r;
+    const fc = finalCheck({ child: { holdout: mHold.solved, holdoutTotal: mHold.total, minutes: minutes.child }, active: { holdout: aHold.solved, holdoutTotal: aHold.total, minutes: minutes.active } });
+    const reason = judgedReason(dec.reason, fc);
+    if (!fc.promote) return await decide('refused', reason, mHold);
+    // ---- 6. S4-R30: the owner's switches read again right before the write that changes the agents ----
+    const stopNow = await o.ownerStop();
+    if (stopNow !== null) {
+      log(`v${v} not promoted: ${stopNow}; nothing written (it would have been ${reason})`);
+      return 'skipped';
     }
-    let began = false;
-    const r = await cachedOrRun(fx, { strategy: s, split: 'holdout', set, tasks: holdIds, deadline, purpose: 'rejudge', who, log, onStart: () => { began = true; } });
-    if (r.kind === 'done') {
-      for (const k of memo.keys()) if (!k.endsWith(`|${dayOf(fx.now())}`)) memo.delete(k);
-      memo.set(key, r);
-    }
-    return { r, began };
-  };
-  const m = await holdout(member, 'the member');
-  if (m.r.kind !== 'done') return notDone(fx, base, log, `v${v}'s holdout run`, m.r, m.began);
-  const mHold = m.r;
-  if (mHold.run) holdRuns.push(mHold.run);
-  const a = await holdout(activeS, 'the active');
-  if (a.r.kind !== 'done') return notDone(fx, base, log, `the active v${activeS.version}'s holdout run`, a.r, a.began);
-  const aHold = a.r;
-  const fc = finalCheck({ child: { holdout: mHold.solved, holdoutTotal: mHold.total, minutes: minutes.child }, active: { holdout: aHold.solved, holdoutTotal: aHold.total, minutes: minutes.active } });
-  const reason = judgedReason(dec.reason, fc);
-  if (!fc.promote) return decide('refused', reason, mHold);
-  // ---- 6. S4-R30: the owner's switches read again right before the write that changes the agents ----
-  const stopNow = await o.ownerStop();
-  if (stopNow !== null) {
-    log(`v${v} not promoted: ${stopNow}; nothing written (it would have been ${reason})`);
-    return 'skipped';
+    return await decide('active', reason, mHold);
   }
-  return decide('active', reason, mHold);
 }
 
-/**
- * a run that did not end done: no write (its done runs are kept and counted by the next call). Never the bench's error text.
- * final review F2: an error before the run's start line (S7-R12 never counts it) waits for the next UTC day.
- */
-function notDone(fx: RunnerEffects, base: string, log: (m: string) => void, who: string, r: Exclude<BenchOutcome, { kind: 'done' }>, began: boolean): 'stopped' {
-  if (r.kind === 'error' && !began) {
-    waitForTomorrow(fx, base);
-    log(`${who} failed before it started; the re-judge waits for tomorrow`);
-    return 'stopped';
-  }
-  log(`${who} ${r.kind === 'error' ? 'failed (see the bench run\'s lines)' : r.kind}; no decision`);
-  return 'stopped';
-}
