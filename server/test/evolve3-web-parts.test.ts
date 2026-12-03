@@ -6,14 +6,14 @@ import { createElement } from '../../web/node_modules/react/index.js';
 // @ts-ignore
 import { renderToStaticMarkup } from '../../web/node_modules/react-dom/server.node.js';
 // @ts-ignore the server's tsconfig has no jsx setting (it is a protected file); vitest compiles the files with the web's
-import { LimitsForm, PauseCard, IdeasSwitch, limitErrors, limitsPatch } from '../../web/src/features/evolution/EvolutionSettings.tsx';
+import { LimitsForm, BenchForm, PauseCard, IdeasSwitch, limitErrors, limitsPatch, benchErrors, benchPatch, benchSavedText } from '../../web/src/features/evolution/EvolutionSettings.tsx';
 // @ts-ignore
-import { ScorecardView, ChangesList, ThumbButtons, OriginBadge, MissionOriginByline, addedByLabel, mergeVote, fmtDuration, fmtRate } from '../../web/src/features/evolution/Scorecard.tsx';
+import { ScorecardView, ofLimit, ChangesList, ThumbButtons, OriginBadge, MissionOriginByline, addedByLabel, mergeVote, fmtDuration, fmtRate } from '../../web/src/features/evolution/Scorecard.tsx';
 // @ts-ignore
 import { EvolveReport, EVOLVE_STATE } from '../../web/src/features/mission/EvolveReport.tsx';
 import { ROUTE_TABS, NAV } from '../../web/src/config/nav.ts';
 import { SETTINGS_ICONS } from '../../web/src/config/settings-icons.ts';
-import { EVOLVE_LIMITS, EVOLVE_PAUSE_REASON_MAX } from '../../shared/contracts/src/index.ts';
+import { EVOLVE_LIMITS, EVOLVE_LIMIT_MINS, EVOLVE_BENCH_CYCLES, EVOLVE_BENCH_WEEKLY, EVOLVE_PAUSE_REASON_MAX } from '../../shared/contracts/src/index.ts';
 import type { EvolveSettings, EvolveRunnerStatus, EvolveScorecardDto, EvolveChangeDto } from '../../shared/contracts/src/index.ts';
 import type { EvolveInfo } from '../../web/src/data/types.ts';
 
@@ -42,17 +42,91 @@ describe('LimitsForm', () => {
   it('refuses 49 changes/day: Save is disabled and an error text shows', () => {
     const out = html(createElement(LimitsForm, { value: settings({ changesPerDay: 49 }), limits: EVOLVE_LIMITS, onSave: noop, busy: false }));
     expect(out).toContain('max 48');
-    expect(out).toMatch(/role="alert"[^>]*>[^<]*whole number from 1 to 48/);
+    expect(out).toMatch(/role="alert"[^>]*>[^<]*whole number: 0 \(no limit\) or 1 to 48/);
     expect(out).toMatch(/<button[^>]*disabled=""[^>]*>[^<]*(<svg.*?<\/svg>)?\s*Save/);
   });
   it('limitErrors and limitsPatch: only changed fields are sent, never an empty patch', () => {
     const v = settings();
-    expect(limitErrors({ changesPerDay: '49', wallMinutes: '45', engineerMinutes: '30', rollbacksToPause: '2' }, EVOLVE_LIMITS).changesPerDay).toMatch(/1 to 48/);
+    expect(limitErrors({ changesPerDay: '49', wallMinutes: '45', engineerMinutes: '30', rollbacksToPause: '2' }, EVOLVE_LIMITS).changesPerDay).toBe('Changes per day must be a whole number: 0 (no limit) or 1 to 48.');
     expect(limitErrors({ changesPerDay: '2.5', wallMinutes: '9', engineerMinutes: '', rollbacksToPause: '3' }, EVOLVE_LIMITS)).toMatchObject({
       changesPerDay: expect.any(String), wallMinutes: expect.any(String), engineerMinutes: expect.any(String), rollbacksToPause: expect.any(String) });
     expect(limitErrors({ changesPerDay: '12', wallMinutes: '45', engineerMinutes: '30', rollbacksToPause: '2' }, EVOLVE_LIMITS)).toEqual({});
     expect(limitsPatch(v, { changesPerDay: '12', wallMinutes: '45', engineerMinutes: '30', rollbacksToPause: '2' })).toEqual({});
     expect(limitsPatch(v, { changesPerDay: '5', wallMinutes: '45', engineerMinutes: '30', rollbacksToPause: '1' })).toEqual({ changesPerDay: 5, rollbacksToPause: 1 });
+  });
+});
+
+describe('step 9: 0 = no limit in the limits form', () => {
+  const draft = (o: Record<string, string> = {}) => ({ changesPerDay: '12', wallMinutes: '45', engineerMinutes: '30', rollbacksToPause: '2', ...o });
+  it('0 is valid for every limit; the old lowest non-zero value stays the lowest; the old ceiling stays the ceiling', () => {
+    expect(limitErrors(draft({ changesPerDay: '0', wallMinutes: '0', engineerMinutes: '0', rollbacksToPause: '0' }), EVOLVE_LIMITS)).toEqual({});
+    for (const k of ['changesPerDay', 'wallMinutes', 'engineerMinutes', 'rollbacksToPause'] as const) {
+      const min = EVOLVE_LIMIT_MINS[k];
+      expect(limitErrors(draft({ [k]: String(min) }), EVOLVE_LIMITS)).toEqual({});
+      expect(limitErrors(draft({ [k]: String(min - 1 || 0) }), EVOLVE_LIMITS)[k] === undefined, `${k} ${min - 1}`).toBe(min - 1 === 0);
+      expect(limitErrors(draft({ [k]: String(EVOLVE_LIMITS[k].max + 1) }), EVOLVE_LIMITS)[k], k).toContain(`0 (no limit) or ${min} to ${EVOLVE_LIMITS[k].max}`);
+      expect(limitErrors(draft({ [k]: '-1' }), EVOLVE_LIMITS)[k]).toBeTruthy();
+    }
+    expect(limitErrors(draft({ wallMinutes: '9' }), EVOLVE_LIMITS).wallMinutes).toBe('Time per change must be a whole number: 0 (no limit) or 10 to 45.');
+    expect(limitErrors(draft({ engineerMinutes: '4' }), EVOLVE_LIMITS).engineerMinutes).toMatch(/0 \(no limit\) or 5 to 30/);
+    expect(limitErrors(draft({ rollbacksToPause: '3' }), EVOLVE_LIMITS).rollbacksToPause).toMatch(/0 \(no limit\) or 1 to 2/);
+  });
+  it('a stored 0 renders as 0 with a plain hint beside every label; the inputs accept 0', () => {
+    const out = html(createElement(LimitsForm, { value: settings({ changesPerDay: 0, wallMinutes: 0, engineerMinutes: 0, rollbacksToPause: 0 }), limits: EVOLVE_LIMITS, onSave: noop, busy: false }));
+    expect((out.match(/value="0"/g) ?? []).length).toBe(4);
+    expect((out.match(/min="0"/g) ?? []).length).toBe(4);
+    expect((out.match(/0 = no limit/g) ?? []).length).toBe(3);
+    expect(out).toContain('0 = never pauses itself');
+    expect(out).not.toContain('role="alert"');
+  });
+  it('limitsPatch sends 0 (it differs from the stored value) and does not send an unchanged 0', () => {
+    expect(limitsPatch(settings(), draft({ changesPerDay: '0' }))).toEqual({ changesPerDay: 0 });
+    expect(limitsPatch(settings({ wallMinutes: 0 }), draft({ wallMinutes: '0' }))).toEqual({});
+    expect(limitsPatch(settings({ wallMinutes: 0 }), draft({ wallMinutes: '45' }))).toEqual({ wallMinutes: 45 });
+  });
+});
+
+describe('step 9: the bench form (cycles 0..20, minutes per week)', () => {
+  const bd = (o: Record<string, string> = {}) => ({ benchCyclesPerDay: '1', benchWeeklyMinutes: '240', ...o });
+  it('cycles: 0..20 is valid (0 = no limit), 21 and 2.5 are not', () => {
+    expect(EVOLVE_BENCH_CYCLES.max).toBe(20);
+    for (const n of ['0', '1', '2', '20']) expect(benchErrors(bd({ benchCyclesPerDay: n })), n).toEqual({});
+    expect(benchErrors(bd({ benchCyclesPerDay: '21' })).benchCyclesPerDay).toBe('Benchmark cycles per day must be a whole number from 0 (no limit) to 20.');
+    expect(benchErrors(bd({ benchCyclesPerDay: '2.5' })).benchCyclesPerDay).toBeTruthy();
+    expect(benchErrors(bd({ benchCyclesPerDay: '' })).benchCyclesPerDay).toBeTruthy();
+  });
+  it('minutes per week: 0 or 60..10080; 1..59 and 10081 are refused', () => {
+    for (const n of ['0', '60', '240', '10080']) expect(benchErrors(bd({ benchWeeklyMinutes: n })), n).toEqual({});
+    for (const n of ['1', '59', '10081', '-5', '']) expect(benchErrors(bd({ benchWeeklyMinutes: n })).benchWeeklyMinutes, n).toBeTruthy();
+    expect(benchErrors(bd({ benchWeeklyMinutes: '30' })).benchWeeklyMinutes).toBe(`Bench minutes per week must be a whole number: 0 (no limit) or ${EVOLVE_BENCH_WEEKLY.min} to ${EVOLVE_BENCH_WEEKLY.max}.`);
+  });
+  it('the form shows both numbers as number fields (not 21 buttons), the hints and a disabled Save', () => {
+    const out = html(createElement(BenchForm, { value: { benchCyclesPerDay: 1, benchWeeklyMinutes: 240 }, onSave: noop, busy: false }));
+    expect(out).toContain('Benchmark cycles per day');
+    expect(out).toContain('Bench minutes per week');
+    expect(out).toContain('value="1"');
+    expect(out).toContain('value="240"');
+    expect(out).toContain('max 20');
+    expect(out).toContain('max 10080');
+    expect((out.match(/0 = no limit/g) ?? []).length).toBe(2);
+    expect(out).not.toContain('role="radio"');
+    expect(out).toMatch(/<button[^>]*disabled=""[^>]*>[^<]*(<svg.*?<\/svg>)?\s*Save/);
+  });
+  it('an invalid draft shows its error (stored 30 minutes), and a stored 0 shows 0', () => {
+    expect(html(createElement(BenchForm, { value: { benchCyclesPerDay: 1, benchWeeklyMinutes: 30 }, onSave: noop }))).toMatch(/role="alert"[^>]*>[^<]*0 \(no limit\) or 60 to 10080/);
+    const zero = html(createElement(BenchForm, { value: { benchCyclesPerDay: 0, benchWeeklyMinutes: 0 }, onSave: noop }));
+    expect((zero.match(/value="0"/g) ?? []).length).toBe(2);
+    expect(zero).not.toContain('role="alert"');
+  });
+  it('benchPatch sends only what changed; the toast says "no limit" for 0', () => {
+    const v = { benchCyclesPerDay: 1, benchWeeklyMinutes: 240 };
+    expect(benchPatch(v, bd())).toEqual({});
+    expect(benchPatch(v, bd({ benchCyclesPerDay: '0' }))).toEqual({ benchCyclesPerDay: 0 });
+    expect(benchPatch(v, bd({ benchWeeklyMinutes: '0', benchCyclesPerDay: '20' }))).toEqual({ benchCyclesPerDay: 20, benchWeeklyMinutes: 0 });
+    expect(benchSavedText({ benchCyclesPerDay: 0 })).toBe('Benchmark cycles: no limit');
+    expect(benchSavedText({ benchCyclesPerDay: 3 })).toBe('Benchmark cycles: 3 a day');
+    expect(benchSavedText({ benchWeeklyMinutes: 0 })).toBe('Bench minutes per week: no limit');
+    expect(benchSavedText({ benchWeeklyMinutes: 600 })).toBe('Bench minutes per week: 600');
   });
 });
 
@@ -124,6 +198,15 @@ describe('ScorecardView', () => {
     expect(out).toContain('Settings: checking');
     expect(out).toContain('5 of 12');
     expect(out).toContain('2 of 2');
+  });
+  it('step 9: a limit of 0 reads "N (no limit)", never "of 0" or "of no limit"', () => {
+    const out = html(createElement(ScorecardView, { data: card({ runner: runner({ streak: 4, changesToday: 17, limits: { changesPerDay: 0, wallMinutes: 0, engineerMinutes: 0, rollbacksToPause: 0, ideasEnabled: false } }) }) }));
+    expect(out).toContain('4 (no limit)');
+    expect(out).toContain('17 (no limit)');
+    expect(out).not.toMatch(/of 0\b/);
+    expect(out).not.toContain('of no limit');
+    expect(ofLimit(3, 12)).toBe('3 of 12');
+    expect(ofLimit(0, 0)).toBe('0 (no limit)');
   });
 });
 

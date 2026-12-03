@@ -5,6 +5,8 @@
 .evo-limit-l { font-size: 12.5px; font-weight: 600; }
 .evo-limit-in { width: 84px; }
 .evo-limit-max { font-size: 12px; white-space: nowrap; }
+.evo-limit-lh { gap: 8px; justify-content: space-between; align-items: baseline; flex-wrap: wrap; }
+.evo-limit-hint { font-size: 11.5px; }
 .evo-limit-u { font-size: 12px; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .evo-pause { display: grid; gap: 10px; }
 .evo-pause.on { padding: 10px 12px; border-radius: 12px; border: 1px solid rgba(var(--warn-rgb), .5); background: rgba(var(--warn-rgb), .08); }

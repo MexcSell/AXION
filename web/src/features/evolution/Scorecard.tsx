@@ -169,6 +169,9 @@ function Stat({ icon: Icon, label, value, hue }: { icon: typeof Gauge; label: st
   return <div className="evo-stat" style={{ ['--h' as string]: hue }}><Icon size={16} aria-hidden /><span className="evo-stat-v tnum">{value}</span><span className="dim evo-stat-l">{label}</span></div>;
 }
 
+/** "3 of 12", or "3 (no limit)" when the limit is 0 (step 9): "of no limit" never appears. */
+export const ofLimit = (n: number, limit: number): string => (limit === 0 ? `${n} (no limit)` : `${n} of ${limit}`);
+
 /** What the host runner last reported: running or paused (and why), quota, rollbacks in a row, changes today, blocked areas, the last idea. */
 export function RunnerCard({ runner }: { runner: EvolveRunnerStatus | null }) {
   if (!runner) return <div className="evo-runner dim"><Bot size={16} aria-hidden /> {NOT_REPORTED}</div>;
@@ -177,8 +180,8 @@ export function RunnerCard({ runner }: { runner: EvolveRunnerStatus | null }) {
     <dl className="evo-runner" data-paused={runner.paused ? '1' : '0'}>
       <div><dt><Bot size={13} aria-hidden /> Runner</dt><dd>{runner.paused ? <Pill hue={38}><Hourglass size={12} aria-hidden />Paused: {runner.paused}</Pill> : <Pill hue={150}><span className="dot sm" />Running</Pill>}<span className="dim"> · reported {when(runner.at)}</span></dd></div>
       {runner.quotaUntil && <div><dt><Hourglass size={13} aria-hidden /> Quota</dt><dd>until {when(runner.quotaUntil)}</dd></div>}
-      <div><dt><Undo2 size={13} aria-hidden /> Rollbacks in a row</dt><dd className="tnum">{runner.streak} of {l.rollbacksToPause}</dd></div>
-      <div><dt><GitCommitHorizontal size={13} aria-hidden /> Changes today</dt><dd className="tnum">{runner.changesToday} of {l.changesPerDay}</dd></div>
+      <div><dt><Undo2 size={13} aria-hidden /> Rollbacks in a row</dt><dd className="tnum">{ofLimit(runner.streak, l.rollbacksToPause)}</dd></div>
+      <div><dt><GitCommitHorizontal size={13} aria-hidden /> Changes today</dt><dd className="tnum">{ofLimit(runner.changesToday, l.changesPerDay)}</dd></div>
       <div><dt><ShieldAlert size={13} aria-hidden /> Ideas stay out of</dt><dd>{runner.blockedAreas.length ? runner.blockedAreas.join(', ') : 'nothing right now'}</dd></div>
       <div><dt><Sparkles size={13} aria-hidden /> Last idea</dt><dd>{l.ideasEnabled ? when(runner.lastIdeaAt) : 'ideas are off'}</dd></div>
     </dl>

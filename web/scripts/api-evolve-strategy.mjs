@@ -121,8 +121,8 @@ try {
   await sw.click();
   check('Settings: the switch turns on', await until(async () => (await sw.getAttribute('aria-checked')) === 'true'));
   check('Settings: the server stored selfImproveEnabled = true', await until(async () => (await get('/evolve/settings')).body?.settings?.selfImproveEnabled === true));
-  check('Settings: Benchmark cycles per day offers 0, 1 and 2 (1 by default)', (await p.getByRole('radiogroup', { name: 'Benchmark cycles per day' }).getByRole('radio').count()) === 3
-    && (await p.getByRole('radiogroup', { name: 'Benchmark cycles per day' }).getByRole('radio', { checked: true }).innerText()).trim() === '1');
+  check('Settings: Benchmark cycles per day is a number field (1 by default, 0..20) and Bench minutes per week sits next to it (240)', (await p.getByLabel('Benchmark cycles per day').inputValue()) === '1'
+    && (await p.getByLabel('Bench minutes per week').inputValue()) === '240' && (await p.getByRole('radio').count()) === 0);
   check('Settings: the page fits one screen at 1440×900', (await fits()) <= 2, String(await fits()));
   await goto('/settings?tab=evolution');
   check('Settings: after a reload the switch is still on', await until(async () => (await p.getByRole('switch', { name: 'Self-improvement' }).getAttribute('aria-checked')) === 'true', 15000));
