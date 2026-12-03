@@ -42,8 +42,10 @@ export function NoReevaluation({ due }: { due: boolean }) {
   );
 }
 
-export function MentoringPlanCard({ p, admin, index, showMentee = false, err, setErr }: { p: MentoringPlanDto; admin: boolean; index: number; showMentee?: boolean; err?: string; setErr: (m: string | null) => void }) {
+export function MentoringPlanCard({ p, admin, index, showMentee = false, err, setErr, stale = false }: { p: MentoringPlanDto; admin: boolean; index: number; showMentee?: boolean; err?: string; setErr: (m: string | null) => void; stale?: boolean }) {
   const [busy, setBusy] = useState(false);
+  // a failed refresh leaves this plan possibly out of date: no tick, Complete or Cancel until a read succeeds
+  const off = busy || stale;
   const [closing, setClosing] = useState<null | 'completed' | 'cancelled'>(null);
   const [note, setNote] = useState('');
   const S = MP_STATUS[p.status];
@@ -52,7 +54,7 @@ export function MentoringPlanCard({ p, admin, index, showMentee = false, err, se
   const mentor = AGENT_BY_ID[p.mentorId];
   const mentee = AGENT_BY_ID[p.menteeId];
   const run = async (f: () => Promise<{ ok: true; value: MentoringPlanDto } | { ok: false; message: string }>, done: string) => {
-    if (busy) return;
+    if (off) return;
     setBusy(true); setErr(null);
     const r = await f();
     setBusy(false);
@@ -84,7 +86,7 @@ export function MentoringPlanCard({ p, admin, index, showMentee = false, err, se
         {p.milestones.map((m) => (
           <li key={m.id} className="row" style={{ gap: 8, fontSize: 12.5 }} data-milestone={m.seq} data-done={m.doneAt ? '1' : '0'}>
             {m.doneAt ? <CheckCircle2 size={16} style={{ color: 'var(--good)', flex: 'none' }} aria-label="done" />
-              : active && admin ? <button className="icon-btn" style={{ width: 22, height: 22, flex: 'none' }} disabled={busy} aria-label={`Mark milestone ${m.seq} done: ${m.text}`} title="Mark done (recorded with your name and the time)"
+              : active && admin ? <button className="icon-btn" style={{ width: 22, height: 22, flex: 'none' }} disabled={off} aria-label={`Mark milestone ${m.seq} done: ${m.text}`} title="Mark done (recorded with your name and the time)"
                 onClick={() => run(() => tickMilestone(p.id, m.id), `Milestone ${m.seq} done`)}><Check size={13} /></button>
                 : <Circle size={16} className="dim" style={{ flex: 'none' }} aria-label="not done" />}
             <span style={{ flex: 1, minWidth: 0 }} className={cx(m.doneAt && 'dim')}>{m.text}</span>
@@ -100,20 +102,27 @@ export function MentoringPlanCard({ p, admin, index, showMentee = false, err, se
       {active && admin && (closing ? (
         <div className="row" style={{ gap: 8, marginTop: 10 }}>
           <input className="input" style={{ flex: 1, minWidth: 0, height: 32 }} value={note} maxLength={1000} onChange={(e) => setNote(e.target.value)} placeholder="Note (optional)" aria-label={`Closing note for ${p.skill}`} data-autofocus />
-          <button className={cx('btn sm', closing === 'completed' && 'primary')} disabled={busy} onClick={() => run(() => closeMentoringPlan(p.id, closing, note), closing === 'completed' ? 'Plan completed' : 'Plan cancelled')}>
+          <button className={cx('btn sm', closing === 'completed' && 'primary')} disabled={off} onClick={() => run(() => closeMentoringPlan(p.id, closing, note), closing === 'completed' ? 'Plan completed' : 'Plan cancelled')}>
             {closing === 'completed' ? <CheckCircle2 size={13} /> : <Ban size={13} />}Confirm {closing === 'completed' ? 'complete' : 'cancel'}</button>
           <button className="btn sm ghost" disabled={busy} onClick={() => setClosing(null)}>Back</button>
         </div>
       ) : (
         <div className="row" style={{ gap: 8, marginTop: 10 }}>
           <span className="dim" style={{ fontSize: 11.5 }}>A closed plan stays in the history.</span><span className="spacer" />
-          <button className="btn sm" onClick={() => setClosing('completed')}><CheckCircle2 size={13} />Complete</button>
-          <button className="btn sm ghost" onClick={() => setClosing('cancelled')}><Ban size={13} />Cancel plan</button>
+          <button className="btn sm" disabled={stale} onClick={() => setClosing('completed')}><CheckCircle2 size={13} />Complete</button>
+          <button className="btn sm ghost" disabled={stale} onClick={() => setClosing('cancelled')}><Ban size={13} />Cancel plan</button>
           <HelpTrigger k="mentoring.close" />
         </div>
       ))}
     </motion.article>
   );
+}
+
+/** A failed first read: "not loaded". A failed refresh with plans already shown: they may be out of date, writes are off. */
+function ReadAlert({ hasData, error, retry }: { hasData: boolean; error: string; retry: () => void }) {
+  return hasData
+    ? <div className="oa-banner" role="alert" data-mentoring-stale><AlertOctagon size={15} /><span>Refresh failed, the mentoring plans shown may be out of date: {error} Milestones, Complete and Cancel are off until they load again.</span><button className="btn sm" onClick={retry}>Retry</button></div>
+    : <div className="oa-banner" role="alert"><AlertOctagon size={15} /><span>Mentoring plans not loaded: {error}</span><button className="btn sm" onClick={retry}>Retry</button></div>;
 }
 
 function useErrs() {
@@ -139,15 +148,15 @@ export function ServerMentoring({ agentId, agentName, canStart }: { agentId: str
           <button className="btn primary" disabled={!data || !!active} title={active ? 'This agent already has an active plan: close it first' : undefined} onClick={() => openDialog('mentoring-plan', { agentId })}><Plus size={15} />Start a plan</button>
           <HelpTrigger k="mentoring.start" />
         </div> : <Chip hue={225} icon={Lock} size="sm" title="Only administrators start and close plans">Read only</Chip>}>
-        {error && <div className="oa-banner" role="alert"><AlertOctagon size={15} /><span>Mentoring plans not loaded: {error}</span><button className="btn sm" onClick={retry}>Retry</button></div>}
+        {error && <ReadAlert hasData={!!data} error={error} retry={retry} />}
         {!data && !error ? <LiveStatus className="dim" style={{ padding: 12 }}>Loading plans…</LiveStatus>
           : !data ? null /* a failed read is not "none": only the alert above, with Retry */
-          : active ? <MentoringPlanCard p={active} admin={admin} index={0} err={errs[active.id]} setErr={setErr(active.id)} />
+          : active ? <MentoringPlanCard p={active} admin={admin} index={0} err={errs[active.id]} setErr={setErr(active.id)} stale={!!error} />
           : <EmptyState icon={GraduationCap} title="No active mentoring plan" body={admin ? 'Start a plan: choose a mentor agent, a target skill, up to five milestones and a re-evaluation date.' : 'Administrators record mentoring plans here.'} />}
       </Panel>
       <Panel icon={History} title="History" help="mentoring.history" delay={.1} sub="Closed plans are kept: completed or cancelled, never deleted.">
         {!data && error ? null : history.length === 0 ? <div className="dim" style={{ fontSize: 12.5 }} data-history="empty">No closed plans yet.</div>
-          : <div className="col" style={{ gap: 10 }} data-history="list"><AnimatePresence>{history.map((p, i) => <MentoringPlanCard key={p.id} p={p} admin={admin} index={i} err={errs[p.id]} setErr={setErr(p.id)} />)}</AnimatePresence></div>}
+          : <div className="col" style={{ gap: 10 }} data-history="list"><AnimatePresence>{history.map((p, i) => <MentoringPlanCard key={p.id} p={p} admin={admin} index={i} err={errs[p.id]} setErr={setErr(p.id)} stale={!!error} />)}</AnimatePresence></div>}
       </Panel>
     </div>
   );
@@ -163,11 +172,11 @@ export function ServerMentoringList() {
   return (
     <Panel icon={GraduationCap} titleSize="lg" title="Mentoring plans" help="mentoring.dev" delay={.1} data-dev-mentoring={data ? 'ready' : error ? 'error' : 'loading'}
       sub="Active plans: a mentor, a target skill, milestones ticked off by a person and a re-evaluation date. Start one from an agent's Mentoring tab.">
-      {error && <div className="oa-banner" role="alert"><AlertOctagon size={15} /><span>Mentoring plans not loaded: {error}</span><button className="btn sm" onClick={retry}>Retry</button></div>}
+      {error && <ReadAlert hasData={!!data} error={error} retry={retry} />}
       {!data && !error ? <LiveStatus className="dim" style={{ padding: 12 }}>Loading plans…</LiveStatus>
         : !data ? null /* a failed read is not "none": only the alert above, with Retry */
         : active.length === 0 ? <EmptyState icon={GraduationCap} title="No active mentoring plans" body={admin ? 'Open an agent › Mentoring and use “Start a plan”.' : 'Administrators record mentoring plans here.'} />
-        : <div className="oa-prop-grid"><AnimatePresence>{active.map((p, i) => <MentoringPlanCard key={p.id} p={p} admin={admin} index={i} showMentee err={errs[p.id]} setErr={setErr(p.id)} />)}</AnimatePresence></div>}
+        : <div className="oa-prop-grid"><AnimatePresence>{active.map((p, i) => <MentoringPlanCard key={p.id} p={p} admin={admin} index={i} showMentee err={errs[p.id]} setErr={setErr(p.id)} stale={!!error} />)}</AnimatePresence></div>}
     </Panel>
   );
 }
