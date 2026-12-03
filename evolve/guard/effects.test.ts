@@ -5,7 +5,7 @@ import { mkdtempSync, writeFileSync, readFileSync, existsSync, mkdirSync, readdi
 import { spawnSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { loadConfig, names } from './config.ts';
+import { loadConfig, names, testCapMs } from './config.ts';
 import type { GuardConfig } from './config.ts';
 import { makeEffects, acquireLock, renderFrontConf } from './effects.ts';
 import { browsersCacheKey, browsersCacheKeyOf, depsCacheKey, depsCacheKeyOf, DEPS_INPUTS, isoWeek } from './effects-docker.ts';
@@ -747,6 +747,38 @@ test('checks scripts mode (step 4, P2): -e AXION_CHECKS_MODE/AXION_E2E_SCRIPTS/A
     await assert.rejects(makeEffects(cfg, k.host, { frontPort: 5290, database: 'axion' }).testChecks(TAG, bad), /checks: /);
     assert.deepEqual(k.lines(), [], JSON.stringify(bad));
   }
+});
+
+test('S11-R6: the test command\'s checks run is capped by testCapMs (10 min + 60 s per script + 120 s per server file, 30 to 120 min); a deploy\'s checks keep cfg.checksTimeoutMs', async () => {
+  const cfg = tmpCfg();
+  assert.equal(testCapMs(68, 0), 78 * 60_000);
+  assert.equal(testCapMs(4, 0), 30 * 60_000, 'a short list keeps today\'s 30 minutes');
+  assert.equal(testCapMs(0, 1), 30 * 60_000);
+  assert.equal(testCapMs(200, 10), 120 * 60_000, 'never over 2 hours');
+  assert.equal(testCapMs(60, 10), 90 * 60_000);
+  const SRV = 'server/test/evolve2-web-files-limit.test.ts';
+  const runLimit = async (mode: 'full' | 'scripts', scripts: string[], serverTests: string[]) => {
+    const f = fakeHost((c) => {
+      if (c.cmd === 'id') return idUser(c);
+      if (c.args[0] === 'run' && c.args.includes(`axion-checks:${TAG}`)) {
+        const out = c.args.find((x) => x.endsWith(':/out'))!.slice(0, -':/out'.length);
+        writeFileSync(join(out, 'summary.json'), JSON.stringify({ passed: 1, failed: 0, ok: true, steps: {} }));
+        const tests = Object.fromEntries([...scripts.map((n) => [`web/scripts/${n}`, { exit: 0, seconds: 1 }]), ...serverTests.map((n) => [n, { exit: 0, seconds: 1 }])]);
+        return { code: 0, stdout: mode === 'scripts' ? `AXION-CHECKS-RESULT ${JSON.stringify({ mode: 'scripts', passed: scripts.length + serverTests.length, failed: 0, ok: true, steps: {}, missing: [], badNames: [], swept: true, tests })}\n` : '== summary\n' };
+      }
+      return undefined;
+    });
+    const fx = makeEffects(cfg, f.host, { frontPort: 5290, database: 'axion' });
+    if (mode === 'scripts') await fx.testChecks(TAG, { scripts, serverTests });
+    else await fx.checks(TAG, scripts);
+    return f.calls.find((c) => c.args[0] === 'run' && c.args.includes(`axion-checks:${TAG}`))!.timeoutMs;
+  };
+  const list = (n: number) => Array.from({ length: n }, (_, i) => `api-t${i}.mjs`);
+  assert.equal(await runLimit('scripts', list(68), []), 78 * 60_000, 'a long list gets the scaled cap');
+  assert.equal(await runLimit('scripts', list(4), []), 30 * 60_000);
+  assert.equal(await runLimit('scripts', list(3), [SRV]), 30 * 60_000);
+  assert.equal(await runLimit('full', list(68), []), cfg.checksTimeoutMs, 'a deploy keeps its own limit however many scripts it runs');
+  assert.equal(await runLimit('full', E2E, []), cfg.checksTimeoutMs);
 });
 
 test('bootOffline: candidate on its own internal network with a throw-away postgres, migrate on start, health ok; removed afterwards', async () => {

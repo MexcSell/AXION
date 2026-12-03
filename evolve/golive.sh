@@ -8,13 +8,23 @@
 #   evolve/golive.sh <git-dir-of-the-AXION-repo> <full-sha> <incoming-ref>
 #     e.g. evolve/golive.sh /home/luca/AXION-s9/.git 0123...cdef evolve-step9
 # <incoming-ref> is the branch the agent repo ($AGENT_REPO) already holds at <full-sha> (the staged commit).
-# Steps (each prints one line "golive: <step>: <result>"; the last line gives the exit code and the host state):
+# Steps (each prints one line "golive: <step>: <result>"; the last line gives the exit code and the host state). EVERY `golive:` line,
+# the last one included, is shown on the terminal and appended to the log ($GOLIVE_LOG, chosen right after the arguments are read):
+# the log holds the whole run, with the install's and the deploy's own output between the lines (S11-R5).
+#   0 lock (S11-R4): one golive at a time. $EVOLVE_ROOT/golive.lock is locked (flock -n, fd 9) before step 1 and held until the script
+#     ends; a second golive exits 2 at once ("another golive is running"), before any pause or other call; so does a lock file that
+#     cannot be opened                                                                                    -> exit 2
 #   1 checks (root; <sha> exists in <git-dir>; the agent repo's refs/heads/<incoming-ref> equals <sha>)   -> exit 2
 #   2 live commit (axion-guard status) must be an ancestor of <sha> (else "merge evolve/main first");
 #     an unreadable live commit -> exit 3; an UNFINISHED DEPLOY or a `pending (deploy in progress)` line shown while the Guard is idle
 #     (a stale marker of a killed deploy; a running deploy also prints them and is waited through) on two reads -> exit 4, nothing changed
 #   3 axion-evolve status must be readable (else exit 2); remember whether the runner was already paused;
-#     axion-evolve pause "golive <sha12>" unless it was
+#     axion-evolve pause "golive <sha12>" unless it was.
+#     Takeover (S11-R4): a pause whose line ends with ": golive <12 lowercase hex>)" while "quota pause: no" is the pause of an
+#     EARLIER golive (killed, or ended paused after a failed deploy); under the lock no other golive can be holding it. golive pauses
+#     again with its own reason ("took over the pause of an earlier golive (<sha12>)") and treats it as its own: it resumes it at the
+#     end (the resume rule below), keeps it on the failure paths (exit 7 still ends paused). A pause command that fails -> exit 2,
+#     the earlier pause untouched. Every other pause (the owner's, the runner's, any quota pause active) is left alone as before
 #   4 wait until the runner lock is free, the guard is idle and no deploy is in progress (the same stale-marker rule as step 2)
 #                                                                                                          -> exit 4 (paused; see the last line)
 #     Then the outcome check: the runner measures a change that went live ("outcome" history line) only at the start of a tick,
@@ -42,13 +52,13 @@
 #     (a failing daemon-reload or start, a failed resume, or golive not resuming its own pause because a quota pause is active or the
 #     status is unreadable, also exit 5: the deploy itself succeeded, see the last line; a pause somebody else made is left alone: exit 0)
 # Exit 130: interrupted by a signal before step 6 (nothing stopped; the pause stays, the last line says how to lift it).
-# Resume rule: golive resumes only a pause that is still its own: `axion-evolve status` is read again and the paused line must
+# Resume rule: golive resumes only a pause that is still its own (one it made, or took over from an earlier golive): `axion-evolve status` is read again and the paused line must
 #   end with ": golive <sha12>)" and "quota pause: no". Any other pause (the owner's, or the runner's own safety pause after
 #   rolled-back changes) and any active quota pause are left alone; the last line says so. `axion-evolve resume` also starts the
 #   rollback streak over (a streak of 1 toward "pause after N rolled back" is forgotten).
 # Env: EVOLVE_ROOT (default /srv/axion-evolve), AGENT_REPO (default $EVOLVE_ROOT/repo.git), INSTALL_SH (default install.sh next
 #      to this file), GOLIVE_POLL_S (poll interval, default 10), GOLIVE_WAIT_S (longest wait of step 4 in all, default 5400),
-#      GOLIVE_LOG (default $EVOLVE_ROOT/golive-<sha12>.log).
+#      GOLIVE_LOG (default $EVOLVE_ROOT/golive-<sha12>.log; a log that cannot be written falls back to a mktemp file in /tmp).
 #      The two numbers must be positive (decimals allowed, for tests); anything else exits 2.
 set -euo pipefail
 
@@ -63,12 +73,19 @@ HISTORY="$ROOT/runner-history.jsonl"
 RUNNER="running (untouched)"; PAUSE="not paused by golive"; INSTALLED="?"; LIVE="?"
 WE_PAUSED=0; SIGNALS=0; RESUME_RESULT=""
 
-# a dead terminal makes echo fail (EIO): never let that end the script
-say() { echo "golive: $1: $2" || true; }
+# S11-R5: every `golive:` line goes to the terminal and is appended to $LOG (chosen right after the arguments are read). A dead
+# terminal makes echo fail (EIO) and an unwritable log must not matter either: never let that end the script. While run_critical
+# shows the log with tail (TAILING=1) the terminal already gets every appended line from there.
+TAILING=0
+emit() { # <line>
+  [ "$TAILING" = 1 ] || echo "$1" || true
+  echo "$1" >>"$LOG" 2>/dev/null || true
+}
+say() { emit "golive: $1: $2"; }
 finish() { # <exit code> <meaning>
   local sig=""
   [ "$SIGNALS" = 0 ] || sig=" $SIGNALS signal(s) received and ignored while the stop/install/deploy ran."
-  echo "golive: $2 (exit $1). Host: runner $RUNNER; $PAUSE; installed = $INSTALLED; live = $LIVE.$sig" || true
+  emit "golive: $2 (exit $1). Host: runner $RUNNER; $PAUSE; installed = $INSTALLED; live = $LIVE.$sig"
   exit "$1"
 }
 now_ms() { echo $(( $(date +%s%N) / 1000000 )); }
@@ -79,6 +96,17 @@ if [ -z "$GIT_DIR_ARG" ] || [ -z "$SHA" ] || [ -z "$REF" ] || [ $# -gt 3 ]; then
   echo "usage: evolve/golive.sh <git-dir> <full-sha> <incoming-ref>   (run it inside tmux or screen)" >&2; exit 2
 fi
 SHA12="${SHA:0:12}"
+# S11-R5: the log is chosen here, at the start, so that every line below is in it (a log that cannot be written falls back to a temp file)
+LOG="${GOLIVE_LOG:-$ROOT/golive-$SHA12.log}"
+(umask 077; : >>"$LOG") 2>/dev/null || LOG=$(mktemp /tmp/golive-XXXXXX.log)
+# S11-R4: one golive at a time. The lock is held on fd 9 until this script ends (run_critical closes it for its children, so a
+# stray child never keeps it). Taken before step 1: a second golive changes nothing, not even a pause.
+if ! { exec 9>"$ROOT/golive.lock"; } 2>/dev/null; then
+  say 0 "refused: cannot open the lock file $ROOT/golive.lock"; finish 2 "refused, nothing changed"
+fi
+if ! flock -n 9; then
+  say 0 "refused: another golive is running (it holds $ROOT/golive.lock); wait for it to finish; nothing changed"; finish 2 "refused, nothing changed"
+fi
 for v in GOLIVE_POLL_S:"$POLL_S" GOLIVE_WAIT_S:"$WAIT_S"; do
   positive_number "${v#*:}" || { say 1 "refused: ${v%%:*} must be a positive number (got '${v#*:}')"; finish 2 "refused, nothing changed"; }
 done
@@ -217,7 +245,17 @@ say 2 "ok (live $LIVE12 is an ancestor of $SHA12)"
 if ! es0=$(axion-evolve status 2>/dev/null) || ! grep -q '^paused: ' <<<"$es0"; then
   say 3 "refused: cannot tell whether the runner is paused (axion-evolve status is unreadable)"; finish 2 "refused, nothing changed"
 fi
-if grep -q '^paused: YES' <<<"$es0"; then
+pl0=$(grep -m1 '^paused: ' <<<"$es0" || true)
+if [[ "$pl0" =~ :\ golive\ ([0-9a-f]{12})\)$ ]] && grep -q '^quota pause: no' <<<"$es0"; then
+  # S11-R4: the pause of an earlier golive (killed, or one that ended paused after a failed deploy; no other golive can run now, we
+  # hold the lock). golive pauses again with its own reason and treats the pause as its own: resume_checked lifts it at the end, the
+  # failure paths keep it. With a quota pause active the pause is left alone, like any other (axion-evolve resume would clear it).
+  earlier="${BASH_REMATCH[1]}"
+  PAUSE="paused (an earlier golive's pause; left as it was)"
+  if ! axion-evolve pause golive "$SHA12" >/dev/null; then say 3 "axion-evolve pause FAILED (taking over the pause of an earlier golive, $earlier)"; finish 2 "refused, nothing changed"; fi
+  WE_PAUSED=1; PAUSE="PAUSED by golive (took over the pause of an earlier golive, $earlier)"
+  say 3 "took over the pause of an earlier golive ($earlier): paused again as golive $SHA12"
+elif grep -q '^paused: YES' <<<"$es0"; then
   say 3 "the runner was already paused (not by golive): it will not be resumed by golive"; PAUSE="paused (already paused before golive; left as it was)"
 else
   # a signal handled right after the pause command returns must not report "not paused": the state is unknown until we have looked
@@ -295,14 +333,14 @@ else say 5 "live unchanged ($LIVE12)"; fi
 # ---- from here on a dropped terminal or Ctrl-C must not kill the install or the deploy ------------------------------------
 on_signal_critical() { SIGNALS=$((SIGNALS + 1)); say signal "received and ignored: the stop/install/deploy must finish (log: $LOG)"; }
 trap on_signal_critical INT TERM HUP
-LOG="${GOLIVE_LOG:-$ROOT/golive-$SHA12.log}"
-(umask 077; : >>"$LOG") 2>/dev/null || LOG=$(mktemp /tmp/golive-XXXXXX.log)
 run_critical() { # <command…>: its own session (no terminal signal reaches it), output in $LOG and shown as it comes
   local off rc=0 tp
   off=$(wc -c <"$LOG" 2>/dev/null || echo 0)
+  TAILING=1
   tail -c +"$((off + 1))" -f "$LOG" 2>/dev/null & tp=$!
-  setsid --wait "$@" </dev/null >>"$LOG" 2>&1 || rc=$?
+  setsid --wait "$@" </dev/null >>"$LOG" 2>&1 9>&- || rc=$?
   sleep 0.3; kill "$tp" 2>/dev/null || true; wait "$tp" 2>/dev/null || true
+  TAILING=0
   return "$rc"
 }
 

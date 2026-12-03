@@ -182,6 +182,16 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
   };
 }
 
+/**
+ * S11-R6: the time cap of one `axion-guard test` checks run: 10 minutes + 60 s per browser script + 120 s per server test file,
+ * never under 30 minutes (the cap of every deploy's checks and of the short lists the proof check, the attack and the bench run)
+ * and never over 120 minutes. A deploy's own checks keep cfg.checksTimeoutMs.
+ */
+export function testCapMs(scripts: number, serverTests: number): number {
+  const ms = 10 * 60_000 + 60_000 * scripts + 120_000 * serverTests;
+  return Math.min(120 * 60_000, Math.max(30 * 60_000, ms));
+}
+
 /** Container and image names derived from the prefix. */
 export function names(cfg: GuardConfig) {
   const p = cfg.prefix;

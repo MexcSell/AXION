@@ -12,7 +12,7 @@ import { constants, existsSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { join } from 'node:path';
 import type { Slot } from './deploy.ts';
-import { names } from './config.ts';
+import { names, testCapMs } from './config.ts';
 import type { GuardConfig } from './config.ts';
 import type { Host, RunOpts, RunResult } from './host.ts';
 import { assertSha } from './effects-git.ts';
@@ -565,7 +565,8 @@ export function dockerOps(cfg: GuardConfig, host: Host, ctx: DeployContext) {
               : { AXION_E2E_SCRIPTS: o.scripts.join(' '), AXION_E2E_LANES: String(lanes), VITEST_MAX_WORKERS: String(cfg.testWorkers) }),
             ...(tails ? { AXION_CHECKS_TAILS: '1' } : {}),
           },
-          timeoutMs: cfg.checksTimeoutMs,
+          // S11-R6: a long `axion-guard test` list gets a cap that grows with it; a deploy's checks keep their own limit
+          timeoutMs: scriptsMode ? testCapMs(files.scripts.length, files.serverTests.length) : cfg.checksTimeoutMs,
         });
         const log = `${r.stdout}\n${r.stderr}`.trim().slice(-4000);
         if (scriptsMode) {

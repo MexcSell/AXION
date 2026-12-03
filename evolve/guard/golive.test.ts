@@ -675,3 +675,139 @@ test('the real git commands: cat-file, rev-parse of the incoming ref and merge-b
   const no = spawnSync('bash', [GOLIVE, gitDir, orphan, 'unrelated'], { encoding: 'utf8', env });
   assert.equal(no.status, 3, no.stdout); assert.match(no.stdout, /not an ancestor/);
 });
+
+// ---- step 11: S11-R4 (one at a time; takes over an earlier golive's own pause) and S11-R5 (every line in the log) ----------------
+const EARLIER = 'paused by the owner at 2026-12-03T05:00:00.000Z: golive 0123456789ab';
+const NEW12 = NEW.slice(0, 12);
+const pauseCalls = (log: string[]) => log.filter((l) => l.startsWith('axion-evolve pause') || l.startsWith('axion-evolve resume'));
+
+/** a second process that holds $EVOLVE_ROOT/golive.lock (flock) until it is killed */
+async function holdLock(dir: string) {
+  const c = spawn('bash', ['-c', `exec 9>"${dir}/golive.lock"; flock 9; echo held; exec sleep 60`], { detached: true });
+  let out = ''; c.stdout.on('data', (b) => { out += b; });
+  await until(() => out.includes('held'));
+  return { release: () => { try { process.kill(-(c.pid as number), 'SIGKILL'); } catch { /* gone */ } } };
+}
+
+test('S11-R4: a golive that runs while another holds golive.lock exits 2 at once with a clear line, before any pause or other call', async () => {
+  const w = world(base());
+  const h = await holdLock(w.dir);
+  try {
+    const r = w.run();
+    assert.equal(r.code, 2, r.err + r.out);
+    assert.match(r.out, /golive: 0: refused: another golive is running \(it holds .*golive\.lock\); wait for it to finish; nothing changed/);
+    assert.match(r.last, /\(exit 2\)/);
+    assert.deepEqual(w.log(), [], 'no axion-evolve, axion-guard, systemctl or install call at all');
+    assert.match(readFileSync(join(w.dir, 'golive.log'), 'utf8'), /another golive is running/, 'and the refusal is in the log');
+  } finally { h.release(); }
+  // the lock goes with the process that held it: the next golive runs
+  await new Promise((res) => setTimeout(res, 100));
+  const again = w.run();
+  assert.equal(again.code, 0, again.err + again.out);
+});
+
+test('S11-R4: a finished golive releases the lock (a second run right after is not refused), also after a refusal', () => {
+  const w = world(base({ uid: 1000 }));
+  assert.equal(w.run().code, 2);
+  assert.doesNotMatch(w.run().out, /another golive/);
+});
+
+test('S11-R4: the pause of an earlier golive (no quota pause) is taken over: golive pauses with its own reason, says so, and resumes it at the end', () => {
+  const w = world(base({ paused: true, pausedWhy: EARLIER }));
+  const r = w.run();
+  assert.equal(r.code, 0, r.err + r.out);
+  assert.deepEqual(pauseCalls(w.log()), [PAUSE_LINE, 'axion-evolve resume']);
+  assert.match(r.out, /golive: 3: took over the pause of an earlier golive \(0123456789ab\)/);
+  assert.doesNotMatch(r.out, /already paused/);
+  assert.equal(w.state().paused, false); assert.equal(w.state().live, NEW);
+  assert.match(r.out, /golive: 9: resumed \(golive's own pause\)/);
+  assert.match(r.last, /\(exit 0\)\. Host: runner started; not paused \(golive resumed its own pause\)/);
+});
+
+test('S11-R4: the taken-over pause is checked like golive\'s own: a pause that replaced it during the wait (the owner\'s, the runner\'s) is not resumed', () => {
+  for (const why of ['paused by the owner at 2026-12-03T05:00:00.000Z: stop for lunch', 'paused after 2 rolled back in a row (golive 0123456789abc)']) {
+    const w = world(base({ paused: true, pausedWhy: EARLIER, busyPolls: 2, foreignPause: why }));
+    const r = w.run();
+    assert.equal(r.code, 0, r.err + r.out);
+    assert.deepEqual(pauseCalls(w.log()), [PAUSE_LINE], why);
+    assert.equal(w.state().paused, true);
+    assert.match(r.out, /golive: 9: not resumed: the pause is no longer golive's/);
+  }
+});
+
+test('S11-R4: the pause of an earlier golive with a quota pause active is left alone, as today: no pause, no resume', () => {
+  const w = world(base({ paused: true, pausedWhy: EARLIER, quota: true }));
+  const r = w.run();
+  assert.equal(r.code, 0, r.err + r.out);
+  assert.deepEqual(pauseCalls(w.log()), []);
+  assert.equal(w.state().paused, true); assert.equal(w.state().quota, true);
+  assert.match(r.out, /was already paused/);
+  assert.doesNotMatch(r.out, /took over/);
+  assert.match(r.last, /paused \(already paused before golive; left as it was\)/);
+});
+
+test('S11-R4: any other pause reason is left alone (the owner\'s, the runner\'s, a golive-like tail that is not <12 lowercase hex>)', () => {
+  for (const why of [OWNER_PAUSE, 'paused by the owner at 2026-12-03T05:00:00.000Z: golive', 'paused by the owner at 2026-12-03T05:00:00.000Z: golive 0123456789a',
+    'paused by the owner at 2026-12-03T05:00:00.000Z: golive 0123456789abc', 'paused by the owner at 2026-12-03T05:00:00.000Z: golive 0123456789AB',
+    'paused by the owner at 2026-12-03T05:00:00.000Z: golive 0123456789ab and more', 'paused after 2 rolled back changes in a row']) {
+    const w = world(base({ paused: true, pausedWhy: why }));
+    const r = w.run();
+    assert.equal(r.code, 0, r.err + r.out);
+    assert.deepEqual(pauseCalls(w.log()), [], why);
+    assert.equal(w.state().paused, true, why);
+    assert.doesNotMatch(r.out, /took over/);
+  }
+});
+
+test('S11-R4: exit 7 after a takeover still ends paused (the pause is golive\'s own reason, never resumed on the failure path)', () => {
+  const w = world(base({ paused: true, pausedWhy: EARLIER, deployFails: true }));
+  const r = w.run();
+  assert.equal(r.code, 7, r.err + r.out);
+  assert.deepEqual(pauseCalls(w.log()), [PAUSE_LINE]);
+  assert.equal(w.state().paused, true);
+  assert.match(w.state().pausedWhy ?? '', new RegExp(`: golive ${NEW12}$`));
+  assert.match(r.out, /took over the pause of an earlier golive/);
+});
+
+test('S11-R4: the takeover pause command fails: exit 2, the earlier pause is untouched and reported as not golive\'s to resume', () => {
+  const w = world(base({ paused: true, pausedWhy: EARLIER, failOnce: ['axion-evolve pause'] }));
+  const r = w.run();
+  assert.equal(r.code, 2, r.err + r.out);
+  assert.equal(w.state().paused, true); assert.equal(w.state().pausedWhy, EARLIER);
+  assert.deepEqual(sideEffects(w.log()).filter((l) => !l.startsWith('axion-evolve pause')), []);
+  assert.doesNotMatch(r.last, /not paused by golive/);
+});
+
+test('S11-R5: every golive: line (each step and the final one) is on the terminal and in the log, in order; the install and deploy output is in it too', () => {
+  const w = world(base({ busyPolls: 2 }));
+  const r = w.run();
+  assert.equal(r.code, 0, r.err + r.out);
+  const logText = readFileSync(join(w.dir, 'golive.log'), 'utf8');
+  const shown = r.out.split('\n').filter((l) => l.startsWith('golive:'));
+  assert.ok(shown.length >= 10);
+  assert.deepEqual(logText.split('\n').filter((l) => l.startsWith('golive:')), shown, 'the same lines in the same order, the final line last');
+  assert.equal(shown.at(-1), r.last);
+  assert.match(logText, /install: done/);
+  assert.equal((logText.match(/golive: 6: log of the install and the deploy/g) ?? []).length, 1, 'a line is not written twice');
+});
+
+test('S11-R5: a refusal before step 1 and a numeric-argument refusal are logged as well; without GOLIVE_LOG the default is $EVOLVE_ROOT/golive-<sha12>.log', () => {
+  const w = world(base({ uid: 1000 }));
+  const r = w.run();
+  assert.equal(r.code, 2);
+  assert.deepEqual(readFileSync(join(w.dir, 'golive.log'), 'utf8').split('\n').filter(Boolean), r.out.trim().split('\n'));
+  const d = world(base({ paused: false }), { GOLIVE_LOG: '' });
+  // an empty GOLIVE_LOG counts as unset (${GOLIVE_LOG:-…}): the default name under the root
+  const e = d.run();
+  assert.equal(e.code, 0, e.err + e.out);
+  assert.match(readFileSync(join(d.dir, `golive-${NEW12}.log`), 'utf8'), /golive: done: .*\(exit 0\)/);
+  const bad = world(base(), { GOLIVE_POLL_S: 'x' }).run();
+  assert.equal(bad.code, 2); assert.match(bad.last, /refused, nothing changed/);
+});
+
+test('S11-R5: an unwritable log falls back to a temporary file and golive still runs', () => {
+  const w = world(base(), { GOLIVE_LOG: '/proc/nope/golive.log' });
+  const r = w.run();
+  assert.equal(r.code, 0, r.err + r.out);
+  assert.match(r.out, /golive: done: /);
+});
