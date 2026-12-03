@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Database, Lock, RefreshCw } from 'lucide-react';
 import { Panel } from '@/components/ui/Panel';
 import { Chip } from '@/components/ui/Chips';
@@ -21,18 +21,24 @@ export function JobRecords() {
   const [q, setQ] = useState<Queues | null>(null);
   const [err, setErr] = useState('');
   const [busy, setBusy] = useState(false);
+  // each load gets a number; only the newest one may change the state, so an older response that lands last is ignored
+  const seq = useRef(0);
   const load = async () => {
+    const n = ++seq.current;
     setBusy(true);
-    try { setQ(await api<Queues>('GET', '/operations/queues')); setErr(''); }
-    catch (e) { setErr(e instanceof ApiFailure ? e.message : 'Not reachable'); }
-    finally { setBusy(false); }
+    try { const r = await api<Queues>('GET', '/operations/queues'); if (n === seq.current) { setQ(r); setErr(''); } }
+    catch (e) { if (n === seq.current) setErr(e instanceof ApiFailure ? e.message : 'Not reachable'); }
+    finally { if (n === seq.current) setBusy(false); }
   };
+  const retryBtn = <button type="button" className="btn sm ghost" data-job-records-retry disabled={busy} onClick={() => void load()}>Retry</button>;
   useEffect(() => { void load(); }, []);
   return (
     <Panel icon={Database} titleSize="lg" title="Job records" help="ops.jobRecords" delay={.02} className="ops-job-records"
       sub="Records only: no workers run in this build"
       actions={<><Chip hue={err ? 0 : 205} size="sm"><Lock size={11} />read-only</Chip><IconButton size="xs" icon={RefreshCw} label="Refresh now" onClick={() => void load()} className={busy ? 'spin' : undefined} /></>}>
-      {err ? <LiveStatus kind="error" className="dim" style={{ fontSize: 13 }}>{err} <button type="button" className="btn sm ghost" data-job-records-retry disabled={busy} onClick={() => void load()}>Retry</button></LiveStatus> : !q ? <LiveStatus className="dim" style={{ fontSize: 13 }}>Loading…</LiveStatus> : q.total === 0 ? (
+      {/* a failed refresh keeps the counts already shown and says they may be out of date */}
+      {err && q && <LiveStatus kind="error" className="dim" style={{ fontSize: 13, marginBottom: 10 }} data-job-records-stale="">Job records not refreshed: {err}. The counts shown may be out of date. {retryBtn}</LiveStatus>}
+      {err && !q ? <LiveStatus kind="error" className="dim" style={{ fontSize: 13 }}>{err} {retryBtn}</LiveStatus> : !q ? <LiveStatus className="dim" style={{ fontSize: 13 }}>Loading…</LiveStatus> : q.total === 0 ? (
         <div data-testid="job-records-empty"><EmptyState icon={Database} title="No job records yet" body="Records only: no workers run in this build, so nothing creates or claims a job." /></div>
       ) : (
         <div data-testid="job-records">
