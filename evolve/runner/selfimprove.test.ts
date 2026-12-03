@@ -2350,3 +2350,13 @@ test('self-improve --now prints a re-judge tick; exit 1 when it was skipped', as
   assert.deepEqual(JSON.parse(skipped.out.at(-1)!), { kind: 'self-improve', outcome: 'rejudge', rejudge: 'skipped' });
   assert.match(skipped.err.at(-1)!, /nothing ran: the re-judge could not run now/);
 });
+
+test('step 8: S4-R30 on the re-judge: self-improvement switched off during the member\'s holdout run → skipped, nothing written', async () => {
+  let off = false;
+  const f = rjFake({ 1: [T(2, 3, 4)] }, { settingsNow: () => settings({ selfImproveEnabled: !off }), onJudge: (v, t) => { if (v === 1 && t === 't207') off = true; } });
+  assert.deepEqual(await popTick(f), { kind: 'self-improve', outcome: 'rejudge', rejudge: 'skipped' });
+  assert.deepEqual(seqStarts(f), [[1, 'train', 'rejudge'], [1, 'holdout', 'rejudge']], 'the member\'s holdout ran (the decision would have been active)');
+  assert.deepEqual([f.rejudges, rejudgeLines(f.history), cycleLines(f.history)], [[], [], []]);
+  assert.equal(f.members.find((m) => m.version === 1)!.rejudgedAt, null);
+  assert.ok(f.logs.some((l) => /^rejudge .*v1 not promoted: self-improvement was switched off; nothing written/.test(l)), f.logs.join('\n'));
+});

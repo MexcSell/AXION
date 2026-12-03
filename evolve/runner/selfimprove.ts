@@ -1024,12 +1024,13 @@ function agg(train: Extract<BenchOutcome, { kind: 'done' }>, hold: Extract<Bench
  * S4-R11: the active strategy's score on a split, from `bench-cached` (the newest done run on the same bench base within 7
  * days) when it matches the task set (a train run: its results name exactly the split's tasks; a holdout run: its total), else
  * a fresh cycle run (which becomes the cache). A failing cache read is a fresh run. Step 8 (S8-R11): the re-judge's holdouts
- * (rejudge.ts) come from here too, with `purpose` rejudge for a fresh run (`bench-cached` never returns a rejudge run) and `who`
- * naming the strategy in the log.
+ * (rejudge.ts) come from here too, with `purpose` rejudge for a fresh run (`bench-cached` never returns a rejudge run), `who`
+ * naming the strategy and `log` the caller's (redacting) log.
  */
 export async function cachedOrRun(fx: RunnerEffects, o: { strategy: Strategy; split: BenchSplit; set: BenchTaskSet; tasks: string[]; deadline: BenchDeadline;
-  purpose?: BenchPurpose; who?: string }): Promise<BenchOutcome & { cached?: true }> {
-  const who = o.who ?? 'self-improve: the active';
+  purpose?: BenchPurpose; who?: string; log?: (m: string) => void }): Promise<BenchOutcome & { cached?: true }> {
+  const who = o.who ?? 'the active';
+  const log = o.log ?? ((m: string) => fx.log(`self-improve: ${m}`));
   try {
     const row = await fx.missions.benchCached({ strategyVersion: o.strategy.version, split: o.split, benchBase: o.set.benchBase, maxAgeDays: CACHE_DAYS });
     const ended = row?.endedAt ? Date.parse(row.endedAt) : Number.NaN;
@@ -1037,18 +1038,18 @@ export async function cachedOrRun(fx: RunnerEffects, o: { strategy: Strategy; sp
     if (row && row.state === 'done' && row.total === o.tasks.length && row.strategyVersion === o.strategy.version && row.benchBase === o.set.benchBase
       && row.split === o.split && Number.isFinite(ended) && fx.now() - ended <= CACHE_DAYS * 86_400_000) {
       if (o.split === 'holdout') {
-        fx.log(`${who} v${o.strategy.version}'s holdout score is cached (${row.id})`);
+        log(`${who} v${o.strategy.version}'s holdout score is cached (${row.id})`);
         return { kind: 'done', solved: row.solved, total: row.total, engineerSeconds: row.engineerSeconds, perTask: new Map(), run: row.id, cached: true };
       }
       const ids = (row.results ?? []).map((r) => r.taskId).sort();
       if (row.results && ids.length === o.tasks.length && ids.every((x, i) => x === [...o.tasks].sort()[i])) {
-        fx.log(`${who} v${o.strategy.version}'s train score is cached (${row.id})`);
+        log(`${who} v${o.strategy.version}'s train score is cached (${row.id})`);
         return { kind: 'done', solved: row.results.filter((r) => r.solved).length, total: row.total, engineerSeconds: row.engineerSeconds,
           perTask: new Map(row.results.map((r) => [r.taskId, r.solved])), run: row.id, cached: true };
       }
     }
   } catch (e) {
-    fx.log(`self-improve: the cached score cannot be read (${msg(e).slice(0, 200)}); the active is benched now`);
+    log(`the cached score of ${who} v${o.strategy.version} cannot be read (${msg(e).slice(0, 200)}); it is benched now`);
   }
   return runBench(fx, { strategy: o.strategy, split: o.split, purpose: o.purpose ?? 'cycle', deadline: o.deadline });
 }

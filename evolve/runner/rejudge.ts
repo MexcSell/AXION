@@ -224,10 +224,10 @@ async function step(fx: RunnerEffects, set: BenchTaskSet, o: { ownerStop: () => 
   const slow = minutesRefusal(minutes, dec.reason);
   if (slow !== null) return write('refused', slow, benchOf(null));
   const holdIds = set.tasks.filter((t) => t.split === 'holdout').map((t) => t.id);
-  const mHold = await cachedOrRun(fx, { strategy: member, split: 'holdout', set, tasks: holdIds, deadline, purpose: 'rejudge', who: `rejudge ${base.slice(0, 12)}: the member` });
+  const mHold = await cachedOrRun(fx, { strategy: member, split: 'holdout', set, tasks: holdIds, deadline, purpose: 'rejudge', who: 'the member', log });
   if (mHold.kind !== 'done') return notDone(log, `v${v}'s holdout run`, mHold);
   if (mHold.run) holdRuns.push(mHold.run);
-  const aHold = await cachedOrRun(fx, { strategy: activeS, split: 'holdout', set, tasks: holdIds, deadline, purpose: 'rejudge', who: `rejudge ${base.slice(0, 12)}: the active` });
+  const aHold = await cachedOrRun(fx, { strategy: activeS, split: 'holdout', set, tasks: holdIds, deadline, purpose: 'rejudge', who: 'the active', log });
   if (aHold.kind !== 'done') return notDone(log, `the active v${activeS.version}'s holdout run`, aHold);
   const fc = finalCheck({ child: { holdout: mHold.solved, holdoutTotal: mHold.total, minutes: minutes.child }, active: { holdout: aHold.solved, holdoutTotal: aHold.total, minutes: minutes.active } });
   const reason = judgedReason(dec.reason, fc);
