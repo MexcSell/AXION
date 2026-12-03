@@ -175,8 +175,8 @@ function ProposalsPanel({ switcher, filter, setFilter, highlight }: { switcher: 
           : <Chip hue={225} icon={Lock} size="sm" title="Only administrators propose and decide">Read only</Chip>}
         {admin && <HelpTrigger k="org.proposal.new" />}
       </div>}>
-      {error && <div className="oa-banner" role="alert" style={{ marginBottom: 10 }}><AlertOctagon size={15} /><span>Proposals not loaded: {error}</span><button className="btn sm" onClick={retry}>Retry</button></div>}
-      {!data && !error ? <LiveStatus className="dim" style={{ padding: 20 }}>Loading proposals…</LiveStatus>
+      {error && <div className="oa-banner" role="alert" style={{ marginBottom: 10 }} data-proposals-error={data ? 'stale' : 'unloaded'}><AlertOctagon size={15} /><span>{data ? `Proposals not refreshed: the cards below may be out of date. ${error}` : `Proposals not loaded: ${error}`}</span><button className="btn sm" onClick={retry}>Retry</button></div>}
+      {!data ? (error ? null : <LiveStatus className="dim" style={{ padding: 20 }}>Loading proposals…</LiveStatus>)
         : list.length === 0 ? <EmptyState icon={GitPullRequest} title={filter === 'pending' ? 'No proposals waiting' : 'No proposals here'} body={admin ? 'Propose a new reporting line with “New proposal”. Another administrator approves it.' : 'Administrators propose reporting-line changes here.'} action={filter !== 'all' && all.length ? <button className="btn" onClick={() => setFilter('all')}>Show all</button> : undefined} />
         : (
           <div className="oa-prop-grid">
