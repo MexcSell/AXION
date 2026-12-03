@@ -149,6 +149,15 @@ try {
   check('Rollback: the Strategy section shows v3 active', await until(async () => (await active.getAttribute('data-active-version')) === '3', 10000));
   check('no page errors', errors.length === 0, errors.join(' | ').slice(0, 200));
 } catch (e) { check('script ran to the end', false, String(e.stack ?? e).split('\n').slice(0, 3).join(' | ')); }
+// Always put the bench numbers back to their defaults (1 cycle a day, 240 minutes a week), pass or fail: the next script on this
+// e2e database starts its API by migrating down to 0, and 0072's down step (on purpose) refuses a stored cycles value above 2.
+// Left at 20, the next API never starts and that script's sign-in fails (go-live of step 10, attempt 1, 2026-12-03).
+try {
+  const me = await (await p.request.get(base + '/api/v1/me')).json();
+  const r = await p.request.put(base + '/api/v1/evolve/settings', { headers: { 'x-csrf': me.me.csrf }, data: { benchCyclesPerDay: 1, benchWeeklyMinutes: 240 } });
+  const s = (await get('/evolve/settings')).body?.settings;
+  check('cleanup: the bench numbers are back to 1 and 240 (the next API start can migrate down)', r.status() === 200 && s?.benchCyclesPerDay === 1 && s?.benchWeeklyMinutes === 240, String(r.status()));
+} catch (e) { check('cleanup: the bench numbers are back to 1 and 240', false, String(e.message ?? e).split('\n')[0]); }
 await b.close();
 console.log(bad ? `FAILED: ${bad}` : 'all checks passed');
 process.exit(bad ? 1 : 0);
