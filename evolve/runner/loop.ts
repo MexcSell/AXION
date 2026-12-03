@@ -62,7 +62,7 @@ import type { GateResult } from './gates.ts';
 import type { Mission } from './prompts.ts';
 import type { EngineerResult, ReviewResult } from './workshop.ts';
 import type { ClassifyInput } from '../guard/classify.ts';
-import { AGENTS, ATTACK_LIMITS, CAPS, FEEDBACK_LINES, QUOTA, REF_PREFIX, TIMING } from './config.ts';
+import { AGENTS, ATTACK_LIMITS, CAPS, changeRefOf, FEEDBACK_LINES, QUOTA, REF_PREFIX, TIMING } from './config.ts';
 import { effectiveLimits, HANG_GUARD_MS, HOST_LIMITS, limitText, underLimit } from './limits.ts';
 import type { DbSettings, Limits } from './limits.ts';
 import { areaBlocked, areasOf, blockedPatch, churnKind } from './churn.ts';
@@ -272,7 +272,14 @@ export type HistoryEntry = {
      * Task 4b (popcycle.ts): a cycle's pool changes (outcome joined or left, `version`, `cycle`). Never counted as a cycle (P7),
      * never a per-task result
      */
-    | 'population';
+    | 'population'
+    /**
+     * step 11 (S11-R3): approve replayed the held commit (`from`, on `base`) onto the live commit (`live`): the replayed commit
+     * (`commit`) at its own ref (`ref`), with the git patch id both sides share (`patchId`). Written before the mission's `approved`
+     */
+    | 'replayed';
+  /** step 11 (S11-R3), on a replayed line: the held commit that was replayed and the live commit it was replayed onto */
+  from?: string; live?: string;
   /** step 7, on a population line: the promotion margin M and the A/A flips behind it */
   margin?: number; flips?: number;
   /**
@@ -342,6 +349,8 @@ export type Diff = { text: string; files: ClassifyInput[]; stat: string };
  */
 export type RevertResult = { kind: 'ok'; sha: string; changeDir: string; parent: string } | { kind: 'noop'; why: string }
   | { kind: 'conflict'; files: string[] } | { kind: 'refused'; why: string };
+/** step 11 (S11-R3): a held commit replayed onto the live commit (effects.ts replayHeld); `reason`: fixed wording and counts only */
+export type ReplayResult = { ok: true; sha: string; heldPatchId: string; replayedPatchId: string } | { ok: false; reason: string };
 
 /** Step 4: the bench's host effects are in BenchEffects (Task 5, bench.ts), the proposer's in SelfImproveEffects (Task 6, selfimprove.ts). */
 export interface RunnerEffects extends BenchEffects, SelfImproveEffects {
@@ -452,6 +461,14 @@ export interface RunnerEffects extends BenchEffects, SelfImproveEffects {
   revertCommit(o: { id: string; target: string; live: string; message: string }): Promise<RevertResult>;
   /** `git merge-base --is-ancestor a b` */
   isAncestor(a: string, b: string): Promise<boolean>;
+  // ---- step 11 (S11-R3): approve replays the approved patch onto a moved evolve/main ----
+  /**
+   * `cherry-pick --no-edit <commit>` in a throw-away worktree of repo.git checked out at `onto` (no conflict resolution, no hooks,
+   * no rerere). Both patch ids from git now: `git diff <base> <commit> | git patch-id --stable` and `git diff <onto> <sha> | git
+   * patch-id --stable`. ok only for a clean pick with equal ids; only then is `ref` created (create-only: an existing ref is a
+   * failure). The worktree is always removed (also on a conflict or an error).
+   */
+  replayHeld(o: { commit: string; base: string; onto: string; ref: string }): Promise<ReplayResult>;
   // ---- step 4 (Task 4): the proof check (proof.ts); guardTest is the bench's too (Task 5, bench.ts) ----
   /**
    * `axion-guard test <ref> [--scripts a.mjs,…] [--server-tests server/test/x.test.ts,…]` (Task 2); `scripts` are plain names in
@@ -1931,6 +1948,69 @@ export async function runForever(fx: RunnerEffects, o: { maxTicks?: number } = {
   }
 }
 
+/** step 11 (S11-R3): the replay refs of one change are <change ref>-r1 … -r<REPLAY_REFS_MAX> */
+const REPLAY_REFS_MAX = 99;
+
+/**
+ * step 11 (S11-R3): evolve/main moved since the held change was built. Its commit is replayed onto `live` (effects replayHeld, a
+ * throw-away worktree) and kept only when git's patch id of the replay equals the held patch's, both computed now (never only the
+ * recorded patchId). The replay gets the first free ref <change ref>-r<k> and a `replayed` line, all before the mission hears of the
+ * approval. A conflict, another patch id or a failed replay deploys nothing under this approval: the mission is asked to go back to the
+ * queue (finish requeue) for a fresh change on the new main; when the mission API refuses that, the owner retries it from its page.
+ * Every message holds fixed wording, shas and counts only (no git output; the secrets are not read yet).
+ */
+async function replayOnto(fx: RunnerEffects, id: string, attempt: number, held: { ref: string; commit: string; base: string }, live: string, h: HistoryEntry[]):
+  Promise<{ ok: true; ref: string; sha: string } | { ok: false; message: string }> {
+  const moved = `evolve/main moved from ${held.base} to ${live} since this change was built`;
+  const used = new Set(h.filter((e) => e.event === 'replayed' && e.mission === id).map((e) => e.ref));
+  let ref = '';
+  for (let k = 1; k <= REPLAY_REFS_MAX && !ref; k++) {
+    const c = `${refName(id, attempt)}-r${k}`;
+    if (!used.has(c) && (await fx.resolveRef(c)) === null) ref = c;
+  }
+  let why: string;
+  if (!ref) why = `no free replay ref (${REPLAY_REFS_MAX} in use)`;
+  else {
+    let r: ReplayResult;
+    try {
+      r = await fx.replayHeld({ commit: held.commit, base: held.base, onto: live, ref });
+    } catch (e) {
+      fx.log(`approve ${id}: the replay failed (${msg(e).slice(0, 200)})`);
+      r = { ok: false, reason: 'the replay could not run' };
+    }
+    if (r.ok && r.heldPatchId === r.replayedPatchId) {
+      try {
+        await fx.appendHistory({ event: 'replayed', mission: id, attempt, ref, commit: r.sha, from: held.commit, base: held.base, live, patchId: r.heldPatchId, by: 'approve' });
+      } catch (e) {
+        fx.log(`approve ${id}: the replayed line was not written (${msg(e).slice(0, 200)})`);
+        await fx.deleteRef(ref).catch(() => {});
+        return { ok: false, message: `${moved}; the replay could not be recorded in runner-history; nothing changed, ${held.ref} stays held; try again: axion-evolve approve ${id}` };
+      }
+      fx.log(`approve ${id}: ${moved}; the approved patch was replayed onto it as ${short(r.sha)} (git patch-id equal)`);
+      return { ok: true, ref, sha: r.sha };
+    }
+    // a replay whose id differs is not the approved patch: its ref goes at once
+    if (r.ok) await fx.deleteRef(ref).catch(() => {});
+    why = r.ok ? 'the replayed patch differs from the approved one (git patch-id)' : r.reason;
+  }
+  await fx.appendHistory({ event: 'note', mission: id, attempt, ref: held.ref, commit: held.commit, base: held.base, live, outcome: 'replay_failed', reason: why, by: 'approve' })
+    .catch((e: unknown) => fx.log(`approve ${id}: the replay_failed line was not written (${msg(e).slice(0, 200)})`));
+  const text = `evolve/main moved from ${short(held.base)} to ${short(live)} since this change was built and the approved patch no longer applies as it was `
+    + `(${why}). Nothing was deployed; this mission goes back to the queue for a fresh change on the new main (a new approval if it is held again).`;
+  let refusal: string | null = null;
+  try {
+    const q = await fx.missions.finish(id, { outcome: 'requeue', text, evolve: {} });
+    if (!q.ok) refusal = q.refusal.error;
+  } catch (e) {
+    fx.log(`approve ${id}: the requeue failed (${msg(e).slice(0, 200)})`);
+    refusal = 'the mission CLI failed';
+  }
+  const head = `${moved} and the approved patch no longer applies as it was (${why}); nothing deployed`;
+  return { ok: false, message: refusal === null
+    ? `${head}; the mission goes back to the queue for a fresh change (a new approval if it is held again)`
+    : `${head}; the mission could not be put back in the queue (${refusal}): Retry the mission from its page` };
+}
+
 /**
  * `axion-evolve approve <mission>` (Claude Code / the owner only), under the runner lock: the change the runner holds for the
  * mission (runner-history `held`, never an injected one) must still be at its ref and on the live commit; then `approved`
@@ -1939,6 +2019,9 @@ export async function runForever(fx: RunnerEffects, o: { maxTicks?: number } = {
  * 30 min wait puts the mission back to waiting and keeps the change held, M5).
  * Step 11 (S11-R2): `o.waitMs` > 0 waits for the runner lock (retry every 5 s) with APPROVE-WAITING up, so the runner's tick yields and a bench
  * stops between tasks; a lock still held at the end is exit 4 with nothing changed. The marker is removed when the wait ends, whatever the end.
+ * Step 11 (S11-R3): evolve/main moved since the change was built → the held commit is replayed onto live (replayOnto) before anything
+ * else changes; the replay, the same patch by git patch-id, is then proved, deployed (--approve <replayed> --approve-base <live>) and
+ * re-held as the change. Otherwise nothing is deployed and the mission is asked to go back to the queue.
  */
 export async function approve(fx: RunnerEffects, id: string, o: { waitMs?: number } = {}): Promise<{ code: number; message: string }> {
   if (!ID_RE.test(id)) return { code: 2, message: `not a mission id: ${JSON.stringify(id)}` };
@@ -1990,77 +2073,94 @@ export async function approve(fx: RunnerEffects, id: string, o: { waitMs?: numbe
     // C12: any injected demo run (--inject-failure, --inject-vacuous, --inject-defect) marks its lines injected
     if (held.injected) return { code: 1, message: `the held entry of ${id} comes from an injected demo run; an injected commit is never approved` };
     const later = h.slice(h.lastIndexOf(held) + 1);
-    if (later.some((e) => e.mission === id && (e.event === 'claim' || (e.event === 'end' && e.ref === held.ref)))) {
+    // step 11 (S11-R3): an end of a replay of this change (its ref with -r<k>), or a deploy of the mission after the held line, closes it too
+    if (later.some((e) => e.mission === id && (e.event === 'claim' || e.event === 'deploy'
+      || (e.event === 'end' && (e.ref === held.ref || (e.ref !== undefined && changeRefOf(e.ref) === changeRefOf(held.ref))))))) {
       return { code: 1, message: `the held change ${held.ref} of ${id} was already handled or replaced by a newer claim` };
     }
     const at = await fx.resolveRef(held.ref);
     if (at !== held.commit) return { code: 1, message: `${held.ref} is at ${at ?? 'nothing'}, not the held commit ${held.commit}; nothing deployed` };
     const live = await fx.liveSha();
+    const attempt = held.attempt ?? 1;
+    /** what is proved and deployed: the held change, or (S11-R3) its replay onto the live commit (the same patch by git patch-id) */
+    let dep = { ref: held.ref, commit: held.commit, base: held.base };
+    let replayed = false;
     if (live !== held.base) {
-      return { code: 1, message: `evolve/main moved from ${held.base} to ${live} since this change was built; it cannot be deployed as is (Retry the mission for a fresh change)` };
+      const rp = await replayOnto(fx, id, attempt, { ref: held.ref, commit: held.commit, base: held.base }, live, h);
+      if (!rp.ok) return { code: 1, message: rp.message };
+      dep = { ref: rp.ref, commit: rp.sha, base: live };
+      replayed = true;
     }
+    /** a refusal before the mission's `approved`: nothing changed on the mission; a replay's ref goes (the next approve replays again) */
+    const refused = async (r: { code: number; message: string }) => {
+      if (replayed) await fx.deleteRef(dep.ref).catch(() => {});
+      return r;
+    };
     const why = await stopReason(fx);
-    if (why) return { code: 1, message: `refused: ${why}` };
+    if (why) return await refused({ code: 1, message: `refused: ${why}` });
     try {
       limits = effectiveLimits((await fx.missions.config()).settings);
     } catch (e) {
-      return { code: 1, message: `refused: the Evolution settings cannot be read (${msg(e).slice(0, 200)}); nothing deployed` };
+      return await refused({ code: 1, message: `refused: the Evolution settings cannot be read (${msg(e).slice(0, 200)}); nothing deployed` });
     }
     const streak = await streakPause(fx, h, limits.rollbacksToPause);
-    if (streak !== null) return { code: 1, message: `refused: ${streak}; nothing deployed` };
+    if (streak !== null) return await refused({ code: 1, message: `refused: ${streak}; nothing deployed` });
     const secrets = await fx.secrets().catch(() => [] as string[]);
-    if (secrets.length === 0) return { code: 1, message: 'refused: the secrets (secrets/*.env) cannot be read, so nothing could be redacted; nothing deployed' };
+    if (secrets.length === 0) return await refused({ code: 1, message: 'refused: the secrets (secrets/*.env) cannot be read, so nothing could be redacted; nothing deployed' });
     // M5: a busy Guard changes nothing (the mission stays waiting, the change stays held): exit 4, try again later
-    if (await fx.guardBusy()) return { code: 4, message: `the Guard is busy (another deploy holds its lock); nothing changed, ${held.ref} stays held; try again later: axion-evolve approve ${id}` };
+    if (await fx.guardBusy()) return await refused({ code: 4, message: `the Guard is busy (another deploy holds its lock); nothing changed, ${held.ref} stays held; try again later: axion-evolve approve ${id}` });
     const ok = await fx.missions.approved(id);
     if (!ok.ok) {
       const hint = ok.refusal.error === 'mission_not_waiting'
         ? ` (status ${String(ok.refusal.status ?? '?')}: the mission is not waiting for approval; a pause/resume may have reopened the gate, so it sits running with needs_owner and nothing deploys it)`
         : '';
-      return { code: 1, message: `the mission refused the approval: ${ok.refusal.error}${hint}; nothing deployed` };
+      return await refused({ code: 1, message: `the mission refused the approval: ${ok.refusal.error}${hint}; nothing deployed` });
     }
-    const attempt = held.attempt ?? 1;
+    // S11-R3: from here on the replay is the change (its ref, re-held lines, end lines); the held commit's own ref is no longer needed
+    if (replayed) await fx.deleteRef(held.ref).catch(() => {});
     const w = writer(fx, id, secrets);
     const since = new Date(fx.now()).toISOString();
     const tags = { ...(held.patchId ? { patchId: held.patchId } : {}), ...(held.areas ? { areas: held.areas } : {}), ...(held.origin ? { origin: held.origin } : {}),
       ...(held.revertOf ? { revertOf: held.revertOf } : {}) };
     // S4-R25 (b): the proof check of a held change runs only now, after the owner's approval, before its deploy
-    const pa = await approveProof(fx, w, { id, attempt, held: { ref: held.ref, commit: held.commit, base: held.base, origin: held.origin, revertOf: held.revertOf }, live, tags });
+    // S4-R25 (b), S11-R3: a replay is proved as itself, on the live commit
+    const pa = await approveProof(fx, w, { id, attempt, held: { ...dep, origin: held.origin, revertOf: held.revertOf }, live, tags });
     if (pa) { if (pa.settle) needSettle = true; return { code: pa.code, message: pa.message }; }
-    await fx.appendHistory({ event: 'deploy', mission: id, attempt, ref: held.ref, commit: held.commit, base: held.base, by: 'approve', since, ...tags });
+    await fx.appendHistory({ event: 'deploy', mission: id, attempt, ref: dep.ref, commit: dep.commit, base: dep.base, by: 'approve', since, ...tags });
     let a: DeployAnswer;
     // a refusal here (the mission left running right after `approved`) means: deploy nothing
-    await w.say(AGENTS.release, `The owner approved ${short(held.commit)}; the Guard deploys it: axion-guard deploy ${held.ref} --approve ${held.commit} --approve-base ${live}.`, { state: 'deploying', attempt })
+    const how = replayed ? `, replayed onto the live commit ${short(live)} as ${short(dep.commit)} (the same patch by git patch-id)` : '';
+    await w.say(AGENTS.release, `The owner approved ${short(held.commit)}${how}; the Guard deploys it: axion-guard deploy ${dep.ref} --approve ${dep.commit} --approve-base ${live}.`, { state: 'deploying', attempt })
       .catch(() => { /* w.gone is set */ });
     if (w.gone) {
-      await fx.appendHistory({ event: 'end', mission: id, attempt, ref: held.ref, commit: held.commit, outcome: 'gone', reason: `mission write refused: ${w.gone.error}` });
+      await fx.appendHistory({ event: 'end', mission: id, attempt, ref: dep.ref, commit: dep.commit, outcome: 'gone', reason: `mission write refused: ${w.gone.error}` });
       needSettle = true;
       return { code: 1, message: `the mission refused a write right after the approval (${w.gone.error}); nothing deployed` };
     }
     try {
-      a = await deployMirrored({ fx, w, id, attempt }, { ref: held.ref, sha: held.commit, approve: { sha: held.commit, base: live } });
+      a = await deployMirrored({ fx, w, id, attempt }, { ref: dep.ref, sha: dep.commit, approve: { sha: dep.commit, base: live } });
     } catch (e) {
       const text = e instanceof Stop ? e.message : `the approve stopped: ${w.red(msg(e))}`;
       const fok = await w.finish('failed', text, { attempt, state: 'failed' }).catch(() => false);
-      await fx.appendHistory({ event: 'end', mission: id, attempt, ref: held.ref, commit: held.commit, outcome: 'stopped', reason: text.slice(0, 300) });
+      await fx.appendHistory({ event: 'end', mission: id, attempt, ref: dep.ref, commit: dep.commit, outcome: 'stopped', reason: text.slice(0, 300) });
       if (!fok) needSettle = true;
       return { code: 1, message: text };
     }
     const gi = guardInfo(a);
     const r = a.recorded ?? null;
     const kind = guardKind(a);
-    const evolve = { attempt, commit: held.commit, base: held.base, guard: gi };
-    await recordChurn(fx, { outcome: kind, failedStep: r?.failedStep, mission: id, commit: held.commit, patchId: held.patchId, areas: held.areas });
+    const evolve = { attempt, commit: dep.commit, base: dep.base, guard: gi };
+    await recordChurn(fx, { outcome: kind, failedStep: r?.failedStep, mission: id, commit: dep.commit, patchId: held.patchId, areas: held.areas });
     // step 3 (C4): a held revert (a protected path) that the owner made live counts as `reverted` (the held line's revertOf)
     if (kind === 'live') await recordReverted(fx, held.revertOf);
     if (kind === 'busy') {
       // M5: the Guard stayed busy for the whole wait: nothing was deployed. The change stays held (its ref, a new held
       // entry after this end line) and the mission goes back to waiting for the approval, so the same command works again.
       const text = `The Guard stayed busy (another deploy held its lock for ${Math.round(TIMING.busyMaxMs / 60_000)} min); nothing was deployed. `
-        + `The change ${short(held.commit)} stays held at ${held.ref}. To try again: axion-evolve approve ${id}`;
-      await fx.appendHistory({ event: 'end', mission: id, attempt, ref: held.ref, commit: held.commit, outcome: 'busy', reason: text.slice(0, 300), by: 'approve' });
-      await fx.appendHistory({ event: 'held', mission: id, attempt, ref: held.ref, commit: held.commit, base: held.base, ...tags });
-      const fok = await w.finish('needs_owner', text, { attempt, commit: held.commit, base: held.base, guard: gi }).catch((e) => { fx.log(`${id}: finish needs_owner failed (${w.red(msg(e)).slice(0, 200)})`); return false; });
+        + `The change ${short(dep.commit)} stays held at ${dep.ref}. To try again: axion-evolve approve ${id}`;
+      await fx.appendHistory({ event: 'end', mission: id, attempt, ref: dep.ref, commit: dep.commit, outcome: 'busy', reason: text.slice(0, 300), by: 'approve' });
+      await fx.appendHistory({ event: 'held', mission: id, attempt, ref: dep.ref, commit: dep.commit, base: dep.base, ...tags });
+      const fok = await w.finish('needs_owner', text, { attempt, commit: dep.commit, base: dep.base, guard: gi }).catch((e) => { fx.log(`${id}: finish needs_owner failed (${w.red(msg(e)).slice(0, 200)})`); return false; });
       if (!fok) needSettle = true; // N2
       return { code: 4, message: w.red(text) };
     }
@@ -2069,7 +2169,7 @@ export async function approve(fx: RunnerEffects, id: string, o: { waitMs?: numbe
     let fin: [FinishBody['outcome'], string, FinishEvolve];
     if (kind === 'live') {
       code = 0;
-      fin = ['completed', `Live (approved by the owner): ${short(held.commit)} passed the Guard.`, evolve];
+      fin = ['completed', `Live (approved by the owner): ${short(dep.commit)} passed the Guard.`, evolve];
     } else if (kind === 'needs_owner') {
       code = 3;
       fin = ['needs_owner', `The Guard still asks for the owner's approval: ${guardText(a)}\nTo try again: axion-evolve approve ${id}`, { ...evolve, hits: (r?.hits ?? []).map((x) => `protected: ${x}`) }];
@@ -2078,18 +2178,18 @@ export async function approve(fx: RunnerEffects, id: string, o: { waitMs?: numbe
       fin = ['failed', `The approved change did not go live: ${guardText(a)}`, { ...evolve, state: outcome === 'rolled_back' ? 'rolled_back' : outcome === 'rejected' ? 'rejected' : 'failed' }];
     }
     // the truth first, then the mission (a finish that throws leaves the deploy for the next start's reconcile)
-    await fx.appendHistory({ event: 'end', mission: id, attempt, ref: held.ref, commit: held.commit, outcome, reason: w.red(fin[1]).slice(0, 300), by: 'approve' });
+    await fx.appendHistory({ event: 'end', mission: id, attempt, ref: dep.ref, commit: dep.commit, outcome, reason: w.red(fin[1]).slice(0, 300), by: 'approve' });
     try {
       // a refusal (a member paused the mission while the Guard ran) leaves it deploying: settled below (I3 site b)
       if (!(await w.finish(fin[0], fin[1], fin[2]))) needSettle = true;
     } catch (e) {
       fx.log(`${id}: finish failed (${w.red(msg(e)).slice(0, 200)}); settled from the Guard's history right after and at the next ticks`);
-      await fx.appendHistory({ event: 'unsettled', mission: id, attempt, ref: held.ref, commit: held.commit, base: held.base, since });
+      await fx.appendHistory({ event: 'unsettled', mission: id, attempt, ref: dep.ref, commit: dep.commit, base: dep.base, since });
       needSettle = true;
     }
     // still held (after the end line, so a later approve finds it as the newest held entry)
-    if (outcome === 'needs_owner') await fx.appendHistory({ event: 'held', mission: id, attempt, ref: held.ref, commit: held.commit, base: live, ...tags });
-    else await fx.deleteRef(held.ref).catch(() => {});
+    if (outcome === 'needs_owner') await fx.appendHistory({ event: 'held', mission: id, attempt, ref: dep.ref, commit: dep.commit, base: live, ...tags });
+    else await fx.deleteRef(dep.ref).catch(() => {});
     if (outcome === 'rolled_back') await pauseOnStreak(fx, id, limits.rollbacksToPause);
     if (kind === 'unclear') await pauseUnclear(fx, id, a, w.red);
     return { code, message: w.red(fin[1].split('\n')[0]) };

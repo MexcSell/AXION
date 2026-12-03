@@ -163,6 +163,8 @@ export const WORKER_USER = 'axion-ws';
 export const SOCKET_DIR = '/var/run/postgresql';
 /** git ref prefix of the commits handed to the Guard: incoming/evolve-<mission>-a<n> */
 export const REF_PREFIX = 'incoming/evolve-';
+/** step 11 (S11-R3): a change's ref without its replay suffix (`…-a<n>-r<k>` → `…-a<n>`): the same held change however often approve replayed it */
+export const changeRefOf = (ref: string | undefined) => (ref ?? '').replace(/(-a\d{1,2})-r\d{1,3}$/, '$1');
 /** container names the runner owns (the startup sweep removes leftovers of a killed runner) */
 export const CONTAINER_PREFIXES = ['axion-workshop-', 'axion-evolve-tc-', 'axion-evolve-cli-'] as const;
 /** the containers that run agent work (the Workshop runs hold TOKEN1): removed on a stop signal and by ExecStopPost */

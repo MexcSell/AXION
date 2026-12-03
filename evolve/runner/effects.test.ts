@@ -584,6 +584,21 @@ test('R41 trimHistory: the newest lines plus every older held line that is still
   assert.deepEqual(trimHistory(lines.slice(0, 3), 10), lines.slice(0, 3));
 });
 
+test('S11-R3 trimHistory: an end of a replay of the change (…-a1-r2) closes its held line; another attempt\'s or mission\'s end does not', () => {
+  const L = (e: Record<string, unknown>) => JSON.stringify({ at: '2026-12-03T10:00:00Z', ...e });
+  const lines = [
+    L({ event: 'held', mission: 'M-1', ref: 'incoming/evolve-M-1-a1' }),
+    L({ event: 'held', mission: 'M-2', ref: 'incoming/evolve-M-2-a1' }),
+    L({ event: 'held', mission: 'M-3', ref: 'incoming/evolve-M-3-a1' }),
+    L({ event: 'replayed', mission: 'M-1', ref: 'incoming/evolve-M-1-a1-r2' }),
+    L({ event: 'end', mission: 'M-1', ref: 'incoming/evolve-M-1-a1-r2', outcome: 'live' }),
+    L({ event: 'end', mission: 'M-2', ref: 'incoming/evolve-M-2-a2-r1', outcome: 'live' }),
+    L({ event: 'end', mission: 'M-1', ref: 'incoming/evolve-M-3-a1-r1', outcome: 'live' }),
+    ...Array.from({ length: 10 }, (_, i) => L({ event: 'note', reason: `n${i}` })),
+  ];
+  assert.deepEqual(trimHistory(lines, 10), [lines[1], lines[2], ...lines.slice(-10)]);
+});
+
 test('R41: an open held entry survives the history trim in appendHistory, so approve still finds it', async () => {
   const w = world();
   await w.fx.appendHistory({ event: 'held', mission: 'M-4', attempt: 1, ref: 'incoming/evolve-M-4-a1', commit: 'c'.repeat(40), base: w.base });
@@ -863,6 +878,75 @@ test('revertCommit: a clean revert of the tip and of a commit under a later unre
   // the revert's diff reads repo.git directly (the empty change directory has no scratch objects)
   const d = await w.fx.diff(r2.changeDir, U, r2.sha);
   assert.deepEqual(d.files.map((f) => `${f.status} ${f.path}`).sort(), ['D web/src/b.ts', 'M web/src/a.ts']);
+});
+
+// ---- step 11 (S11-R3): approve replays the held commit onto a moved evolve/main (a throw-away worktree, git patch-id bound) ----
+
+/** `git diff a b | git patch-id --stable` computed by the test itself */
+function patchIdOf(w: ReturnType<typeof world>, a: string, b: string): string {
+  const d = git(w.repo, ['diff', a, b]);
+  return git(w.repo, ['patch-id', '--stable'], `${d}\n`).split(/\s+/)[0];
+}
+/** the repo's worktrees (porcelain): a bare repo with no extra worktree lists exactly one */
+const worktrees = (w: ReturnType<typeof world>) => git(w.repo, ['worktree', 'list', '--porcelain']).split('\n').filter((l) => l.startsWith('worktree '));
+const replayDirs = (w: ReturnType<typeof world>) => (existsSync(w.paths.changes) ? readdirSync(w.paths.changes).filter((x) => x.startsWith('.replay-')) : []);
+const TEN = Array.from({ length: 10 }, (_, i) => `line ${i + 1}`);
+const linesWith = (o: Record<number, string>) => `${TEN.map((l, i) => o[i + 1] ?? l).join('\n')}\n`;
+
+test('S11-R3 replayHeld (real git): a clean pick onto a moved main → ok, equal patch ids (as git computes them), the ref set, parent = live, author kept; no worktree left', async () => {
+  const w = world();
+  const held = commitOn(w, w.base, { 'web/src/a.ts': 'export const a = 2;\n', 'web/src/b.ts': 'export const b = 1;\n' }, 'evolve(M-1): a two');
+  const live = commitOn(w, w.base, { 'web/src/c.ts': 'export const c = 1;\n' }, 'evolve(M-2): add c');
+  git(w.repo, ['update-ref', 'refs/heads/evolve/main', live]);
+  const headBefore = readFileSync(join(w.repo, 'HEAD'), 'utf8');
+  const r = await w.fx.replayHeld({ commit: held, base: w.base, onto: live, ref: 'incoming/evolve-M-1-a1-r1' });
+  assert.equal(r.ok, true, JSON.stringify(r));
+  if (!r.ok) return;
+  assert.equal(r.heldPatchId, r.replayedPatchId);
+  assert.equal(r.heldPatchId, patchIdOf(w, w.base, held), 'the held id is git\'s id of base..commit');
+  assert.equal(r.replayedPatchId, patchIdOf(w, live, r.sha), 'the replayed id is git\'s id of live..replayed');
+  assert.equal(git(w.repo, ['rev-parse', 'refs/heads/incoming/evolve-M-1-a1-r1']), r.sha);
+  assert.equal(git(w.repo, ['rev-parse', `${r.sha}^`]), live, 'one commit on the live commit');
+  assert.equal(git(w.repo, ['rev-list', '--parents', '-n', '1', r.sha]).split(' ').length, 2);
+  assert.equal(fileAt(w, r.sha, 'web/src/a.ts').stdout, 'export const a = 2;\n');
+  assert.equal(fileAt(w, r.sha, 'web/src/c.ts').stdout, 'export const c = 1;\n');
+  assert.equal(git(w.repo, ['log', '-1', '--format=%an|%cn <%ce>|%s', r.sha]), 't|axion-evolve replay <evolve@axion.invalid>|evolve(M-1): a two');
+  assert.equal(git(w.repo, ['rev-parse', 'refs/heads/evolve/main']), live, 'evolve/main untouched');
+  assert.equal(readFileSync(join(w.repo, 'HEAD'), 'utf8'), headBefore, 'repo.git HEAD untouched');
+  assert.equal(worktrees(w).length, 1, 'only the main entry');
+  assert.deepEqual(replayDirs(w), []);
+  // the ref is create-only: a second replay to the same ref is refused and changes nothing
+  const again = await w.fx.replayHeld({ commit: held, base: w.base, onto: live, ref: 'incoming/evolve-M-1-a1-r1' });
+  assert.deepEqual(again, { ok: false, reason: 'the replay ref exists already' });
+  assert.equal(git(w.repo, ['rev-parse', 'refs/heads/incoming/evolve-M-1-a1-r1']), r.sha);
+});
+
+test('S11-R3 replayHeld (real git): a conflicting pick → ok:false (conflicts in 1 file), no ref, no worktree left; a clean pick whose patch id differs → ok:false, no ref', async () => {
+  const w = world();
+  const held = commitOn(w, w.base, { 'web/src/a.ts': 'export const a = 2;\n' }, 'evolve(M-1): a two');
+  const live = commitOn(w, w.base, { 'web/src/a.ts': 'export const a = 3;\n' }, 'evolve(M-2): a three');
+  const r = await w.fx.replayHeld({ commit: held, base: w.base, onto: live, ref: 'incoming/evolve-M-1-a1-r1' });
+  assert.deepEqual(r, { ok: false, reason: 'the cherry-pick conflicts in 1 file' });
+  assert.throws(() => git(w.repo, ['rev-parse', '--verify', 'refs/heads/incoming/evolve-M-1-a1-r1']), 'no ref');
+  assert.equal(worktrees(w).length, 1, 'git worktree list: only the main entry');
+  assert.deepEqual(replayDirs(w), []);
+  assert.ok(!existsSync(join(w.repo, 'worktrees')) || readdirSync(join(w.repo, 'worktrees')).length === 0, 'no worktree admin dir left');
+
+  // Review Focus 3: git merges cleanly, but the live change sits in the held patch's context: another patch id → nothing kept
+  const w2 = world();
+  const b2 = commitOn(w2, w2.base, { 'web/src/t.txt': linesWith({}) }, 'ten lines');
+  const held2 = commitOn(w2, b2, { 'web/src/t.txt': linesWith({ 6: 'line six (held)' }) }, 'evolve(M-1): six');
+  const live2 = commitOn(w2, b2, { 'web/src/t.txt': linesWith({ 4: 'line four (live)' }) }, 'evolve(M-2): four');
+  const r2 = await w2.fx.replayHeld({ commit: held2, base: b2, onto: live2, ref: 'incoming/evolve-M-1-a1-r1' });
+  assert.deepEqual(r2, { ok: false, reason: 'the replayed patch differs from the approved one (git patch-id)' });
+  assert.throws(() => git(w2.repo, ['rev-parse', '--verify', 'refs/heads/incoming/evolve-M-1-a1-r1']), 'no ref');
+  assert.equal(worktrees(w2).length, 1);
+  assert.deepEqual(replayDirs(w2), []);
+  // the same pick with the live change outside the context: the same patch id → ok
+  const live3 = commitOn(w2, b2, { 'web/src/t.txt': linesWith({ 1: 'line one (live)' }) }, 'evolve(M-3): one');
+  const r3 = await w2.fx.replayHeld({ commit: held2, base: b2, onto: live3, ref: 'incoming/evolve-M-1-a1-r2' });
+  assert.equal(r3.ok, true, JSON.stringify(r3));
+  assert.equal(worktrees(w2).length, 1);
 });
 
 test('revert of a commit later commits depend on → conflict with the file', async () => {

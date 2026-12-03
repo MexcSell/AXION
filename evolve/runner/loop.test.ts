@@ -4,7 +4,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { randomBytes } from 'node:crypto';
 import { approve, claimsToday, once, rollbackStreak, runForever, startup, StillDeploying } from './loop.ts';
-import type { ChangeRow, CliConfig, CliSignals, CliStrategy, DeployAnswer, EvolveRunnerStatus, GuardStep, HistoryEntry, RevertResult, RunnerEffects, WriteResult } from './loop.ts';
+import type { ChangeRow, CliConfig, CliSignals, CliStrategy, DeployAnswer, EvolveRunnerStatus, GuardStep, HistoryEntry, ReplayResult, RevertResult, RunnerEffects, WriteResult } from './loop.ts';
 import type { ChurnEntry } from './churn.ts';
 import { areaBlocked } from './churn.ts';
 import { HALT_RECHECK_MS, manualMeasure, OUTCOME_REVERT_TRIES, personaRunsLeft } from './outcome-tick.ts';
@@ -198,6 +198,9 @@ type Script = {
   recordOutcome: (id: string, body: { commit: string; outcome: MissionOutcome }) => WriteResult;
   /** T4b-C7: the fake CLI ignores --revert-only (an image without the flag) */
   ignoreRevertOnly: boolean;
+  // ---- step 11 (S11-R3) ----
+  /** effects.replayHeld (default: a conflict, nothing written); an ok result's ref is set by the fake (as the real effect does) */
+  replayHeld: (o: { commit: string; base: string; onto: string; ref: string }) => ReplayResult;
 };
 
 const IDEA: IdeaInfo = { title: 'Collapse the files list after 20 files', goal: 'Long file lists push the change report off the screen; collapse them.',
@@ -260,6 +263,8 @@ function fake(s: Partial<Script> = {}) {
   const chatAlerts: { at: string; score: number | null; failed: number }[] = [];
   /** T4b-C7: whether each `next` asked for --revert-only */
   const nextOpts: boolean[] = [];
+  /** step 11: every replayHeld call */
+  const replays: { commit: string; base: string; onto: string; ref: string }[] = [];
   const fx: RunnerEffects = {
     missions: {
       async halted() { calls.push('halted'); return s.halted?.() ?? { halted: false }; },
@@ -459,6 +464,14 @@ function fake(s: Partial<Script> = {}) {
       return s.revertCommit?.(o) ?? { kind: 'ok', sha: REVERT_SHA, changeDir: `/changes/${o.id}/a1`, parent: TARGET_PARENT };
     },
     async isAncestor(a, b) { calls.push('isAncestor'); return s.isAncestor?.(a, b) ?? true; },
+    // ---- step 11 (S11-R3) ----
+    async replayHeld(o) {
+      calls.push(`replay:${o.ref}`);
+      replays.push({ ...o });
+      const r = s.replayHeld?.(o) ?? { ok: false as const, reason: 'the cherry-pick conflicts in 1 file' };
+      if (r.ok && r.heldPatchId === r.replayedPatchId) refs[o.ref] = r.sha;
+      return r;
+    },
     // ---- step 4 (Task 4) ----
     async guardTest(ref, scripts, serverTests, approve) {
       calls.push(`guardTest:${ref}`);
@@ -503,7 +516,7 @@ function fake(s: Partial<Script> = {}) {
   const finish = () => writes.filter((w) => w.kind === 'finish');
   return { fx, calls, writes, history, refs, engineerInputs, reviewerDiffs, deployInputs, finish, isPaused: () => paused, ideaInputs, judgeInputs, filed, reviewerMissions,
     churn, syncs, logs, guard, marker: () => marker, quota: () => quota, revertInputs, revertsFiled, strategyCalls, guardTests, siCalls, guardRollbacks, advance: (ms: number) => { now += ms; }, now: () => now,
-    attackerInputs, planted, outcomes, measures, outcomeWrites, chatAlerts, nextOpts,
+    attackerInputs, planted, outcomes, measures, outcomeWrites, chatAlerts, nextOpts, replays,
     /** the owner's Retry (or any re-queue): the mission is claimable again */
     requeue: (m: Mission) => { queue.push(m); } };
 }
@@ -2530,6 +2543,144 @@ test('S4-R25: a refused proof at approve ends the change failed with the feedbac
   const again = await approve(e.fx, 'M-1');
   assert.equal(again.code, 0, again.message);
   assert.ok(e.calls.includes('deploy'));
+});
+
+// ---- step 11 (S11-R3): approve replays the approved patch onto a moved evolve/main ----
+
+const MOVED = '9a'.repeat(20);
+const REPLAYED = '6f'.repeat(20);
+const PID = '1d'.repeat(20);
+const heldAt = (o: Partial<HistoryEntry> = {}): HistoryEntry => ({ at: '2026-12-03T09:00:00Z', event: 'held', mission: 'M-1', attempt: 1, ref: 'incoming/evolve-M-1-a1', commit: shaOf(1), base: BASE, ...o });
+const sameId = (sha = REPLAYED) => (): ReplayResult => ({ ok: true, sha, heldPatchId: PID, replayedPatchId: PID });
+const REQUEUED = /^evolve\/main moved from b{40} to (9a){20} since this change was built and the approved patch no longer applies as it was \(.+\); nothing deployed; the mission goes back to the queue for a fresh change \(a new approval if it is held again\)$/;
+
+test('S11-R3: main moved, a clean replay with equal git patch ids → replayed line, then approved (once), then the proof and the deploy on the replayed sha with --approve <replayed> --approve-base <live>; a second approve finds it handled', async () => {
+  // the held line has no recorded patchId: the git-computed ids decide
+  const f = fake({ history: [heldAt()], refs: { 'incoming/evolve-M-1-a1': shaOf(1) }, liveSha: MOVED, diff: withTest(LOCKED), replayHeld: sameId() });
+  const r = await approve(f.fx, 'M-1');
+  assert.equal(r.code, 0, r.message);
+  assert.deepEqual(f.replays, [{ commit: shaOf(1), base: BASE, onto: MOVED, ref: 'incoming/evolve-M-1-a1-r1' }]);
+  inOrder(f.calls, ['lock', 'replay:incoming/evolve-M-1-a1-r1', 'config', 'approved', 'deleteRef:incoming/evolve-M-1-a1', `baseWithTests:${NEW_TEST}`,
+    `guardTest:${REPLAYED}`, 'deploy', 'finish:completed', 'deleteRef:incoming/evolve-M-1-a1-r1', 'unlock']);
+  assert.equal(f.writes.filter((w) => w.kind === 'approved').length, 1);
+  // the replayed line is written before the mission hears of the approval (its first write)
+  const rp = f.history.find((e) => e.event === 'replayed')!;
+  assert.deepEqual({ ...rp, at: undefined }, { at: undefined, event: 'replayed', mission: 'M-1', attempt: 1, ref: 'incoming/evolve-M-1-a1-r1', commit: REPLAYED,
+    from: shaOf(1), base: BASE, live: MOVED, patchId: PID, by: 'approve' });
+  assert.equal(f.writes[0].kind, 'approved');
+  assert.deepEqual(f.history.map((e) => e.event).filter((e) => e !== 'proof'), ['held', 'replayed', 'deploy', 'end']);
+  // the proof and the deploy: the replayed commit, against the live commit
+  assert.deepEqual(f.guardTests.map((t) => t.approve), [{ sha: `p${REPLAYED.slice(1)}`, base: MOVED }, { sha: REPLAYED, base: MOVED }]);
+  assert.deepEqual(f.deployInputs, [{ ref: 'incoming/evolve-M-1-a1-r1', sha: REPLAYED, approve: { sha: REPLAYED, base: MOVED } }]);
+  const dl = f.history.find((e) => e.event === 'deploy')!;
+  assert.deepEqual([dl.ref, dl.commit, dl.base, dl.by], ['incoming/evolve-M-1-a1-r1', REPLAYED, MOVED, 'approve']);
+  const end = f.history.at(-1)!;
+  assert.deepEqual([end.event, end.outcome, end.ref, end.commit], ['end', 'live', 'incoming/evolve-M-1-a1-r1', REPLAYED]);
+  assert.equal(await f.fx.wentLive('M-1'), REPLAYED, 'the went-live record names the replayed commit');
+  const fin = f.finish().at(-1)!;
+  assert.equal(fin.body.outcome, 'completed');
+  assert.deepEqual([fin.body.evolve.commit, fin.body.evolve.base], [REPLAYED, MOVED]);
+  assert.ok(f.writes.some((w) => w.kind === 'progress' && /replayed onto the live commit 9a9a9a9a9a9a as 6f6f6f6f6f6f \(the same patch by git patch-id\).*--approve (6f){20} --approve-base (9a){20}/.test(w.body.text)));
+  assert.deepEqual(f.refs, {}, 'both refs gone');
+  // a second approve: handled (the end of the replay closes the held line), never a second replay or approval
+  const again = await approve(f.fx, 'M-1');
+  assert.equal(again.code, 1);
+  assert.match(again.message, /already handled/);
+  assert.equal(f.replays.length, 1);
+  assert.equal(f.writes.filter((w) => w.kind === 'approved').length, 1);
+});
+
+test('S11-R3: a replayed change keeps the held line\'s patchId and areas: a rollback records churn for the replayed commit with the held patchId', async () => {
+  const f = fake({ history: [heldAt({ patchId: 'ab'.repeat(20), areas: ['web/src'] })], refs: { 'incoming/evolve-M-1-a1': shaOf(1) }, liveSha: MOVED,
+    replayHeld: sameId(), deploys: [rolledBack()] });
+  const r = await approve(f.fx, 'M-1');
+  assert.equal(r.code, 1);
+  assert.equal(f.history.find((e) => e.event === 'deploy')!.patchId, 'ab'.repeat(20), 'the recorded tag, not the git-computed id');
+  assert.deepEqual(f.churn.map((c) => [c.kind, c.commit, c.patchId, c.areas]), [['rolled_back', REPLAYED, 'ab'.repeat(20), ['web/src']]]);
+});
+
+test('S11-R3: main moved and the replay is not the approved patch (other git patch id, a conflict, a failed or throwing replay) → nothing deployed, approved never called, the requeue asked; the replay ref never kept', async () => {
+  const cases: [string, Script['replayHeld'], RegExp][] = [
+    ['ids differ', () => ({ ok: true, sha: REPLAYED, heldPatchId: PID, replayedPatchId: '2e'.repeat(20) }), /\(the replayed patch differs from the approved one \(git patch-id\)\)/],
+    ['conflict', undefined, /\(the cherry-pick conflicts in 1 file\)/],
+    ['failed', () => ({ ok: false, reason: 'the cherry-pick stopped (exit 128)' }), /\(the cherry-pick stopped \(exit 128\)\)/],
+    ['throws', () => { throw new Error('git worktree add: disk full'); }, /\(the replay could not run\)/],
+  ];
+  for (const [what, replayHeld, reason] of cases) {
+    const f = fake({ history: [heldAt()], refs: { 'incoming/evolve-M-1-a1': shaOf(1) }, liveSha: MOVED, replayHeld });
+    const r = await approve(f.fx, 'M-1');
+    assert.equal(r.code, 1, what);
+    assert.match(r.message, REQUEUED, what);
+    assert.match(r.message, reason, what);
+    assert.ok(!f.calls.includes('approved') && !f.calls.includes('deploy') && !f.calls.some((c) => c.startsWith('guardTest')), what);
+    // the only mission write: the requeue (fixed wording, shas only)
+    assert.deepEqual(f.writes.map((w) => [w.kind, w.body.outcome]), [['finish', 'requeue']], what);
+    assert.match(f.writes[0].body.text, /^evolve\/main moved from bbbbbbbbbbbb to 9a9a9a9a9a9a since this change was built and the approved patch no longer applies as it was \(.+\)\. Nothing was deployed; this mission goes back to the queue for a fresh change on the new main \(a new approval if it is held again\)\.$/, what);
+    assert.deepEqual(f.refs, { 'incoming/evolve-M-1-a1': shaOf(1) }, `${what}: the held ref stays, no replay ref`);
+    assert.ok(!f.history.some((e) => e.event === 'replayed' || e.event === 'deploy'), what);
+    const note = f.history.at(-1)!;
+    assert.deepEqual([note.event, note.outcome, note.commit, note.live], ['note', 'replay_failed', shaOf(1), MOVED], what);
+  }
+});
+
+test('S11-R3: the server refuses the requeue (a waiting mission is not running: mission_not_running) → the message ends "Retry the mission from its page"; nothing else changed', async () => {
+  const f = fake({ history: [heldAt()], refs: { 'incoming/evolve-M-1-a1': shaOf(1) }, liveSha: MOVED,
+    finish: (b) => (b.outcome === 'requeue' ? { ok: false, refusal: { error: 'mission_not_running', status: 'waiting_approval' } } : { ok: true }) });
+  const r = await approve(f.fx, 'M-1');
+  assert.equal(r.code, 1);
+  assert.match(r.message, /^evolve\/main moved from b{40} to (9a){20} since this change was built and the approved patch no longer applies as it was \(the cherry-pick conflicts in 1 file\); nothing deployed; the mission could not be put back in the queue \(mission_not_running\): Retry the mission from its page$/);
+  assert.ok(!f.calls.includes('approved') && !f.calls.includes('deploy'));
+  // a throwing mission CLI: the same ending
+  const g = fake({ history: [heldAt()], refs: { 'incoming/evolve-M-1-a1': shaOf(1) }, liveSha: MOVED, finish: () => { throw new Error('docker run failed'); } });
+  assert.match((await approve(g.fx, 'M-1')).message, /: Retry the mission from its page$/);
+});
+
+test('S11-R3: main unchanged → no replay (today\'s path)', async () => {
+  const f = fake({ history: [heldAt()], refs: { 'incoming/evolve-M-1-a1': shaOf(1) }, replayHeld: () => { throw new Error('never replayed'); } });
+  const r = await approve(f.fx, 'M-1');
+  assert.equal(r.code, 0, r.message);
+  assert.deepEqual(f.replays, []);
+  assert.ok(!f.history.some((e) => e.event === 'replayed'));
+  assert.deepEqual(f.deployInputs, [{ ref: 'incoming/evolve-M-1-a1', sha: shaOf(1), approve: { sha: shaOf(1), base: BASE } }]);
+});
+
+test('S11-R3 (Review Focus 4): a refusal after the replay and before approved (a busy Guard) → exit 4, nothing written to the mission, the replay ref removed, the held ref kept; the next approve replays again as -r2 and deploys it', async () => {
+  let busyGuard = true;
+  const f = fake({ history: [heldAt()], refs: { 'incoming/evolve-M-1-a1': shaOf(1) }, liveSha: MOVED, replayHeld: sameId(), guardBusy: () => busyGuard });
+  const r = await approve(f.fx, 'M-1');
+  assert.equal(r.code, 4, r.message);
+  assert.match(r.message, /nothing changed, incoming\/evolve-M-1-a1 stays held/);
+  assert.deepEqual(f.writes, [], 'nothing on the mission');
+  assert.deepEqual(f.refs, { 'incoming/evolve-M-1-a1': shaOf(1) });
+  assert.ok(f.calls.includes('deleteRef:incoming/evolve-M-1-a1-r1'));
+  busyGuard = false;
+  const again = await approve(f.fx, 'M-1');
+  assert.equal(again.code, 0, again.message);
+  assert.deepEqual(f.replays.map((x) => x.ref), ['incoming/evolve-M-1-a1-r1', 'incoming/evolve-M-1-a1-r2']);
+  assert.deepEqual(f.deployInputs.map((d) => d.ref), ['incoming/evolve-M-1-a1-r2']);
+  // a refused approval after the replay: the same (the replay ref goes, the held ref stays)
+  const w = fake({ history: [heldAt()], refs: { 'incoming/evolve-M-1-a1': shaOf(1) }, liveSha: MOVED, replayHeld: sameId(),
+    approved: () => ({ ok: false, refusal: { error: 'mission_not_waiting', status: 'running' } }) });
+  assert.equal((await approve(w.fx, 'M-1')).code, 1);
+  assert.deepEqual(w.refs, { 'incoming/evolve-M-1-a1': shaOf(1) });
+  assert.ok(!w.calls.includes('deploy'));
+});
+
+test('S11-R3: a replay whose proof cannot run stays held as the replay (its ref, base = live); the next approve, main unchanged, deploys it without replaying again', async () => {
+  let n = 0;
+  const f = fake({ history: [heldAt()], refs: { 'incoming/evolve-M-1-a1': shaOf(1) }, liveSha: MOVED, diff: withTest(LOCKED), replayHeld: sameId(),
+    guardTest: (ref, scripts) => (n++ === 0 ? { kind: 'error', text: 'the Guard test did not finish' }
+      : { kind: 'ok', results: new Map(scripts.map((x) => [`web/scripts/${x}`, !ref.endsWith('-base')])) }) });
+  const r = await approve(f.fx, 'M-1');
+  assert.equal(r.code, 1);
+  assert.match(r.message, /stays held at incoming\/evolve-M-1-a1-r1/);
+  const held = f.history.at(-1)!;
+  assert.deepEqual([held.event, held.ref, held.commit, held.base], ['held', 'incoming/evolve-M-1-a1-r1', REPLAYED, MOVED]);
+  assert.deepEqual(f.refs, { 'incoming/evolve-M-1-a1-r1': REPLAYED }, 'the held commit\'s own ref went after the approval');
+  const again = await approve(f.fx, 'M-1');
+  assert.equal(again.code, 0, again.message);
+  assert.equal(f.replays.length, 1, 'no second replay');
+  assert.deepEqual(f.deployInputs, [{ ref: 'incoming/evolve-M-1-a1-r1', sha: REPLAYED, approve: { sha: REPLAYED, base: MOVED } }]);
 });
 
 // ---- step 4 (Task 6, S4-R15): the self-improvement cycle in the tick ----

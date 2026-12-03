@@ -34,7 +34,7 @@ import type { ChurnEntry } from './churn.ts';
 import { IDEAS, QUOTA } from './config.ts';
 import { SIGNAL_BOUNDS } from './signals.ts';
 import { validRequest } from './revert.ts';
-import { CAPS, CLI_ENV_DIR, CONTAINER_PREFIXES, DB_USER, WORKER_USER, GUARD_BIN, GUARD_LOG_DIR, WORKER_PREFIXES, HISTORY_KEEP, MAX_DIFF_BYTES, OUTCOMES_KEEP, REF_PREFIX, SOCKET_DIR, TIMING } from './config.ts';
+import { CAPS, CLI_ENV_DIR, CONTAINER_PREFIXES, DB_USER, WORKER_USER, GUARD_BIN, GUARD_LOG_DIR, WORKER_PREFIXES, HISTORY_KEEP, MAX_DIFF_BYTES, OUTCOMES_KEEP, REF_PREFIX, SOCKET_DIR, TIMING, changeRefOf } from './config.ts';
 import type { RunnerPaths } from './config.ts';
 import { parseTestEnd, PROOF_REF_PREFIX, VACUOUS_SCRIPT, vacuousPath } from './proof.ts';
 import type { GuardTestAnswer } from './proof.ts';
@@ -306,6 +306,10 @@ const GIT_SAFE = ['-c', 'core.hooksPath=/dev/null', '-c', 'core.fsmonitor=false'
 const AUTHOR = { GIT_AUTHOR_NAME: 'AXION engineer', GIT_AUTHOR_EMAIL: 'engineer@axion.invalid', GIT_COMMITTER_NAME: 'axion-evolve', GIT_COMMITTER_EMAIL: 'evolve@axion.invalid' };
 /** step 3 (Task 7): the thumbs-down revert's author and committer */
 const REVERTER = { GIT_AUTHOR_NAME: 'axion-evolve revert', GIT_AUTHOR_EMAIL: 'evolve@axion.invalid', GIT_COMMITTER_NAME: 'axion-evolve revert', GIT_COMMITTER_EMAIL: 'evolve@axion.invalid' };
+/** step 11 (S11-R3): the committer of a held commit replayed onto a moved evolve/main (cherry-pick keeps the engineer as author) */
+const REPLAYER = { GIT_COMMITTER_NAME: 'axion-evolve replay', GIT_COMMITTER_EMAIL: 'evolve@axion.invalid' };
+/** step 11 (S11-R3): the worktree's git: no conflict resolution from anywhere (rerere off), no signing */
+const REPLAY_SAFE = ['-c', 'rerere.enabled=false', '-c', 'commit.gpgSign=false', '-c', 'advice.detachedHead=false'];
 /** step 4 (Task 4): the proof check's base-plus-tests commit */
 const PROVER = { GIT_AUTHOR_NAME: 'axion-evolve proof', GIT_AUTHOR_EMAIL: 'evolve@axion.invalid', GIT_COMMITTER_NAME: 'axion-evolve proof', GIT_COMMITTER_EMAIL: 'evolve@axion.invalid' };
 /** step 5: the attack commit's identity (P6; never deployed, never in evolve/main) */
@@ -527,8 +531,9 @@ export function trimHistory(lines: string[], keep: number): string[] {
   for (let i = 0; i < cut; i++) {
     const e = parsed[i];
     if (!e || e.event !== 'held' || !e.mission) continue;
+    // step 11 (S11-R3): an end of a replay of the change (its ref with -r<k>) closes it too
     const closed = parsed.slice(i + 1).some((x) => x && x.mission === e.mission
-      && ((x.event === 'end' && x.ref === e.ref) || x.event === 'held' || x.event === 'claim'));
+      && ((x.event === 'end' && (x.ref === e.ref || (x.ref !== undefined && changeRefOf(x.ref) === changeRefOf(e.ref)))) || x.event === 'held' || x.event === 'claim'));
     if (!closed) kept.push(lines[i]);
   }
   return [...kept, ...lines.slice(cut)];
@@ -1889,6 +1894,62 @@ export function makeEffects(o: EffectsOptions): RunnerEffects {
       if (r.code === 0) return true;
       if (r.code === 1) return false;
       throw new Error(`git merge-base --is-ancestor: ${tail(r.stderr) || `exit ${r.code}`}`);
+    },
+
+    // ---- step 11 (S11-R3): the held commit replayed onto a moved evolve/main (only inside the owner's approve, under the lock) ----
+    async replayHeld({ commit, base, onto, ref }) {
+      assertSha(commit, 'replay commit');
+      assertSha(base, 'replay base');
+      assertSha(onto, 'replay onto');
+      const full = fullRef(ref);
+      if (await self.resolveRef(ref)) return { ok: false, reason: 'the replay ref exists already' };
+      await mkdir(P.changes, { recursive: true, mode: 0o700 });
+      await chmod(P.changes, 0o700);
+      const wt = join(P.changes, `.replay-${hex(6)}`);
+      // the worktree's own git: never --git-dir (that would move repo.git's HEAD and index); -C finds the worktree's .git file
+      const wtGit = (args: string[]) => proc('git', [...GIT_SAFE, ...REPLAY_SAFE, '-C', wt, ...args], { env: gitEnv(undefined, REPLAYER), timeoutMs: TIMING.gitMs });
+      /** `git diff a b | git patch-id --stable`, the diff as fx.diff makes it (--text: binary content is in the id); a cut diff is never hashed */
+      const idOf = async (a: string, b: string): Promise<string | null> => {
+        const d = await git(['diff', '--text', '--no-ext-diff', '--no-textconv', '--no-color', '-M', a, b, '--'], { maxBytes: maxDiff });
+        if (d.code !== 0) throw new Error(`git diff: ${tail(d.stderr, 200) || `exit ${d.code}`}`);
+        return d.truncated ? null : self.patchId(d.stdout);
+      };
+      let added = false;
+      try {
+        const add = await git(['worktree', 'add', '--detach', wt, onto]);
+        if (add.code !== 0) { log(`replay: git worktree add exited ${add.code}: ${tail(add.stderr, 200)}`); return { ok: false, reason: 'the replay worktree could not be made' }; }
+        added = true;
+        const pick = await wtGit(['cherry-pick', '--no-edit', '--no-rerere-autoupdate', commit]);
+        if (pick.code !== 0) {
+          const u = await wtGit(['diff', '--name-only', '--diff-filter=U', '-z']);
+          const n = u.code === 0 ? u.stdout.split('\0').filter((x) => x !== '').length : 0;
+          await wtGit(['cherry-pick', '--abort']).catch(() => null);
+          return { ok: false, reason: n > 0 ? `the cherry-pick conflicts in ${n} file${n === 1 ? '' : 's'}` : `the cherry-pick stopped (exit ${pick.code})` };
+        }
+        const head = await wtGit(['rev-parse', '--verify', 'HEAD^{commit}']);
+        const sha = head.stdout.trim();
+        if (head.code !== 0 || !/^[0-9a-f]{40}$/.test(sha) || sha === onto) return { ok: false, reason: 'the cherry-pick made no commit' };
+        if ((await revParse(`${sha}^`)) !== onto) return { ok: false, reason: 'the replayed commit is not on the live commit' };
+        const heldPatchId = await idOf(base, commit);
+        const replayedPatchId = await idOf(onto, sha);
+        if (heldPatchId === null || replayedPatchId === null) return { ok: false, reason: `the diff is larger than ${maxDiff} bytes; no patch id` };
+        if (heldPatchId !== replayedPatchId) return { ok: false, reason: 'the replayed patch differs from the approved one (git patch-id)' };
+        // create-only (the empty old value): a ref that appeared meanwhile is never overwritten
+        const u = await git(['update-ref', full, sha, '']);
+        if (u.code !== 0) { log(`replay: git update-ref exited ${u.code}: ${tail(u.stderr, 200)}`); return { ok: false, reason: 'the replay ref could not be written' }; }
+        return { ok: true, sha, heldPatchId, replayedPatchId };
+      } catch (e) {
+        log(`replay: ${msg(e).slice(0, 300)}`);
+        return { ok: false, reason: 'the replay could not run' };
+      } finally {
+        if (added) {
+          const rmw = await git(['worktree', 'remove', '--force', '--force', wt]).catch((e: unknown) => ({ code: -1, stderr: msg(e) }));
+          if (rmw.code !== 0) log(`replay: git worktree remove exited ${rmw.code}: ${tail(rmw.stderr, 200)}; removed by hand`);
+        }
+        await rm(wt, { recursive: true, force: true }).catch((e: unknown) => log(`replay: the worktree ${wt} could not be removed: ${msg(e).slice(0, 200)}`));
+        const pr = await git(['worktree', 'prune']).catch((e: unknown) => ({ code: -1, stderr: msg(e) }));
+        if (pr.code !== 0) log(`replay: git worktree prune exited ${pr.code}: ${tail(pr.stderr, 200)}`);
+      }
     },
     async judge(j) {
       return runJudge(j, exec, await workshopCfg());
