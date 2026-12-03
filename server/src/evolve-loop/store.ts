@@ -18,13 +18,13 @@ type Q = Db | Tx;
 const DEFAULTS: EvolveSettings = {
   changesPerDay: 48, wallMinutes: 45, engineerMinutes: 30, rollbacksToPause: 2,
   ideasEnabled: false, paused: false, pauseReason: null, updatedAt: null, updatedBy: null,
-  selfImproveEnabled: false, benchCyclesPerDay: 1, lastRollbackAt: null, attackerEnabled: false,
+  selfImproveEnabled: false, benchCyclesPerDay: 1, benchWeeklyMinutes: 240, lastRollbackAt: null, attackerEnabled: false,
   outcomeEnabled: false, chatCheckEnabled: false,
 };
 /** The settings columns a patch may write (a fixed map: no caller text reaches the SQL). */
 const COLUMNS = {
   changesPerDay: 'changes_per_day', wallMinutes: 'wall_minutes', engineerMinutes: 'engineer_minutes', rollbacksToPause: 'rollbacks_to_pause', ideasEnabled: 'ideas_enabled',
-  selfImproveEnabled: 'self_improve_enabled', benchCyclesPerDay: 'bench_cycles_per_day', attackerEnabled: 'attacker_enabled',
+  selfImproveEnabled: 'self_improve_enabled', benchCyclesPerDay: 'bench_cycles_per_day', benchWeeklyMinutes: 'bench_weekly_minutes', attackerEnabled: 'attacker_enabled',
   outcomeEnabled: 'outcome_enabled', chatCheckEnabled: 'chat_check_enabled',
 } as const satisfies Record<keyof EvolveSettingsPatch, string>;
 const ORIGINS: readonly EvolveOrigin[] = ['owner', 'idea', 'revert'];
@@ -39,13 +39,13 @@ const iso = (v: unknown): string => new Date(v as string).toISOString();
 /** The settings, or the defaults when no row exists. */
 export async function readSettings(db: Q, tenant: string): Promise<EvolveSettings> {
   const r = (await db.query(`select changes_per_day, wall_minutes, engineer_minutes, rollbacks_to_pause, ideas_enabled, paused, pause_reason, updated_by, updated_at,
-    self_improve_enabled, bench_cycles_per_day, last_rollback_at, attacker_enabled, outcome_enabled, chat_check_enabled
+    self_improve_enabled, bench_cycles_per_day, bench_weekly_minutes, last_rollback_at, attacker_enabled, outcome_enabled, chat_check_enabled
     from evolve_settings where tenant_id = $1`, [tenant])).rows[0];
   if (!r) return { ...DEFAULTS };
   return {
     changesPerDay: r.changes_per_day, wallMinutes: r.wall_minutes, engineerMinutes: r.engineer_minutes, rollbacksToPause: r.rollbacks_to_pause,
     ideasEnabled: r.ideas_enabled, paused: r.paused, pauseReason: r.pause_reason ?? null, updatedAt: iso(r.updated_at), updatedBy: r.updated_by ?? null,
-    selfImproveEnabled: r.self_improve_enabled, benchCyclesPerDay: r.bench_cycles_per_day, lastRollbackAt: r.last_rollback_at ? iso(r.last_rollback_at) : null,
+    selfImproveEnabled: r.self_improve_enabled, benchCyclesPerDay: r.bench_cycles_per_day, benchWeeklyMinutes: r.bench_weekly_minutes, lastRollbackAt: r.last_rollback_at ? iso(r.last_rollback_at) : null,
     attackerEnabled: r.attacker_enabled, outcomeEnabled: r.outcome_enabled, chatCheckEnabled: r.chat_check_enabled,
   };
 }

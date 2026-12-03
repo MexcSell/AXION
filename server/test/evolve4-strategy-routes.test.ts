@@ -140,14 +140,14 @@ describe('GET /evolve/bench-runs', () => {
 });
 
 describe('PUT /evolve/settings: the step 4 fields', () => {
-  it('selfImproveEnabled and benchCyclesPerDay 0..2 are stored; 3 or a lastRollbackAt key → 400', async () => {
+  it('selfImproveEnabled and benchCyclesPerDay 0..20 are stored; 21 or a lastRollbackAt key → 400', async () => {
     const { A } = await setup();
     const g = await A.admin.req('GET', '/evolve/settings');
     expect(g.body.settings).toMatchObject({ selfImproveEnabled: false, benchCyclesPerDay: 1, lastRollbackAt: null });
     const p = await A.admin.req('PUT', '/evolve/settings', { selfImproveEnabled: true, benchCyclesPerDay: 0 });
     expect(p.status).toBe(200);
     expect(p.body.settings).toMatchObject({ selfImproveEnabled: true, benchCyclesPerDay: 0, updatedBy: A.adminId });
-    for (const b of [{ benchCyclesPerDay: 3 }, { benchCyclesPerDay: -1 }, { benchCyclesPerDay: 1.5 }, { lastRollbackAt: null }, { selfImproveEnabled: 'yes' }]) {
+    for (const b of [{ benchCyclesPerDay: 21 }, { benchCyclesPerDay: -1 }, { benchCyclesPerDay: 1.5 }, { lastRollbackAt: null }, { selfImproveEnabled: 'yes' }]) {
       expect((await A.admin.req('PUT', '/evolve/settings', b)).status, JSON.stringify(b)).toBe(400);
     }
     expect((await A.admin.req('GET', '/evolve/settings')).body.settings).toMatchObject({ selfImproveEnabled: true, benchCyclesPerDay: 0 });

@@ -28,7 +28,8 @@ import type { JourneyRun, MeasureMetrics } from '../../evolve/guard/measure-type
 type Same<A, B> = [A] extends [B] ? ([B] extends [A] ? true : never) : never;
 // step 5 (Minor 5): the host copy reads attackerEnabled as optional (absent from an older image's `config`); every other field is the same.
 // step 6 (Task 4b): the two outcome switches are optional in the host copy too (absent from an older image's `config`: C6)
-type HostSettingsView = Omit<EvolveSettings, 'attackerEnabled' | 'outcomeEnabled' | 'chatCheckEnabled'> & { attackerEnabled?: boolean; outcomeEnabled?: boolean; chatCheckEnabled?: boolean };
+// step 9: benchWeeklyMinutes is optional in the host copy too (absent from an older image's `config` → 240, S9-R3)
+type HostSettingsView = Omit<EvolveSettings, 'attackerEnabled' | 'outcomeEnabled' | 'chatCheckEnabled' | 'benchWeeklyMinutes'> & { attackerEnabled?: boolean; outcomeEnabled?: boolean; chatCheckEnabled?: boolean; benchWeeklyMinutes?: number };
 // step 6: the mission's outcome record the runner sends (`outcome <M-id>`) is the contract's EvolveOutcomeRecord
 const _pins: [Same<HostChangeRow, ChangeRow>, Same<HostRunnerStatus, EvolveRunnerStatus>, Same<DbSettings, HostSettingsView>, Same<HostIdeaInfo, IdeaInfo>,
   Same<MissionOutcome, EvolveOutcomeRecord>, Same<NonNullable<HostRunnerStatus['chat']>, NonNullable<EvolveRunnerStatus['chat']>>,

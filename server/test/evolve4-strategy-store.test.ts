@@ -56,7 +56,7 @@ describe('migration 0067', () => {
   });
 
   it('bench cycles: their own constant, its ceiling equal on both sides; EVOLVE_LIMITS keeps its four keys', () => {
-    expect(EVOLVE_BENCH_CYCLES).toEqual({ min: 0, max: 2, default: 1 });
+    expect(EVOLVE_BENCH_CYCLES).toEqual({ min: 0, max: 20, default: 1 }); // step 9: up to 20 (S9-R1)
     expect(EVOLVE_BENCH_CYCLES.max).toBe(BENCH_CYCLES_CEILING);
     expect(Object.keys(EVOLVE_LIMITS).sort()).toEqual(Object.keys(CEILINGS).sort());
     expect(STRATEGY_SLOT_MAX).toBe(4000);
@@ -130,10 +130,12 @@ describe('strategies', () => {
 describe('settings and scorecard rows', () => {
   it('the new settings: defaults, a patch, and the last rollback time', async () => {
     const A = await setup();
-    expect(await readSettings(t.pool, TENANT)).toMatchObject({ selfImproveEnabled: false, benchCyclesPerDay: 1, lastRollbackAt: null });
+    expect(await readSettings(t.pool, TENANT)).toMatchObject({ selfImproveEnabled: false, benchCyclesPerDay: 1, benchWeeklyMinutes: 240, lastRollbackAt: null });
     await tx(t.pool, (c) => writeSettings(c, TENANT, { selfImproveEnabled: true, benchCyclesPerDay: 2 }, A.adminId));
-    expect(await readSettings(t.pool, TENANT)).toMatchObject({ selfImproveEnabled: true, benchCyclesPerDay: 2, lastRollbackAt: null, changesPerDay: 12, ideasEnabled: false });
-    await expect(t.pool.query('update evolve_settings set bench_cycles_per_day = 3')).rejects.toThrow(/check/);
+    expect(await readSettings(t.pool, TENANT)).toMatchObject({ selfImproveEnabled: true, benchCyclesPerDay: 2, lastRollbackAt: null, changesPerDay: 48, benchWeeklyMinutes: 240, ideasEnabled: false }); // the column default is 48 since 0072 (S9-R4c)
+    await tx(t.pool, (c) => writeSettings(c, TENANT, { benchCyclesPerDay: 20 }, A.adminId));
+    expect(await readSettings(t.pool, TENANT)).toMatchObject({ benchCyclesPerDay: 20 });
+    await expect(t.pool.query('update evolve_settings set bench_cycles_per_day = 21')).rejects.toThrow(/check/);
   });
 
   it('evolve_changes.strategy_version: stored from the row, and kept when a later row of the same outcome has none', async () => {

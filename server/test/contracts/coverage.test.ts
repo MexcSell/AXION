@@ -713,7 +713,7 @@ describe('API coverage run', () => {
       await call(admin, 'GET', '/evolve/population', '/evolve/population');
       await call(admin, 'POST', '/evolve/strategies/:version/activate', '/evolve/strategies/2/activate');
       // lastRollbackAt is set now, in every settings answer
-      await call(admin, 'PUT', '/evolve/settings', '/evolve/settings', { body: { selfImproveEnabled: true, benchCyclesPerDay: 2 } });
+      await call(admin, 'PUT', '/evolve/settings', '/evolve/settings', { body: { selfImproveEnabled: true, benchCyclesPerDay: 20, benchWeeklyMinutes: 0 } });
       await call(admin, 'POST', '/evolve/pause', '/evolve/pause', { body: { paused: false } });
       await call(admin, 'GET', '/evolve/settings', '/evolve/settings');
     }

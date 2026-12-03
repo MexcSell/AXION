@@ -189,9 +189,9 @@ describe('claimable, config, settings-set, sync', () => {
     expect(ok(await cli(['claimable']))).toEqual({ claimable: false }); // claimed: in flight
   });
 
-  it('config carries the step 4 settings; settings-set takes them within 0..2', async () => {
+  it('config carries the step 4 settings; settings-set takes them within 0..20', async () => {
     expect(ok(await cli(['config'])).settings).toBeNull();
-    expect((await cli(['settings-set'], { benchCyclesPerDay: 3 })).code).toBe(2);
+    expect((await cli(['settings-set'], { benchCyclesPerDay: 21 })).code).toBe(2);
     expect((await cli(['settings-set'], { lastRollbackAt: null })).code).toBe(2);
     ok(await cli(['settings-set'], { selfImproveEnabled: true, benchCyclesPerDay: 2 }));
     const c = ok(await cli(['config']));

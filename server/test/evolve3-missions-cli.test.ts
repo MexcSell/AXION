@@ -90,7 +90,7 @@ describe('config', () => {
     // a resume also writes a row (with the defaults): from then on the settings are reported
     expect((await A.admin.req('POST', '/evolve/pause', { paused: false })).status).toBe(200);
     const c1 = ok(await cli(['config']));
-    expect(c1.settings).toMatchObject({ changesPerDay: 12, wallMinutes: 45, engineerMinutes: 30, rollbacksToPause: 2, ideasEnabled: false, paused: false, pauseReason: null, updatedBy: A.adminId });
+    expect(c1.settings).toMatchObject({ changesPerDay: 48, wallMinutes: 45, engineerMinutes: 30, rollbacksToPause: 2, ideasEnabled: false, paused: false, pauseReason: null, updatedBy: A.adminId, benchWeeklyMinutes: 240 }); // step 9: the column default is 48 (S9-R4c), and the weekly budget is carried
     expect(c1.settings).toEqual(await readSettings(t.pool, TENANT));
 
     const live = await liveOne('Make the list denser.', sha('a'));
@@ -281,14 +281,25 @@ describe('settings-pause, settings-resume, settings-set', () => {
     expect(a2).toEqual([{ actor: A.adminId, detail: { note: NOTE } }]);
   });
 
+  it('settings-set (step 9, S9-R1): 0 = no limit for each of the six numbers, 20 cycles, benchWeeklyMinutes 60..10080; config carries them', async () => {
+    const z = ok(await cli(['settings-set'], { changesPerDay: 0, wallMinutes: 0, engineerMinutes: 0, rollbacksToPause: 0, benchCyclesPerDay: 0, benchWeeklyMinutes: 0 }));
+    expect(z.settings).toMatchObject({ changesPerDay: 0, wallMinutes: 0, engineerMinutes: 0, rollbacksToPause: 0, benchCyclesPerDay: 0, benchWeeklyMinutes: 0 });
+    expect(ok(await cli(['config'])).settings).toMatchObject({ changesPerDay: 0, wallMinutes: 0, engineerMinutes: 0, rollbacksToPause: 0, benchCyclesPerDay: 0, benchWeeklyMinutes: 0 });
+    ok(await cli(['settings-set'], { benchCyclesPerDay: 20, benchWeeklyMinutes: 10080, wallMinutes: 10 }));
+    expect(ok(await cli(['config'])).settings).toMatchObject({ benchCyclesPerDay: 20, benchWeeklyMinutes: 10080, wallMinutes: 10 });
+    ok(await cli(['settings-set'], { benchWeeklyMinutes: 60 }));
+    expect(await readSettings(t.pool, TENANT)).toMatchObject({ benchWeeklyMinutes: 60 });
+  });
+
   it('settings-set: ideasEnabled true is stored and audited "set from the host by Claude Code"; changesPerDay 13 or a paused key → exit 2', async () => {
-    for (const b of [{ changesPerDay: 49 }, { paused: true }, { pauseReason: 'x' }, {}, { ideasEnabled: 'yes' }, { wallMinutes: 9 }, { engineerMinutes: 31 }, { rollbacksToPause: 3 }, { changesPerDay: 1.5 }, 'not json']) {
+    for (const b of [{ changesPerDay: 49 }, { paused: true }, { pauseReason: 'x' }, {}, { ideasEnabled: 'yes' }, { wallMinutes: 9 }, { wallMinutes: 5 }, { engineerMinutes: 31 }, { engineerMinutes: 4 }, { rollbacksToPause: 3 }, { changesPerDay: 1.5 }, { changesPerDay: -1 },
+      { benchCyclesPerDay: 21 }, { benchWeeklyMinutes: 59 }, { benchWeeklyMinutes: 10081 }, { benchWeeklyMinutes: -1 }, { benchWeeklyMinutes: 60.5 }, 'not json']) {
       expect((await cli(['settings-set'], b)).code, JSON.stringify(b)).toBe(2);
     }
     expect((await cli(['settings-set', '--by', 'Mina'], { ideasEnabled: true })).code).toBe(2);
     expect(await hasSettingsRow(t.pool, TENANT)).toBe(false);
     const r = ok(await cli(['settings-set'], { ideasEnabled: true }));
-    expect(r).toMatchObject({ ok: true, settings: { ideasEnabled: true, changesPerDay: 12, paused: false, updatedBy: A.adminId } });
+    expect(r).toMatchObject({ ok: true, settings: { ideasEnabled: true, changesPerDay: 48, benchWeeklyMinutes: 240, paused: false, updatedBy: A.adminId } });
     ok(await cli(['settings-set'], { changesPerDay: 3, wallMinutes: 10, engineerMinutes: 5, rollbacksToPause: 1 }));
     expect(await readSettings(t.pool, TENANT)).toMatchObject({ ideasEnabled: true, changesPerDay: 3, wallMinutes: 10, engineerMinutes: 5, rollbacksToPause: 1, paused: false });
     const audits = (await t.pool.query(`select actor, detail from audit_events where action='evolve.settings' order by id`)).rows;

@@ -38,6 +38,7 @@ describe('/evolve/settings', () => {
     const r = await A.admin.req('GET', '/evolve/settings');
     expect(r.status).toBe(200);
     expect(r.body.settings).toMatchObject({ changesPerDay: 48, wallMinutes: 45, engineerMinutes: 30, rollbacksToPause: 2, ideasEnabled: false, paused: false });
+    expect(r.body.settings).toMatchObject({ benchCyclesPerDay: 1, benchWeeklyMinutes: 240 }); // step 9: the weekly bench budget defaults to 240
     expect(r.body.settings).toMatchObject({ pauseReason: null, updatedAt: null, updatedBy: null });
     expect(r.body.limits).toEqual(EVOLVE_LIMITS);
     expect(r.body.runner).toBeNull();
@@ -46,7 +47,10 @@ describe('/evolve/settings', () => {
 
   it('PUT settings out of range → 400', async () => {
     const { A } = await setup();
-    for (const body of [{ changesPerDay: 49 }, { changesPerDay: 0 }, { wallMinutes: 46 }, { rollbacksToPause: 3 }, { engineerMinutes: 4 }, { changesPerDay: 2.5 }, { ideasEnabled: 'yes' }, { paused: true }, { nope: 1 }, {}]) { // {} changes nothing: refused, so no settings row and no empty audit row appear
+    // step 9 (S9-R1): 0 is now valid (no limit), but a value between 0 and the old minimum is not; benchCyclesPerDay goes to 20, benchWeeklyMinutes is 0 or 60..10080
+    for (const body of [{ changesPerDay: 49 }, { changesPerDay: -1 }, { wallMinutes: 46 }, { wallMinutes: 5 }, { wallMinutes: 9 }, { rollbacksToPause: 3 }, { rollbacksToPause: -1 }, { engineerMinutes: 4 }, { engineerMinutes: 31 }, { engineerMinutes: -1 },
+      { benchCyclesPerDay: 21 }, { benchCyclesPerDay: -1 }, { benchCyclesPerDay: 1.5 }, { benchWeeklyMinutes: 59 }, { benchWeeklyMinutes: 1 }, { benchWeeklyMinutes: 10081 }, { benchWeeklyMinutes: -60 }, { benchWeeklyMinutes: 90.5 }, { benchWeeklyMinutes: '240' },
+      { changesPerDay: 2.5 }, { ideasEnabled: 'yes' }, { paused: true }, { nope: 1 }, {}]) { // {} changes nothing: refused, so no settings row and no empty audit row appear
       const r = await A.admin.req('PUT', '/evolve/settings', body);
       expect(r.status, JSON.stringify(body)).toBe(400);
       expect(r.body.code).toBe('VALIDATION');
@@ -54,14 +58,28 @@ describe('/evolve/settings', () => {
     expect(await hasSettingsRow(t.pool, TENANT)).toBe(false);
   });
 
+  it('PUT settings: 0 = no limit for each of the six numbers, 20 cycles, the range edges (S9-R1)', async () => {
+    const { A } = await setup();
+    const zero = await A.admin.req('PUT', '/evolve/settings', { changesPerDay: 0, wallMinutes: 0, engineerMinutes: 0, rollbacksToPause: 0, benchCyclesPerDay: 0, benchWeeklyMinutes: 0 });
+    expect(zero.status).toBe(200);
+    expect(zero.body.settings).toMatchObject({ changesPerDay: 0, wallMinutes: 0, engineerMinutes: 0, rollbacksToPause: 0, benchCyclesPerDay: 0, benchWeeklyMinutes: 0 });
+    expect((await A.admin.req('GET', '/evolve/settings')).body.settings).toMatchObject({ changesPerDay: 0, benchWeeklyMinutes: 0 }); // 0 is stored, not read back as a default
+    const edges = await A.admin.req('PUT', '/evolve/settings', { changesPerDay: 1, wallMinutes: 10, engineerMinutes: 5, rollbacksToPause: 1, benchCyclesPerDay: 20, benchWeeklyMinutes: 60 });
+    expect(edges.status).toBe(200);
+    expect(edges.body.settings).toMatchObject({ changesPerDay: 1, wallMinutes: 10, engineerMinutes: 5, rollbacksToPause: 1, benchCyclesPerDay: 20, benchWeeklyMinutes: 60 });
+    const top = await A.admin.req('PUT', '/evolve/settings', { changesPerDay: 48, wallMinutes: 45, engineerMinutes: 30, rollbacksToPause: 2, benchWeeklyMinutes: 10080 });
+    expect(top.status).toBe(200);
+    expect(top.body.settings).toMatchObject({ changesPerDay: 48, benchWeeklyMinutes: 10080 });
+  });
+
   it('PUT settings partial → only those fields change, audit row evolve.settings', async () => {
     const { A } = await setup();
     const a = await A.admin.req('PUT', '/evolve/settings', { wallMinutes: 20 });
     expect(a.status).toBe(200);
-    expect(a.body.settings).toMatchObject({ changesPerDay: 12, wallMinutes: 20, engineerMinutes: 30, rollbacksToPause: 2, ideasEnabled: false, paused: false, updatedBy: A.adminId });
+    expect(a.body.settings).toMatchObject({ changesPerDay: 48, wallMinutes: 20, engineerMinutes: 30, rollbacksToPause: 2, ideasEnabled: false, paused: false, updatedBy: A.adminId });
     expect(typeof a.body.settings.updatedAt).toBe('string');
     const b = await A.admin.req('PUT', '/evolve/settings', { ideasEnabled: true, rollbacksToPause: 1 });
-    expect(b.body.settings).toMatchObject({ changesPerDay: 12, wallMinutes: 20, engineerMinutes: 30, rollbacksToPause: 1, ideasEnabled: true, paused: false });
+    expect(b.body.settings).toMatchObject({ changesPerDay: 48, wallMinutes: 20, engineerMinutes: 30, rollbacksToPause: 1, ideasEnabled: true, paused: false });
     expect((await A.admin.req('GET', '/evolve/settings')).body.settings).toEqual(b.body.settings);
     const audits = (await t.pool.query(`select actor, detail from audit_events where action = 'evolve.settings' order by id`)).rows;
     expect(audits.map((x) => x.detail)).toEqual([{ wallMinutes: 20 }, { ideasEnabled: true, rollbacksToPause: 1 }]);
@@ -77,7 +95,7 @@ describe('/evolve/settings', () => {
     expect(await hasSettingsRow(t.pool, TENANT)).toBe(false);
     const on = await A.admin.req('POST', '/evolve/pause', { paused: true, reason: 'checking' });
     expect(on.status).toBe(200);
-    expect(on.body.settings).toMatchObject({ paused: true, pauseReason: 'checking', updatedBy: A.adminId, changesPerDay: 12 });
+    expect(on.body.settings).toMatchObject({ paused: true, pauseReason: 'checking', updatedBy: A.adminId, changesPerDay: 48 });
     expect((await A.admin.req('POST', '/evolve/pause', { paused: true, reason: 'y'.repeat(200) })).body.settings.pauseReason).toBe('y'.repeat(200));
     const off = await A.admin.req('POST', '/evolve/pause', { paused: false });
     expect(off.body.settings).toMatchObject({ paused: false, pauseReason: null });

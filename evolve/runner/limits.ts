@@ -19,6 +19,8 @@ export type DbSettings = {
   selfImproveEnabled: boolean;
   /** step 4: self-improvement cycles per UTC day, min()'d with BENCH_CYCLES_CEILING (absent from an older image: 0) */
   benchCyclesPerDay: number;
+  /** step 9: the weekly bench budget in engineer minutes, 0 = no limit (absent from an older image → 240, S9-R3) */
+  benchWeeklyMinutes?: number;
   /** step 4: the last strategy rollback; no promotion within 24 h of it (S4-R7) */
   lastRollbackAt: string | null;
   /** step 5: the Attacker switch (S5-R7). Absent when an older live image answers `config`: read it as off (and send no step 5 fields, C6) */
@@ -35,7 +37,7 @@ export type DbSettings = {
  * Step 4 (S4-R11): the host ceiling of self-improvement cycles per UTC day. Its own constant, not in CEILINGS (whose keys and defaults are
  * pinned to EVOLVE_LIMITS): EVOLVE_BENCH_CYCLES.max in shared/contracts/src/evolve-loop.ts equals it (server/test/evolve4-strategy-store.test.ts).
  */
-export const BENCH_CYCLES_CEILING = 2;
+export const BENCH_CYCLES_CEILING = 20;
 
 /**
  * Step 4.1 (F3): the wall-time limit of one self-improvement cycle (propose → screen → bench runs → decide), from its start. A host

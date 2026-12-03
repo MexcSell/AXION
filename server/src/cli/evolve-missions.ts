@@ -37,8 +37,9 @@
  *   settings-pause [--by <admin username>]  stdin {reason}  → {ok:true, settings}   the Settings › Evolution pause, as that admin (default: the
  *   settings-resume [--by <admin username>]                 → {ok:true, settings}   first approved admin); audited "set from the host by Claude Code"
  *   settings-set [--by <admin username>]    stdin {ideasEnabled?, changesPerDay?, wallMinutes?, engineerMinutes?, rollbacksToPause?,
- *                                                  selfImproveEnabled?, benchCyclesPerDay? (0..2), attackerEnabled? (step 5),
- *                                                  outcomeEnabled?, chatCheckEnabled? (step 6)} → {ok:true, settings}
+ *                                                  selfImproveEnabled?, benchCyclesPerDay? (0..20), attackerEnabled? (step 5),
+ *                                                  outcomeEnabled?, chatCheckEnabled? (step 6), benchWeeklyMinutes? (step 9)}
+ *                                                  (step 9: each number is 0 = no limit, or within its range: S9-R1) → {ok:true, settings}
  *
  * Step 4 (strategy as data, the replay benchmark; migration 0067). Every stdin is one JSON object; unknown keys are exit 2.
  *   claimable                      → {claimable: boolean} | {claimable:false, halted:true, reason}   whether `next` would claim now; reads only

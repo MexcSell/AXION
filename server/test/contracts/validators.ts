@@ -574,7 +574,7 @@ export const trajectoryDetail: V<TrajectoryDetailDto> = obj<TrajectoryDetailDto>
 
 // ---- evolution step 3: the admin API /evolve/* (Settings › Evolution, the scorecard, thumbs)
 const evolveSettings: V<EvolveSettings> = obj<EvolveSettings>({ changesPerDay: int, wallMinutes: int, engineerMinutes: int, rollbacksToPause: int, ideasEnabled: bool, paused: bool,
-  pauseReason: nullable(str), updatedAt: nullable(iso), updatedBy: nullable(str), selfImproveEnabled: bool, benchCyclesPerDay: int, lastRollbackAt: nullable(iso),
+  pauseReason: nullable(str), updatedAt: nullable(iso), updatedBy: nullable(str), selfImproveEnabled: bool, benchCyclesPerDay: int, benchWeeklyMinutes: int, lastRollbackAt: nullable(iso),
   attackerEnabled: bool, outcomeEnabled: bool, chatCheckEnabled: bool });
 const limitV = (l: { min: number; max: number; default: number }) => obj({ min: lit(l.min), max: lit(l.max), default: lit(l.default) });
 const evolveLimits = obj({ changesPerDay: limitV(EVOLVE_LIMITS.changesPerDay), wallMinutes: limitV(EVOLVE_LIMITS.wallMinutes), engineerMinutes: limitV(EVOLVE_LIMITS.engineerMinutes),
