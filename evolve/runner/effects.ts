@@ -38,11 +38,9 @@ import { CAPS, CLI_ENV_DIR, CONTAINER_PREFIXES, DB_USER, WORKER_USER, GUARD_BIN,
 import type { RunnerPaths } from './config.ts';
 import { parseTestEnd, PROOF_REF_PREFIX, VACUOUS_SCRIPT, vacuousPath } from './proof.ts';
 import type { GuardTestAnswer } from './proof.ts';
-import { BENCH_DIR, BENCH_DROP_PATHS, RUN_ID_RE, TASK_ID_RE } from './bench.ts';
+import { BENCH_DIR, BENCH_DROP_PATHS, BENCH_PURPOSES, RUN_ID_RE, TASK_ID_RE } from './bench.ts';
 import { isScriptTestName, isServerTestPath, isTestPath } from '../guard/test-run.ts';
 import type { BenchCli, BenchPurpose, BenchRunRow, CliStrategyRow } from './bench.ts';
-/** step 7 (S7-R11): every purpose a run row may hold (a step 7 image answers aa and seed runs too) */
-const BENCH_PURPOSES: readonly BenchPurpose[] = ['cycle', 'manual', 'aa', 'seed'];
 import { proposerDrops, scrubber } from './selfimprove.ts';
 import type { EvidenceMission, SelfImproveCli } from './selfimprove.ts';
 import type { PopulationCli, PopulationMember } from './oneoff.ts';

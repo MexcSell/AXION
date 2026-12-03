@@ -729,6 +729,8 @@ test('step 7: benchRunOf reads aa and seed runs and the raced-out state (bench-c
   assert.equal(benchRunOf(row)?.purpose, 'aa');
   assert.equal(benchRunOf({ ...row, purpose: 'seed', state: 'raced-out' })?.state, 'raced-out');
   assert.throws(() => benchRunOf({ ...row, purpose: 'other' }), /unexpected run/);
+  // step 8: bench-results also answers repeat and rejudge runs (the mean score reads them); none of them may make the read throw
+  for (const purpose of ['repeat', 'rejudge'] as const) assert.equal(benchRunOf({ ...row, purpose })?.purpose, purpose);
 });
 
 test('step 8 (S8-R15): a task subset runs only those train tasks; the run\'s total is the subset size', async () => {
