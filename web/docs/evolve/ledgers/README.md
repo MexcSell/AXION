@@ -10,6 +10,9 @@ Copies of the working ledgers from `.superpowers/sdd/` (git-ignored), kept here 
   step 8 close. The `tN` ids in its briefs and reports are test-fixture ids from the committed runner tests.
 - `2026-12-03-step9-plan/`: step 9 (0 = no limit, up to 20 cycles a day, `golive.sh`). `progress.md` holds the ledger rulings, the
   go-live (`11848936`, 2026-12-03 09:20Z, one `golive.sh` command) and the close; task and final reviews alongside.
+- `2026-12-03-step10-plan/`: step 10 (make the 20 cycles count: pool turnover, run-1 bar 1/2). `progress.md` holds the ledger
+  rulings, both go-live attempts (rejected `cc811fec`, live `40a76223` 2026-12-03 14:45Z) and the close; task and final reviews
+  alongside.
 - `step7-prep/`: notes taken before the step 7 design.
 
 The review diffs were left out: each is `git diff <base>..<head>` for the range in its file name.

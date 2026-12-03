@@ -1,5 +1,17 @@
 # Improvement loop state (resume from here)
 
+## Evolution step 10 (make the 20 cycles count): live 2026-12-03 14:45Z (`40a76223`, schema 72), report `web/docs/evolve/step10-report.md`, `release_1.7.0`
+- S10-R1: when every non-active member is under 3 days old, the weakest young one (lowest f + 0.5 novelty) leaves for a child at
+  least one train task fitter AND higher with novelty; an old member still leaves first; the active never; pool stays 5.
+- S10-R2: run-1 bar `SEQUENTIAL.go` 1/2 (others unchanged); the calibration (`evolve/runner/calibrate.ts`) models both active
+  shapes (A/A and live 1 + 2 repeat runs), both in bounds. S10-R7: a bench stop for a claimable mission does not count toward the
+  2-a-day hold of cycles. S10-R8: bench reasons say "task i of n", never a task id. S10-R6: task set v3 = its own step (next).
+- Exit checks 1-6 passed; first live turnover 15:46Z (v13 replaced v4 by one task). A repeat run at the new bar not seen yet.
+- Go-live attempt 1 (`cc811fec`) rejected at checks: `api-evolve-strategy.mjs` left cycles 20 in its e2e DB and 0072's down
+  refuses > 2 (fixed in the script). golive re-run after its exit 7 needs `axion-evolve resume &&` first (parked);
+  `axion-guard test` caps at 30 min (split long script lists). Ledger `web/docs/evolve/ledgers/2026-12-03-step10-plan/`.
+- **Open for the owner:** TOKEN1 (carried).
+
 ## Evolution step 9 (0 = no limit, up to 20 cycles a day, one-command go-live): live 2026-12-03 09:20Z (`11848936`, schema 72), report `web/docs/evolve/step9-report.md`, `release_1.6.0`
 - Every Settings › Evolution number accepts 0 = no limit (host ceiling included); absent never reads as 0 (S9-R3). 4 h hang guard
   when wall/engineer are 0; bench task cap stays 30 min. `benchCyclesPerDay` 0..20, `benchWeeklyMinutes` (default 240; 0 or
@@ -10,6 +22,7 @@
   20:45Z, so refused children go to the archive (parked). A real change meeting a bench run still not seen on live.
 - **Open for the owner:** TOKEN1 carries live chat and all runner model work, now with up to 20 cycles a day. Page saves: reload
   the page first (two saves never reached the server today; the step 9 page saves correctly in the browser test).
+- Step 10 followed (see above).
 
 ## Evolution step 8 (a fair sequential judge): live 2026-12-03 04:54Z (`4b1cd026`, schema 71), report `web/docs/evolve/step8-report.md`, `release_1.5.0`
 - A strategy's score is its mean over train runs (A/A averaged, S8-R2). Sequential rule after run 1 / 2 / 3: go +1, pass +2
