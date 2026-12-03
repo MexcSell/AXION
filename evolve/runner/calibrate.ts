@@ -113,9 +113,10 @@ export function simulate(
   const base = cal.rates;
   const n = base.length;
   const indexes = Array.from({ length: n }, (_, i) => i);
+  // draw-invariant: the recorded rates x runs
+  const known = (i: number): { solved: number; of: number } => ({ solved: Math.round(base[i]! * cal.runs), of: cal.runs });
   let pass = 0, second = 0, third = 0, tasksRun = 0;
   for (let draw = 0; draw < draws; draw++) {
-    const known = (i: number): { solved: number; of: number } => ({ solved: Math.round(base[i]! * cal.runs), of: cal.runs });
     let activeMean = 0;
     if (activeShape === 'aa') {
       let activeSum = 0;

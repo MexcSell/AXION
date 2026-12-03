@@ -405,14 +405,14 @@ export function sequentialDecision(o: { k: 1 | 2 | 3; childMean: number; activeM
       : `continue: mean ${C} over 1 run vs the active's ${A} over ${n} (${barText(SEQUENTIAL.go)} reached; a repeat run follows)`;
   } else if (o.k === 2) {
     reason = step === 'refuse'
-      ? `refused: mean ${C} over 2 runs vs the active's ${A} over ${n} (+2 needed to pass, +1 to continue)`
+      ? `refused: mean ${C} over 2 runs vs the active's ${A} over ${n} (${barText(SEQUENTIAL.pass2)} needed to pass, ${barText(SEQUENTIAL.continue2)} to continue)`
       : step === 'continue'
-        ? `continue: mean ${C} over 2 runs vs the active's ${A} over ${n} (+1 reached, +2 needed to pass; a third run follows)`
-        : `train passed: mean ${C} over 2 runs vs ${A} (+2 needed)`;
+        ? `continue: mean ${C} over 2 runs vs the active's ${A} over ${n} (${barText(SEQUENTIAL.continue2)} reached, ${barText(SEQUENTIAL.pass2)} needed to pass; a third run follows)`
+        : `train passed: mean ${C} over 2 runs vs ${A} (${barText(SEQUENTIAL.pass2)} needed)`;
   } else {
     reason = step === 'pass'
-      ? `train passed: mean ${C} over 3 runs vs ${A} (+1.33 needed)`
-      : `refused: mean ${C} over 3 runs vs the active's ${A} over ${n} (+1.33 needed to pass)`;
+      ? `train passed: mean ${C} over 3 runs vs ${A} (${barText(SEQUENTIAL.pass3)} needed)`
+      : `refused: mean ${C} over 3 runs vs the active's ${A} over ${n} (${barText(SEQUENTIAL.pass3)} needed to pass)`;
   }
   return { step, d, reason };
 }

@@ -380,7 +380,7 @@ async function populationText(fx: RunnerEffects): Promise<{ code: number; text: 
     : 're-judge: not known (the live image does not report the re-judge minutes)';
   const lines = [
     `bench base: ${base} (task set v${set.version ?? 1}, built ${set.built || 'unknown'}; ${N} train tasks)`,
-    `judge: sequential (${barText(SEQUENTIAL.go)} to continue after run 1; ${barText(SEQUENTIAL.pass2)} passes after run 2, under ${barText(SEQUENTIAL.continue2)} refused; +4/3 passes after run 3); `
+    `judge: sequential (${barText(SEQUENTIAL.go)} to continue after run 1; ${barText(SEQUENTIAL.pass2)} passes after run 2, under ${barText(SEQUENTIAL.continue2)} refused; ${barText(SEQUENTIAL.pass3)} passes after run 3); `
       + `${m.margin === null ? 'M not set yet (the one-off work is not done)' : `M ${m.margin} recorded (A/A flips ${m.flips})`}, no longer decides`,
     `pool (${pool.length} of 5):`,
     // S8-R15: the mean over the runs; an older row (no runs, no mean) reads as its first run over 1 run. Counts and means only, never a task id
