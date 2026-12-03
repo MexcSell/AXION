@@ -107,8 +107,8 @@ repeat runs, §5.3):
   draw, admission and eviction).
 - **The active:** its two A/A runs (S7-R13's merge is superseded). On base `b9d44181` that is 5.5, not 7.
 - **A promoted child** keeps its 2 or 3 runs as its score; it is never re-run (as S7-R19).
-- **Behaviour descriptor** (novelty): unchanged in kind; built from the first complete run (the newest for the active, as
-  today), so novelty does not change because a member got repeat runs.
+- **Behaviour descriptor** (novelty): unchanged from step 7 for every member (the active's stays its merged A/A behaviour,
+  S8-R14); repeat runs never change it, so novelty and the draw's novelty term are as today.
 
 ### 5.2 The sequential decision (G2)
 
@@ -157,8 +157,8 @@ rule removes roughly a third of those). The constants are `go = 1`, `pass2 = 2`,
 
 - After go-live, before the next new child, each pool member that is not the active and has exactly one complete train run
   with `d_1 ≥ 1` gets the sequential decision of §5.2 from step 2 on, highest `d_1` first. On live today that is v1 (7 vs 5.5).
-- If its train part passes, the holdout and minutes rules apply and it can become the active through the existing
-  `strategy-decide` (the S7-R8 check: compared with the active at bench time).
+- If its train part passes, the holdout and minutes rules apply and it can become the active through a new write,
+  `strategy-rejudge` (S8-R10; `strategy-decide` accepts only candidates).
 - Cap: **60 engineer-minutes** in all, inside the weekly 240, recorded as `rejudge` population lines. Runs in idle ticks like
   the step 7 one-off; ends once every qualifying member is decided or the cap is reached.
 
@@ -235,3 +235,47 @@ Plan → build (subagent-driven, task reviews, one whole-branch review) → owne
   pins it).
 - **S8-R9** Racing, admission and the parent draw use the mean (§5.5). Cost: the pool may admit a child that the merged score
   would have turned away (the active's bar is lower).
+
+## 11. Builder check: answers (controller rulings, 2026-12-03; they override the sections above where they differ)
+
+- **S8-R10 (the re-judge's write, §5.4):** a new mission-CLI write `strategy-rejudge` {version, benchBase, againstVersion,
+  outcome `active`|`refused`, reason, bench}. Store rules, in one transaction under the strategies lock:
+  - the version must be an in-pool, non-active member of `evolve_population` on `benchBase`, in state `refused` or `retired`
+    (a seed that was active is `retired`);
+  - `active`: the same refusals as `strategy-decide` (`cooling_off` within 24 h of a rollback, `active_changed` when the
+    active is not `againstVersion`, `idea_changed`); the old active becomes `retired`, the member `active` with
+    `decided_at`, `decision_reason` and `bench` set to the re-judge's. It is a judged promotion, not a rollback: it does
+    **not** start a cooling-off;
+  - `refused`: no state change;
+  - both write the population row's new `rejudged_at` and `rejudge_reason` (≤ 600 chars), and an audit entry
+    `strategy.rejudge` with the member's previous state and decision reason (kept, since the row's are overwritten).
+- **S8-R11 (what "once" means, §5.4):** once per member per bench base, recorded by `rejudged_at`. A member qualifies when
+  it is in the pool, not active, has exactly one complete full train run, `d_1 ≥ 1` against the current active's mean, and
+  `rejudged_at` is null. This is a standing rule: it also applies after a promotion lowers the active's mean, and on a new
+  base. Its runs (the repeat runs and the member's holdout) use a new purpose **`rejudge`**; the active's holdout comes from
+  its cache, else a `rejudge` run. Cap: **60 engineer-minutes of `rejudge` runs per bench base** (`bench-usage` gains that
+  sum), also counted in the weekly 240. Re-judge work runs in idle ticks before any cycle (cycles wait while a member
+  qualifies and the cap has room, like the step 7 one-off) and does not use the day's cycle slot.
+- **Migration (S8-R5, S8-R10, S8-R11):** one expand-only migration (c80 exception, as S7-R11): `evolve_bench_runs.purpose`
+  gains `repeat` and `rejudge`; `evolve_population` gains `runs int` (≥ 1), `mean_solved double precision` (≥ 0),
+  `rejudged_at timestamptz`, `rejudge_reason text` (≤ 600). `train_solved` stays (the first full run's count).
+- **S8-R12 (the calibration's model, §5.2, exit check 1):** a pure, seeded simulation module in the runner
+  (`evolve/runner/calibrate.ts`) is the one source of the constants and of the evidence table; its tests pin the bounds.
+  Input: `evolve/bench/calibration.json` {benchBase, runs: 6, rates: the 14 per-task solve rates **sorted, with no task
+  ids**, minutesPerTask: 23/14}, written once by the controller from the recorded runs (aggregates only; protected path).
+  Children: *equal* = the same rates; *k tasks worse/better* = −/+0.15·k on every varying task (0 < r < 1), clamped to
+  0..1; *solves m nobody solved* = m tasks of rate 0 at 0.8. The active's two runs and the child's runs are drawn
+  independently per task. Repeat runs use §5.3's subset with "constant" = rate 0 or 1. Minutes = tasks run ×
+  minutesPerTask, train part only; the module also reports the whole-cycle average adding a 6-task child holdout when the
+  train part passes. 100 000 draws, a fixed seed (mulberry32).
+- **S8-R13 (the weekly 240 is hard, §6):** checked by reserve, not mid-cycle. A cycle starts only when this week's minutes +
+  **70** (the worst case: one full train run, two repeat runs, two holdouts) ≤ 240. A re-judge member starts only when the
+  week + 45 and the base's `rejudge` minutes + 45 ≤ the caps. Runs inside a started cycle or member are never cut by the
+  budget. Cost: about 5 cycles a week instead of 7 when every cycle uses its average; the skipped ones are recorded `budget`.
+- **S8-R14 (behaviour descriptors):** unchanged from step 7 (the active's is its merged A/A behaviour); §5.1 corrected.
+- **S8-R15 (other places that learn the new purposes):** the rollback's busy check covers `repeat` and `rejudge`;
+  `SELF_IMPROVE_PURPOSES` gains both (the self-improvement switch stops them); `bench-cached` returns only full-set purposes
+  (`cycle`, `aa`, `seed`, `manual`); `runBench` gains a task-subset option (only for `repeat` and `rejudge` train runs);
+  the Population card and `axion-evolve population` read `runs` and `mean_solved` (older rows without them show the first
+  run's count over 1 run); the card's "saturated" note becomes "no child can pass: the active's mean is within 4/3 of N".
+
