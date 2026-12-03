@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import {
   CALIBRATION_DRAWS, CALIBRATION_FILE, CALIBRATION_HOLDOUT_TASKS, CALIBRATION_SEED, CHILDREN, SEQUENTIAL,
-  calibrationTable, childRates, mulberry32, parseCalibration, repeatSubset, sequentialStep,
+  barText, calibrationTable, childRates, mulberry32, parseCalibration, repeatSubset, sequentialStep,
 } from './calibrate.ts';
 import { EVOLVE_SEQUENTIAL_PASS3 } from '../../shared/contracts/src/evolve-loop.ts';
 
@@ -18,12 +18,15 @@ const cal = () => parseCalibration(JSON.parse(readFileSync(CALIBRATION_FILE, 'ut
 const near = (a: number, b: number, eps = 1e-12) => assert.ok(Math.abs(a - b) <= eps, `${a} is not ${b}`);
 
 test('the constants are the design\'s', () => {
-  assert.deepEqual(SEQUENTIAL, { go: 1, pass2: 2, continue2: 1, pass3: 4 / 3 });
+  assert.deepEqual(SEQUENTIAL, { go: 1 / 2, pass2: 2, continue2: 1, pass3: 4 / 3 });
   assert.equal(EVOLVE_SEQUENTIAL_PASS3, SEQUENTIAL.pass3);
 });
 
 test('sequentialStep: run 1', () => {
-  assert.equal(sequentialStep(1, 5 / 6), 'refuse');
+  assert.equal(sequentialStep(1, 1 / 3), 'refuse');
+  assert.equal(sequentialStep(1, 1 / 2), 'continue');
+  assert.equal(sequentialStep(1, 2 / 3), 'continue');
+  assert.equal(sequentialStep(1, -1 / 3), 'refuse');
   assert.equal(sequentialStep(1, 1), 'continue');
   assert.equal(sequentialStep(1, 5), 'continue');
 });
@@ -41,6 +44,14 @@ test('sequentialStep: run 3 (the float sums that miss the bar still pass)', () =
   assert.equal(sequentialStep(3, 19 / 3 - 5), 'pass');
   assert.equal(sequentialStep(3, 20.5 / 3 - 5.5), 'pass');
   assert.equal(sequentialStep(3, 7 / 6), 'refuse');
+});
+
+test('barText builds the bars as text (S10-R4)', () => {
+  assert.equal(barText(1 / 2), '+0.5');
+  assert.equal(barText(1), '+1');
+  assert.equal(barText(2), '+2');
+  assert.equal(barText(4 / 3), '+1.33');
+  assert.equal(barText(SEQUENTIAL.go), '+0.5');
 });
 
 test('repeatSubset: varying tasks and broken constants', () => {
@@ -102,14 +113,27 @@ test('the table is deterministic', () => {
   assert.deepEqual(calibrationTable(cal(), { draws: 2000 }).map((r) => r.child), CHILDREN.map((c) => c.name));
 });
 
-test('the exit bounds hold (100 000 draws, the fixed seed)', () => {
-  assert.equal(CALIBRATION_DRAWS, 100_000);
-  const rows = calibrationTable(cal());
-  const row = (n: string) => rows.find((r) => r.child === n)!;
-  assert.ok(row('1 task worse').pass <= 0.02, `worse by 1 passes ${row('1 task worse').pass}`);
-  assert.ok(row('2 tasks better').pass >= 0.60, `+2 passes ${row('2 tasks better').pass}`);
-  for (const r of rows) {
-    assert.ok(r.trainMinutes <= 40, `${r.child}: ${r.trainMinutes} min`);
-    assert.ok(r.third <= r.second && r.second <= 1, `${r.child}: shares`);
-  }
+// S10-R2b: both shapes of the active meet the bounds; the numbers are this module's output at one decimal (100 000 draws, seed 20261203).
+const pct1 = (x: number): string => (x * 100).toFixed(1);
+for (const [active, worse, plus2, maxTrain] of [['aa', '1.7', '74.1', '38.1'], ['rejudged', '0.9', '76.4', '37.8']] as const) {
+  test(`the exit bounds hold, active ${active} (100 000 draws, the fixed seed)`, () => {
+    assert.equal(CALIBRATION_DRAWS, 100_000);
+    const rows = calibrationTable(cal(), { active });
+    const row = (n: string) => rows.find((r) => r.child === n)!;
+    assert.ok(row('1 task worse').pass <= 0.02, `worse by 1 passes ${row('1 task worse').pass}`);
+    assert.ok(row('2 tasks better').pass >= 0.60, `+2 passes ${row('2 tasks better').pass}`);
+    for (const r of rows) {
+      assert.ok(r.trainMinutes <= 40, `${r.child}: ${r.trainMinutes} min`);
+      assert.ok(r.third <= r.second && r.second <= 1, `${r.child}: shares`);
+    }
+    assert.equal(pct1(row('1 task worse').pass), worse);
+    assert.equal(pct1(row('2 tasks better').pass), plus2);
+    assert.equal(Math.max(...rows.map((r) => r.trainMinutes)).toFixed(1), maxTrain);
+  });
+}
+
+test('the default active is the A/A shape; the live shape differs', () => {
+  assert.deepEqual(calibrationTable(cal(), { draws: 2000 }), calibrationTable(cal(), { draws: 2000, active: 'aa' }));
+  assert.notDeepEqual(calibrationTable(cal(), { draws: 2000, active: 'rejudged' }), calibrationTable(cal(), { draws: 2000, active: 'aa' }));
+  assert.deepEqual(calibrationTable(cal(), { draws: 2000, active: 'rejudged' }), calibrationTable(cal(), { draws: 2000, active: 'rejudged' }));
 });

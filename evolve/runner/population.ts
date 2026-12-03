@@ -9,7 +9,7 @@ import { normalize } from './selfimprove.ts';
 import { isQuotaError } from './limits.ts';
 import type { BenchRunRow } from './bench.ts';
 import type { HistoryEntry } from './loop.ts';
-import { repeatSubset, sequentialStep } from './calibrate.ts';
+import { SEQUENTIAL, barText, repeatSubset, sequentialStep } from './calibrate.ts';
 import type { SeqStep } from './calibrate.ts';
 
 // Step 8 (design §5.1-§5.3): the sequential rule has one source, calibrate.ts.
@@ -401,8 +401,8 @@ export function sequentialDecision(o: { k: 1 | 2 | 3; childMean: number; activeM
   let reason: string;
   if (o.k === 1) {
     reason = step === 'refuse'
-      ? `refused: mean ${C} over 1 run vs the active's ${A} over ${n} (+1 needed to continue)`
-      : `continue: mean ${C} over 1 run vs the active's ${A} over ${n} (+1 reached; a repeat run follows)`;
+      ? `refused: mean ${C} over 1 run vs the active's ${A} over ${n} (${barText(SEQUENTIAL.go)} needed to continue)`
+      : `continue: mean ${C} over 1 run vs the active's ${A} over ${n} (${barText(SEQUENTIAL.go)} reached; a repeat run follows)`;
   } else if (o.k === 2) {
     reason = step === 'refuse'
       ? `refused: mean ${C} over 2 runs vs the active's ${A} over ${n} (+2 needed to pass, +1 to continue)`

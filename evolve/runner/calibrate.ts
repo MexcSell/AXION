@@ -5,8 +5,13 @@ import { readFileSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
 
 /** Thresholds on d = (the child's solved count) - (the active's mean count) after run k. Nowhere else in the runner. */
-export const SEQUENTIAL = { go: 1, pass2: 2, continue2: 1, pass3: 4 / 3 } as const;
+export const SEQUENTIAL = { go: 1 / 2, pass2: 2, continue2: 1, pass3: 4 / 3 } as const;
 export type SeqStep = 'refuse' | 'continue' | 'pass';
+
+/** A bar as text ("+0.5", "+1", "+2", "+1.33"): every text that states a bar is built with this, never typed (S10-R4). */
+export function barText(x: number): string {
+  return `+${Number(x.toFixed(2))}`;
+}
 
 /** Every d is a multiple of 1/6 and float sums miss the bars (19/3 - 5 < 4/3), so compare in sixths. */
 const sixths = (x: number): number => Math.round(6 * x);
@@ -87,24 +92,43 @@ export function childRates(rates: readonly number[], c: { shift: number; novel: 
 export type CalibrationRow = { child: string; pass: number; second: number; third: number; trainMinutes: number; cycleMinutes: number };
 
 /**
- * One child against the recorded active, `draws` times (shares 0..1; minutes per cycle). The active's two runs and the child's runs are
+ * How the active is drawn (S10-R2b): 'aa' is two full runs (the A/A shape of step 8); 'rejudged' is as on live: one full run, then two
+ * repeat runs over `repeatSubset` of its first run (known = the recorded rates x runs), its mean per task being its share over the runs
+ * that included it.
+ */
+export type SimActive = 'aa' | 'rejudged';
+
+/**
+ * One child against the recorded active, `draws` times (shares 0..1; minutes per cycle). The active's runs and the child's runs are
  * drawn independently per task. Run 1 covers every task (racing is not modelled: it can only lower minutes); runs 2 and 3 cover
  * `repeatSubset` over the recorded rates; the child's mean per task is its share over the runs that included it.
  */
 export function simulate(
-  cal: Calibration, child: readonly number[], o: { draws?: number; seed?: number; holdoutTasks?: number } = {},
+  cal: Calibration, child: readonly number[], o: { draws?: number; seed?: number; holdoutTasks?: number; active?: SimActive } = {},
 ): Omit<CalibrationRow, 'child'> {
   const draws = o.draws ?? CALIBRATION_DRAWS;
   const holdout = o.holdoutTasks ?? CALIBRATION_HOLDOUT_TASKS;
+  const activeShape = o.active ?? 'aa';
   const rand = mulberry32(o.seed ?? CALIBRATION_SEED);
   const base = cal.rates;
   const n = base.length;
   const indexes = Array.from({ length: n }, (_, i) => i);
   let pass = 0, second = 0, third = 0, tasksRun = 0;
   for (let draw = 0; draw < draws; draw++) {
-    let activeSum = 0;
-    for (let i = 0; i < n; i++) activeSum += (rand() < base[i]! ? 1 : 0) + (rand() < base[i]! ? 1 : 0);
-    const activeMean = activeSum / 2;
+    const known = (i: number): { solved: number; of: number } => ({ solved: Math.round(base[i]! * cal.runs), of: cal.runs });
+    let activeMean = 0;
+    if (activeShape === 'aa') {
+      let activeSum = 0;
+      for (let i = 0; i < n; i++) activeSum += (rand() < base[i]! ? 1 : 0) + (rand() < base[i]! ? 1 : 0);
+      activeMean = activeSum / 2;
+    } else {
+      const first = indexes.map((i) => rand() < base[i]!);
+      const aSolved: number[] = first.map((x) => (x ? 1 : 0));
+      const aRuns = indexes.map(() => 1);
+      const aSubset = repeatSubset(indexes, known, (i) => first[i]!);
+      for (let r = 0; r < 2; r++) for (const i of aSubset) { aSolved[i] = aSolved[i]! + (rand() < base[i]! ? 1 : 0); aRuns[i] = aRuns[i]! + 1; }
+      activeMean = indexes.reduce((s, i) => s + aSolved[i]! / aRuns[i]!, 0);
+    }
     const run1 = indexes.map((i) => rand() < child[i]!);
     const solved: number[] = run1.map((x) => (x ? 1 : 0));
     const runsOf = indexes.map(() => 1);
@@ -112,7 +136,7 @@ export function simulate(
     tasksRun += n;
     let step = sequentialStep(1, total() - activeMean);
     if (step === 'continue') {
-      const subset = repeatSubset(indexes, (i) => ({ solved: Math.round(base[i]! * cal.runs), of: cal.runs }), (i) => run1[i]!);
+      const subset = repeatSubset(indexes, known, (i) => run1[i]!);
       for (const k of [2, 3] as const) {
         if (k === 2) second++; else third++;
         for (const i of subset) { solved[i] = solved[i]! + (rand() < child[i]! ? 1 : 0); runsOf[i] = runsOf[i]! + 1; }
@@ -130,7 +154,7 @@ export function simulate(
   };
 }
 
-export function calibrationTable(cal: Calibration, o: { draws?: number; seed?: number } = {}): CalibrationRow[] {
+export function calibrationTable(cal: Calibration, o: { draws?: number; seed?: number; active?: SimActive } = {}): CalibrationRow[] {
   return CHILDREN.map((c) => ({ child: c.name, ...simulate(cal, childRates(cal.rates, c), o) }));
 }
 
@@ -148,5 +172,9 @@ export function tableMarkdown(cal: Calibration, rows: CalibrationRow[], o: { dra
 
 if (process.argv[1] !== undefined && pathToFileURL(process.argv[1]).href === import.meta.url) {
   const cal = parseCalibration(JSON.parse(readFileSync(CALIBRATION_FILE, 'utf8')));
-  console.log(tableMarkdown(cal, calibrationTable(cal), { draws: CALIBRATION_DRAWS, seed: CALIBRATION_SEED }));
+  for (const active of ['aa', 'rejudged'] as const) {
+    console.log(`Active: ${active === 'aa' ? 'two full runs (A/A)' : 'one full run and two repeat runs on the subset (as on live)'}`);
+    console.log(tableMarkdown(cal, calibrationTable(cal, { active }), { draws: CALIBRATION_DRAWS, seed: CALIBRATION_SEED }));
+    console.log('');
+  }
 }

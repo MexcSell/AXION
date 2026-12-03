@@ -482,8 +482,8 @@ test('sequentialDecision reasons hold counts and means only', () => {
   ];
   assert.deepEqual(all.map((x) => x.step), ['refuse', 'continue', 'refuse', 'continue', 'pass', 'refuse', 'pass']);
   assert.deepEqual(all.map((x) => x.reason), [
-    'refused: mean 5.0 over 1 run vs the active\'s 5.5 over 2 (+1 needed to continue)',
-    'continue: mean 7.0 over 1 run vs the active\'s 5.5 over 2 (+1 reached; a repeat run follows)',
+    'refused: mean 5.0 over 1 run vs the active\'s 5.5 over 2 (+0.5 needed to continue)',
+    'continue: mean 7.0 over 1 run vs the active\'s 5.5 over 2 (+0.5 reached; a repeat run follows)',
     'refused: mean 6.0 over 2 runs vs the active\'s 5.5 over 1 (+2 needed to pass, +1 to continue)',
     'continue: mean 6.5 over 2 runs vs the active\'s 5.5 over 2 (+1 reached, +2 needed to pass; a third run follows)',
     'train passed: mean 7.5 over 2 runs vs 5.5 (+2 needed)',
@@ -533,7 +533,8 @@ test('rejudgeQueue (S8-R11)', () => {
     mem(11, sc(7, { runs: 2, rejudgeRuns: 1 })),
     mem(12, sc(7)),
   ], 5.5);
-  assert.deepEqual(out, [{ version: 7, d1: 2.5 }, { version: 1, d1: 1.5 }, { version: 11, d1: 1.5 }, { version: 12, d1: 1.5 }]);
+  // S10-R3: the qualification reads SEQUENTIAL.go (1/2), so v3 (mean 6 against 5.5, d1 exactly the bar) now qualifies, last in the queue
+  assert.deepEqual(out, [{ version: 7, d1: 2.5 }, { version: 1, d1: 1.5 }, { version: 11, d1: 1.5 }, { version: 12, d1: 1.5 }, { version: 3, d1: 0.5 }]);
 });
 
 test('cycleBudget: the 70-minute reserve within the weekly budget in force (240 by default)', () => {

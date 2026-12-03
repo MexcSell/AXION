@@ -1944,13 +1944,13 @@ test('step 8: the active\'s fitness is its A/A mean (2/6, not the merged 3/6) an
   assert.deepEqual([endLine(f).scores?.active?.runs, endLine(f).scores?.active?.mean], [2, 2]);
 });
 
-test('step 8: refused after run 1 under +1, no repeat run', async () => {
+test('step 8: refused after run 1 under +0.5 (S10-R2), no repeat run', async () => {
   const f = seqFake(SEQ_CASES[0]);
   assert.equal((await popTick(f))?.outcome, 'refused');
   assert.deepEqual(seqStarts(f), [[SEQ_CHILD, 'train', 'cycle']]);
   const d = lastDecide(f);
   assert.deepEqual([d.version, d.state], [SEQ_CHILD, 'refused']);
-  assert.match(d.reason, /^refused: mean 1\.0 over 1 run vs the active's 2\.0 over 2 \(\+1 needed to continue\)/);
+  assert.match(d.reason, /^refused: mean 1\.0 over 1 run vs the active's 2\.0 over 2 \(\+0\.5 needed to continue\)/);
   assert.deepEqual([d.bench?.trainSolved, d.bench?.runs, d.bench?.meanSolved, d.bench?.againstMean, d.bench?.againstVersion, d.bench?.holdoutSolved], [1, 1, 1, 2, 2, null]);
   const e = endLine(f);
   assert.deepEqual([e.outcome, e.repeatRuns, e.scores?.candidate?.runs, e.scores?.candidate?.mean], ['refused', 0, 1, 1]);
@@ -2007,6 +2007,24 @@ test('step 8: refused after run 2 under +1', async () => {
   // admission compares the means (2.5 vs 2.0): the child joins with its two runs
   assert.deepEqual(f.popSets.filter((p) => p.version === SEQ_CHILD).map((p) => [p.inPool, p.fitness, p.trainSolved, p.runs, p.meanSolved]), [[true, 2.5 / 6, 4, 2, 2.5]]);
   assert.match(String(endLine(f).reason), /admitted: at most 2 tasks behind the active/);
+});
+
+test('step 10 (S10-R2): a run-1 lead of exactly half a task continues to a repeat run (it was refused at the old bar of 1)', async () => {
+  // the active's A/A runs {t201, t202} and {t201, t203, t204}: mean 2.5 over 2; the child's run 1 solves {t201, t202, t203}: lead 0.5
+  const runs = SEQ_RUNS().map((r) => (r.id === 'b20261128090000-aaaaa2' ? popRun({ id: r.id, v: 2, purpose: 'aa', solved: T(1, 3, 4), at: NOW - 2 * DAY + 3_600_000 }) : r));
+  const f = seqFake([T(1, 2, 3), []], { runs });
+  assert.equal((await popTick(f))?.outcome, 'refused', JSON.stringify(cycleLines(f.history)));
+  assert.deepEqual(seqStarts(f), [[SEQ_CHILD, 'train', 'cycle'], [SEQ_CHILD, 'train', 'repeat']]);
+  // the repeat run is the subset that can still change (t202, t203, t204 varied between the A/A runs); the child then loses its lead
+  const repeat = f.runs.find((x) => x.strategyVersion === SEQ_CHILD && x.purpose === 'repeat')!;
+  assert.deepEqual(repeat.results!.map((x) => x.taskId), T(2, 3, 4));
+  assert.match(lastDecide(f).reason, /^refused: mean 2\.0 over 2 runs vs the active's 2\.5 over 2 \(\+2 needed to pass, \+1 to continue\)/);
+  assert.equal(endLine(f).repeatRuns, 1);
+  // a lead below the bar (here -0.5 against the same active) is still refused after run 1
+  const g = seqFake([T(1, 2)], { runs });
+  assert.equal((await popTick(g))?.outcome, 'refused');
+  assert.deepEqual(seqStarts(g), [[SEQ_CHILD, 'train', 'cycle']]);
+  assert.match(lastDecide(g).reason, /^refused: mean 2\.0 over 1 run vs the active's 2\.5 over 2 \(\+0\.5 needed to continue\)/);
 });
 
 test('step 8: no cycle runs more than 2 repeat runs', async () => {

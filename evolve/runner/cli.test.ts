@@ -749,7 +749,7 @@ test("population prints each member's mean over its runs (an older row: its firs
   assert.equal(await main(['population'], deps), 0, err.join('\n'));
   const text = out.join('\n');
   assert.match(text, new RegExp(`bench base: ${BASE7}`));
-  assert.ok(text.split('\n').includes('judge: sequential (+1 to continue after run 1; +2 passes after run 2, under +1 refused; +4/3 passes after run 3); M 3 recorded (A/A flips 2), no longer decides'), text);
+  assert.ok(text.split('\n').includes('judge: sequential (+0.5 to continue after run 1; +2 passes after run 2, under +1 refused; +4/3 passes after run 3); M 3 recorded (A/A flips 2), no longer decides'), text);
   assert.ok(!/^margin:/m.test(text), 'the old margin line is gone');
   assert.match(text, /pool \(2 of 5\):/);
   // the stored reason already starts with "re-judged: " (rejudge.ts): printed once, never "re-judged: re-judged: "
