@@ -56,14 +56,20 @@ function ProfilePanel({ me }: { me: Account }) {
     if (!f) return;
     if (!f.type.startsWith('image/')) { toast({ tone: 'error', title: 'Choose an image file' }); return; }
     const img = new Image();
+    const url = URL.createObjectURL(f);
     img.onload = () => {
       const c = document.createElement('canvas'); c.width = c.height = 128;
       const s = Math.min(img.width, img.height); const ctx = c.getContext('2d')!;
       ctx.drawImage(img, (img.width - s) / 2, (img.height - s) / 2, s, s, 0, 0, 128, 128);
       setAv({ ...av, kind: 'image', image: c.toDataURL('image/jpeg', .85) });
-      URL.revokeObjectURL(img.src);
+      URL.revokeObjectURL(url);
     };
-    img.src = URL.createObjectURL(f);
+    // a corrupt or unreadable image: free its preview, say so, and leave the avatar as it was
+    img.onerror = () => {
+      URL.revokeObjectURL(url);
+      toast({ tone: 'error', title: 'Could not read that image', body: 'Try another file.' });
+    };
+    img.src = url;
   };
   return (
     <Panel icon={UserRound} title="My profile" help="settings.users.profile" delay={.04} className="us-profile">
