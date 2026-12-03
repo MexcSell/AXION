@@ -60,7 +60,9 @@ export function ProcessView({ data, error, w, byId, onRetry }: { data: ProcessDt
   const measured = data.cells.filter((c) => c.state !== 'unmeasured');
   const blank = data.cells.filter((c) => c.state === 'unmeasured');
   return (
-    <div className="proc-wrap" data-process="ready" data-window={w} data-department={data.department ?? ''}>
+    <div className="proc-wrap" data-process={error ? 'stale' : 'ready'} data-window={w} data-department={data.department ?? ''}>
+      {/* a failed refresh keeps the earlier figures (the cache holds them) and says they may be out of date */}
+      {error && <LiveStatus kind="error" className="dim" data-process-stale="1">Process figures refresh failed: {error}. The figures below may be out of date.{onRetry && <> <button type="button" className="btn sm ghost" data-process-stale-retry onClick={onRetry}>Retry</button></>}</LiveStatus>}
       <div className="proc-grid" role="list" aria-label="Process figures">{measured.map((c, i) => <div role="listitem" key={c.key} className="proc-li"><Card c={c} w={w} i={i} g={byId(c.key, c.label)} /></div>)}</div>
       {blank.length > 0 && <div className="proc-blank" data-unmeasured={blank.map((c) => c.key).join(',')}>
         {blank.map((c) => <div key={c.key} className="proc-bl" data-pcell={c.key} data-state="unmeasured"><Hourglass size={13} aria-hidden /><b>{c.label}</b><Tip label={c.evidence}><span tabIndex={0} role="note" aria-label={c.evidence}>{c.evidence.split(':')[0]}</span></Tip><GuardTrigger g={byId(c.key, c.label)} compact /><HelpTrigger k={c.key} /></div>)}
