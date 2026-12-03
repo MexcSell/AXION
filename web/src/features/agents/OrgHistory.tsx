@@ -33,6 +33,7 @@ function sourceText(r: OrgRevisionSummaryDto) {
   const s = r.source;
   return s.kind === 'proposal' ? s.title : s.kind === 'agent' ? `agent created: ${name(s.agentId)}` : s.kind === 'seed' ? 'seed' : (r.note || 'other');
 }
+const hhmm = (d: Date) => `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
 const minutesSince = (iso: string) => (Date.now() - new Date(iso).getTime()) / 60_000;
 
 function RevisionCard({ r, latest, selected, onSelect, index }: { r: OrgRevisionSummaryDto; latest: boolean; selected: boolean; onSelect: () => void; index: number }) {
@@ -148,11 +149,15 @@ export function OrgHistory({ switcher, onRolledBack }: { switcher: ReactNode; on
   const seq = picked !== null && revs.some((r) => r.seq === picked) ? picked : latest;
   const cur = revs.find((r) => r.seq === seq) ?? null;
   const diff = useRevisionDiff(seq);
+  // every successful read (first load, a refresh or Retry) yields a new `data` object; a failed one keeps the old one
+  const [loadedAt, setLoadedAt] = useState<Date | null>(null);
+  useEffect(() => { if (data && !error) setLoadedAt(new Date()); }, [data, error]);
   return (
     <Panel icon={History} titleSize="lg" title="Organization History" help="org.history" sub="Every org revision, newest first. Select one to see what it changed and which active missions it touches." delay={.05} data-org-history=""
       actions={<div className="row wrap" style={{ gap: 8 }}>
         {switcher}
         {latest !== null && <Chip hue={145} size="sm" title="The active organisation revision">active rev <b data-history-latest={latest}>{latest}</b></Chip>}
+        {loadedAt && <span className="dim" style={{ fontSize: 11.5 }} data-history-loaded={loadedAt.getTime()} title={`Revisions last loaded ${loadedAt.toLocaleString()}`}>loaded {hhmm(loadedAt)}</span>}
         {!admin && <Chip hue={225} icon={Lock} size="sm" title="Only administrators propose a rollback">Read only</Chip>}
       </div>}>
       {/* a failed first read shows only this alert; a failed refresh keeps the revisions already shown and says they may be out of date */}
