@@ -2575,3 +2575,25 @@ test('step 8 (final review F7): the race against a mean that is not whole (5.5 â
   assert.deepEqual(c.popSets.map((p) => [p.version, p.inPool, p.fitness, p.trainSolved, p.runs, p.meanSolved]), [[1, true, 4 / 6, 4, 1, 4]]);
   assert.match(c.popSets[0].reason, /^the active strategy is always in the pool \(mean 4\.0 over 1 run\)$/);
 });
+
+test('step 8 (final review F3, F2): the active\'s own rejudge holdout is reused within the day too; a give-up counts the done runs and names their ids', async () => {
+  // no cached holdout of the active: its holdout is a rejudge run; switched off once while it is judged
+  let off = false;
+  let once = false;
+  const runs = RJ_RUNS().filter((r) => r.split !== 'holdout');
+  const f = rjFake({ 1: [T(2, 3, 4)] }, { runs, settingsNow: () => settings({ selfImproveEnabled: !off }), onJudge: (v, t) => { if (v === 2 && t === 't207' && !once) off = once = true; } });
+  assert.equal((await popTick(f))?.rejudge, 'skipped');
+  assert.deepEqual(seqStarts(f), [[1, 'train', 'rejudge'], [1, 'holdout', 'rejudge'], [2, 'holdout', 'rejudge']]);
+  off = false;
+  const n = f.benchStarts.length;
+  assert.equal((await popTick(f))?.rejudge, 'decided');
+  assert.deepEqual(seqStarts(f).slice(n), [], 'neither holdout runs again');
+  assert.deepEqual(f.rejudges.map((r) => [r.version, r.outcome]), [[1, 'active']]);
+  // the give-up after a done run 2 (stored) and a start line 2 UTC days old: 2 of up to 3 runs, the run ids of both
+  // (run 2 after v1's seed run, which RJ_RUNS starts at NOW - 2 days + 3 h: a subset run counts only after the first full run)
+  const run2 = subsetRun({ id: 'b20261127140000-c0ffe2', v: 1, tasks: T(2, 3, 4), solved: T(2, 4), at: NOW - 2 * DAY + 4 * 3_600_000 });
+  const g = rjFake({}, { runs: [...RJ_RUNS(), run2], history: rjStart({ run: run2.id, v: 1, at: NOW - 2 * DAY + 4 * 3_600_000 }) });
+  assert.equal((await popTick(g))?.rejudge, 'decided');
+  assert.deepEqual(g.benchStarts, []);
+  assert.deepEqual(g.rejudges.map((r) => [r.outcome, r.reason, r.bench.runs, r.bench.meanSolved, r.bench.runIds]), [['refused', GIVE_UP(2), 2, 3.5, [RJ_V1_SEED, run2.id]]]);
+});
