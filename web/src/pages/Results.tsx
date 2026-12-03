@@ -9,19 +9,26 @@ import { plainError } from '@/lib/plainError';
 import { isAdmin, useMe } from '@/store/auth';
 
 function useRecords<T>(path: string) {
-  const [data, setData] = useState<T>();
+  // the records are kept with the path they came from, so a refresh of the same path keeps showing them
+  const [loaded, setLoaded] = useState<{ path: string; value: T }>();
   const [error, setError] = useState('');
   const [revision, setRevision] = useState(0);
   useEffect(() => {
     const stop = new AbortController();
-    setData(undefined);
     setError('');
     api<T>('GET', path, undefined, { signal: stop.signal })
-      .then(result => { if (!stop.signal.aborted) setData(result); })
+      .then(result => { if (!stop.signal.aborted) setLoaded({ path, value: result }); })
       .catch(e => { if (!stop.signal.aborted) setError(plainError(e)); });
     return () => stop.abort();
   }, [path, revision]);
+  const data = loaded?.path === path ? loaded.value : undefined;
   return { data, error, refresh: () => setRevision(n => n + 1) };
+}
+
+/** shown above records kept from an earlier load when a refresh of them failed */
+function StaleAlert({ name, error, onRetry }: { name: string; error: string; onRetry: () => void }) {
+  return <div role="alert" data-stale={name}>Refresh failed, the records shown may be out of date: {error}{' '}
+    <button className="btn sm" data-stale-retry onClick={onRetry}>Retry</button></div>;
 }
 
 function Versions({ id }: { id: string }) {
@@ -36,7 +43,8 @@ function ArtifactLibrary() {
   const { data, error, refresh } = useRecords<ArtifactsDto>('/artifacts');
   const [selected, setSelected] = useState('');
   return <Panel title="Artifacts" icon={FileBox} actions={<button className="btn sm" onClick={refresh}><RefreshCw size={14} />Refresh</button>}>
-    {error ? <span role="alert" data-artifacts-error>{error} <button className="btn sm" data-artifacts-retry onClick={refresh}>Retry</button></span> : !data ? <span role="status">Loading artifacts…</span> : data.artifacts.length === 0 ? <p>No artifacts have been recorded.</p> :
+    {error && data && <StaleAlert name="artifacts" error={error} onRetry={refresh} />}
+    {error && !data ? <span role="alert" data-artifacts-error>{error} <button className="btn sm" data-artifacts-retry onClick={refresh}>Retry</button></span> : !data ? <span role="status">Loading artifacts…</span> : data.artifacts.length === 0 ? <p>No artifacts have been recorded.</p> :
       data.artifacts.map(a => <div className="subpanel" key={a.id}>
         <button className="btn ghost" aria-expanded={selected === a.id} onClick={() => setSelected(selected === a.id ? '' : a.id)}>{a.name} · {a.versionCount} {a.versionCount === 1 ? 'version' : 'versions'}</button>
         {selected === a.id && <Versions id={a.id} />}
@@ -47,7 +55,8 @@ function ArtifactLibrary() {
 function Releases() {
   const { data, error, refresh } = useRecords<ReleasesDto>('/releases');
   return <Panel title="Releases" icon={GitBranch} actions={<button className="btn sm" onClick={refresh}><RefreshCw size={14} />Refresh</button>}>
-    {error ? <span role="alert" data-releases-error>{error} <button className="btn sm" data-releases-retry onClick={refresh}>Retry</button></span> : !data ? <span role="status">Loading releases…</span> : data.releases.length === 0 ? <p>No releases have been recorded.</p> :
+    {error && data && <StaleAlert name="releases" error={error} onRetry={refresh} />}
+    {error && !data ? <span role="alert" data-releases-error>{error} <button className="btn sm" data-releases-retry onClick={refresh}>Retry</button></span> : !data ? <span role="status">Loading releases…</span> : data.releases.length === 0 ? <p>No releases have been recorded.</p> :
       data.releases.map(r => <div className="subpanel" key={r.id}><b>{r.version}{data.lastGood?.releaseId === r.id && ' · last good'}</b><p>{r.what}</p>
         <small>{r.releasedByName} · {new Date(r.createdAt).toLocaleString()}</small></div>)}
   </Panel>;
