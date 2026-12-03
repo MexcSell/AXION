@@ -124,7 +124,13 @@ try {
   check('Settings: Benchmark cycles per day is a number field (1 by default, 0..20) and Bench minutes per week sits next to it (240)', (await p.getByLabel('Benchmark cycles per day').inputValue()) === '1'
     && (await p.getByLabel('Bench minutes per week').inputValue()) === '240' && (await p.getByRole('radio').count()) === 0);
   check('Settings: the page fits one screen at 1440×900', (await fits()) <= 2, String(await fits()));
+  // step 9: the owner's path page → API → DB: 20 cycles a day and 0 (no limit) minutes a week, saved from the form
+  await p.getByLabel('Benchmark cycles per day').fill('20');
+  await p.getByLabel('Bench minutes per week').fill('0');
+  await p.getByRole('form', { name: 'Benchmark limits' }).getByRole('button', { name: 'Save' }).click();
+  check('Settings: Save stores benchCyclesPerDay 20 and benchWeeklyMinutes 0 on the server', await until(async () => { const s = (await get('/evolve/settings')).body?.settings; return s?.benchCyclesPerDay === 20 && s?.benchWeeklyMinutes === 0; }, 10000));
   await goto('/settings?tab=evolution');
+  check('Settings: after a reload the form shows 20 and 0', await until(async () => (await p.getByLabel('Benchmark cycles per day').inputValue()) === '20' && (await p.getByLabel('Bench minutes per week').inputValue()) === '0', 15000));
   check('Settings: after a reload the switch is still on', await until(async () => (await p.getByRole('switch', { name: 'Self-improvement' }).getAttribute('aria-checked')) === 'true', 15000));
 
   // 4. the rollback: Activate v3 asks first; after the confirm v3 is active and v1 retired
