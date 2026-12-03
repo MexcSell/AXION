@@ -510,13 +510,9 @@ export async function afterScreen<R>(fx: RunnerEffects, ctx: PopCycleCtx<R>, dra
     }
   }
   if (dec.step !== 'pass') return notPromoted(dec.reason, benchOf(cTrain, null, cTrain.engineerSeconds));
-  const passed = dec.reason.replace(/^train passed: /, '');
   // 4b review R-c: the 1.5× engineer-minutes rule (train, both sides) is known now: a child that fails it gets no holdout run
-  if (!(minutes.child <= 1.5 * minutes.active)) {
-    const fmt = (m: number) => (Math.round(m * 10) / 10).toString();
-    return notPromoted(`refused: engineer ${fmt(minutes.child)} min vs the active's ${fmt(minutes.active)} min on train (at most 1.5×); no holdout run; ${dec.reason}`,
-      benchOf(cTrain, null, cTrain.engineerSeconds));
-  }
+  const slow = minutesRefusal(minutes, dec.reason);
+  if (slow !== null) return notPromoted(slow, benchOf(cTrain, null, cTrain.engineerSeconds));
 
   if ((g = await ctx.gate('the candidate\'s holdout run'))) return g;
   const cHold = await runBench(fx, { strategy: child, split: 'holdout', purpose: 'cycle', deadline: ctx.deadline });
@@ -536,8 +532,8 @@ export async function afterScreen<R>(fx: RunnerEffects, ctx: PopCycleCtx<R>, dra
   if (ctx.overTime()) return ctx.end('stopped', `stopped before the decision: ${ctx.deadline.reason}; no decision`);
   // §5.2 step 4: the same holdout task set, a holdout not worse, engineer minutes at most 1.5×
   const fc = finalCheck({ child: { holdout: cHold.solved, holdoutTotal: cHold.total, minutes: minutes.child }, active: { holdout: aHold.solved, holdoutTotal: aHold.total, minutes: minutes.active } });
-  if (!fc.promote) return notPromoted(`${fc.reason}; ${dec.reason}`, bench);
-  const decided = `promoted: ${passed}; ${fc.reason}`;
+  if (!fc.promote) return notPromoted(judgedReason(dec.reason, fc), bench);
+  const decided = judgedReason(dec.reason, fc);
   const reason = `${decided}${totals(candAgg)}`;
   // S4-R30 (I2): the owner's switches read again right before the one autonomous write that changes the agents
   const stopNow = await ctx.ownerStop();
@@ -573,6 +569,24 @@ export async function afterScreen<R>(fx: RunnerEffects, ctx: PopCycleCtx<R>, dra
     return ctx.end('refused', `strategy-decide refused the promotion (${err}); ${reason}`);
   }
   return ctx.end('error', `strategy-decide refused the promotion (${err}); ${reason}`);
+}
+
+/**
+ * §5.2 step 4 (4b review R-c): the 1.5× engineer-minutes rule on train (the child's or member's first full run vs the active's A/A
+ * mean), known before any holdout run: the refusal reason, or null. Shared by afterScreen and the re-judge (rejudge.ts).
+ */
+export function minutesRefusal(minutes: { child: number; active: number }, trainReason: string): string | null {
+  if (minutes.child <= 1.5 * minutes.active) return null;
+  const fmt = (m: number) => (Math.round(m * 10) / 10).toString();
+  return `refused: engineer ${fmt(minutes.child)} min vs the active's ${fmt(minutes.active)} min on train (at most 1.5×); no holdout run; ${trainReason}`;
+}
+
+/**
+ * the decision's reason once the holdouts are in (§5.2 step 4): `promoted: <the pass reason without "train passed: ">; <finalCheck's>`,
+ * or `<finalCheck's refusal>; <the pass reason>`. Shared by afterScreen and the re-judge (rejudge.ts). Counts and means only.
+ */
+export function judgedReason(trainReason: string, fc: { promote: boolean; reason: string }): string {
+  return fc.promote ? `promoted: ${trainReason.replace(/^train passed: /, '')}; ${fc.reason}` : `${fc.reason}; ${trainReason}`;
 }
 
 /**

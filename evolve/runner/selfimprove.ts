@@ -21,7 +21,7 @@ import type { DbSettings, Limits } from './limits.ts';
 import { stopReason, storable } from './loop.ts';
 import type { CliConfig, HistoryEntry, Refusal, RunnerEffects, WriteResult } from './loop.ts';
 import { benchDropList, benchStopReason, parseTaskSet, runBench } from './bench.ts';
-import type { BenchDeadline, BenchOutcome, BenchSplit, BenchTaskSet, CliStrategyRow } from './bench.ts';
+import type { BenchDeadline, BenchOutcome, BenchPurpose, BenchSplit, BenchTaskSet, CliStrategyRow } from './bench.ts';
 import { capGuidance, STRATEGY_HEADER } from './strategy.ts';
 import type { Strategy } from './strategy.ts';
 import { jsonObjects } from './prompts.ts';
@@ -31,6 +31,8 @@ import { COURTESY_REASON, courtesyOf, isUsageLimitReason, onceADay, oneOffKnown,
 import type { OneOffResult } from './oneoff.ts';
 import { activeJoinsPool, afterScreen, beforeProposal, nearDuplicateReason } from './popcycle.ts';
 import type { Draw, PopCycleCtx } from './popcycle.ts';
+import { rejudgeKnown, rejudgeStep } from './rejudge.ts';
+import type { RejudgeResult } from './rejudge.ts';
 
 // step 7 (Task 4a): the one-off go-live work lives in oneoff.ts; these are its entry points
 export { courtesyOf, oneOffStep, stoppedToday } from './oneoff.ts';
@@ -236,8 +238,11 @@ export function cleanEvidence(raw: EvidenceMission[], o: { secrets: string[]; fo
   return { missions };
 }
 
-/** the decision reasons this cycle writes (aggregates only); any other reason (a rollback names an administrator) is not shown */
-const OWN_REASON = /^(?:promoted:|refused[: ]|screened out|not screened|not decided|cooling-off:)/;
+/**
+ * the decision reasons this cycle writes (aggregates only), and step 8's re-judge (rejudge.ts: `re-judged: `, counts and means only);
+ * any other reason (a rollback names an administrator) is not shown
+ */
+const OWN_REASON = /^(?:promoted:|refused[: ]|screened out|not screened|not decided|cooling-off:|re-judged: )/;
 
 /** C10: the last decisions (newest first), aggregates only; every reason redacted, scrubbed and cut short */
 export function decisionsOf(list: CliStrategyRow[], o: { secrets: string[]; forbidden: Forbidden }): Decision[] {
@@ -503,12 +508,16 @@ export function decide(o: { cand: Side & { holdout?: number; minutes: number }; 
 /** step 7: `one-off` (a tick spent on the one-off go-live work, oneoff.ts) and `budget` (the weekly engineer minutes, §6) */
 export type SelfImproveOutcome = 'promoted' | 'refused' | 'screened_out' | 'stopped' | 'skipped' | 'error' | 'one-off' | 'budget'
   /** step 7 (§5.5): the cycle benched the active (a rollback target with no train result on the base) instead of a child */
-  | 'benched';
+  | 'benched'
+  /** step 8 (§5.4): a tick spent on the re-judge of a pool member (rejudge.ts; never a `self-improve` line, never the day's cycle) */
+  | 'rejudge';
 export type SelfImproveResult = { kind: 'self-improve'; outcome: SelfImproveOutcome; version?: number;
   /** step 7: why a tick was skipped (the quota courtesy) or refused (the budget) */
   reason?: string;
   /** step 7: what the one-off step did in this tick */
-  oneOff?: OneOffResult };
+  oneOff?: OneOffResult;
+  /** step 8: what the re-judge did in this tick */
+  rejudge?: RejudgeResult };
 /** the aggregates of one strategy in a cycle (runner-history; never per-task results) */
 export type AggScore = { trainSolved: number; trainTotal: number; holdoutSolved: number | null; holdoutTotal: number | null; engineerSeconds: number; cached?: true;
   /** step 8: the train runs behind the score and their mean solved count */
@@ -659,9 +668,12 @@ async function failClosed(fx: RunnerEffects, h: HistoryEntry[], now: number, rea
  * step 7 (design §6, S7-R12, S7-R17): the tick on an image with the population commands: step 8: an image without the sequential
  * judge (`sequential` not true) fails closed (nothing else runs, no CLI call) → a task set that is not v2, or no tasks-v1.json,
  * fails closed (final review F4: nothing else runs) → the active's pre-join → the cooling-off and every bench stop → the one-off
- * go-live work (oneoff.ts; one bench run per tick, never counted as the day's cycle) → once it is done: the day cap → 2 stopped or
- * failed cycle runs today wait for tomorrow → the weekly budget (step 8, S8-R13: the week's minutes plus the cycle's 70-minute
- * reserve within 240; `bench-usage`, recorded as a `budget` cycle line: it uses the day's cycle) → the cycle. Never throws.
+ * go-live work (oneoff.ts; one bench run per tick, never counted as the day's cycle) → once it is done: step 8 (§5.4, S8-R11): the
+ * re-judge (rejudge.ts; one pool member per tick, before any cycle, whatever the day's cycle count: never a `self-improve` line, never
+ * the day's slot; anything but `none` ends the tick, so cycles wait while a member qualifies) → the day cap → 2 stopped or failed
+ * cycle runs today wait for tomorrow → the weekly budget (step 8, S8-R13: the week's minutes plus the cycle's 70-minute
+ * reserve within 240; `bench-usage`, recorded as a `budget` cycle line: it uses the day's cycle) → the cycle. An idle tick asks the CLI
+ * nothing when the one-off is known done, the day's cycle is used and the re-judge answered `none` within the hour. Never throws.
  */
 async function populationTick(fx: RunnerEffects, st: DbSettings, perDay: number, h: HistoryEntry[], now: number, sequential: boolean): Promise<SelfImproveResult | null> {
   if (!sequential) return failClosed(fx, h, now, JUDGE_SKIP_REASON);
@@ -681,7 +693,7 @@ async function populationTick(fx: RunnerEffects, st: DbSettings, perDay: number,
     // an idle tick asks the CLI nothing when this runner knows the one-off work is waiting, or done with the day's cycle used
     known = oneOffKnown(fx, set.benchBase);
     if (known === 'waiting') return { kind: 'self-improve', outcome: 'one-off', oneOff: 'skipped' };
-    if (known === 'done' && Math.max(cyclesToday(h, now), mine0()) >= perDay) return null;
+    if (known === 'done' && Math.max(cyclesToday(h, now), mine0()) >= perDay && rejudgeKnown(fx, set.benchBase) === 'none') return null;
     if (coolingOff((st as Partial<DbSettings>).lastRollbackAt, now) !== null) return null;
     if ((await benchStopReason(fx)) !== null) return null;
   } catch (e) {
@@ -696,6 +708,9 @@ async function populationTick(fx: RunnerEffects, st: DbSettings, perDay: number,
     if (await activeJoinsPool(fx, set)) poolChecked.set(fx, key);
   }
   if (one !== 'done') return { kind: 'self-improve', outcome: 'one-off', oneOff: one };
+  // step 8 (S8-R11): the re-judge before any cycle; it never takes the day's cycle slot
+  const rejudge = await rejudgeStep(fx, set, { ownerStop: () => ownerStop(fx) });
+  if (rejudge !== 'none') return { kind: 'self-improve', outcome: 'rejudge', rejudge };
   try {
     const mine = mine0();
     if (Math.max(cyclesToday(h, now), mine) >= perDay) return null;
@@ -1008,9 +1023,13 @@ function agg(train: Extract<BenchOutcome, { kind: 'done' }>, hold: Extract<Bench
 /**
  * S4-R11: the active strategy's score on a split, from `bench-cached` (the newest done run on the same bench base within 7
  * days) when it matches the task set (a train run: its results name exactly the split's tasks; a holdout run: its total), else
- * a fresh cycle run (which becomes the cache). A failing cache read is a fresh run.
+ * a fresh cycle run (which becomes the cache). A failing cache read is a fresh run. Step 8 (S8-R11): the re-judge's holdouts
+ * (rejudge.ts) come from here too, with `purpose` rejudge for a fresh run (`bench-cached` never returns a rejudge run) and `who`
+ * naming the strategy in the log.
  */
-async function cachedOrRun(fx: RunnerEffects, o: { strategy: Strategy; split: BenchSplit; set: BenchTaskSet; tasks: string[]; deadline: BenchDeadline }): Promise<BenchOutcome & { cached?: true }> {
+export async function cachedOrRun(fx: RunnerEffects, o: { strategy: Strategy; split: BenchSplit; set: BenchTaskSet; tasks: string[]; deadline: BenchDeadline;
+  purpose?: BenchPurpose; who?: string }): Promise<BenchOutcome & { cached?: true }> {
+  const who = o.who ?? 'self-improve: the active';
   try {
     const row = await fx.missions.benchCached({ strategyVersion: o.strategy.version, split: o.split, benchBase: o.set.benchBase, maxAgeDays: CACHE_DAYS });
     const ended = row?.endedAt ? Date.parse(row.endedAt) : Number.NaN;
@@ -1018,12 +1037,12 @@ async function cachedOrRun(fx: RunnerEffects, o: { strategy: Strategy; split: Be
     if (row && row.state === 'done' && row.total === o.tasks.length && row.strategyVersion === o.strategy.version && row.benchBase === o.set.benchBase
       && row.split === o.split && Number.isFinite(ended) && fx.now() - ended <= CACHE_DAYS * 86_400_000) {
       if (o.split === 'holdout') {
-        fx.log(`self-improve: the active v${o.strategy.version}'s holdout score is cached (${row.id})`);
+        fx.log(`${who} v${o.strategy.version}'s holdout score is cached (${row.id})`);
         return { kind: 'done', solved: row.solved, total: row.total, engineerSeconds: row.engineerSeconds, perTask: new Map(), run: row.id, cached: true };
       }
       const ids = (row.results ?? []).map((r) => r.taskId).sort();
       if (row.results && ids.length === o.tasks.length && ids.every((x, i) => x === [...o.tasks].sort()[i])) {
-        fx.log(`self-improve: the active v${o.strategy.version}'s train score is cached (${row.id})`);
+        fx.log(`${who} v${o.strategy.version}'s train score is cached (${row.id})`);
         return { kind: 'done', solved: row.results.filter((r) => r.solved).length, total: row.total, engineerSeconds: row.engineerSeconds,
           perTask: new Map(row.results.map((r) => [r.taskId, r.solved])), run: row.id, cached: true };
       }
@@ -1031,7 +1050,7 @@ async function cachedOrRun(fx: RunnerEffects, o: { strategy: Strategy; split: Be
   } catch (e) {
     fx.log(`self-improve: the cached score cannot be read (${msg(e).slice(0, 200)}); the active is benched now`);
   }
-  return runBench(fx, { strategy: o.strategy, split: o.split, purpose: 'cycle', deadline: o.deadline });
+  return runBench(fx, { strategy: o.strategy, split: o.split, purpose: o.purpose ?? 'cycle', deadline: o.deadline });
 }
 
 /**

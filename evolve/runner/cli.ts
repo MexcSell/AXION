@@ -39,8 +39,9 @@
 //   axion-evolve self-improve --on | --off   step 4 (Task 6): Settings › Evolution self-improvement on/off from the host (the
 //                                         mission CLI's settings-set, as the first approved administrator); prints the stored settings
 //   axion-evolve self-improve --now       step 7 (Task 4b, §5.7): one self-improvement tick now under runner.lock (the one-off work or the
-//                                         cycle, as an idle tick would run it) when the switch is on and the day's cap allows (it counts
-//                                         toward it); else prints why. Prints the result as one JSON line. Exit 0 ran, 1 refused/error/nothing ran, 4 busy
+//                                         cycle, as an idle tick would run it; step 8: or the re-judge of a pool member) when the switch is on and the
+//                                         day's cap allows (it counts toward it); else prints why. Prints the result as one JSON line. Exit 0 ran,
+//                                         1 refused/error/nothing ran (a skipped re-judge too), 4 busy
 //   axion-evolve self-improve --clear-courtesy   S7-R22: the owner ends the 24 h quota courtesy now (one runner-history line,
 //                                         population/courtesy-cleared); a later usage-limit error starts it again. Exit 0 (prints the reason)
 //   axion-evolve population               step 7 (Task 4b), step 8: the bench base, the judge (the sequential rule; the margin M and its A/A
@@ -388,9 +389,13 @@ async function selfImproveNow(fx: RunnerEffects, out: (s: string) => void, err: 
     }
     out(JSON.stringify(r));
     // final review F1: 1 = nothing ran as well: the quota courtesy or a fail-closed skip (a `skipped` with no version: a cycle's own
-    // `skipped` names its candidate), the weekly budget, a one-off tick that could not run anything
-    const nothing = r.outcome === 'budget' || (r.outcome === 'skipped' && r.version === undefined) || (r.outcome === 'one-off' && r.oneOff === 'skipped');
-    if (nothing) err(`axion-evolve self-improve --now: nothing ran: ${r.reason ?? (r.outcome === 'one-off' ? 'the one-off work could not run now (see the runner log)' : r.outcome)}`);
+    // `skipped` names its candidate), the weekly budget, a one-off tick that could not run anything; step 8: a re-judge tick that was skipped
+    const nothing = r.outcome === 'budget' || (r.outcome === 'skipped' && r.version === undefined) || (r.outcome === 'one-off' && r.oneOff === 'skipped')
+      || (r.outcome === 'rejudge' && r.rejudge === 'skipped');
+    if (nothing) {
+      err(`axion-evolve self-improve --now: nothing ran: ${r.reason ?? (r.outcome === 'one-off' ? 'the one-off work could not run now (see the runner log)'
+        : r.outcome === 'rejudge' ? 'the re-judge could not run now (see the runner log)' : r.outcome)}`);
+    }
     return r.outcome === 'error' || nothing ? 1 : 0;
   } catch (e) {
     const sec = await fx.secrets().catch(() => [] as string[]);
