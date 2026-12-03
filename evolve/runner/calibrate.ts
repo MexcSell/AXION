@@ -106,7 +106,7 @@ export function simulate(
     for (let i = 0; i < n; i++) activeSum += (rand() < base[i]! ? 1 : 0) + (rand() < base[i]! ? 1 : 0);
     const activeMean = activeSum / 2;
     const run1 = indexes.map((i) => rand() < child[i]!);
-    const solved = run1.map((x) => (x ? 1 : 0));
+    const solved: number[] = run1.map((x) => (x ? 1 : 0));
     const runsOf = indexes.map(() => 1);
     const total = (): number => indexes.reduce((s, i) => s + solved[i]! / runsOf[i]!, 0);
     tasksRun += n;
