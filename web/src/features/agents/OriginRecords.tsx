@@ -84,9 +84,11 @@ export function RetirementStrip({ admin }: { admin: boolean }) {
   const none = !api_ || !d || d.dataState === 'none';
   // a failed read is not "no proposals": say so (with Retry) instead of showing the normal empty strip
   const failed = api_ && !d && !!r.error;
+  // a failed refresh keeps the last proposals: say they may be out of date (with Retry) and block Retire/Keep until a read succeeds
+  const stale = api_ && !!d && !!r.error;
   const state = failed ? 'error' : api_ && !d ? 'loading' : none ? 'none' : String(d?.proposals.length ?? 0);
   const act = async (id: string, name: string, kind: 'retire' | 'keep', detail: string) => {
-    if (busy) return;
+    if (busy || stale) return;
     setBusy(id);
     const res = kind === 'retire' ? await retireSkill(id, `Retired after a retirement proposal (${detail}, fixture)`) : await keepSkill(id, `Kept after a retirement proposal (${detail}, fixture)`);
     setBusy(null);
@@ -109,14 +111,19 @@ export function RetirementStrip({ admin }: { admin: boolean }) {
           <AlertOctagon size={14} /><span>Retirement proposals not loaded: {r.error}</span>
           <button type="button" className="btn sm" data-retirement-retry="" aria-label="Retry loading the retirement proposals" onClick={r.retry}>Retry</button>
         </LiveStatus>)}
+      {stale && (
+        <LiveStatus kind="error" className="oa-banner" style={{ marginTop: 6 }} data-retirement-stale="">
+          <AlertOctagon size={14} /><span>Retirement proposals may be out of date: {r.error} Retire and Keep are off until they load again.</span>
+          <button type="button" className="btn sm" data-retirement-retry="" aria-label="Retry loading the retirement proposals" onClick={r.retry}>Retry</button>
+        </LiveStatus>)}
       {!none && d && d.proposals.length > 0 && (
         <ul className="col" style={{ gap: 4, margin: '6px 0 0', padding: 0, listStyle: 'none' }} aria-label="Retirement proposals">
           {d.proposals.map((p) => (
             <li key={p.skillId} className="row wrap" style={{ gap: 8, fontSize: 12.5 }} data-retirement-proposal={p.skillId}>
               <b>{p.name}</b><Chip hue={225} size="sm" className="tnum">v{p.version}</Chip>
               <span className="dim">score {p.score.toFixed(2)} over {p.n} (fixture)</span><span className="spacer" />
-              <button className="btn sm" disabled={busy !== null} aria-label={`Keep skill ${p.name}`} onClick={() => act(p.skillId, p.name, 'keep', `${p.score.toFixed(2)} over ${p.n}`)}><Check size={13} />Keep</button>
-              <button className="btn sm primary" disabled={busy !== null} aria-label={`Retire skill ${p.name}`} onClick={() => act(p.skillId, p.name, 'retire', `${p.score.toFixed(2)} over ${p.n}`)}><Archive size={13} />Retire</button>
+              <button className="btn sm" disabled={busy !== null || stale} aria-label={`Keep skill ${p.name}`} onClick={() => act(p.skillId, p.name, 'keep', `${p.score.toFixed(2)} over ${p.n}`)}><Check size={13} />Keep</button>
+              <button className="btn sm primary" disabled={busy !== null || stale} aria-label={`Retire skill ${p.name}`} onClick={() => act(p.skillId, p.name, 'retire', `${p.score.toFixed(2)} over ${p.n}`)}><Archive size={13} />Retire</button>
             </li>))}
         </ul>)}
     </div>
