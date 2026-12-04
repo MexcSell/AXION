@@ -17,7 +17,7 @@ import { youngLeaver } from './popcycle.ts';
 import { COURTESY_CLEARED, COURTESY_CLEARED_REASON, COURTESY_REASON } from './oneoff.ts';
 import type { PopulationMember, PopulationSetBody, RejudgeBody, SelectionBody } from './oneoff.ts';
 import { isQuotaError } from './limits.ts';
-import { drawParent, meanScore, poolAggregates, quotaCourtesy } from './population.ts';
+import { drawParent, meanScore, POPULATION, poolAggregates, quotaCourtesy } from './population.ts';
 import * as SI from './selfimprove.ts';
 import type { BenchRunRow, BenchTask, BenchTaskSet, CliStrategyRow } from './bench.ts';
 import type { CliConfig, HistoryEntry, RunnerEffects, WriteResult } from './loop.ts';
@@ -117,6 +117,8 @@ type Plan = {
   runs?: BenchRunRow[];
   /** population-list's rows on BASE */
   members?: PopulationMember[];
+  /** step 12 (S12-R6): population-list's rows on any other base (the v2 base's pool); 'throws': the read fails */
+  oldMembers?: PopulationMember[] | 'throws';
   /** bench-margin's stored value */
   margin?: { margin: number | null; flips: number };
   /** bench-usage's answer instead of the one computed from the run store (step 8: rejudgeSeconds from the store when left out) */
@@ -237,7 +239,14 @@ function fake(plan: Plan = {}) {
       const oneOff = runs.filter((r) => (r.purpose === 'aa' || r.purpose === 'seed') && r.state === 'done' && r.benchBase === q.benchBase);
       return { weekSeconds: week.reduce((s, r) => s + r.engineerSeconds, 0), oneOffSeconds: oneOff.reduce((s, r) => s + r.engineerSeconds, 0), rejudgeSeconds: rejudge };
     },
-    async populationList() { calls.push('populationList'); return members.map((m) => ({ ...m })); },
+    async populationList(q: { benchBase: string }) {
+      if (q.benchBase !== BASE) {
+        calls.push(`populationList:${q.benchBase.slice(0, 4)}`);
+        if (plan.oldMembers === 'throws') throw new Error('population-list failed: t999 api-secret-check.mjs');
+        return (plan.oldMembers ?? []).map((m) => ({ ...m }));
+      }
+      calls.push('populationList'); return members.map((m) => ({ ...m }));
+    },
     async populationSet(p: PopulationSetBody) {
       calls.push(`populationSet:v${p.version}`);
       popSets.push({ ...p });
@@ -1108,32 +1117,122 @@ test('step 7: one-off is terminal: once the margin is set and the active is a me
   assert.equal(f.calls.length, n);
 });
 
-test('step 7: one-off over 150 minutes ends with what exists: one A/A run gives M 3; none → the newest done train run, M 3; unseeded versions stay out', async () => {
-  const one = runRow({ id: 'b20261129090000-aaaaaa', v: 2, purpose: 'aa', seconds: 151 * 60, solved: ['t148'] });
+test('step 7: one-off over 180 minutes ends with what exists: one A/A run gives M 3; none → the newest done train run, M 3; unseeded versions stay out', async () => {
+  const one = runRow({ id: 'b20261129090000-aaaaaa', v: 2, purpose: 'aa', seconds: 181 * 60, solved: ['t148'] });
   const f = fake({ active: V2, list: LIST });
-  (f.fx.missions as unknown as { benchUsage: () => Promise<unknown> }).benchUsage = async () => ({ weekSeconds: 0, oneOffSeconds: 151 * 60 });
+  (f.fx.missions as unknown as { benchUsage: () => Promise<unknown> }).benchUsage = async () => ({ weekSeconds: 0, oneOffSeconds: 181 * 60 });
   f.runs.push(one);
   assert.equal(await oneOffStep(f.fx, SET()), 'done');
   assert.deepEqual(f.benchStarts, [], 'no further one-off run over the cap');
   assert.deepEqual(f.marginCalls, [{ benchBase: BASE, raiseTo: 3, flips: 0 }]);
-  assert.deepEqual(f.popSets.map((p) => [p.version, p.inPool, p.fitness, p.trainSolved, p.trainTotal, p.engineerSeconds]), [[2, true, 0.5, 1, 2, 151 * 60]]);
+  assert.deepEqual(f.popSets.map((p) => [p.version, p.inPool, p.fitness, p.trainSolved, p.trainTotal, p.engineerSeconds]), [[2, true, 0.5, 1, 2, 181 * 60]]);
   const ended = popLines(f.history).find((e) => e.outcome === 'ended')!;
-  assert.match(String(ended.reason), /150/);
+  assert.match(String(ended.reason), /180/);
   // the tick goes on to the cycle in the same tick (the one-off work is over)
-  const g = fake({ active: V2, list: LIST, runs: [runRow({ id: 'b20261128090000-cccccc', v: 2, purpose: 'cycle', solved: ['t151'] })], usage: () => ({ weekSeconds: 0, oneOffSeconds: 160 * 60 }) });
+  const g = fake({ active: V2, list: LIST, runs: [runRow({ id: 'b20261128090000-cccccc', v: 2, purpose: 'cycle', solved: ['t151'] })], usage: () => ({ weekSeconds: 0, oneOffSeconds: 190 * 60 }) });
   await popTick(g);
   assert.deepEqual(g.marginCalls, [{ benchBase: BASE, raiseTo: 3, flips: 0 }]);
   assert.deepEqual(g.popSets.filter((p) => /^one-off/.test(p.reason)).map((p) => [p.version, p.fitness, p.trainSolved]), [[2, 0.5, 1]], 'the active\'s newest done train run');
   assert.ok(g.calls.includes('propose'), 'the cycle starts in the same tick');
   // a version seeded before the cap stays; one with no run stays out
-  const h = fake({ active: V2, list: LIST, margin: { margin: 2, flips: 0 }, runs: [runRow({ id: 'b20261129080000-dddddd', v: 3, purpose: 'seed', solved: [] })], usage: () => ({ weekSeconds: 0, oneOffSeconds: 151 * 60 }) });
+  const h = fake({ active: V2, list: LIST, margin: { margin: 2, flips: 0 }, runs: [runRow({ id: 'b20261129080000-dddddd', v: 3, purpose: 'seed', solved: [] })], usage: () => ({ weekSeconds: 0, oneOffSeconds: 181 * 60 }) });
   assert.equal(await oneOffStep(h.fx, SET()), 'done');
   assert.deepEqual(h.popSets.map((p) => [p.version, p.fitness]), [[3, 0], [2, null]].map(([v, x]) => [v, x === null ? undefined : x]));
   assert.deepEqual(h.marginCalls, [], 'a margin from the A/A stays as it is');
   assert.deepEqual(h.benchStarts, []);
 });
 
-test('step 7: a stopped aa run does not count toward 150 but toward 240', async () => {
+// ---- step 12 (S12-R6): the one-off on a v3 base seeds the old pool's best; the cap is 180 ----
+const OLD_BASE = 'd'.repeat(40);
+const OLD_SET = { benchBase: OLD_BASE, version: 2, tasks: [] };
+const OM = (version: number, meanSolved: number | null, o: Partial<PopulationMember> = {}): PopulationMember => ({ ...MEMBER(version), runs: meanSolved === null ? null : 2, meanSolved, trainSolved: 5, ...o });
+/** the strategies of a long run: v1 the seed (the active here), v2..v13 old and refused, v14/v17/v18/v23 the old pool's, v30 a candidate */
+const LONG_LIST: CliStrategyRow[] = [
+  row(30, 'candidate', 'A candidate.'), row(23, 'retired', 'Version 23.'), row(18, 'retired', 'Version 18.'), row(17, 'refused', 'Version 17.'), row(14, 'retired', 'Version 14.'),
+  row(13, 'refused', 'Version 13.'), row(12, 'retired', 'Version 12.'), row(1, 'active', ACTIVE.engineerGuidance),
+];
+const V3 = (): BenchTaskSet => ({ ...SET(), version: 3 });
+/** the versions the one-off's seeding benched, in order (one run per call; the fake's runs solve whatever they solve) */
+const seededOrder = async (f: ReturnType<typeof fake>, set: BenchTaskSet, calls = 4): Promise<number[]> => {
+  for (let i = 0; i < calls; i++) await oneOffStep(f.fx, set);
+  return f.benchStarts.filter((b) => b.purpose === 'seed' && b.split === 'train').map((b) => b.strategyVersion);
+};
+const longFake = (o: Partial<Plan> = {}) => fake({ active: ACTIVE, list: LONG_LIST, margin: { margin: 2, flips: 0 }, v2: OLD_SET, ...o });
+
+test('step 12 (S12-R6): on a v3 base the one-off seeds the old pool\'s best non-active members: mean desc, ties newest, at most 3', async () => {
+  const f = longFake({ oldMembers: [OM(1, 9), OM(14, 7.5), OM(18, 7.5), OM(17, 7), OM(23, 8)] });
+  assert.deepEqual(await seededOrder(f, V3()), [23, 18, 14]);
+  assert.ok(f.calls.includes(`populationList:${OLD_BASE.slice(0, 4)}`));
+});
+
+test('step 12 (S12-R6): the first run\'s count stands in for a missing mean; a member that left the old pool or is no longer listed is not seeded', async () => {
+  const f = longFake({ oldMembers: [OM(14, null, { trainSolved: 6 }), OM(17, 5.5), OM(18, 9, { inPool: false }), OM(99, 9.5), OM(30, 9.9)] });
+  // v14 (count 6), v17 (5.5), then the fill rule's newest ever-active one (v23); v18 left the old pool, v99 is not listed, v30 is a candidate
+  assert.deepEqual(await seededOrder(f, V3()), [14, 17, 23]);
+});
+
+test('step 12 (S12-R6): one old-pool member besides the active → it, then today\'s rule fills (ever active, then refused, newest first), no repeats', async () => {
+  const f = longFake({ oldMembers: [OM(1, 9), OM(13, 4)] });
+  // 13 (the old pool's), then ever-active newest first: 23, then 18 (the refused 17 and 13 come after the retired ones)
+  assert.deepEqual(await seededOrder(f, V3()), [13, 23, 18]);
+});
+
+test('step 12 (S12-R6): an old pool of only the active (or empty) → today\'s rule', async () => {
+  for (const oldMembers of [[OM(1, 9)], []]) {
+    const f = longFake({ oldMembers });
+    assert.deepEqual(await seededOrder(f, V3()), [23, 18, 14]);
+  }
+});
+
+test('step 12 (S12-R6): a failed or missing old-pool read falls back to today\'s rule, with one fixed log line that names no task and no error text', async () => {
+  const f = longFake({ oldMembers: 'throws' });
+  assert.deepEqual(await seededOrder(f, V3()), [23, 18, 14]);
+  const mine = f.logs.filter((l) => /old base's pool/.test(l));
+  assert.equal(mine.length, 1, f.logs.join('\n'));
+  for (const l of f.logs) assert.ok(!/t999|api-secret|population-list failed/.test(l), l);
+  // tasks-v2.json missing (null), torn or unusable
+  for (const v2 of [null, 'torn']) {
+    const g = longFake({ v2: v2 as never, ...(v2 === 'torn' ? { v2Throws: 'Unexpected token t999 in JSON' } : {}), oldMembers: [OM(14, 9)] });
+    assert.deepEqual(await seededOrder(g, V3()), [23, 18, 14]);
+    assert.ok(g.logs.some((l) => /old base's pool/.test(l)));
+    for (const l of g.logs) assert.ok(!/t999|Unexpected token/.test(l), l);
+  }
+  const h = longFake({ v2: { benchBase: 'nope' }, oldMembers: [OM(14, 9)] });
+  assert.deepEqual(await seededOrder(h, V3()), [23, 18, 14]);
+  assert.ok(!h.logs.some((l) => /nope/.test(l)));
+});
+
+test('step 12 (S12-R6): a v2 task set (no version 3) never reads the old pool: today\'s rule', async () => {
+  const f = longFake({ oldMembers: [OM(14, 9), OM(17, 8)] });
+  assert.deepEqual(await seededOrder(f, SET()), [23, 18, 14]);
+  assert.ok(!f.calls.some((c) => c === `populationList:${OLD_BASE.slice(0, 4)}`));
+  const g = longFake({ oldMembers: [OM(14, 9), OM(17, 8)] });
+  assert.deepEqual(await seededOrder(g, { ...SET(), version: 2 }), [23, 18, 14]);
+  assert.ok(!g.calls.some((c) => c === `populationList:${OLD_BASE.slice(0, 4)}`));
+});
+
+test('step 12 (S12-R6): the cap branch seeds from the same targets', async () => {
+  // v17 (an old-pool member, refused) and v23 (not an old-pool member) have a train run here; the cap is crossed: v17 joins, v23 does not
+  const f = longFake({ oldMembers: [OM(17, 9), OM(14, 8), OM(18, 7)], usage: () => ({ weekSeconds: 0, oneOffSeconds: 181 * 60 }),
+    runs: [runRow({ id: 'b20261129080000-dddddd', v: 17, purpose: 'seed', solved: [] }), runRow({ id: 'b20261129080000-eeeeee', v: 23, purpose: 'seed', solved: [] }),
+      runRow({ id: 'b20261129080000-aaaaaa', v: 1, purpose: 'aa', solved: ['t148'] })] });
+  assert.equal(await oneOffStep(f.fx, V3()), 'done');
+  assert.deepEqual(f.popSets.map((p) => p.version).sort((a, b) => a - b), [1, 17]);
+});
+
+test('step 12 (S12-R6): the one-off cap is 180 engineer minutes: 170 continues, 181 ends', async () => {
+  assert.equal(POPULATION.oneOffEngineerMin, 180);
+  const at = (min: number) => fake({ active: V2, list: LIST, usage: () => ({ weekSeconds: 0, oneOffSeconds: min * 60 }) });
+  const f = at(170);
+  assert.equal(await oneOffStep(f.fx, SET()), 'ran', 'under the cap the A/A runs');
+  assert.deepEqual(f.benchStarts.map((b) => b.purpose), ['aa']);
+  const g = at(181);
+  assert.equal(await oneOffStep(g.fx, SET()), 'done');
+  assert.deepEqual(g.benchStarts, []);
+  assert.match(String(popLines(g.history).find((e) => e.outcome === 'ended')!.reason), /180/);
+});
+
+test('step 7: a stopped aa run does not count toward 180 but toward 240', async () => {
   // a stopped A/A run of 245 engineer minutes: the CLI counts it in weekSeconds, not in oneOffSeconds
   const stopped = runRow({ id: 'b20261129080000-eeeeee', v: 2, purpose: 'aa', state: 'stopped', seconds: 245 * 60, at: NOW - 2 * 86_400_000 });
   const f = fake({ active: V2, list: LIST, runs: [stopped] });
@@ -1848,8 +1947,8 @@ test('step 7: self-improve --now under the day cap runs one tick\'s self-improve
 });
 
 test('step 7 (4b review I1): the one-off ends at the cap with one A/A run → a rollback to a rowless version → a runner restart: the target joins at tick start, nobody else joins, the pool stays ≤ 5, one `ended` line', async () => {
-  const over = () => ({ weekSeconds: 0, oneOffSeconds: 151 * 60 });
-  const f = fake({ active: V2, list: LIST, usage: over, runs: [runRow({ id: 'b20261129080000-aaaaaa', v: 2, purpose: 'aa', seconds: 151 * 60, solved: ['t148'] }),
+  const over = () => ({ weekSeconds: 0, oneOffSeconds: 181 * 60 });
+  const f = fake({ active: V2, list: LIST, usage: over, runs: [runRow({ id: 'b20261129080000-aaaaaa', v: 2, purpose: 'aa', seconds: 181 * 60, solved: ['t148'] }),
     runRow({ id: 'b20261129070000-ssssss', v: 3, purpose: 'seed', solved: [] })] });
   assert.equal(await oneOffStep(f.fx, SET()), 'done');
   assert.deepEqual(f.popSets.map((p) => [p.version, p.inPool]), [[3, true], [2, true]]);
@@ -1908,8 +2007,8 @@ test('step 7 (4b review R-a): strategy propose --dry-run on a population image s
 
 test('step 7 (final review I1): the cap crossed by the last seed run → the next call runs the cap branch once: one `ended` line, the active joins, then done', async () => {
   let store: BenchRunRow[] = [];
-  // 100 minutes before v1's seed run, 151 after it (bench-usage's one-off total of done aa/seed runs)
-  const usage = () => ({ weekSeconds: 0, oneOffSeconds: store.some((r) => r.strategyVersion === 1 && r.purpose === 'seed' && r.state === 'done') ? 151 * 60 : 100 * 60 });
+  // 100 minutes before v1's seed run, 181 after it (bench-usage's one-off total of done aa/seed runs)
+  const usage = () => ({ weekSeconds: 0, oneOffSeconds: store.some((r) => r.strategyVersion === 1 && r.purpose === 'seed' && r.state === 'done') ? 181 * 60 : 100 * 60 });
   // the day's cycle is used (the cycle does not run after the one-off here)
   const history: HistoryEntry[] = [{ at: new Date(NOW - 600_000).toISOString(), event: 'self-improve', cycle: 's20261129095000', outcome: 'refused' }];
   const f = fake({ active: V2, list: LIST, margin: { margin: 2, flips: 0 }, members: [MEMBER(3)], usage, history, storeCached: true,
@@ -1917,7 +2016,7 @@ test('step 7 (final review I1): the cap crossed by the last seed run → the nex
   store = f.runs;
   assert.deepEqual(await popTick(f), { kind: 'self-improve', outcome: 'one-off', oneOff: 'ran' });
   assert.deepEqual(f.benchStarts.map((b) => `v${b.strategyVersion}:${b.split}:${b.purpose}`), ['v1:train:seed']);
-  assert.equal(usage().oneOffSeconds, 151 * 60, 'the last seed run crossed the cap');
+  assert.equal(usage().oneOffSeconds, 181 * 60, 'the last seed run crossed the cap');
   // the next tick: the cap branch runs once (the go-live active v2 joins with its merged A/A runs, one ended line), then done
   assert.equal(await popTick(f), null, 'the one-off is over; the day\'s cycle is used');
   const v2Joins = f.popSets.filter((p) => p.version === 2);

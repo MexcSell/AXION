@@ -38,7 +38,7 @@ export const POPULATION = {
   marginMax: 4,
   /** step 9: the default of `benchWeeklyMinutes` (limits.ts BENCH_WEEKLY_DEFAULT_MIN); the cycle and the re-judge use the setting */
   weeklyEngineerMin: 240,
-  oneOffEngineerMin: 150,
+  oneOffEngineerMin: 180,
   quotaCourtesyMs: DAY_MS,
   stoppedPerPurposePerDay: 2,
   /** how many neighbour texts the proposer gets */

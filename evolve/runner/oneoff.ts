@@ -2,12 +2,13 @@
 // base, one bench run per idle tick, before any population cycle:
 //   the active's two A/A runs (train, purpose `aa`) → the promotion margin M = nextMargin(flips) (`bench-margin`, raise-only) →
 //   seeding (purpose `seed`): a train run of every version in `strategy-list` that is not a candidate and not the active, at most 3:
-//   the versions that were ever active first (v1 always), then the refused ones, newest first within each (final review F2), each
+//   the versions that were ever active first (v1 always), then the refused ones, newest first within each (final review F2); on a
+//   version 3 task set (step 12, S12-R6) first the non-active members of the v2 base's pool, highest mean first (seedTargets); each
 //   joining the pool (`population-set`) → one holdout run of the active → the active joins the pool with
 //   its merged A/A result (the last write: the one-off work is over once the margin is set and the active is a pool member).
 // Completion is read from the mission CLI on every call (`bench-margin`, `population-list`, `bench-results`, `bench-cached`),
 // never from runner-history, so a restart continues with the next missing item and never repeats a completed one.
-// The one-off cap (S7-R17): over 150 engineer-minutes of completed `aa`/`seed` runs on the base (`bench-usage` oneOffSeconds), the
+// The one-off cap (S7-R17): over 180 engineer-minutes (step 12, S12-R6; 150 before) of completed `aa`/`seed` runs on the base (`bench-usage` oneOffSeconds), the
 // work ends as it is: one A/A run → its result is the active's, M = 3; none → the active's newest `done` train run, M = 3; versions
 // not yet seeded stay out. A stopped or failed one-off run counts toward the weekly budget instead (the CLI's bench-usage; step 9: benchWeeklyMinutes, 240 by default).
 // The cap branch runs once, also when the cap is crossed by the last seed run: it is over only once it joined the A/A's active
@@ -20,8 +21,8 @@
 
 import { budgetCheck, flips, FULL_PURPOSES, meanScore, mergeAA, membersOf, nextMargin, novelty, oneDecimal, outcomeOf, POPULATION, poolAggregates, quotaCourtesy, wordSet } from './population.ts';
 import type { MeanScore, Member, TaskOutcome } from './population.ts';
-import { APPROVE_WAITING, MISSION_CLAIMABLE, runBench } from './bench.ts';
-import type { BenchOutcome, BenchPurpose, BenchRunRow, BenchTaskSet } from './bench.ts';
+import { APPROVE_WAITING, MISSION_CLAIMABLE, parseTaskSet, runBench } from './bench.ts';
+import type { BenchOutcome, BenchPurpose, BenchRunRow, BenchTaskSet, CliStrategyRow } from './bench.ts';
 import type { HistoryEntry, RunnerEffects, WriteResult } from './loop.ts';
 import type { StrategyBench } from './selfimprove.ts';
 import { redactSecrets } from './gates.ts';
@@ -216,7 +217,7 @@ export function trainScoreOf(complete: BenchRunRow[], active: boolean): Score | 
  * runner-history), shared by oneOffStep and the tick's pre-join (popcycle.ts activeJoinsPool):
  *   the margin is set AND the pool has a row AND
  *   ( a version with two complete A/A runs on the base has a population row (the one-off joins the A/A's active last, S7-R13)
- *     OR the one-off ended at its cap (bench-usage's one-off total over 150 minutes, which never falls, S7-R17) and the cap branch
+ *     OR the one-off ended at its cap (bench-usage's one-off total over 180 minutes, which never falls, S7-R17) and the cap branch
  *        joined the A/A's active: a version with a complete A/A run on the base has a row, or the current active has one ).
  * Final review I1: the cap clause needs that row, not just any row: a cap crossed by the last seed run (the seeded versions have
  * rows, the A/A's active none yet) is not over, so the next call runs the cap branch once (the active joins, one `ended` line).
@@ -242,6 +243,33 @@ export async function oneOffOver(fx: RunnerEffects, set: BenchTaskSet, known: { 
   if (aaRow) return true;
   const active = known.active !== undefined ? known.active : (await fx.missions.strategyActive())?.version ?? null;
   return active !== null && rows.some((r) => r.version === active);
+}
+
+// ---- the seeding order (step 12, S12-R6) ----
+
+/** today's order: the versions that were ever active (any state but candidate and refused: the seed v1, retired ones) first, then the refused ones; newest first within each; never the active */
+const todaysOrder = (list: CliStrategyRow[], active: { version: number }): CliStrategyRow[] => {
+  const everActive = (x: { state: string }) => x.state !== 'candidate' && x.state !== 'refused';
+  return list.filter((s) => s.state !== 'candidate' && s.version !== active.version)
+    .sort((a, b) => Number(everActive(b)) - Number(everActive(a)) || b.version - a.version);
+};
+
+/**
+ * S12-R6: the versions the one-off seeds, at most 3. On a new base: first the non-active members of the old base's pool that are
+ * still listed (not candidates), by their mean solved count (else the first run's count) highest first, ties newest; fewer than
+ * 3 → the rest by today's rule (ever active, then refused, newest first), no repeats. `oldPool` null (no old base, or its read failed)
+ * → today's rule alone. Pure.
+ */
+export function seedTargets(list: CliStrategyRow[], active: { version: number }, oldPool: PopulationMember[] | null): CliStrategyRow[] {
+  const today = todaysOrder(list, active);
+  if (oldPool === null) return today.slice(0, 3);
+  const byVersion = new Map(today.map((s) => [s.version, s]));
+  const score = (m: PopulationMember) => m.meanSolved ?? m.trainSolved ?? -1;
+  const best = oldPool.filter((m) => m.inPool && byVersion.has(m.version))
+    .sort((a, b) => score(b) - score(a) || b.version - a.version)
+    .map((m) => byVersion.get(m.version)!);
+  const first = best.slice(0, 3);
+  return [...first, ...today.filter((s) => !first.includes(s))].slice(0, 3);
 }
 
 // ---- the one-off step ----
@@ -401,11 +429,23 @@ export async function oneOffStep(fx: RunnerEffects, set: BenchTaskSet): Promise<
     };
     let started = false;
     const onStart = () => { started = true; };
-    // final review F2: the versions that were ever active (any state but candidate and refused: the seed v1, retired ones) first, then
-    // the refused ones; newest first within each group; never the active; at most 3 (so v1 is always seeded, however many refusals)
-    const everActive = (x: { state: string }) => x.state !== 'candidate' && x.state !== 'refused';
-    const targets = list.filter((s) => s.state !== 'candidate' && s.version !== active.version)
-      .sort((a, b) => Number(everActive(b)) - Number(everActive(a)) || b.version - a.version).slice(0, 3);
+    // the versions to seed (S12-R6 on a version 3 task set: the old pool's best first; else, and when the old pool cannot be read,
+    // final review F2's rule); read once per call, and only when the seeding or the cap branch needs it
+    let targetsMemo: CliStrategyRow[] | null = null;
+    const seedList = async (): Promise<CliStrategyRow[]> => {
+      if (targetsMemo) return targetsMemo;
+      let oldPool: PopulationMember[] | null = null;
+      if (set.version === 3) {
+        // anti-gaming: a failed read says so in one fixed line, never an error text (it can name a task)
+        try {
+          const raw = await fx.benchTasksV2();
+          const oldBase = raw === null ? null : parseTaskSet(raw).benchBase;
+          if (oldBase === null || oldBase === base) quiet('old-pool', 'the old base\'s pool is not available; seeding by the usual rule');
+          else oldPool = await fx.missions.populationList({ benchBase: oldBase });
+        } catch { quiet('old-pool', 'the old base\'s pool could not be read; seeding by the usual rule'); }
+      }
+      return (targetsMemo = seedTargets(list, active, oldPool));
+    };
 
     // ---- the A/A's margin, once both runs exist (a failed write waits: never a third A/A run) ----
     if (margin.margin === null && aa.length >= 2 && !(await writeMargin(flips(perTaskOf(aa[0]), perTaskOf(aa[1]))))) return 'skipped';
@@ -413,7 +453,7 @@ export async function oneOffStep(fx: RunnerEffects, set: BenchTaskSet): Promise<
     // ---- the one-off cap (S7-R17): the work ends as it is ----
     if (over !== null) {
       if (margin.margin === null && !(await writeMargin(null))) return 'skipped';
-      for (const t of targets) {
+      for (const t of await seedList()) {
         if (has(t.version)) continue;
         const rs = await runsOf(t.version);
         if (rs.length > 0) await join(t.version, scoreOfRun(rs[0], 'seeded before the one-off cap'), meanOfRuns(t.version, rs), `one-off seeding: v${t.version}, its train run on this base`);
@@ -434,8 +474,8 @@ export async function oneOffStep(fx: RunnerEffects, set: BenchTaskSet): Promise<
       return 'ran';
     }
 
-    // ---- seeding: the train runs (ever active first, then refused; newest first in each; at most 3); a version with a complete train run here joins without a new run ----
-    for (const t of targets) {
+    // ---- seeding: the train runs (seedTargets: the old pool's best on a version 3 set, else ever active first, then refused; at most 3); a version with a complete train run here joins without a new run ----
+    for (const t of await seedList()) {
       if (has(t.version)) continue;
       const rs = await runsOf(t.version);
       if (rs.length > 0) {

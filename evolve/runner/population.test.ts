@@ -26,7 +26,7 @@ const near = (a: number, b: number, eps = 1e-9) => assert.ok(Math.abs(a - b) <= 
 test('the constants are the design\'s', () => {
   assert.deepEqual(POPULATION, {
     poolMax: 5, k: 3, lambda: 0.5, activeMinWeight: 0.10, nearDuplicate: 0.15, admitBehind: 2, admitNovelFitness: 0.5,
-    evictProtectMs: 3 * DAY, marginMin: 2, marginMax: 4, weeklyEngineerMin: 240, oneOffEngineerMin: 150, quotaCourtesyMs: DAY,
+    evictProtectMs: 3 * DAY, marginMin: 2, marginMax: 4, weeklyEngineerMin: 240, oneOffEngineerMin: 180, quotaCourtesyMs: DAY,
     stoppedPerPurposePerDay: 2, neighbours: 2, cycleReserveMin: 70, rejudgeReserveMin: 45, rejudgeCapMin: 60,
   });
 });
@@ -330,11 +330,11 @@ test('quotaCourtesy: a usage-limit error 23 h ago blocks, 25 h ago does not', ()
   assert.equal(quotaCourtesy([recent, old], now), 'usage limit reached (new)');
 });
 
-test('budgetCheck: the one-off cap of 150 minutes only (final review M6: no hard-coded weekly 240 branch)', () => {
+test('budgetCheck: the one-off cap of 180 minutes only (final review M6: no hard-coded weekly 240 branch)', () => {
   // the one-off work sits outside the weekly minutes (S7-R17) and has its own cap
-  assert.equal(budgetCheck({ oneOffSeconds: 149 * 60 }), null);
-  assert.equal(budgetCheck({ oneOffSeconds: 150 * 60 }), null);
-  assert.match(budgetCheck({ oneOffSeconds: 150 * 60 + 1 })!, /150/);
+  assert.equal(budgetCheck({ oneOffSeconds: 179 * 60 }), null);
+  assert.equal(budgetCheck({ oneOffSeconds: 180 * 60 }), null);
+  assert.match(budgetCheck({ oneOffSeconds: 180 * 60 + 1 })!, /180/);
   // a week far over 240 minutes is not this check's business (the weekly budget is the setting, limits.ts)
   const usage = { weekSeconds: 9999 * 60, oneOffSeconds: 0 };
   assert.equal(budgetCheck(usage), null);
