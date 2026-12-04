@@ -26,12 +26,20 @@ export function TaskForecast({ taskId, rv, canceled }: { taskId: string; rv: Rev
 
   if (!led.data && !led.error) return <div data-forecast="loading">{head}<LiveStatus className="dim" style={{ fontSize: 12.5 }}>Reading your forecasts…</LiveStatus></div>;
   if (!led.data) return <div data-forecast="error">{head}<div className="oa-banner" role="alert"><ShieldAlert size={15} /><span>Your forecasts were not loaded: {led.error}</span><button className="btn sm" onClick={led.retry}>Retry</button></div></div>;
+  // a failed refresh keeps the earlier ledger / reviews on screen (useLedger, useTaskReviews): say they may be out of date, with Retry
+  const stale = (
+    <>
+      {led.error && <div className="oa-banner" role="alert" data-forecast-stale style={{ marginBottom: 6 }}><ShieldAlert size={15} /><span>Your forecasts may be out of date: {led.error}</span><button className="btn sm" onClick={led.retry}>Retry</button></div>}
+      {rv.data && rv.error && <div className="oa-banner" role="alert" data-forecast-reviews-stale style={{ marginBottom: 6 }}><ShieldAlert size={15} /><span>Reviews may be out of date: {rv.error}</span><button className="btn sm" onClick={rv.retry}>Retry</button></div>}
+    </>
+  );
+  const top = <>{head}{stale}</>;
 
   if (mine) {
     const st = mine.state;
     return (
       <div data-forecast={st}>
-        {head}
+        {top}
         <motion.div className="fc-box" data-forecast-state={st} initial={{ opacity: 0, y: 4 }} animate={{ opacity: 1, y: 0 }}>
           <div className="row wrap" style={{ gap: 8 }}>
             <Lock size={13} aria-hidden />
@@ -55,11 +63,11 @@ export function TaskForecast({ taskId, rv, canceled }: { taskId: string; rv: Rev
       </div>
     );
   }
-  if (reviewed) return <div data-forecast="closed">{head}<span className="dim" style={{ fontSize: 12.5 }}>You made no forecast before the first review, so there is nothing to score. A forecast can only be made before it.</span></div>;
-  if (canceled) return <div data-forecast="closed">{head}<span className="dim" style={{ fontSize: 12.5 }}>This task was canceled, so it takes no new forecast.</span></div>;
+  if (reviewed) return <div data-forecast="closed">{top}<span className="dim" style={{ fontSize: 12.5 }}>You made no forecast before the first review, so there is nothing to score. A forecast can only be made before it.</span></div>;
+  if (canceled) return <div data-forecast="closed">{top}<span className="dim" style={{ fontSize: 12.5 }}>This task was canceled, so it takes no new forecast.</span></div>;
   // the control stays hidden until the reviews load: whether a forecast is still allowed depends on them
-  if (!rv.data && rv.error) return <div data-forecast="reviews-error">{head}<div className="oa-banner" role="alert"><ShieldAlert size={15} /><span>Reviews not loaded: {rv.error}</span><button className="btn sm" onClick={rv.retry}>Retry</button></div></div>;
-  if (!rv.data) return <div data-forecast="wait">{head}<LiveStatus className="dim" style={{ fontSize: 12.5 }}>Reading the reviews…</LiveStatus></div>;
+  if (!rv.data && rv.error) return <div data-forecast="reviews-error">{top}<div className="oa-banner" role="alert"><ShieldAlert size={15} /><span>Reviews not loaded: {rv.error}</span><button className="btn sm" onClick={rv.retry}>Retry</button></div></div>;
+  if (!rv.data) return <div data-forecast="wait">{top}<LiveStatus className="dim" style={{ fontSize: 12.5 }}>Reading the reviews…</LiveStatus></div>;
 
   const submit = async () => {
     if (busy || pct === null) return;
@@ -73,7 +81,7 @@ export function TaskForecast({ taskId, rv, canceled }: { taskId: string; rv: Rev
   const settle = () => { if (pct !== null) setDraft(String(pct)); };
   return (
     <div data-forecast="form">
-      {head}
+      {top}
       <div className="fc-box" data-forecast-state="new">
         <span style={{ fontSize: 12.5 }}>How likely is it that the first review of this task is <b>accepted</b>?</span>
         <div className="fc-slider">
