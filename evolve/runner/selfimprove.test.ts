@@ -2085,6 +2085,18 @@ test('S12-R5: a population tick on tasks.json v3 with tasks-v1.json and tasks-v2
     const out = JSON.stringify([f.logs, f.history]);
     for (const x of ['t300', 'data-x-y', 'not valid JSON', 'checkNames']) assert.ok(!out.includes(x), `${name}: ${x} in a log or line`);
   }
+  // fix round 1: a torn or unusable tasks.json: the tick's "not started" log is a fixed text (never the parse error), nothing runs
+  for (const benchTasks of [async () => { throw new Error('Unexpected token \'d\', "{"tasks": data-x-y t300}" is not valid JSON'); },
+    async () => ({ benchBase: BASE, version: 3, tasks: [{ id: 't300', missions: ['M-300'] }] })]) {
+    const f = fake({ active: V2, list: LIST });
+    f.popImage();
+    (f.fx as unknown as { benchTasks: () => Promise<unknown> }).benchTasks = benchTasks;
+    assert.equal(await popTick(f), null);
+    assert.deepEqual(f.benchStarts, []);
+    assert.ok(f.logs.includes('self-improve: not started (no usable task set (tasks.json cannot be read or parsed))'), f.logs.join('\n'));
+    const out = JSON.stringify([f.logs, f.history]);
+    for (const x of ['t300', 'data-x-y', 'not valid JSON']) assert.ok(!out.includes(x), x);
+  }
   // a v2 set with a torn or unusable tasks-v1.json fails closed in the tick too (it parses what it reads)
   const v1bad = fake({ active: V2, list: LIST, v1: { benchBase: 'nope' } });
   assert.deepEqual(await popTick(v1bad), { kind: 'self-improve', outcome: 'skipped', reason: REASON });

@@ -175,6 +175,12 @@ export function parseTaskSet(v: unknown): BenchTaskSet {
   return { benchBase: v.benchBase as string, built: isStr(v.built) ? v.built : '', tasks, skipped, dropTests: [...(drop as string[])], ...(v.version === 2 || v.version === 3 ? { version: v.version } : {}) };
 }
 
+/**
+ * S12-R5: the error text when tasks.json cannot be read or parsed: a fixed text (a parse error can quote a task id, a check name or
+ * the file's content); the bench and the self-improvement cycle share it
+ */
+export const TASK_SET_UNUSABLE = 'no usable task set (tasks.json cannot be read or parsed)';
+
 /** S12-R1: the one fixed line the engineer gets before the check's names (each in backticks, joined by ", ", ending with ".") */
 export const CHECK_NAMES_LINE = 'Use these exact names: ';
 
@@ -378,7 +384,7 @@ async function benchRun(fx: RunnerEffects, o: BenchRunOptions): Promise<BenchOut
   if (secrets.length === 0) return { kind: 'error', text: 'the runner could not read its secrets (secrets/*.env); no bench without redaction' };
   const red = (s: string) => capGuidance(s, secrets);
   let set: BenchTaskSet;
-  try { set = parseTaskSet(await fx.benchTasks()); } catch (e) { return { kind: 'error', text: `no usable task set: ${red(msg(e)).slice(0, 300)}` }; }
+  try { set = parseTaskSet(await fx.benchTasks()); } catch { return { kind: 'error', text: TASK_SET_UNUSABLE }; }
   let tasks = set.tasks.filter((t) => t.split === o.split);
   const drop = benchDropList(set);
   if (tasks.length === 0) return { kind: 'error', text: `the task set has no ${o.split} task` };

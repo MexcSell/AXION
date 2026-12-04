@@ -7,7 +7,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
-import { APPROVE_WAITING, benchStopReason, CHECK_NAMES_LINE, closeLeftoverBenchRuns, judgeArgs, MANUAL_BENCH_PER_DAY, missionText, MISSION_CLAIMABLE, parseTaskSet, runBench } from './bench.ts';
+import { APPROVE_WAITING, benchStopReason, CHECK_NAMES_LINE, TASK_SET_UNUSABLE, closeLeftoverBenchRuns, judgeArgs, MANUAL_BENCH_PER_DAY, missionText, MISSION_CLAIMABLE, parseTaskSet, runBench } from './bench.ts';
 import { HANG_GUARD_MS } from './limits.ts';
 import { parseTestEnd } from './proof.ts';
 import type { BenchTask, GuardTestAnswer } from './bench.ts';
@@ -553,6 +553,22 @@ test('step 12 (S12-R5): parseTaskSet accepts version 3 and keeps a task\'s check
   // the error never echoes the names
   assert.throws(() => parseTaskSet({ benchBase: BASE, version: 3, tasks: [{ ...task('t1'), checkNames: ['data-secret-name', ''] }] }), (e: Error) => !e.message.includes('data-secret-name'));
   assert.throws(() => parseTaskSet({ benchBase: BASE, version: 4, tasks: [task('t1')] }), /version/);
+});
+
+test('step 12 (S12-R5, fix round 1): a torn or unusable tasks.json ends the bench error with a fixed text: no parse error, no planted id or name', async () => {
+  assert.equal(TASK_SET_UNUSABLE, 'no usable task set (tasks.json cannot be read or parsed)');
+  const torn = async () => { throw new Error('Unexpected token \'d\', "{"tasks": data-x-y t300}" is not valid JSON'); };
+  const unusable = async () => ({ benchBase: BASE, version: 3, tasks: [{ id: 't300', missions: ['M-300'] }] });
+  for (const benchTasks of [torn, unusable]) {
+    const f = fakeBench();
+    const logs: string[] = [];
+    Object.assign(f.fx, { benchTasks, log: (m: string) => logs.push(m) });
+    const r = await runBench(f.fx, { strategy: STRATEGY, split: 'train', purpose: 'cycle' });
+    assert.deepEqual(r, { kind: 'error', text: TASK_SET_UNUSABLE });
+    assert.ok(!f.calls.some((c) => c.cmd === 'bench-start'));
+    const out = JSON.stringify([r, logs, f.history]);
+    for (const x of ['t300', 'data-x-y', 'not valid JSON']) assert.ok(!out.includes(x), x);
+  }
 });
 
 test('step 12 (S12-R1): missionText is the request, then the one fixed line with each name in backticks when the task has names', () => {

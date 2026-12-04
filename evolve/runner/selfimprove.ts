@@ -20,7 +20,7 @@ import { BENCH_CYCLES_CEILING, SELF_IMPROVE_WALL_MS, underLimit, weeklyBudgetMin
 import type { DbSettings, Limits } from './limits.ts';
 import { stopReason, storable } from './loop.ts';
 import type { CliConfig, HistoryEntry, Refusal, RunnerEffects, WriteResult } from './loop.ts';
-import { benchDropList, benchStopReason, parseTaskSet, runBench } from './bench.ts';
+import { benchDropList, benchStopReason, parseTaskSet, runBench, TASK_SET_UNUSABLE } from './bench.ts';
 import type { BenchDeadline, BenchOutcome, BenchPurpose, BenchSplit, BenchTaskSet, CliStrategyRow } from './bench.ts';
 import { capGuidance, STRATEGY_HEADER } from './strategy.ts';
 import type { Strategy } from './strategy.ts';
@@ -672,7 +672,8 @@ export const TASK_SET_SKIP_REASON = 'the task set is not v2 or v3, or an older t
  * S12-R5: a cycle's reasons when a task set file cannot be used: fixed texts (a parse error can quote a task id, a check name or the
  * file's content, never a reason's)
  */
-export const TASK_SET_UNUSABLE_REASON = 'no usable task set (tasks.json cannot be read or parsed)';
+// a re-export (a live binding: bench.ts may finish loading after this module through the import cycle)
+export { TASK_SET_UNUSABLE as TASK_SET_UNUSABLE_REASON } from './bench.ts';
 export const V1_UNUSABLE_REASON = 'no usable v1 task set (tasks-v1.json cannot be read or parsed)';
 export const V2_UNUSABLE_REASON = 'no usable v2 task set (tasks-v2.json cannot be read or parsed)';
 /** S12-R5: a v3 set's cycle when an old file is missing, or holds another version than its own (tasks-v2.json 2, tasks-v1.json 1) */
@@ -742,7 +743,11 @@ async function populationTick(fx: RunnerEffects, st: DbSettings, perDay: number 
   try {
     // step 9 (S9-R3): a weekly budget that cannot be read starts nothing (a ConfigError: fail closed, never "no limit")
     weeklyMin = weeklyBudgetMin(st);
-    set = parseTaskSet(await fx.benchTasks());
+    // S12-R5: a torn or unusable tasks.json is logged with a fixed text (its parse error can quote the file)
+    try { set = parseTaskSet(await fx.benchTasks()); } catch {
+      onceADay(fx, 'population-not-started', `self-improve: not started (${TASK_SET_UNUSABLE})`);
+      return null;
+    }
     // final review F4: fail closed: the population runs only on the rebuilt v2 set with the v1 set kept beside it (S7-R9, S7-R14),
     // or (step 12, S12-R5) on the v3 set with the v2 and v1 sets kept beside it; otherwise no one-off, no pre-join and no cycle: one
     // `skipped` line per UTC day
@@ -896,7 +901,7 @@ async function runCycle(fx: RunnerEffects, o: { dryRun: boolean; population?: bo
     if (secrets.length === 0) return await end('error', 'the secrets (secrets/*.env) cannot be read; no proposer call without redaction');
     // ---- the task set: what must never reach the proposer, and the bench base ----
     let set: BenchTaskSet;
-    try { set = parseTaskSet(await fx.benchTasks()); } catch { return await end('error', TASK_SET_UNUSABLE_REASON); }
+    try { set = parseTaskSet(await fx.benchTasks()); } catch { return await end('error', TASK_SET_UNUSABLE); }
     // step 7 (S7-R9): the v1 task set (tasks-v1.json) stays out of the proposer's sight too; a file that is there and unusable fails closed
     let v1: BenchTaskSet | null = null;
     try {
