@@ -2327,7 +2327,7 @@ const subsetRun = (o: { id: string; v: number; tasks: string[]; solved: string[]
 };
 /** v1's first run as its seed row names it (the bench's runIds start with it) */
 const RJ_V1_SEED = 'b20261128110000-ssssv1';
-/** RJ_RUNS with v1's seed solving t201..t205 (d1 3; its subset t202..t205): a run 2 solving t202..t204 is 4.5 over 2, the run-2 pass bar */
+/** RJ_RUNS with v1's seed solving T(1..5) (d1 3; its subset T(2..5)): a run 2 solving T(2..4) is 4.5 over 2, the run-2 pass bar */
 const RJ_RUNS_SEED5 = (): BenchRunRow[] => RJ_RUNS().map((r) => (r.id === RJ_V1_SEED ? popRun({ id: r.id, v: 1, purpose: 'seed', solved: T(1, 2, 3, 4, 5), at: NOW - 2 * DAY + 3 * 3_600_000 }) : r));
 const RJ_SEEDED5 = { 1: T(1, 2, 3, 4, 5), 3: T(1, 2, 3) };
 /** the re-judge on RJ_RUNS: member v solves `member[v][n - 1]` in the n-th bench run of it started here (a holdout run counts too),
@@ -2749,8 +2749,8 @@ test('step 8: active_changed at the write writes nothing; the next tick judges a
   const r = f.rejudges.at(-1)!;
   assert.deepEqual([r.version, r.outcome, r.againstVersion, r.bench.runs, r.bench.againstMean], [1, 'refused', 3, 3, 3]);
   assert.equal(r.reason, `re-judged: refused: mean 4.0 over 3 runs vs the active's 3.0 over 1 (${P3} needed to pass)`);
-  // final fix wave T5-1: the resume WITH a run against the changed active. v1's seed solves t201..t205 (d1 3); its bench runs here:
-  // run 2 (t202..t204 of its subset t202..t205: 4.5 over 2, d 2.5 → pass), its holdout, then run 3 (nothing solved)
+  // final fix wave T5-1: the resume WITH a run against the changed active. v1's seed solves T(1..5) (d1 3); its bench runs here:
+  // run 2 (T(2..4) of its subset T(2..5): 4.5 over 2, d 2.5 → pass), its holdout, then run 3 (nothing solved)
   refusal = 'active_changed';
   const g = rjFake({ 1: [T(2, 3, 4), [], []] }, { runs: RJ_RUNS_SEED5(), seeded: RJ_SEEDED5, rejudge: () => (refusal ? { ok: false as const, refusal: { error: refusal } } : undefined) });
   assert.deepEqual(await popTick(g), { kind: 'self-improve', outcome: 'rejudge', rejudge: 'skipped' });
