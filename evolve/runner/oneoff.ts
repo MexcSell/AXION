@@ -247,6 +247,9 @@ export async function oneOffOver(fx: RunnerEffects, set: BenchTaskSet, known: { 
 
 // ---- the seeding order (step 12, S12-R6) ----
 
+/** the one-off seeds at most this many versions */
+const SEED_MAX = 3;
+
 /** today's order: the versions that were ever active (any state but candidate and refused: the seed v1, retired ones) first, then the refused ones; newest first within each; never the active */
 const todaysOrder = (list: CliStrategyRow[], active: { version: number }): CliStrategyRow[] => {
   const everActive = (x: { state: string }) => x.state !== 'candidate' && x.state !== 'refused';
@@ -262,14 +265,14 @@ const todaysOrder = (list: CliStrategyRow[], active: { version: number }): CliSt
  */
 export function seedTargets(list: CliStrategyRow[], active: { version: number }, oldPool: PopulationMember[] | null): CliStrategyRow[] {
   const today = todaysOrder(list, active);
-  if (oldPool === null) return today.slice(0, 3);
+  if (oldPool === null) return today.slice(0, SEED_MAX);
   const byVersion = new Map(today.map((s) => [s.version, s]));
   const score = (m: PopulationMember) => m.meanSolved ?? m.trainSolved ?? -1;
   const best = oldPool.filter((m) => m.inPool && byVersion.has(m.version))
     .sort((a, b) => score(b) - score(a) || b.version - a.version)
     .map((m) => byVersion.get(m.version)!);
-  const first = best.slice(0, 3);
-  return [...first, ...today.filter((s) => !first.includes(s))].slice(0, 3);
+  const first = best.slice(0, SEED_MAX);
+  return [...first, ...today.filter((s) => !first.includes(s))].slice(0, SEED_MAX);
 }
 
 // ---- the one-off step ----
@@ -447,6 +450,10 @@ export async function oneOffStep(fx: RunnerEffects, set: BenchTaskSet): Promise<
       return (targetsMemo = seedTargets(list, active, oldPool));
     };
 
+    // the target list can differ between ticks (the old pool's read can succeed on one and fail on the next), so the "at most 3" is
+    // also kept from the pool itself: no more seeds once the base holds 3 non-active members
+    const seedsFull = (): boolean => members.filter((m) => m.inPool && m.version !== active.version).length >= SEED_MAX;
+
     // ---- the A/A's margin, once both runs exist (a failed write waits: never a third A/A run) ----
     if (margin.margin === null && aa.length >= 2 && !(await writeMargin(flips(perTaskOf(aa[0]), perTaskOf(aa[1]))))) return 'skipped';
 
@@ -455,6 +462,7 @@ export async function oneOffStep(fx: RunnerEffects, set: BenchTaskSet): Promise<
       if (margin.margin === null && !(await writeMargin(null))) return 'skipped';
       for (const t of await seedList()) {
         if (has(t.version)) continue;
+        if (seedsFull()) break;
         const rs = await runsOf(t.version);
         if (rs.length > 0) await join(t.version, scoreOfRun(rs[0], 'seeded before the one-off cap'), meanOfRuns(t.version, rs), `one-off seeding: v${t.version}, its train run on this base`);
       }
@@ -477,6 +485,7 @@ export async function oneOffStep(fx: RunnerEffects, set: BenchTaskSet): Promise<
     // ---- seeding: the train runs (seedTargets: the old pool's best on a version 3 set, else ever active first, then refused; at most 3); a version with a complete train run here joins without a new run ----
     for (const t of await seedList()) {
       if (has(t.version)) continue;
+      if (seedsFull()) break;
       const rs = await runsOf(t.version);
       if (rs.length > 0) {
         if (!(await join(t.version, scoreOfRun(rs[0], 'its train run'), meanOfRuns(t.version, rs), `one-off seeding: v${t.version}, its train run on this base`))) return 'skipped';

@@ -118,7 +118,7 @@ type Plan = {
   /** population-list's rows on BASE */
   members?: PopulationMember[];
   /** step 12 (S12-R6): population-list's rows on any other base (the v2 base's pool); 'throws': the read fails */
-  oldMembers?: PopulationMember[] | 'throws';
+  oldMembers?: PopulationMember[] | 'throws' | 'throws-after-first';
   /** bench-margin's stored value */
   margin?: { margin: number | null; flips: number };
   /** bench-usage's answer instead of the one computed from the run store (step 8: rejudgeSeconds from the store when left out) */
@@ -142,6 +142,7 @@ type Plan = {
 function fake(plan: Plan = {}) {
   let popImage = plan.popImage === true;
   let v2Reads = 0;
+  let oldReads = 0;
   const history: HistoryEntry[] = [...(plan.history ?? [])];
   const calls: string[] = [];
   const decides: { version: number; state: string; reason: string; bench: StrategyBench | null }[] = [];
@@ -242,8 +243,9 @@ function fake(plan: Plan = {}) {
     async populationList(q: { benchBase: string }) {
       if (q.benchBase !== BASE) {
         calls.push(`populationList:${q.benchBase.slice(0, 4)}`);
-        if (plan.oldMembers === 'throws') throw new Error('population-list failed: t999 api-secret-check.mjs');
-        return (plan.oldMembers ?? []).map((m) => ({ ...m }));
+        oldReads++;
+        if (plan.oldMembers === 'throws' || (plan.oldMembers === 'throws-after-first' && oldReads > 1)) throw new Error('population-list failed: t999 api-secret-check.mjs');
+        return (Array.isArray(plan.oldMembers) ? plan.oldMembers : plan.oldMembers === 'throws-after-first' ? [OM(14, 9), OM(17, 8), OM(18, 7)] : []).map((m) => ({ ...m }));
       }
       calls.push('populationList'); return members.map((m) => ({ ...m }));
     },
@@ -1200,6 +1202,22 @@ test('step 12 (S12-R6): a failed or missing old-pool read falls back to today\'s
   const h = longFake({ v2: { benchBase: 'nope' }, oldMembers: [OM(14, 9)] });
   assert.deepEqual(await seededOrder(h, V3()), [23, 18, 14]);
   assert.ok(!h.logs.some((l) => /nope/.test(l)));
+});
+
+test('step 12 (S12-R6): the old-pool read succeeding on one call and failing on the next never seeds more than 3 non-active versions (either order)', async () => {
+  // first call: the old pool's 14, 17, 18 (read ok); later calls: the read fails (today's rule: 23, 18, 14) -> 3 seeds in total, never 4+
+  const f = longFake({ oldMembers: 'throws-after-first' });
+  await seededOrder(f, V3(), 8);
+  assert.equal(f.members.filter((m) => m.inPool && m.version !== 1).length, 3, JSON.stringify(f.members.map((m) => m.version)));
+  assert.equal(new Set(f.benchStarts.filter((b) => b.purpose === 'seed' && b.split === 'train').map((b) => b.strategyVersion)).size, 3);
+  // the reverse: the first call falls back (23 seeded), then the old pool is readable (v14, v17, v18 by mean): 3 in all
+  const g = longFake({ oldMembers: [OM(14, 9), OM(17, 8), OM(18, 7)] });
+  const gm = g.fx.missions as unknown as { populationList: (q: { benchBase: string }) => Promise<PopulationMember[]> };
+  const read = gm.populationList;
+  let n = 0;
+  gm.populationList = async (q) => { if (q.benchBase !== BASE && n++ === 0) throw new Error('boom'); return read(q); };
+  await seededOrder(g, V3(), 8);
+  assert.equal(g.members.filter((m) => m.inPool && m.version !== 1).length, 3, JSON.stringify(g.members.map((m) => m.version)));
 });
 
 test('step 12 (S12-R6): a v2 task set (no version 3) never reads the old pool: today\'s rule', async () => {
