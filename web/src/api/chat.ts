@@ -34,6 +34,8 @@ export interface ChannelState {
   error?: string; failures?: number;
   /** the last older-page load failed (cleared on retry and on success): shown with a Retry, never as "no more history" */
   olderError?: string;
+  /** the last re-read of the loaded messages failed (cleared when one succeeds): the messages stay, shown as possibly out of date */
+  staleError?: string;
   /** my own posts whose POST answer has not arrived: their event copies wait here */
   mine?: Message[];
 }
@@ -165,20 +167,30 @@ export async function refreshLoadedChannels() {
   if (wantList) void loadChannels();
   for (const [id, c] of Object.entries(useChannels.getState().by)) {
     if (!c.messages) { if (c.error) void openChannel(id, true); continue; }
-    const path = channelPath(id, meId);
-    if (!path) continue;
-    try {
-      const r = await api<Page>('GET', `${path}/messages?limit=${PAGE}&mark=0`); // a background re-read never marks the channel read
-      patchCh(id, (x) => {
-        const page = r.messages.map(toMsg);
-        const loaded = x.messages ?? [];
-        const oldest = page.reduce((s, m) => Math.min(s, bySeq(m)), Number.MAX_SAFE_INTEGER);
-        const newest = loaded.reduce((s, m) => Math.max(s, bySeq(m)), 0);
-        // more arrived than one page holds: restart from the fresh page (scrolling up fills the rest), never a hole in the middle
-        if (r.hasMore && page.length && oldest > newest + 1) return { ...x, messages: upsert(page, loaded.filter((m) => m.pending)), hasMore: r.hasMore, nextBefore: r.nextBefore };
-        return { ...x, messages: upsert(loaded, page) };
-      });
-    } catch { /* the next reconnect tries again */ }
+    await rereadChannel(id);
+  }
+}
+
+/**
+ * Read a loaded channel's newest page again (a reconnect, or Retry on its "may be out of date" note). A failure keeps the
+ * messages and records staleError; a success clears it.
+ */
+export async function rereadChannel(id: string) {
+  const path = channelPath(id, meId);
+  if (!path || !useChannels.getState().by[id]?.messages) return;
+  try {
+    const r = await api<Page>('GET', `${path}/messages?limit=${PAGE}&mark=0`); // a background re-read never marks the channel read
+    patchCh(id, (x) => {
+      const page = r.messages.map(toMsg);
+      const loaded = x.messages ?? [];
+      const oldest = page.reduce((s, m) => Math.min(s, bySeq(m)), Number.MAX_SAFE_INTEGER);
+      const newest = loaded.reduce((s, m) => Math.max(s, bySeq(m)), 0);
+      // more arrived than one page holds: restart from the fresh page (scrolling up fills the rest), never a hole in the middle
+      if (r.hasMore && page.length && oldest > newest + 1) return { ...x, messages: upsert(page, loaded.filter((m) => m.pending)), hasMore: r.hasMore, nextBefore: r.nextBefore, staleError: undefined };
+      return { ...x, messages: upsert(loaded, page), staleError: undefined };
+    });
+  } catch (e) {
+    patchCh(id, (x) => ({ ...x, staleError: msgOf(e) })); // the messages stay; the note offers Retry, and the next reconnect tries again
   }
 }
 

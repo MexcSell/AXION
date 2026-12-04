@@ -19,6 +19,7 @@ import { useLive } from './live';
 import { clock, cx } from '@/lib/format';
 import { ChatThreadView, ChatComposer } from '@/features/chat/ChatView';
 import { useMe } from '@/store/auth';
+import { usePartStale } from './PartStatus';
 
 type Relation = 'superior' | 'subordinate' | 'peer' | 'owner';
 interface Counterpart { id: string; relation: Relation; }
@@ -68,6 +69,8 @@ export function Messenger({ mission, agentId, layout = 'narrow', onCounterpartCh
   useEffect(() => { if (isApi() && !picked.current && !(initialCounterpart && cps.some((c) => c.id === initialCounterpart))) setCp(first); }, [first]); // eslint-disable-line react-hooks/exhaustive-deps
   const choose = (id: string) => { picked.current = true; setCp(id); onCounterpartChange?.(id); };
   const [cpW, setCpW, resetCpW] = usePaneWidth('conv.partners', 270);
+  // api mode: the threads loaded before but a later reload failed — the kept conversation stays, with this note and Retry
+  const stale = usePartStale(mission.id, 'threads', 'the conversations');
   if (!a) return null;
 
   const directory = (
@@ -98,6 +101,7 @@ export function Messenger({ mission, agentId, layout = 'narrow', onCounterpartCh
           </AnimatePresence>
         </div>
       ) : null}
+      {stale}
       <div className={cx('msg-main', layout)}>
         {layout === 'wide' && <>
           <div className="cp-col" style={{ ['--cp-w' as string]: `${cpW}px` }}><div className="section-label" style={{ padding: '4px 8px 8px' }}>Conversation partners</div>{directory}</div>

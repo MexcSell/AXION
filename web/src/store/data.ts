@@ -19,6 +19,8 @@ interface DataState {
   loaded: boolean;
   /** Why the last snapshot load failed ('' = it did not fail); cleared by the next successful load. */
   loadError: string;
+  /** Why the last live re-read of the notifications failed ('' = none since a read succeeded); the list shown is kept. */
+  noticesError: string;
   approvalDecisions: Record<string, 'approved' | 'denied'>;
   readNotifications: Record<string, true>;
   lastEventAt: number;
@@ -42,6 +44,7 @@ export const useData = create<DataState>((set) => ({
   connection: 'off',
   loaded: false,
   loadError: '',
+  noticesError: '',
   approvalDecisions: {},
   readNotifications: {},
   lastEventAt: Date.now(),
@@ -94,6 +97,20 @@ let snapGen = 0;
 // Same idea for the approvals and notifications lists: only the newest request (refresh or snapshot) may save its answer.
 let approvalsGen = 0;
 let noticesGen = 0;
+// The stale notice line: a failed refreshNotices records it unless a read started after it already succeeded;
+// a successful read (refresh or snapshot) clears it unless it started before the failed one. Whether the failed
+// or successful read was the newest one does not matter (another read failing too must not hide the error).
+let noticesOkGen = 0;
+let noticesErrGen = 0;
+const noticesOk = (g: number) => {
+  if (g > noticesOkGen) noticesOkGen = g;
+  if (g > noticesErrGen && useData.getState().noticesError) useData.setState({ noticesError: '' });
+};
+const noticesFailed = (g: number, e: unknown) => {
+  if (g <= noticesOkGen) return; // a later read already succeeded
+  if (g > noticesErrGen) noticesErrGen = g;
+  useData.setState({ noticesError: failMsg(e) });
+};
 type Synced = Mission & { syncVersion?: number };
 const put = (m: Mission) => useData.setState((s) => {
   const i = s.missions.findIndex((x) => x.id === m.id);
@@ -132,6 +149,7 @@ export async function loadSnapshot() {
     if (mine === snapGen) useData.setState({ loadError: e instanceof ApiFailure ? e.message : 'Something went wrong. Try again.' });
     throw e;
   });
+  noticesOk(ntGen); // the notifications were read: the list is no longer stale
   if (mine !== snapGen) return; // a newer snapshot was started meanwhile
   useData.setState((s) => ({
     missions: ms.missions.filter(m => !m.demo), loaded: true, loadError: '', lastEventAt: Date.now(),
@@ -178,11 +196,14 @@ async function acknowledge(ids: string[]) {
 }
 export async function refreshNotices() {
   const mine = ++noticesGen;
-  const nt = await api<{ notifications: Notice[]; read: string[] }>('GET', '/notifications');
+  let nt: { notifications: Notice[]; read: string[] };
+  try { nt = await api<{ notifications: Notice[]; read: string[] }>('GET', '/notifications'); }
+  catch (e) { noticesFailed(mine, e); throw e; } // the list shown is kept; the Inbox says it may be out of date
+  noticesOk(mine);
   if (mine !== noticesGen) return; // a newer refresh or snapshot was started meanwhile
   useData.setState((s) => ({ serverNotices: nt.notifications, readNotifications: { ...s.readNotifications, ...Object.fromEntries(nt.read.map((i) => [i, true as const])) } }));
 }
-export function clearServerData() { useData.setState({ missions: [], approvals: [], serverNotices: [], approvalDecisions: {}, readNotifications: {}, loaded: false, loadError: '', connection: 'off' }); }
+export function clearServerData() { noticesOkGen = noticesErrGen = ++noticesGen; useData.setState({ missions: [], approvals: [], serverNotices: [], approvalDecisions: {}, readNotifications: {}, loaded: false, loadError: '', noticesError: '', connection: 'off' }); }
 
 async function uploadMissionFiles(files: { name: string; blob?: Blob }[]) {
   const ids: string[] = [];

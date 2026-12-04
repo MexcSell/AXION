@@ -37,14 +37,19 @@ export function useModelsSection(active = true) {
 }
 
 function ModelView({ cloud, playground, openProviders }: { cloud: CloudModelsRead; playground: boolean; openProviders: () => void }) {
-  if (cloud.error) return <div role="alert" className="subpanel warn" data-cloud-models-error>{cloud.error} <button type="button" className="btn sm" data-cloud-models-retry onClick={cloud.refresh}>Retry</button></div>;
+  if (cloud.error && !cloud.data) return <div role="alert" className="subpanel warn" data-cloud-models-error>{cloud.error} <button type="button" className="btn sm" data-cloud-models-retry onClick={cloud.refresh}>Retry</button></div>;
   if (!cloud.data) return <div className="subpanel dim" role="status">Loading configured models…</div>;
   const { data } = cloud;
-  if (!data.models.length) return <div data-testid="live-cloud-none"><EmptyState icon={Cloud} title="No configured models" body="Configure a Claude token slot on the server and restart the API to add a model." /></div>;
-  if (playground) return <Playground data={data} refresh={cloud.refresh} openProviders={openProviders} />;
-  return <div className="grid g-2" data-testid="live-cloud-models">
+  // A failed reload keeps the last good list (useCloudModels keeps data on error): show it, marked as possibly out of date.
+  const stale = cloud.error ? <div role="alert" className="subpanel warn" data-cloud-models-stale style={{ marginBottom: 12 }}>
+    Models not reloaded: {cloud.error.replace(/\.\s*$/, '')}. The models shown may be out of date.{' '}
+    <button type="button" className="btn sm" data-cloud-models-retry onClick={cloud.refresh}>Retry</button>
+  </div> : null;
+  if (!data.models.length) return <>{stale}<div data-testid="live-cloud-none"><EmptyState icon={Cloud} title="No configured models" body="Configure a Claude token slot on the server and restart the API to add a model." /></div></>;
+  if (playground) return <>{stale}<Playground data={data} refresh={cloud.refresh} openProviders={openProviders} /></>;
+  return <>{stale}<div className="grid g-2" data-testid="live-cloud-models">
     {data.models.map(model => <LiveProviderCard key={model.id} model={model} admin={data.canPrompt} maxInFlight={data.maxInFlight} manage={cloud.manage} />)}
-  </div>;
+  </div></>;
 }
 
 function availability(model: CloudModelStatusDto) {

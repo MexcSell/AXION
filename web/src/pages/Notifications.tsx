@@ -16,7 +16,7 @@ import { CountUp } from '@/components/ui/CountUp';
 import { Donut } from '@/components/viz/Charts';
 import { CoreCube } from '@/components/art/CoreArt';
 import { useTab } from '@/hooks/useTab';
-import { useData, allApprovals, useVisibleMissions } from '@/store/data';
+import { useData, allApprovals, useVisibleMissions, refreshNotices } from '@/store/data';
 import { fmtDuration } from '@/features/approvals/quality';
 import '@/theme/pages/c58-approval-quality.css';
 import type { Notice } from '@/data/notifications';
@@ -121,6 +121,7 @@ function InboxTab() {
   const open = useOpen();
   const read = useData((s) => s.readNotifications);
   const markAll = useData((s) => s.markAllRead);
+  const noticesError = useData((s) => s.noticesError);
   const nav = useNavigate();
   const list = ALL_NOTICES.filter((n) => matches(n, f)).sort((a, b) => a.agoMin - b.agoMin);
   const unread = ALL_NOTICES.filter((n) => !read[n.id]).length;
@@ -153,6 +154,13 @@ function InboxTab() {
           <div className="row wrap" style={{ gap: 6, marginBottom: 8 }}>
             <Tabs size="sm" ariaLabel="Filter notifications" value={f} onChange={setF} tabs={[{ key: 'all', label: 'All', count: ALL_NOTICES.length }, { key: 'alerts', label: 'Alerts', count: c('alerts') }, { key: 'system', label: 'System' }, { key: 'agent', label: 'Agent' }, { key: 'mission', label: 'Mission' }]} />
           </div>
+          {noticesError && (
+            <div role="alert" data-notices-stale className="row warn" style={{ gap: 8, marginBottom: 8, fontSize: 12.5 }}>
+              <AlertTriangle size={14} aria-hidden />
+              <span>Notifications not re-read; the list shown may be out of date</span>
+              <button type="button" className="btn sm" data-notices-retry style={{ marginLeft: 'auto' }} onClick={() => { void refreshNotices().catch(() => undefined); }}>Retry</button>
+            </div>
+          )}
           <div className="col nt-list" style={{ gap: 7 }}>
             <AnimatePresence mode="popLayout" initial={false}>{list.map((n, i) => <NoticeRow key={n.id} n={n} i={i} onOpen={open} />)}</AnimatePresence>
             {list.length === 0 && <EmptyState icon={Bell} title="Nothing here" body="No notifications match this filter." action={<button className="btn" onClick={() => setF('all')}>Show all</button>} />}

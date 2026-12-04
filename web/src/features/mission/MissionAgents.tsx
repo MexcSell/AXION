@@ -1,5 +1,5 @@
 import { AnimatePresence, motion } from 'motion/react';
-import { useMemo, useState } from 'react';
+import { useMemo, useState, type ReactNode } from 'react';
 import { ChevronRight, ChevronsDownUp, ChevronsUpDown, Crown, GitFork, Layers, List, Network, Activity, Share2, Maximize2 } from 'lucide-react';
 import { MiniHierarchy } from './MiniHierarchy';
 import { RobotAvatar } from '@/components/art/RobotAvatar';
@@ -13,7 +13,7 @@ import { INSTANCE_STATE } from '@/data/roles';
 import type { InstanceState, Mission, MissionNode } from '@/data/types';
 import { cx } from '@/lib/format';
 import { useMissionControl } from '@/api/missionControl';
-import { usePartStatus } from './PartStatus';
+import { usePartStale, usePartStatus } from './PartStatus';
 
 export const stateTone = (s: string) => (s === 'working' ? 'good' : s === 'waiting' ? 'warn' : s === 'blocked' ? 'bad' : s === 'done' ? 'violet' : 'info') as 'good' | 'warn' | 'bad' | 'violet' | 'info';
 
@@ -39,10 +39,11 @@ interface Row { n: MissionNode; d: number; kids: number; last: boolean; rails: b
 type AgentsProps = { m: Mission; agentId: string; onSelectAgent: (id: string) => void; onOpenGraph?: () => void };
 export function MissionAgents(props: AgentsProps) {
   const status = usePartStatus(props.m.id, 'hierarchy', "the mission's agents");
-  return status ?? <MissionAgentsView {...props} />;
+  const stale = usePartStale(props.m.id, 'hierarchy', "the mission's agents");
+  return status ?? <MissionAgentsView {...props} stale={stale} />;
 }
 
-function MissionAgentsView({ m, agentId, onSelectAgent, onOpenGraph }: AgentsProps) {
+function MissionAgentsView({ m, agentId, onSelectAgent, onOpenGraph, stale }: AgentsProps & { stale?: ReactNode }) {
   useMissionControl(m.id, ['hierarchy']);
   const mc = getMissionControl(m);
   const [view, setViewState] = useState<View>(readView);
@@ -89,6 +90,7 @@ function MissionAgentsView({ m, agentId, onSelectAgent, onOpenGraph }: AgentsPro
 
   return (
     <div className="conv-agents-inner">
+      {stale}
       <div className="row conv-agents-head">
         <Network size={14} className="info" /><span>Mission agents</span><span className="dim">({mc.nodes.length})</span>
         <span className="spacer" /><HelpTrigger k="mission.agentViews" />

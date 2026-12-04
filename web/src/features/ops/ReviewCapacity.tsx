@@ -61,7 +61,8 @@ export function ReviewCapacity() {
       <div data-review-capacity={r ? 'ready' : live.error ? 'error' : 'loading'} data-window={w}>
         {!r || !t ? (live.error ? errRetry : <LiveStatus className="dim">Reading the review records…</LiveStatus>) : (
           <>
-            {live.error && !peopleErr && errRetry}
+            {/* a Refresh (or re-read of the same window) failed: the numbers below are from the last good read and stay, but may be out of date */}
+            {live.error && !peopleErr && <LiveStatus kind="error" className="dim" data-review-capacity-stale="1">Refresh failed: {live.error.replace(/[.\s]*$/, '.')} The numbers shown are from the last successful read and may be out of date. <button type="button" className="btn sm ghost" onClick={live.retry}>Retry</button></LiveStatus>}
             <div className="rc-cells" role="list" aria-label="All items together">
               <Cell i={0} testid="arrivals" icon={Inbox} label="Arrivals per day" help="ops.reviewCapacity.arrivals" value={t.arrivalPerDay === null ? '' : perDay(t.arrivalPerDay)} n={t.n} ok={t.shown} />
               <Cell i={1} testid="median" icon={Timer} label="Median time" help="ops.reviewCapacity.median" value={t.p50Ms === null ? '' : fmtDuration(t.p50Ms)} n={t.decided} ok={t.shown && t.p50Ms !== null} note={t.shown ? pctNote : undefined} />
