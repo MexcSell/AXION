@@ -669,6 +669,12 @@ async function courtesySkip(fx: RunnerEffects, h: HistoryEntry[], now: number, t
 export const TASK_SET_SKIP_REASON = 'the task set is not v2 or v3, or an older task set file is missing';
 
 /**
+ * S12-R5: a cycle's reason when tasks-v2.json is there and unusable: a fixed text (a parse error can quote a task id or the file's
+ * content, never a reason's)
+ */
+export const V2_UNUSABLE_REASON = 'no usable v2 task set (tasks-v2.json cannot be read or parsed)';
+
+/**
  * S12-R5: whether the old task set files the current set needs are there (v3: tasks-v2.json and tasks-v1.json; v2: tasks-v1.json, as
  * in step 7); tasks-v2.json is read only for a v3 set
  */
@@ -889,7 +895,7 @@ async function runCycle(fx: RunnerEffects, o: { dryRun: boolean; population?: bo
       try {
         const raw = await fx.benchTasksV2();
         if (raw !== null && raw !== undefined) v2 = parseTaskSet(raw);
-      } catch (e) { return await end('error', `no usable v2 task set: ${msg(e).slice(0, 300)}`); }
+      } catch { return await end('error', V2_UNUSABLE_REASON); }
       if (!v2 || !v1) return await end('error', 'the task set is v3 and an older task set file is missing');
     }
     // S7-R9: the evidence starts at the v1 set's build time when that set exists (it excludes the missions of every set)

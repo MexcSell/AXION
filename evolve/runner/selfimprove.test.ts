@@ -2084,6 +2084,12 @@ test('S12-R5: a cycle on v3 forbids the union of v3, v2 and v1, and its evidence
     assert.deepEqual(g.treeForbidden, [], `${name}: no proposer tree`);
     assert.ok(cycleLines(g.history).some((e) => e.outcome === 'error'), name);
   }
+  // an unusable tasks-v2.json: a fixed reason, never the parse error (it can quote a task id or the file's content)
+  const torn = fake({ tasks: V3_TASKS, v3: true, v2: { benchBase: BASE, version: 2, tasks: [{ id: 't300', missions: ['M-300'] }] }, v1 });
+  await tick(torn);
+  const reasons = cycleLines(torn.history).filter((e) => e.outcome === 'error').map((e) => e.reason);
+  assert.deepEqual(reasons, ['no usable v2 task set (tasks-v2.json cannot be read or parsed)']);
+  assert.ok(!JSON.stringify(torn.history).includes('t300'));
   // a v2 set reads no tasks-v2.json (the step 7 cycle is unchanged)
   const h = fake({ v1 });
   await tick(h);
