@@ -76,12 +76,15 @@ function Counts({ o }: { o: PlanObservation }) {
 export function PlanSection({ plan, error, retry }: { plan: OrgPlanDto | null; error: string | null; retry: () => void }) {
   if (!plan && !error) return <div className="dim row" role="status" style={{ gap: 6, fontSize: 11.5, marginTop: 6 }} data-plan-state="loading"><Loader2 size={12} className="spin" />Reading the change plan…</div>;
   if (!plan) return <div className="oa-banner" role="alert" style={{ marginTop: 8 }} data-plan-state="error"><AlertTriangle size={15} /><span>The change plan was not loaded: {error}</span><button className="btn sm" onClick={retry}>Retry</button></div>;
+  // a failed refresh keeps the last plan shown (useRead keeps it): say it may be out of date, with Retry
+  const stale = error ? <div className="oa-issue warn" role="alert" style={{ marginTop: 6 }} data-plan-stale><AlertTriangle size={13} aria-hidden /><span>The change plan was not refreshed and may be out of date: {error}</span><button className="btn sm" onClick={retry}>Retry</button></div> : null;
   if (!plan.plan) return (
-    <div className="row dim" style={{ gap: 6, fontSize: 11.5, marginTop: 6 }} data-plan-state="none"><ClipboardList size={12} aria-hidden />No change plan recorded for this proposal.<HelpTrigger k="plan.section" /></div>
+    <>{stale}<div className="row dim" style={{ gap: 6, fontSize: 11.5, marginTop: 6 }} data-plan-state="none"><ClipboardList size={12} aria-hidden />No change plan recorded for this proposal.<HelpTrigger k="plan.section" /></div></>
   );
   const applied = plan.change !== null;
   const eff = plan.effectivePlan ?? plan.plan;
   return (
+    <>{stale}
     <motion.section className="pl-sec" data-plan-state="plan" data-plan-verdict={plan.verdict} aria-label="Change plan" initial={{ opacity: 0, y: 6 }} animate={{ opacity: 1, y: 0 }}>
       <div className="row wrap" style={{ gap: 6 }}>
         <ClipboardList size={14} aria-hidden /><b style={{ fontSize: 12.5 }}>Change plan</b><HelpTrigger k="plan.section" />
@@ -121,5 +124,6 @@ export function PlanSection({ plan, error, retry }: { plan: OrgPlanDto | null; e
         </div>
       )}
     </motion.section>
+    </>
   );
 }
