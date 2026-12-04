@@ -65,10 +65,12 @@ export function ServerHealth() {
 
   return (
     <Panel icon={Server} titleSize="lg" title="AXION server" help="ops.serverHealth" delay={.02} className="ops-server-health"
-      sub={h ? `Checked ${ago(h.checkedAt)} · read-only` : 'Read-only status of the API and database'}
+      sub={h ? `Checked ${ago(h.checkedAt)} · read-only${err ? ' · may be out of date' : ''}` : 'Read-only status of the API and database'}
       actions={<><Chip hue={err ? 0 : 148} size="sm">{err ? 'unreachable' : 'live data'}</Chip><IconButton size="xs" icon={RefreshCw} label="Refresh now" onClick={() => { void load(); void loadAnchor(); }} className={busy ? 'spin' : undefined} /></>}>
-      {err ? <LiveStatus kind="error" className="dim" style={{ fontSize: 13 }} data-server-health-error="">{err} <button type="button" className="btn sm ghost" data-server-health-retry onClick={() => void load()} disabled={busy}>Retry</button></LiveStatus> : (
-        <div className="grid g-3" data-testid="server-health">
+      {/* a failed health read keeps the last tiles (and always the audit anchor tile) under the alert: hiding them would hide an anchor warning */}
+      {err && <LiveStatus kind="error" className="dim" style={{ fontSize: 13, marginBottom: 10 }} data-server-health-error="">Server tiles may be out of date: {err} <button type="button" className="btn sm ghost" data-server-health-retry onClick={() => { void load(); void loadAnchor(); }} disabled={busy}>Retry</button></LiveStatus>}
+      {(
+        <div className="grid g-3" data-testid={err && !h ? undefined : 'server-health'} data-stale={err ? 'true' : 'false'}>
           {tiles.map((t, i) => (
             <motion.div key={t.label} className="subpanel glass-card svc-card" initial={{ opacity: 0, y: 10 }} animate={{ opacity: 1, y: 0 }} transition={{ delay: i * .04 }}>
               <div className="row" style={{ gap: 8 }}>
