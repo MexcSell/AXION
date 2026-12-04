@@ -537,9 +537,9 @@ test('helpers: judgeArgs maps repo paths to the Guard\'s arguments; parseTestEnd
 });
 
 test('step 12 (S12-R5): parseTaskSet accepts version 3 and keeps a task\'s checkNames; a bad checkNames or version 4 refuses the set', () => {
-  const v3 = parseTaskSet({ benchBase: BASE, built: 'x', version: 3, tasks: [{ ...task('t1'), checkNames: ['data-a', 'Queue not refreshed'] }, task('t2')], skipped: [], dropTests: [] });
+  const v3 = parseTaskSet({ benchBase: BASE, built: 'x', version: 3, tasks: [{ ...task('t1'), checkNames: ['data-a', 'Feed not synced'] }, task('t2')], skipped: [], dropTests: [] });
   assert.equal(v3.version, 3);
-  assert.deepEqual(v3.tasks[0].checkNames, ['data-a', 'Queue not refreshed']);
+  assert.deepEqual(v3.tasks[0].checkNames, ['data-a', 'Feed not synced']);
   assert.ok(!('checkNames' in v3.tasks[1]), 'a task without names has no checkNames key');
   // v2 and v1 parse as before (no checkNames key, version 2 or absent)
   const v2 = parseTaskSet({ benchBase: BASE, version: 2, tasks: [task('t1')] });
@@ -576,21 +576,21 @@ test('step 12 (S12-R1): missionText is the request, then the one fixed line with
   const t = task('t1');
   assert.equal(missionText(t), 'Rebuild t1.');
   assert.equal(missionText({ ...t, checkNames: [] }), 'Rebuild t1.');
-  assert.equal(missionText({ ...t, checkNames: ['data-a', 'Queue not refreshed'] }), 'Rebuild t1.\n\nUse these exact names: `data-a`, `Queue not refreshed`.');
+  assert.equal(missionText({ ...t, checkNames: ['data-a', 'Feed not synced'] }), 'Rebuild t1.\n\nUse these exact names: `data-a`, `Feed not synced`.');
   assert.equal(missionText({ ...t, checkNames: ['data-a'] }), 'Rebuild t1.\n\nUse these exact names: `data-a`.');
 });
 
 test('step 12 (S12-R1): the bench engineer\'s mission text carries the names line; its title stays the request', async () => {
-  const f = fakeBench({ tasks: [{ ...task('t1'), checkNames: ['data-a', 'Queue not refreshed'] }, task('t2'), task('t3', 'holdout')] });
+  const f = fakeBench({ tasks: [{ ...task('t1'), checkNames: ['data-a', 'Feed not synced'] }, task('t2'), task('t3', 'holdout')] });
   const r = await runBench(f.fx, { strategy: STRATEGY, split: 'train', purpose: 'cycle' });
   assert.equal(r.kind, 'done');
   const eng = f.calls.filter((c) => c.cmd === 'engineer').map((c) => c.body as Record<string, unknown>);
   assert.deepEqual(eng.map((e) => [e.id, e.title, e.text]), [
-    ['B-t1', 'Rebuild t1.', 'Rebuild t1.\n\nUse these exact names: `data-a`, `Queue not refreshed`.'],
+    ['B-t1', 'Rebuild t1.', 'Rebuild t1.\n\nUse these exact names: `data-a`, `Feed not synced`.'],
     ['B-t2', 'Rebuild t2.', 'Rebuild t2.'],
   ]);
   // the names reach no history line
-  assert.ok(!JSON.stringify(f.history).includes('data-a') && !JSON.stringify(f.history).includes('Queue not refreshed'));
+  assert.ok(!JSON.stringify(f.history).includes('data-a') && !JSON.stringify(f.history).includes('Feed not synced'));
 });
 
 test('step 12 (S12-R5): benchTasksV2 reads tasks-v2.json (parsed) and answers null when the file is missing; a torn file throws', async () => {
