@@ -123,24 +123,37 @@ export interface SelfImproveEffects {
 
 // ---- the anti-gaming scrub ----
 
-/** what the proposer, its evidence and a candidate must never name: the task set's missions, task ids and test paths */
-export type Forbidden = { missions: string[]; taskIds: string[]; paths: string[] };
+/**
+ * what the proposer, its evidence and a candidate must never name: the task set's missions, task ids and test paths; step 12
+ * (S12-R5): and the specific check names of a v3 set (forbiddenName)
+ */
+export type Forbidden = { missions: string[]; taskIds: string[]; paths: string[]; names: string[] };
+
+/**
+ * S12-R5: a check name specific enough to forbid: a `data-…` name, a text of at least 2 words or of at least 12 characters (a short UI
+ * word like "Retry" would refuse harmless guidance)
+ */
+const forbiddenName = (n: string): boolean => {
+  const t = normalize(n).trim();
+  return t.startsWith('data-') || t.split(' ').length >= 2 || t.length >= 12;
+};
 
 export function forbiddenOf(set: BenchTaskSet): Forbidden {
   const missions = new Set<string>();
   for (const t of set.tasks) for (const m of t.missions) missions.add(m);
   for (const s of set.skipped) if (/^M-\d{1,9}$/.test(s.mission)) missions.add(s.mission);
-  return { missions: [...missions].sort(), taskIds: set.tasks.map((t) => t.id).sort(), paths: benchDropList(set) };
+  const names = new Set(set.tasks.flatMap((t) => (t.checkNames ?? []).filter(forbiddenName)));
+  return { missions: [...missions].sort(), taskIds: set.tasks.map((t) => t.id).sort(), paths: benchDropList(set), names: [...names].sort() };
 }
 
 /**
- * step 7 (S7-R9): what the proposer must never see when two task sets exist (the v2 set and the v1 set kept in
- * tasks-v1.json): the union of forbiddenOf over every set, each list sorted and without repeats
+ * step 7 (S7-R9): what the proposer must never see when several task sets exist (the current set and the old sets kept in
+ * tasks-v1.json and, from step 12 (S12-R5), tasks-v2.json): the union of forbiddenOf over every set, each list sorted and without repeats
  */
 export function forbiddenUnion(sets: BenchTaskSet[]): Forbidden {
   const fs = sets.map(forbiddenOf);
   const un = (pick: (f: Forbidden) => string[]) => [...new Set(fs.flatMap(pick))].sort();
-  return { missions: un((f) => f.missions), taskIds: un((f) => f.taskIds), paths: un((f) => f.paths) };
+  return { missions: un((f) => f.missions), taskIds: un((f) => f.taskIds), paths: un((f) => f.paths), names: un((f) => f.names) };
 }
 
 const esc = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
@@ -162,9 +175,13 @@ export function cleanText(s: string, secrets: string[], scrub?: (s: string) => s
   return storable(scrub ? scrub(n) : n);
 }
 
-/** the patterns of every forbidden name: test paths (whole, file name, stem), mission ids (also "mission 148"), task ids */
+/** the patterns of every forbidden name: check names (S12-R5), test paths (whole, file name, stem), mission ids (also "mission 148"), task ids */
 function forbiddenPatterns(f: Forbidden): RegExp[] {
   const out: RegExp[] = [];
+  // S12-R5: the check names first (whole, before a shorter pattern can split one), longest first, any case; any run of white space
+  // between their words (a tree file is not normalized)
+  const checkNames = [...new Set(f.names.map((n) => normalize(n).trim()).filter((n) => n !== ''))].sort((a, b) => b.length - a.length);
+  for (const n of checkNames) out.push(new RegExp(`(?<![A-Za-z0-9_-])${n.split(' ').map(esc).join('\\s+')}(?![A-Za-z0-9_-])`, 'gi'));
   const names = new Set<string>();
   for (const p of f.paths) {
     names.add(p);
@@ -645,8 +662,21 @@ async function courtesySkip(fx: RunnerEffects, h: HistoryEntry[], now: number, t
   return { kind: 'self-improve', outcome: 'skipped', reason };
 }
 
-/** final review F4: the population tick's fail-closed reason (a fixed text: no file content, no task) */
-export const TASK_SET_SKIP_REASON = 'the task set is not v2 or tasks-v1.json is missing';
+/**
+ * final review F4: the population tick's fail-closed reason (a fixed text: no file content, no task); step 12 (S12-R5): a v3 set needs
+ * tasks-v2.json and tasks-v1.json, a v2 set tasks-v1.json
+ */
+export const TASK_SET_SKIP_REASON = 'the task set is not v2 or v3, or an older task set file is missing';
+
+/**
+ * S12-R5: whether the old task set files the current set needs are there (v3: tasks-v2.json and tasks-v1.json; v2: tasks-v1.json, as
+ * in step 7); tasks-v2.json is read only for a v3 set
+ */
+async function oldSetsThere(fx: RunnerEffects, set: BenchTaskSet): Promise<boolean> {
+  if (set.version !== 2 && set.version !== 3) return false;
+  if (set.version === 3 && (await fx.benchTasksV2()) === null) return false;
+  return (await fx.benchTasksV1()) !== null;
+}
 
 /**
  * step 8 (the rollout, C6 pattern): an image whose `config` answers population: true but not sequential: true (a step 7 image after
@@ -692,9 +722,10 @@ async function populationTick(fx: RunnerEffects, st: DbSettings, perDay: number 
     // step 9 (S9-R3): a weekly budget that cannot be read starts nothing (a ConfigError: fail closed, never "no limit")
     weeklyMin = weeklyBudgetMin(st);
     set = parseTaskSet(await fx.benchTasks());
-    // final review F4: fail closed: the population runs only on the rebuilt v2 set with the v1 set kept beside it (S7-R9, S7-R14);
-    // otherwise no one-off, no pre-join and no cycle: one `skipped` line per UTC day
-    if (set.version !== 2 || (await fx.benchTasksV1()) === null) return await failClosed(fx, h, now, TASK_SET_SKIP_REASON);
+    // final review F4: fail closed: the population runs only on the rebuilt v2 set with the v1 set kept beside it (S7-R9, S7-R14),
+    // or (step 12, S12-R5) on the v3 set with the v2 and v1 sets kept beside it; otherwise no one-off, no pre-join and no cycle: one
+    // `skipped` line per UTC day
+    if (!(await oldSetsThere(fx, set))) return await failClosed(fx, h, now, TASK_SET_SKIP_REASON);
     // ruling 3: the active is always in the pool: checked at this process's first tick and after every rollback (the config's
     // lastRollbackAt changes), before the one-off step (a rowless active would reopen it) and before the cooling-off (at once)
     key = `${set.benchBase}|${String((st as Partial<DbSettings>).lastRollbackAt ?? '')}`;
@@ -851,10 +882,20 @@ async function runCycle(fx: RunnerEffects, o: { dryRun: boolean; population?: bo
       const raw = await fx.benchTasksV1();
       if (raw !== null && raw !== undefined) v1 = parseTaskSet(raw);
     } catch (e) { return await end('error', `no usable v1 task set: ${msg(e).slice(0, 300)}`); }
-    // S7-R9: the evidence starts at the v1 set's build time when that set exists (it excludes the missions of both sets)
+    // step 12 (S12-R5): a v3 set keeps the v2 set (tasks-v2.json) out of the proposer's sight too; on a v3 set a missing or unusable
+    // old file fails closed (a v2 set reads no tasks-v2.json: the step 7 cycle is unchanged)
+    let v2: BenchTaskSet | null = null;
+    if (set.version === 3) {
+      try {
+        const raw = await fx.benchTasksV2();
+        if (raw !== null && raw !== undefined) v2 = parseTaskSet(raw);
+      } catch (e) { return await end('error', `no usable v2 task set: ${msg(e).slice(0, 300)}`); }
+      if (!v2 || !v1) return await end('error', 'the task set is v3 and an older task set file is missing');
+    }
+    // S7-R9: the evidence starts at the v1 set's build time when that set exists (it excludes the missions of every set)
     const since = Date.parse((v1 ?? set).built);
     if (!Number.isFinite(since)) return await end('error', 'the task set has no build time (built): the evidence cannot be limited to missions after it');
-    const forbidden = forbiddenUnion(v1 ? [set, v1] : [set]);
+    const forbidden = forbiddenUnion([set, ...(v2 ? [v2] : []), ...(v1 ? [v1] : [])]);
     // ---- the active strategy (the DB's: a fallback is no parent) ----
     let activeRaw: Strategy | null;
     try { activeRaw = await fx.missions.strategyActive(); } catch (e) { return await end('error', `the active strategy cannot be read (${msg(e).slice(0, 200)})`); }

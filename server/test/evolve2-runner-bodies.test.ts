@@ -386,6 +386,8 @@ function fakeRunner(plan: Plan = {}) {
     // the evidence start do not move); the step 4 path ignores both, the population path needs both (it fails closed without)
     async benchTasks() { return { benchBase: BASE, built: '2026-11-29T00:00:00Z', tasks: plan.benchTasks ?? [], skipped: [], dropTests: [], version: 2 }; },
     async benchTasksV1() { return { benchBase: BASE, built: '2026-11-29T00:00:00Z', tasks: plan.benchTasks ?? [], skipped: [], dropTests: [] }; },
+    // step 12 (S12-R5): no tasks-v2.json (tasks.json is v2 here: the v2 + v1 path never reads it)
+    async benchTasksV2() { return null; },
     async benchPrepare(o) { attemptNow = 1; return { changeDir: `/bench/${o.run}/${o.task}`, sha: shaOf(7) }; },
     async benchJudgeCommit() { return shaOf(8); },
     async guardTest(ref, scripts, serverTests) {

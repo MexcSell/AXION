@@ -75,6 +75,10 @@ type Plan = {
   built?: string;
   /** step 7: tasks-v1.json's content (null: the file is missing; absent: missing, or on a population image the default v1 set) */
   v1?: unknown;
+  /** step 12 (S12-R5): tasks-v2.json's content (null or absent: the file is missing, as in today's repo) */
+  v2?: unknown;
+  /** step 12 (S12-R5): tasks.json is `version: 3` (on any image) */
+  v3?: boolean;
   /** step 7 (final review F4): a population image's files: tasks.json is `version: 2` and tasks-v1.json exists (by default the same
    * tasks, so nothing a test pins moves); popTick and popFake set it */
   popImage?: boolean;
@@ -129,6 +133,7 @@ type Plan = {
 
 function fake(plan: Plan = {}) {
   let popImage = plan.popImage === true;
+  let v2Reads = 0;
   const history: HistoryEntry[] = [...(plan.history ?? [])];
   const calls: string[] = [];
   const decides: { version: number; state: string; reason: string; bench: StrategyBench | null }[] = [];
@@ -263,7 +268,8 @@ function fake(plan: Plan = {}) {
   const fx = {
     missions,
     async secrets() { return [SECRET]; },
-    async benchTasks() { return { ...SET(tasks), built: plan.built ?? BUILT, ...(popImage ? { version: 2 } : {}) }; },
+    async benchTasks() { return { ...SET(tasks), built: plan.built ?? BUILT, ...(plan.v3 ? { version: 3 } : popImage ? { version: 2 } : {}) }; },
+    async benchTasksV2() { v2Reads++; return plan.v2 ?? null; },
     async benchTasksV1() { return 'v1' in plan ? plan.v1 ?? null : popImage ? { ...SET(tasks), built: plan.built ?? BUILT } : null; },
     stopping: () => false,
     async paused() { return plan.paused?.() ?? null; },
@@ -315,7 +321,7 @@ function fake(plan: Plan = {}) {
     async benchRemove() {},
   } as unknown as RunnerEffects;
   return { fx, history, calls, decides, candidates, proposeInputs, judgeInputs, benchStarts, evidenceQueries, treeForbidden, logs, quota: () => quota, advance: (ms: number) => { now += ms; },
-    runs, members, margin, popSets, marginCalls, selections, popImage: () => { popImage = true; }, rejudges, activate };
+    runs, members, margin, popSets, marginCalls, selections, popImage: () => { popImage = true; }, rejudges, activate, v2Reads: () => v2Reads };
 }
 
 const tick = (f: ReturnType<typeof fake>, s: DbSettings | null = settings()) => selfImproveTick(f.fx, HOST_LIMITS, cfgOf(s));
@@ -411,7 +417,7 @@ test('forbiddenUnion merges and sorts both sets', () => {
   assert.ok(u.taskIds.includes('t300') && u.taskIds.includes('t148'));
   assert.ok(u.paths.includes('web/scripts/api-v2-only.mjs') && u.paths.includes('web/scripts/api-dropped-one.mjs'));
   assert.deepEqual(forbiddenUnion([v1]), forbiddenOf(v1), 'one set: the same as forbiddenOf');
-  assert.deepEqual(forbiddenUnion([]), { missions: [], taskIds: [], paths: [] });
+  assert.deepEqual(forbiddenUnion([]), { missions: [], taskIds: [], paths: [], names: [] });
   assert.deepEqual(forbiddenUnion([v1, v2]), u, 'the order of the sets does not matter');
 });
 
@@ -1985,7 +1991,7 @@ test('step 7 (final review F1): self-improve --now exits 1 when nothing ran: the
 });
 
 test('step 7 (final review F4): on a population image a task set that is not v2, or no tasks-v1.json, fails closed: no one-off, no cycle, one skipped line a day; the step 4 path is unchanged', async () => {
-  const REASON = 'the task set is not v2 or tasks-v1.json is missing';
+  const REASON = 'the task set is not v2 or v3, or an older task set file is missing';
   const notV2 = (f: ReturnType<typeof fake>) => { (f.fx as unknown as { benchTasks: () => Promise<unknown> }).benchTasks = async () => SET(); return f; };
   for (const [name, make] of [['tasks.json is not v2', () => notV2(fake({ active: V2, list: LIST }))], ['tasks-v1.json is missing', () => fake({ active: V2, list: LIST, v1: null })]] as const) {
     const f = make();
@@ -2004,10 +2010,85 @@ test('step 7 (final review F4): on a population image a task set that is not v2,
   // self-improve --now: nothing ran → exit 1
   const n = await nowOf(fake({ active: V2, list: LIST, v1: null }));
   assert.equal(n.code, 1);
-  assert.match(n.err.at(-1)!, /nothing ran: the task set is not v2 or tasks-v1.json is missing/);
+  assert.match(n.err.at(-1)!, /nothing ran: the task set is not v2 or v3, or an older task set file is missing/);
   // the step 4 path (an older image): no version, no tasks-v1.json → its cycle runs as before
   const s4 = fake();
   assert.equal((await tick(s4))?.outcome, 'promoted');
+});
+
+// ---- step 12 (S12-R5): task set v3, with v1 and v2 kept as old sets ----
+
+/** a synthetic v3 set: other tasks and missions than SET()'s, with check names (short, data-, 2 words, 12+ characters) */
+const V3_TASKS = [
+  { ...task('t401', 'train', 'web/scripts/api-v3-one.mjs'), checkNames: ['Retry', 'data-x-y', 'Proposals not refreshed'] },
+  { ...task('t402', 'train', 'web/scripts/api-v3-two.mjs'), checkNames: ['abcdefghijkl', 'abcdefghijk'] },
+  task('t403', 'holdout', 'web/scripts/api-v3-three.mjs'),
+];
+const V2_SET = (): BenchTaskSet => ({ ...SET([task('t300', 'train', 'web/scripts/api-v2-only.mjs')]), version: 2 });
+const V1_SET = (): BenchTaskSet => SET([task('t77', 'train', 'web/scripts/api-v1-only.mjs')]);
+
+test('S12-R5: forbiddenOf adds the check names that are data- names, 2+ words or 12+ characters; the union covers the three sets', () => {
+  const v3: BenchTaskSet = { ...SET(V3_TASKS), version: 3 };
+  assert.deepEqual(forbiddenOf(v3).names, ['Proposals not refreshed', 'abcdefghijkl', 'data-x-y']);
+  assert.deepEqual(forbiddenOf(V2_SET()).names, [], 'a v2 set has no names');
+  const u = forbiddenUnion([v3, V2_SET(), V1_SET()]);
+  assert.deepEqual(u.names, ['Proposals not refreshed', 'abcdefghijkl', 'data-x-y']);
+  for (const id of ['t401', 't300', 't77']) assert.ok(u.taskIds.includes(id), id);
+  for (const m of ['M-401', 'M-300', 'M-77']) assert.ok(u.missions.includes(m), m);
+  for (const p of ['web/scripts/api-v3-one.mjs', 'web/scripts/api-v2-only.mjs', 'web/scripts/api-v1-only.mjs']) assert.ok(u.paths.includes(p), p);
+  // the scrub: the forbidden names become [task] (any case, any white space), a short UI word stays
+  const scrub = scrubber(u);
+  assert.equal(scrub('Click Retry when [data-x-y] says "Proposals  not\nrefreshed" or ABCDEFGHIJKL.'), 'Click Retry when [[task]] says "[task]" or [task].');
+  assert.equal(scrub('data-x-yz and data-x-y-z and abcdefghijk stay'), 'data-x-yz and data-x-y-z and abcdefghijk stay');
+  // in the evidence
+  const e = cleanEvidence([evid('M-190', '2026-11-29T08:00:00.000Z', { title: 'Fix data-x-y', feedback: [{ by: 'tester-01', text: 'It said Proposals not refreshed; Retry did nothing.' }] })],
+    { secrets: [SECRET], forbidden: u, since: Date.parse(BUILT) });
+  assert.equal(e.missions[0].title, 'Fix [task]');
+  assert.equal(e.missions[0].feedback[0].text, 'It said [task]; Retry did nothing.');
+  // the screen's pre-check: a guidance naming data-x-y (or the 2-word text) is refused; "Retry" is no task name
+  assert.equal(namesTask('Always set data-x-y on the list.', u), true);
+  assert.equal(namesTask('Show proposals NOT refreshed when it fails.', u), true);
+  assert.equal(namesTask('Offer a Retry button when a refresh fails.', u), false);
+  const pre = (g: string) => preScreen({ candidate: { engineerGuidance: g, ideaGuidance: ACTIVE.ideaGuidance, rationale: 'r' }, parent: ACTIVE, forbidden: u });
+  assert.equal(pre('Always set data-x-y on the list.'), 'it names a benchmark task, mission or judge test');
+  assert.equal(pre('Offer a Retry button when a refresh fails, and keep the change small.'), null);
+});
+
+test('S12-R5: a population tick on tasks.json v3 with tasks-v1.json and tasks-v2.json runs; tasks-v2.json missing fails closed (nothing else runs); v2 + v1 reads no tasks-v2.json', async () => {
+  const REASON = 'the task set is not v2 or v3, or an older task set file is missing';
+  const ran = fake({ active: V2, list: LIST, v3: true, v2: V2_SET(), v1: V1_SET() });
+  assert.deepEqual(await popTick(ran), { kind: 'self-improve', outcome: 'one-off', oneOff: 'ran' });
+  assert.ok(ran.benchStarts.length > 0 && ran.v2Reads() > 0);
+  for (const [name, o] of [['tasks-v2.json missing', { v2: null, v1: V1_SET() }], ['tasks-v1.json missing', { v2: V2_SET(), v1: null }]] as const) {
+    const f = fake({ active: V2, list: LIST, v3: true, ...o });
+    assert.deepEqual(await popTick(f), { kind: 'self-improve', outcome: 'skipped', reason: REASON }, name);
+    assert.deepEqual(f.benchStarts, [], name);
+    assert.ok(!f.calls.some((c) => c === 'propose' || c.startsWith('bench') || c.startsWith('population') || c === 'strategyActive'), `${name}: ${f.calls.join(',')}`);
+    assert.deepEqual(cycleLines(f.history).map((e) => [e.outcome, e.reason]), [['skipped', REASON]], name);
+  }
+  // today's repo: tasks.json v2, tasks-v1.json, no tasks-v2.json: runs as before, and tasks-v2.json is never read
+  const today = fake({ active: V2, list: LIST });
+  assert.deepEqual(await popTick(today), { kind: 'self-improve', outcome: 'one-off', oneOff: 'ran' });
+  assert.equal(today.v2Reads(), 0);
+});
+
+test('S12-R5: a cycle on v3 forbids the union of v3, v2 and v1, and its evidence starts at v1\'s build time; an old file missing or unusable ends it error', async () => {
+  const v1 = { ...V1_SET(), built: '2026-11-20T00:00:00.000Z' };
+  const f = fake({ tasks: V3_TASKS, v3: true, v2: V2_SET(), v1 });
+  await tick(f);
+  assert.deepEqual(f.treeForbidden, [forbiddenUnion([{ ...SET(V3_TASKS), version: 3 }, V2_SET(), v1])]);
+  assert.deepEqual(f.evidenceQueries.map((q) => (q as { since: string }).since), ['2026-11-20T00:00:00.000Z']);
+  for (const [name, o] of [['v2 missing', { v2: null, v1 }], ['v1 missing', { v2: V2_SET(), v1: null }], ['v2 unusable', { v2: { benchBase: 'nope' }, v1 }]] as const) {
+    const g = fake({ tasks: V3_TASKS, v3: true, ...o });
+    await tick(g);
+    assert.deepEqual(g.treeForbidden, [], `${name}: no proposer tree`);
+    assert.ok(cycleLines(g.history).some((e) => e.outcome === 'error'), name);
+  }
+  // a v2 set reads no tasks-v2.json (the step 7 cycle is unchanged)
+  const h = fake({ v1 });
+  await tick(h);
+  assert.equal(h.v2Reads(), 0);
+  assert.deepEqual(h.treeForbidden, [forbiddenUnion([SET(), v1])]);
 });
 
 // ---- step 8 (Task 5): the fair score (the mean over a strategy's runs) and the sequential cycle (repeat runs on the informative tasks) ----
@@ -2200,7 +2281,7 @@ test('step 8: a stopped repeat run ends the cycle stopped, no decision; the next
 });
 
 test('step 8: no task id, per-task result or repeat subset in any reason', async () => {
-  const NONE = { missions: [], taskIds: [], paths: [] };
+  const NONE = { missions: [], taskIds: [], paths: [], names: [] };
   /** every forbidden name a text holds */
   const leaks = (texts: string[]) => texts.flatMap((x) => POP_FORBIDDEN.filter((n) => x.includes(n)).map((n) => `${n} in ${x.slice(0, 200)}`));
   /** the decisions as the next cycle's proposer sees them, rendered with no scrub (so a leaked id would stay in the prompt) */

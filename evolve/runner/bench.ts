@@ -65,10 +65,18 @@ export type BenchTask = {
   /** S4-R26: the task's own tests that build-tasks dropped for failing on the bench base (never in any bench tree) */
   hiddenTests: string[];
   split: BenchSplit;
+  /**
+   * step 12 (S12-R1, v3 sets): the names the task's judge reads that neither its request nor its tree gives; the engineer gets them in
+   * the one fixed line (missionText). Absent on v1 and v2 sets.
+   */
+  checkNames?: string[];
 };
 export type BenchTaskSet = { benchBase: string; built: string; tasks: BenchTask[]; skipped: { mission: string; why: string }[];
-  /** step 7 (S7-R14): 2 on the rebuilt set (tasks.json from step 7 on); absent = version 1 (tasks-v1.json) */
-  version?: 2;
+  /**
+   * step 7 (S7-R14): 2 on the rebuilt set (tasks-v2.json from step 12 on); step 12 (S12-R5): 3 on tasks.json; absent = version 1
+   * (tasks-v1.json)
+   */
+  version?: 2 | 3;
   /** S4-R26: every candidate's test files at build time (the build judged trees without them); never in any bench tree */
   dropTests: string[] };
 
@@ -134,7 +142,7 @@ export function parseTaskSet(v: unknown): BenchTaskSet {
   const bad = (why: string): never => { throw new Error(`evolve/bench/tasks.json: ${why}`); };
   if (!isRec(v)) return bad('not an object');
   if (!isStr(v.benchBase) || !/^[0-9a-f]{40}$/.test(v.benchBase)) bad('benchBase is not a 40-hex commit');
-  if (v.version !== undefined && v.version !== 1 && v.version !== 2) bad('version is neither 1 nor 2');
+  if (v.version !== undefined && v.version !== 1 && v.version !== 2 && v.version !== 3) bad('version is not 1, 2 or 3');
   if (!Array.isArray(v.tasks)) bad('tasks is not a list');
   const ids = new Set<string>();
   const tasks = (v.tasks as unknown[]).map((t, i): BenchTask => {
@@ -154,14 +162,26 @@ export function parseTaskSet(v: unknown): BenchTaskSet {
     const hidden = t.hiddenTests ?? [];
     if (!Array.isArray(hidden) || !hidden.every((p) => isStr(p) && fileKind(p) === 'test')) bad(`task ${t.id}: hiddenTests`);
     judgeArgs(hidden as string[]);
+    // S12-R1: a list of non-empty strings (the error never quotes a name)
+    if (t.checkNames !== undefined && (!Array.isArray(t.checkNames) || !t.checkNames.every((n) => isStr(n) && n !== ''))) bad(`task ${t.id}: checkNames`);
     return { id: t.id as string, missions: [...(t.missions as string[])], request: t.request as string, revertPatch: t.revertPatch as string,
-      judgeTests: [...(t.judgeTests as string[])], judgeFiles: { ...(jf as Record<string, string>) }, hiddenTests: [...(hidden as string[])], split: t.split as BenchSplit };
+      judgeTests: [...(t.judgeTests as string[])], judgeFiles: { ...(jf as Record<string, string>) }, hiddenTests: [...(hidden as string[])], split: t.split as BenchSplit,
+      ...(t.checkNames !== undefined ? { checkNames: [...(t.checkNames as string[])] } : {}) };
   });
   const skipped = Array.isArray(v.skipped) ? (v.skipped as unknown[]).filter(isRec).map((s) => ({ mission: String(s.mission), why: String(s.why) })) : [];
   const drop = v.dropTests ?? [];
   if (!Array.isArray(drop) || !drop.every((p) => isStr(p) && fileKind(p) === 'test')) bad('dropTests');
   judgeArgs(drop as string[]);
-  return { benchBase: v.benchBase as string, built: isStr(v.built) ? v.built : '', tasks, skipped, dropTests: [...(drop as string[])], ...(v.version === 2 ? { version: 2 as const } : {}) };
+  return { benchBase: v.benchBase as string, built: isStr(v.built) ? v.built : '', tasks, skipped, dropTests: [...(drop as string[])], ...(v.version === 2 || v.version === 3 ? { version: v.version } : {}) };
+}
+
+/** S12-R1: the one fixed line the engineer gets before the check's names (each in backticks, joined by ", ", ending with ".") */
+export const CHECK_NAMES_LINE = 'Use these exact names: ';
+
+/** S12-R1: the bench mission's text: the task's request, then (only when the task has names) a blank line and CHECK_NAMES_LINE */
+export function missionText(t: BenchTask): string {
+  const names = t.checkNames ?? [];
+  return names.length === 0 ? t.request : `${t.request}\n\n${CHECK_NAMES_LINE}${names.map((n) => `\`${n}\``).join(', ')}.`;
 }
 
 // ---- what the bench needs from the mission CLI and the host (effects.ts; MissionCli and RunnerEffects extend these) ----
@@ -480,7 +500,8 @@ async function runTask(fx: RunnerEffects, c: { run: string; task: BenchTask; bas
   const t = c.task;
   const { changeDir, sha: prepared } = await fx.benchPrepare({ run: c.run, task: t.id, base: c.base, revertPatch: t.revertPatch, drop: c.drop });
   const title = t.request.replace(/\s+/g, ' ').trim().slice(0, 120);
-  const m: Mission = { id: `B-${t.id}`, title, text: t.request, criteria: [], origin: 'owner' };
+  // S12-R1: the names line goes in the text only; the title (and the commit message built from it) stays the request's
+  const m: Mission = { id: `B-${t.id}`, title, text: missionText(t), criteria: [], origin: 'owner' };
 
   // ---- engineer (one attempt, the real change's caps up to the host 30 min: benchCapMs; nothing it produced is shown anywhere) ----
   const t0 = fx.now();

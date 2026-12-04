@@ -562,7 +562,19 @@ export type EffectsOptions = {
   benchTasksFile?: string | URL;
   /** step 7: tasks-v1.json (default: evolve/bench/tasks-v1.json next to the runner) */
   benchTasksV1File?: string | URL;
+  /** step 12 (S12-R5): tasks-v2.json (default: evolve/bench/tasks-v2.json next to the runner) */
+  benchTasksV2File?: string | URL;
 };
+
+/** an old task set file (tasks-v1.json, tasks-v2.json), parsed JSON; null when the file is missing (any other failure throws) */
+async function readOldTaskSet(file: string | URL): Promise<unknown | null> {
+  let text: string;
+  try { text = await readFile(file, 'utf8'); } catch (e) {
+    if ((e as NodeJS.ErrnoException).code === 'ENOENT') return null;
+    throw e;
+  }
+  return JSON.parse(text) as unknown;
+}
 
 export function makeEffects(o: EffectsOptions): RunnerEffects {
   const P = o.paths;
@@ -2014,13 +2026,10 @@ export function makeEffects(o: EffectsOptions): RunnerEffects {
       return JSON.parse(await readFile(file, 'utf8')) as unknown;
     },
     async benchTasksV1() {
-      const file = o.benchTasksV1File ?? new URL('../bench/tasks-v1.json', import.meta.url);
-      let text: string;
-      try { text = await readFile(file, 'utf8'); } catch (e) {
-        if ((e as NodeJS.ErrnoException).code === 'ENOENT') return null;
-        throw e;
-      }
-      return JSON.parse(text) as unknown;
+      return readOldTaskSet(o.benchTasksV1File ?? new URL('../bench/tasks-v1.json', import.meta.url));
+    },
+    async benchTasksV2() {
+      return readOldTaskSet(o.benchTasksV2File ?? new URL('../bench/tasks-v2.json', import.meta.url));
     },
     async benchPrepare({ run, task, base, revertPatch, drop }) {
       if (!RUN_ID_RE.test(run) || !TASK_ID_RE.test(task)) throw new Error(`invalid bench run or task id ${JSON.stringify(`${run}/${task}`).slice(0, 120)}`);

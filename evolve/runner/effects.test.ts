@@ -1248,7 +1248,7 @@ test('proposerTree (S4-R10, C11): the live tree exported without evolve/, server
     'web/docs/evolve/review.md': 'M-151', 'web/scripts/api-x.mjs': 'x', 'web/src/c.test.tsx': 'x',
     'server/src/cli/e2e-serve.ts': '// G1: api-ledger-older-error.mjs (M-151) saves 101 task ledger versions\nexport const x = 1;\n',
     'web/src/pages/P.tsx': '// see web/scripts/api-ledger-older-error.mjs and t151; M-1510 is another mission\n', 'web/src/bin.dat': 'M-151\u0000binary' });
-  const forbidden = { missions: ['M-151'], taskIds: ['t151'], paths: ['web/scripts/api-ledger-older-error.mjs'] };
+  const forbidden = { missions: ['M-151'], taskIds: ['t151'], paths: ['web/scripts/api-ledger-older-error.mjs'], names: [] };
   const t = await w.fx.proposerTree({ id: 'propose-20261129100000', base: c, forbidden });
   assert.equal(t.changeDir, join(w.paths.changes, 'propose-20261129100000', 'a1'));
   assert.deepEqual(t.removed, ['evolve/', 'server/test/', 'web/docs/', 'web/scripts/', 'web/src/c.test.tsx']);

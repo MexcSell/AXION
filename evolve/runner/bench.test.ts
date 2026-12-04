@@ -7,7 +7,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
-import { APPROVE_WAITING, benchStopReason, closeLeftoverBenchRuns, judgeArgs, MANUAL_BENCH_PER_DAY, MISSION_CLAIMABLE, parseTaskSet, runBench } from './bench.ts';
+import { APPROVE_WAITING, benchStopReason, CHECK_NAMES_LINE, closeLeftoverBenchRuns, judgeArgs, MANUAL_BENCH_PER_DAY, missionText, MISSION_CLAIMABLE, parseTaskSet, runBench } from './bench.ts';
 import { HANG_GUARD_MS } from './limits.ts';
 import { parseTestEnd } from './proof.ts';
 import type { BenchTask, GuardTestAnswer } from './bench.ts';
@@ -90,6 +90,7 @@ function fakeBench(plan: Plan = {}) {
     missions,
     async secrets() { return [SECRET]; },
     async benchTasksV1() { return null; },
+    async benchTasksV2() { return null; },
     async benchTasks() { return { benchBase: BASE, built: 'x', tasks, skipped: [], dropTests: ['web/scripts/api-skipped.mjs'] }; },
     async killWorkers() { calls.push({ cmd: 'kill-workers' }); return []; },
     stopping: () => false,
@@ -110,8 +111,8 @@ function fakeBench(plan: Plan = {}) {
       calls.push({ cmd: 'prepare', body: o });
       return { changeDir: `/bench/${o.run}/${o.task}`, sha: `${o.task.length}`.padEnd(40, 'a') };
     },
-    async engineer(o: { changeDir: string; mission: { id: string; text: string }; guidance?: string; capMs: number; noEngineerLimit?: true }) {
-      calls.push({ cmd: 'engineer', body: { id: o.mission.id, text: o.mission.text, guidance: o.guidance, capMs: o.capMs, ...('noEngineerLimit' in o ? { noEngineerLimit: o.noEngineerLimit } : {}) } });
+    async engineer(o: { changeDir: string; mission: { id: string; title: string; text: string }; guidance?: string; capMs: number; noEngineerLimit?: true }) {
+      calls.push({ cmd: 'engineer', body: { id: o.mission.id, title: o.mission.title, text: o.mission.text, guidance: o.guidance, capMs: o.capMs, ...('noEngineerLimit' in o ? { noEngineerLimit: o.noEngineerLimit } : {}) } });
       now += 90_000;
       return plan.engineer?.(taskOf(o.changeDir)) ?? { ok: true, report: '{"goal":"x"}', timedOut: false };
     },
@@ -533,6 +534,58 @@ test('helpers: judgeArgs maps repo paths to the Guard\'s arguments; parseTestEnd
   assert.equal(parseTestEnd(text([{ sha, step: 'test', event: 'end', ok: false, failedStep: 'build', detail: 'vite' }]), sha)!.failedStep, 'build');
   assert.throws(() => parseTaskSet({ benchBase: BASE, tasks: [{ ...task('t1'), judgeTests: ['web/src/a.ts'] }] }), /judgeTests/);
   assert.throws(() => parseTaskSet({ benchBase: BASE, tasks: [{ ...task('t1'), id: 'x.y' }] }), /id/);
+});
+
+test('step 12 (S12-R5): parseTaskSet accepts version 3 and keeps a task\'s checkNames; a bad checkNames or version 4 refuses the set', () => {
+  const v3 = parseTaskSet({ benchBase: BASE, built: 'x', version: 3, tasks: [{ ...task('t1'), checkNames: ['data-a', 'Queue not refreshed'] }, task('t2')], skipped: [], dropTests: [] });
+  assert.equal(v3.version, 3);
+  assert.deepEqual(v3.tasks[0].checkNames, ['data-a', 'Queue not refreshed']);
+  assert.ok(!('checkNames' in v3.tasks[1]), 'a task without names has no checkNames key');
+  // v2 and v1 parse as before (no checkNames key, version 2 or absent)
+  const v2 = parseTaskSet({ benchBase: BASE, version: 2, tasks: [task('t1')] });
+  assert.equal(v2.version, 2);
+  assert.ok(!('checkNames' in v2.tasks[0]));
+  assert.ok(!('version' in parseTaskSet({ benchBase: BASE, tasks: [task('t1')] })));
+  assert.ok(!('version' in parseTaskSet({ benchBase: BASE, version: 1, tasks: [task('t1')] })));
+  for (const bad of [[''], 'data-a', [1], ['data-a', ''], {}]) {
+    assert.throws(() => parseTaskSet({ benchBase: BASE, version: 3, tasks: [{ ...task('t1'), checkNames: bad }] }), /checkNames/, JSON.stringify(bad));
+  }
+  // the error never echoes the names
+  assert.throws(() => parseTaskSet({ benchBase: BASE, version: 3, tasks: [{ ...task('t1'), checkNames: ['data-secret-name', ''] }] }), (e: Error) => !e.message.includes('data-secret-name'));
+  assert.throws(() => parseTaskSet({ benchBase: BASE, version: 4, tasks: [task('t1')] }), /version/);
+});
+
+test('step 12 (S12-R1): missionText is the request, then the one fixed line with each name in backticks when the task has names', () => {
+  assert.equal(CHECK_NAMES_LINE, 'Use these exact names: ');
+  const t = task('t1');
+  assert.equal(missionText(t), 'Rebuild t1.');
+  assert.equal(missionText({ ...t, checkNames: [] }), 'Rebuild t1.');
+  assert.equal(missionText({ ...t, checkNames: ['data-a', 'Queue not refreshed'] }), 'Rebuild t1.\n\nUse these exact names: `data-a`, `Queue not refreshed`.');
+  assert.equal(missionText({ ...t, checkNames: ['data-a'] }), 'Rebuild t1.\n\nUse these exact names: `data-a`.');
+});
+
+test('step 12 (S12-R1): the bench engineer\'s mission text carries the names line; its title stays the request', async () => {
+  const f = fakeBench({ tasks: [{ ...task('t1'), checkNames: ['data-a', 'Queue not refreshed'] }, task('t2'), task('t3', 'holdout')] });
+  const r = await runBench(f.fx, { strategy: STRATEGY, split: 'train', purpose: 'cycle' });
+  assert.equal(r.kind, 'done');
+  const eng = f.calls.filter((c) => c.cmd === 'engineer').map((c) => c.body as Record<string, unknown>);
+  assert.deepEqual(eng.map((e) => [e.id, e.title, e.text]), [
+    ['B-t1', 'Rebuild t1.', 'Rebuild t1.\n\nUse these exact names: `data-a`, `Queue not refreshed`.'],
+    ['B-t2', 'Rebuild t2.', 'Rebuild t2.'],
+  ]);
+  // the names reach no history line
+  assert.ok(!JSON.stringify(f.history).includes('data-a') && !JSON.stringify(f.history).includes('Queue not refreshed'));
+});
+
+test('step 12 (S12-R5): benchTasksV2 reads tasks-v2.json (parsed) and answers null when the file is missing; a torn file throws', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'axion-t12-v2-'));
+  const proc: Proc = async () => ({ code: 0, stdout: '', stderr: '', truncated: false });
+  const mk = (file: string) => testEffects({ paths: runnerPaths({ AXION_GUARD_ROOT: root }), proc, log: () => {}, uidGid: '999:999', workerIds: '64999:64998', benchTasksV2File: file });
+  assert.equal(await mk(join(root, 'missing.json')).benchTasksV2(), null);
+  writeFileSync(join(root, 'v2.json'), JSON.stringify({ benchBase: 'a'.repeat(40), version: 2, tasks: [] }));
+  assert.deepEqual(await mk(join(root, 'v2.json')).benchTasksV2(), { benchBase: 'a'.repeat(40), version: 2, tasks: [] });
+  writeFileSync(join(root, 'torn.json'), '{"benchBase');
+  await assert.rejects(() => mk(join(root, 'torn.json')).benchTasksV2());
 });
 
 // ---- the real effects (git in a temporary root; no Docker) ----

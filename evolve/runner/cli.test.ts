@@ -741,6 +741,17 @@ function popFx(o: { population?: boolean; history?: HistoryEntry[]; settings?: R
   return { ...f, calls };
 }
 
+test('step 12 (S12-R5): population prints the task set version: v3 for a v3 set, v2 for a v2 set', async () => {
+  for (const version of [3, 2]) {
+    const f = popFx();
+    Object.assign(f.fx, { async benchTasks() { return { ...TASKS7, version }; } });
+    const out: string[] = [];
+    const err: string[] = [];
+    assert.equal(await main(['population'], { env: { AXION_GUARD_ROOT: '/nonexistent-root' }, out: (s: string) => out.push(s), err: (s: string) => err.push(s), effects: () => f.fx, noSignals: true }), 0, err.join('\n'));
+    assert.ok(out.join('\n').includes(`bench base: ${BASE7} (task set v${version}, built 2026-12-01T00:00:00.000Z; 3 train tasks)`), out.join('\n'));
+  }
+});
+
 test('step 7: parseArgs population and self-improve --now', () => {
   assert.deepEqual(parseArgs(['population']), { cmd: 'population' });
   assert.deepEqual(parseArgs(['self-improve', '--now']), { cmd: 'self-improve', now: true });
