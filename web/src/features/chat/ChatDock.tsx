@@ -43,7 +43,7 @@ export function ChatDock() {
     const ttl = c.kind === 'gm' ? 'General Manager' : c.kind === 'admin' ? (c.userId === me.id ? 'Administrators' : user?.name ?? c.userName ?? 'User') : ag?.name ?? 'Agent';
     const sub = c.last ? c.last.text : c.kind === 'gm' ? 'General Manager conversation' : c.kind === 'admin' ? (c.userId === me.id ? 'Access, devices, problems' : 'wrote to the administrators') : ag?.description ?? '';
     return (
-      <button className={cx('chat-ch', cur === c.id && 'on')} onClick={() => { openChat(c.id); setShowList(false); }} aria-current={cur === c.id || undefined}>
+      <button className={cx('chat-ch', cur === c.id && 'on')} onClick={() => { openChat(c.id); setShowList(false); }} aria-current={cur === c.id || undefined} data-channel-row>
         {c.kind === 'admin' ? (c.userId === me.id ? <span className="nav-set-ico" style={{ width: 30, height: 30 }}><ShieldCheck size={16} /></span> : <UserAvatar account={user} size={30} />) : <RobotAvatar role={ag?.role ?? 'manager'} size={32} />}
         <span className="col" style={{ minWidth: 0, flex: 1 }}><span className="ttl ellipsis">{ttl}{c.kind === 'gm' && <Crown size={11} className="warn" style={{ marginLeft: 4, display: 'inline' }} />}</span><span className="sub ellipsis">{sub}</span></span>
         {c.unread > 0 && <span className="badge">{c.unread}</span>}
@@ -61,12 +61,13 @@ export function ChatDock() {
             <aside className="chat-dock-list" aria-label="Conversations">
               <div className="chat-dock-head"><MessagesSquare size={17} className="info" />Chat<HelpTrigger k="chat.dock" /></div>
               <div className="chat-dock-items">
-                {listError && <div role="alert">{listError} <button className="btn sm" onClick={retryChannels}>Retry</button></div>}
+                {listError && !channels && <div role="alert" data-channels-error>Conversations not loaded: {listError} <button className="btn sm" onClick={retryChannels}>Retry</button></div>}
+                {listError && channels && <div role="alert" data-channels-stale>The conversations and unread counts shown may be out of date: {listError} <button className="btn sm" onClick={retryChannels}>Retry</button></div>}
                 <div className="chat-dock-sec">Company</div>
                 {company.map((c) => <Item key={c.id} c={c} />)}
                 {fromUsers.length > 0 && <><div className="chat-dock-sec">Users → administrators</div>{fromUsers.map((c) => <Item key={c.id} c={c} />)}</>}
                 <div className="chat-dock-sec">Agents</div>
-                {agents.length === 0 && <div className="dim" style={{ fontSize: 11.5, padding: '2px 8px' }}>Start a chat with any agent below.</div>}
+                {channels && agents.length === 0 && <div className="dim" style={{ fontSize: 11.5, padding: '2px 8px' }}>Start a chat with any agent below.</div>}
                 {agents.map((c) => <Item key={c.id} c={c} />)}
                 {asks.length > 0 && <><div className="chat-dock-sec">Missions waiting for you</div>{asks.map((m) => (
                   <button key={m.id} className="chat-ch" onClick={() => { nav(`/missions/${m.id}?tab=conversations`); }}>
@@ -93,7 +94,7 @@ export function ChatDock() {
               <IconButton size="xs" icon={X} label="Close chat" onClick={closeChat} />
             </div>
             {!min && <ChannelChat key={cur} channel={cur} compact className="dock-thread" />}
-            {min && <button className="chat-ch on" style={{ margin: 8, width: 'auto' }} onClick={() => setMin(false)}><MessagesSquare size={16} /><span className="ttl">Chat · {list.reduce((s, c) => s + c.unread, 0)} unread</span></button>}
+            {min && <button className="chat-ch on" style={{ margin: 8, width: 'auto' }} onClick={() => setMin(false)}><MessagesSquare size={16} /><span className="ttl">Chat · {channels ? `${list.reduce((s, c) => s + c.unread, 0)} unread${listError ? ' (may be out of date)' : ''}` : listError ? 'unread not loaded' : `${list.reduce((s, c) => s + c.unread, 0)} unread`}</span></button>}
           </div>
         </motion.div>
       )}
