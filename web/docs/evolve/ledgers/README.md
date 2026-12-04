@@ -13,6 +13,8 @@ Copies of the working ledgers from `.superpowers/sdd/` (git-ignored), kept here 
 - `2026-12-03-step10-plan/`: step 10 (make the 20 cycles count: pool turnover, run-1 bar 1/2). `progress.md` holds the ledger
   rulings, both go-live attempts (rejected `cc811fec`, live `40a76223` 2026-12-03 14:45Z) and the close; task and final reviews
   alongside.
+- `2026-12-03-step11-plan/`: step 11 (approvals and go-lives at 20 cycles a day). `progress.md` holds the ledger rulings, the
+  go-live (`394a5f73`, 2026-12-04 00:25Z, one `golive.sh` command) and the close; task, final and fix-wave reviews alongside.
 - `step7-prep/`: notes taken before the step 7 design.
 
 The review diffs were left out: each is `git diff <base>..<head>` for the range in its file name.
