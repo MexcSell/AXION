@@ -86,6 +86,8 @@ function TagFailure({ close, props }: DialogComponentProps<{ missionId?: string;
   const needsNote = [mech, ctrlE, ctrlC].includes('other');
   const err = !api_ ? 'Failure tags are stored on the server' : !subjectId ? 'Open a task first' : !modeId ? 'Choose a failure mode' : needsNote && !dNote.trim() ? 'Say what “something else” was' : '';
   const touch = () => { setSrvErr(null); };
+  /** A refresh failed after tags were loaded: the kept tags may be out of date, so no final decision is taken on them. */
+  const stale = api_ && !!subjectId && !!error && !!data;
 
   const submit = async () => {
     if (err || busy) return;
@@ -98,7 +100,7 @@ function TagFailure({ close, props }: DialogComponentProps<{ missionId?: string;
     submitKey.current = newKey(); setModeId(''); setNote(''); setChannel(''); setMech(''); setCtrlE(''); setCtrlC(''); setDNote('');
   };
   const decide = async (t: FailureTagDto, d: 'confirm' | 'reject') => {
-    if (busy) return;
+    if (busy || stale) return;
     setBusy(t.id); touch();
     const r = await decideFailureTag(t.id, d);
     setBusy(null);
@@ -118,6 +120,7 @@ function TagFailure({ close, props }: DialogComponentProps<{ missionId?: string;
         {!api_ && <div className="oa-banner"><Info size={15} /><span>Failure tags are stored on the server. In demo mode only labelled samples are shown, and nothing can be tagged.</span></div>}
         {api_ && !subjectId && <EmptyState icon={ListChecks} title="No subject" body="Open a failed or retried task and choose Tag failure." />}
         {api_ && subjectId && error && !data && <div className="oa-banner" role="alert"><ShieldAlert size={15} /><span>{error}</span><button className="btn sm" onClick={retry}>Retry</button></div>}
+        {stale && <div className="oa-banner" role="alert" data-tags-stale><ShieldAlert size={15} /><span>The tags shown may be out of date: {error} Confirm and Reject are off until they load again.</span><button className="btn sm" onClick={retry}>Retry</button></div>}
         <div className="oa-diff-cols">
           <div className="col" style={{ gap: 10 }} data-mode-picker>
             <div className="row" style={{ gap: 6 }}><div className="section-label" style={{ margin: 0 }}>Category</div><HelpTrigger k="failure.category" /></div>
@@ -192,8 +195,8 @@ function TagFailure({ close, props }: DialogComponentProps<{ missionId?: string;
                       </span>)}
                     {t.status === 'proposed' ? (
                       <span className="row" style={{ gap: 4, marginLeft: 'auto' }}>
-                        <button className="btn sm primary" disabled={!!busy} data-decide="confirm" onClick={() => decide(t, 'confirm')}>{busy === t.id ? <Loader2 size={12} className="spin" /> : <Check size={12} />}Confirm</button>
-                        <button className="btn sm ghost" disabled={!!busy} data-decide="reject" onClick={() => decide(t, 'reject')}><X size={12} />Reject</button>
+                        <button className="btn sm primary" disabled={!!busy || stale} title={stale ? 'The tags may be out of date. Retry first.' : undefined} data-decide="confirm" onClick={() => decide(t, 'confirm')}>{busy === t.id ? <Loader2 size={12} className="spin" /> : <Check size={12} />}Confirm</button>
+                        <button className="btn sm ghost" disabled={!!busy || stale} title={stale ? 'The tags may be out of date. Retry first.' : undefined} data-decide="reject" onClick={() => decide(t, 'reject')}><X size={12} />Reject</button>
                       </span>
                     ) : <span className="dim" style={{ fontSize: 11.5, marginLeft: 'auto' }}>{t.decidedByName} · {t.decidedAt ? since(t.decidedAt) : ''}</span>}
                   </motion.div>))
