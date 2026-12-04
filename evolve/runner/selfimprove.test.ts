@@ -77,6 +77,8 @@ type Plan = {
   v1?: unknown;
   /** step 12 (S12-R5): tasks-v2.json's content (null or absent: the file is missing, as in today's repo) */
   v2?: unknown;
+  /** step 12 (fix round 1): benchTasksV2 throws this (a torn tasks-v2.json: the loader's JSON.parse error) */
+  v2Throws?: string;
   /** step 12 (S12-R5): tasks.json is `version: 3` (on any image) */
   v3?: boolean;
   /** step 7 (final review F4): a population image's files: tasks.json is `version: 2` and tasks-v1.json exists (by default the same
@@ -269,7 +271,7 @@ function fake(plan: Plan = {}) {
     missions,
     async secrets() { return [SECRET]; },
     async benchTasks() { return { ...SET(tasks), built: plan.built ?? BUILT, ...(plan.v3 ? { version: 3 } : popImage ? { version: 2 } : {}) }; },
-    async benchTasksV2() { v2Reads++; return plan.v2 ?? null; },
+    async benchTasksV2() { v2Reads++; if (plan.v2Throws !== undefined) throw new Error(plan.v2Throws); return plan.v2 ?? null; },
     async benchTasksV1() { return 'v1' in plan ? plan.v1 ?? null : popImage ? { ...SET(tasks), built: plan.built ?? BUILT } : null; },
     stopping: () => false,
     async paused() { return plan.paused?.() ?? null; },
@@ -859,7 +861,8 @@ test('S7-R9: the cycle forbids the union of the v2 and the v1 task set; a v1 fil
   const g = fake({ v1: { benchBase: 'nope' } });
   await tick(g);
   assert.deepEqual(g.treeForbidden, [], 'no proposer tree');
-  assert.ok(cycleLines(g.history).some((e) => e.outcome === 'error' && /v1 task set/.test(String(e.reason))));
+  // step 12 (fix round 1): a fixed reason, never the parse error's text
+  assert.deepEqual(cycleLines(g.history).filter((e) => e.outcome === 'error').map((e) => e.reason), ['no usable v1 task set (tasks-v1.json cannot be read or parsed)']);
 });
 
 test('F3: a cycle past its 3 h wall-time limit ends stopped with no decision: before the next bench task, before the train check\'s decision and before the decision', async () => {
@@ -2054,42 +2057,79 @@ test('S12-R5: forbiddenOf adds the check names that are data- names, 2+ words or
   assert.equal(pre('Offer a Retry button when a refresh fails, and keep the change small.'), null);
 });
 
-test('S12-R5: a population tick on tasks.json v3 with tasks-v1.json and tasks-v2.json runs; tasks-v2.json missing fails closed (nothing else runs); v2 + v1 reads no tasks-v2.json', async () => {
+test('S12-R5: a population tick on tasks.json v3 with tasks-v1.json and tasks-v2.json runs; an old file missing, torn, unusable or of another version fails closed (nothing else runs, no parse error text); v2 + v1 reads no tasks-v2.json', async () => {
   const REASON = 'the task set is not v2 or v3, or an older task set file is missing';
   const ran = fake({ active: V2, list: LIST, v3: true, v2: V2_SET(), v1: V1_SET() });
   assert.deepEqual(await popTick(ran), { kind: 'self-improve', outcome: 'one-off', oneOff: 'ran' });
   assert.ok(ran.benchStarts.length > 0 && ran.v2Reads() > 0);
-  for (const [name, o] of [['tasks-v2.json missing', { v2: null, v1: V1_SET() }], ['tasks-v1.json missing', { v2: V2_SET(), v1: null }]] as const) {
+  // fix round 1: missing, torn (the loader throws JSON.parse's error, which quotes the file), present but no usable set, or another
+  // version than its own: the fixed reason, nothing else runs, and no parse error text in any log or line
+  const TORN = 'Unexpected token \'d\', "{"tasks": data-x-y t300}" is not valid JSON';
+  const bad = { benchBase: BASE, version: 2, tasks: [{ id: 't300', missions: ['M-300'] }] };
+  const cases: [string, Plan][] = [
+    ['tasks-v2.json missing', { v2: null, v1: V1_SET() }],
+    ['tasks-v1.json missing', { v2: V2_SET(), v1: null }],
+    ['tasks-v2.json torn', { v2Throws: TORN, v1: V1_SET() }],
+    ['tasks-v2.json not a usable set', { v2: bad, v1: V1_SET() }],
+    ['tasks-v1.json not a usable set', { v2: V2_SET(), v1: { ...bad, version: undefined } }],
+    ['tasks-v2.json holds a v3 set', { v2: { ...SET(V3_TASKS), version: 3 }, v1: V1_SET() }],
+    ['tasks-v2.json holds a v1 set', { v2: V1_SET(), v1: V1_SET() }],
+    ['tasks-v1.json holds a v2 set', { v2: V2_SET(), v1: V2_SET() }],
+  ];
+  for (const [name, o] of cases) {
     const f = fake({ active: V2, list: LIST, v3: true, ...o });
     assert.deepEqual(await popTick(f), { kind: 'self-improve', outcome: 'skipped', reason: REASON }, name);
     assert.deepEqual(f.benchStarts, [], name);
     assert.ok(!f.calls.some((c) => c === 'propose' || c.startsWith('bench') || c.startsWith('population') || c === 'strategyActive'), `${name}: ${f.calls.join(',')}`);
     assert.deepEqual(cycleLines(f.history).map((e) => [e.outcome, e.reason]), [['skipped', REASON]], name);
+    const out = JSON.stringify([f.logs, f.history]);
+    for (const x of ['t300', 'data-x-y', 'not valid JSON', 'checkNames']) assert.ok(!out.includes(x), `${name}: ${x} in a log or line`);
   }
+  // a v2 set with a torn or unusable tasks-v1.json fails closed in the tick too (it parses what it reads)
+  const v1bad = fake({ active: V2, list: LIST, v1: { benchBase: 'nope' } });
+  assert.deepEqual(await popTick(v1bad), { kind: 'self-improve', outcome: 'skipped', reason: REASON });
+  assert.deepEqual(v1bad.benchStarts, []);
   // today's repo: tasks.json v2, tasks-v1.json, no tasks-v2.json: runs as before, and tasks-v2.json is never read
   const today = fake({ active: V2, list: LIST });
   assert.deepEqual(await popTick(today), { kind: 'self-improve', outcome: 'one-off', oneOff: 'ran' });
   assert.equal(today.v2Reads(), 0);
 });
 
-test('S12-R5: a cycle on v3 forbids the union of v3, v2 and v1, and its evidence starts at v1\'s build time; an old file missing or unusable ends it error', async () => {
+test('S12-R5: a cycle on v3 forbids the union of v3, v2 and v1, and its evidence starts at v1\'s build time; an old file missing, unusable, torn or of another version ends it error with a fixed reason', async () => {
   const v1 = { ...V1_SET(), built: '2026-11-20T00:00:00.000Z' };
   const f = fake({ tasks: V3_TASKS, v3: true, v2: V2_SET(), v1 });
   await tick(f);
   assert.deepEqual(f.treeForbidden, [forbiddenUnion([{ ...SET(V3_TASKS), version: 3 }, V2_SET(), v1])]);
   assert.deepEqual(f.evidenceQueries.map((q) => (q as { since: string }).since), ['2026-11-20T00:00:00.000Z']);
-  for (const [name, o] of [['v2 missing', { v2: null, v1 }], ['v1 missing', { v2: V2_SET(), v1: null }], ['v2 unusable', { v2: { benchBase: 'nope' }, v1 }]] as const) {
+  // an unusable or torn old file, or one of another version: a fixed reason, never the parse error (it can quote a task id, a check
+  // name or the file's content)
+  const V2_BAD = 'no usable v2 task set (tasks-v2.json cannot be read or parsed)';
+  const V1_BAD = 'no usable v1 task set (tasks-v1.json cannot be read or parsed)';
+  const OLD = 'the task set is v3 and an older task set file is missing or not of its version';
+  const bad = { benchBase: BASE, version: 2, tasks: [{ id: 't300', missions: ['M-300'] }] };
+  const cases: [string, Plan, string][] = [
+    ['v2 missing', { v2: null, v1 }, OLD],
+    ['v1 missing', { v2: V2_SET(), v1: null }, OLD],
+    ['v2 unusable', { v2: bad, v1 }, V2_BAD],
+    ['v2 torn', { v2Throws: 'Unexpected token \'d\', "data-x-y t300" is not valid JSON', v1 }, V2_BAD],
+    ['v1 unusable', { v2: V2_SET(), v1: { ...bad, version: undefined } }, V1_BAD],
+    ['v2 holds a v3 set', { v2: { ...SET(V3_TASKS), version: 3 }, v1 }, OLD],
+    ['v1 holds a v2 set', { v2: V2_SET(), v1: V2_SET() }, OLD],
+  ];
+  for (const [name, o, reason] of cases) {
     const g = fake({ tasks: V3_TASKS, v3: true, ...o });
     await tick(g);
     assert.deepEqual(g.treeForbidden, [], `${name}: no proposer tree`);
-    assert.ok(cycleLines(g.history).some((e) => e.outcome === 'error'), name);
+    assert.deepEqual(cycleLines(g.history).filter((e) => e.outcome === 'error').map((e) => e.reason), [reason], name);
+    const out = JSON.stringify([g.logs, g.history]);
+    for (const x of ['t300', 'not valid JSON']) assert.ok(!out.includes(x), `${name}: ${x} in a log or line`);
   }
-  // an unusable tasks-v2.json: a fixed reason, never the parse error (it can quote a task id or the file's content)
-  const torn = fake({ tasks: V3_TASKS, v3: true, v2: { benchBase: BASE, version: 2, tasks: [{ id: 't300', missions: ['M-300'] }] }, v1 });
-  await tick(torn);
-  const reasons = cycleLines(torn.history).filter((e) => e.outcome === 'error').map((e) => e.reason);
-  assert.deepEqual(reasons, ['no usable v2 task set (tasks-v2.json cannot be read or parsed)']);
-  assert.ok(!JSON.stringify(torn.history).includes('t300'));
+  // an unusable tasks.json: a fixed reason too
+  const main0 = fake();
+  (main0.fx as unknown as { benchTasks: () => Promise<unknown> }).benchTasks = async () => bad;
+  await tick(main0);
+  assert.deepEqual(cycleLines(main0.history).filter((e) => e.outcome === 'error').map((e) => e.reason), ['no usable task set (tasks.json cannot be read or parsed)']);
+  assert.ok(!JSON.stringify([main0.logs, main0.history]).includes('t300'));
   // a v2 set reads no tasks-v2.json (the step 7 cycle is unchanged)
   const h = fake({ v1 });
   await tick(h);
