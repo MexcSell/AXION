@@ -8,9 +8,10 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { buildTasks, CANDIDATES, historyFacts, main, missionCommits, parseArgs, parseWentLive, selectCandidates, selectTasks, splitOf, splitStratified, TRAIN_SHARE } from './build-tasks.ts';
+import { buildTasks, CANDIDATES, checkNamesOf, historyFacts, main, missionCommits, nearConstantMissionSets, parseArgs, parseWentLive, selectCandidates, selectTasks, selectV3, splitOf, splitStratified, TRAIN_SHARE } from './build-tasks.ts';
 import type { JudgeRun } from './build-tasks.ts';
 import { fileKind, parseTaskSet } from '../runner/bench.ts';
+import type { BenchTaskSet } from '../runner/bench.ts';
 
 const ENV = { PATH: process.env.PATH, GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: '/dev/null', HOME: '/nonexistent',
   GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 't@t', GIT_COMMITTER_NAME: 't', GIT_COMMITTER_EMAIL: 't@t' };
@@ -486,4 +487,203 @@ test('main --from-went-live: candidates from the record (subjects read with git)
   assert.ok(set.tasks.some((t) => t.missions[0] === 'M-502'), 'the hard mission is kept');
   assert.ok(!set.tasks.some((t) => ['M-504', 'M-505'].includes(t.missions[0])), 'an injected mission and a commit that says injected are no candidates');
   assert.deepEqual(set.tasks.map((t) => t.split), ['train', 'train'], 'one hard and one other task: each stratum of one rounds to train');
+});
+
+// ---- step 12 (S12-R1, S12-R3, S12-R4): the builder's pure rules; synthetic fixtures only ----
+
+const names = (judge: string | Record<string, string>, request = '', inTree: (n: string) => boolean = () => false) =>
+  checkNamesOf(typeof judge === 'string' ? { 'j.mjs': judge } : judge, request, inTree);
+
+test('checkNamesOf (a): a new data attribute is listed unless the request names it or the tree has it', () => {
+  const j = "await p.waitForSelector('[data-foo-stale]');";
+  assert.deepEqual(names(j), { names: ['data-foo-stale'], dynamic: false, unsafe: null });
+  assert.deepEqual(names(j, 'show it as data-foo-stale').names, []);
+  assert.deepEqual(names(j, '', (n) => n === 'data-foo-stale').names, []);
+  const v = `await p.locator('[data-forecast="open"]').click(); await p.locator("[data-forecast='shut']").click(); await p.locator('[data-forecast="open"]').click();`;
+  assert.deepEqual(names(v).names, ['data-forecast="open"', 'data-forecast="shut"'], 'each value seen, once');
+  assert.deepEqual(names(v, '', (n) => n === 'data-forecast').names, [], 'the attribute is in the tree: no item');
+  assert.deepEqual(names(v, 'the attribute data-forecast="open" is set').names, ['data-forecast="shut"']);
+  // the inTree callback gets the attribute name for a value item, the exact string otherwise
+  const asked: string[] = [];
+  names(`${v} p.locator('#x-y'); p.getByText('Some text');`, '', (n) => { asked.push(n); return false; });
+  assert.deepEqual([...new Set(asked)].sort(), ['#x-y', 'Some text', 'data-forecast'].sort());
+});
+
+test('checkNamesOf (b): #id inside the string argument of a selector call', () => {
+  assert.deepEqual(names("await p.locator('#save-btn').click();").names, ['#save-btn']);
+  assert.deepEqual(names("await p.goto(base + '/#/agents');").names, []);
+  assert.deepEqual(names("p.querySelector('div #a-1 > #b')", '', (n) => n === '#a-1').names, ['#b']);
+  assert.deepEqual(names("await p.$$('#row'); await p.$('#one'); await p.waitForSelector('#w'); document.querySelectorAll('#all');").names, ['#row', '#one', '#w', '#all']);
+  assert.deepEqual(names("p.locator('#save-btn')", 'press #save-btn').names, []);
+  assert.deepEqual(names("const s = '#not-a-selector-call';").names, [], 'a string outside a selector call is no name');
+});
+
+test('checkNamesOf (c): texts of getBy…, getByRole name, hasText, toHaveText, toContainText and text= selectors', () => {
+  assert.deepEqual(names("await expect(p.getByText('Queue not refreshed')).toBeVisible();").names, ['Queue not refreshed']);
+  assert.deepEqual(names("p.getByRole('button', { name: 'Retry' })", 'Press Retry now').names, []);
+  assert.deepEqual(names("p.getByRole('button', { name: 'Retry' })").names, ['Retry']);
+  const all = [
+    "p.getByLabel('Agent label');", 'p.getByPlaceholder("Search here");', "p.getByTitle('A title');",
+    "p.locator('li', { hasText: 'Has text one' });", "await expect(l).toHaveText('Have text two');", "await expect(l).toContainText(\"Contain text three\");",
+    "p.locator('button >> text=Text four');", "p.locator('text=\"Text five\"');",
+  ].join('\n');
+  assert.deepEqual(names(all).names, ['Agent label', 'Search here', 'A title', 'Has text one', 'Have text two', 'Contain text three', 'Text four', 'Text five']);
+  // the match is a case-sensitive substring of the request
+  assert.deepEqual(names("p.getByText('Queue not refreshed')", 'the queue not refreshed message').names, ['Queue not refreshed']);
+  assert.deepEqual(names("p.getByText('Queue not refreshed')", 'say Queue not refreshed.').names, []);
+  assert.deepEqual(names("p.getByText('A text')", '', (n) => n === 'A text').names, []);
+});
+
+test('checkNamesOf (d): the literal prefix of a regex used with .test(, kept at 2 words or more', () => {
+  assert.deepEqual(names('assert.ok(/Your forecasts may be out of date:\\s*\\S/.test(t));').names, ['Your forecasts may be out of date:']);
+  assert.deepEqual(names('assert.ok(/Retry/.test(t));').names, [], 'one word');
+  assert.deepEqual(names('assert.ok(/Open a\\/b link.+/i.test(t));').names, ['Open a/b link'], 'an escaped slash is unescaped');
+  assert.deepEqual(names('assert.ok(/Two words/.test(t)); assert.ok(/^Two words/.test(t)); assert.ok(/Plain\\s+text here/.test(t));').names, ['Two words'], 'a prefix cut by ^ or \\s has fewer than 2 words');
+  assert.deepEqual(names('assert.ok(/Same words here/.test(t));', 'it says Same words here').names, []);
+  assert.deepEqual(names('const re = /Not tested here/; re.exec(t);').names, [], 'only a regex used with .test(');
+});
+
+test('checkNamesOf: a template literal with ${ is dynamic and lists nothing for that occurrence', () => {
+  assert.deepEqual(names('await p.locator(`[data-${k}]`).click();'), { names: [], dynamic: true, unsafe: null });
+  assert.deepEqual(names('p.locator(`#row-${i}`); p.getByText(`Count ${n}`);'), { names: [], dynamic: true, unsafe: null });
+  assert.deepEqual(names("p.getByRole('b', { name: `Go ${n}` }); p.locator('#kept');"), { names: ['#kept'], dynamic: true, unsafe: null });
+  assert.equal(names('p.locator(`#plain-template`)').dynamic, false);
+  assert.deepEqual(names('p.locator(`#plain-template`)').names, ['#plain-template']);
+  assert.equal(names('p.locator(`[data-${k}-x]`)').dynamic, true);
+});
+
+test('checkNamesOf: files by path, names by first appearance, no repeats', () => {
+  const r = names({ 'b.mjs': "p.getByText('Bee text'); p.locator('#shared');", 'a.mjs': "p.locator('#shared'); p.getByText('Aye text'); p.locator('[data-zed]'); p.getByText('Aye text');" });
+  assert.deepEqual(r.names, ['#shared', 'Aye text', 'data-zed', 'Bee text']);
+});
+
+test('checkNamesOf: unsafe is the first listed name over 120 characters or holding a secret marker', () => {
+  const long = 'x'.repeat(121);
+  const r = names(`p.getByText('${long}');`);
+  assert.deepEqual(r.names, [long]);
+  assert.equal(typeof r.unsafe, 'string');
+  assert.ok(!r.unsafe!.includes(long), 'the reason does not repeat the name');
+  assert.equal(names(`p.getByText('${'y'.repeat(120)}');`).unsafe, null, '120 characters are fine');
+  for (const marker of ['sk-ant-', 'CLAUDE_CODE_OAUTH', '-----BEGIN']) {
+    const m = names(`p.getByText('ok one'); p.getByText('has ${marker} in');`);
+    assert.equal(typeof m.unsafe, 'string', marker);
+    assert.ok(m.unsafe!.includes(marker), 'the reason names the marker');
+    assert.deepEqual(m.names, ['ok one', `has ${marker} in`]);
+  }
+  assert.equal(names("p.getByText('Fine text');").unsafe, null);
+  // a name the request has is not listed, so it is not unsafe
+  assert.equal(names(`p.getByText('${long}');`, long).unsafe, null);
+});
+
+const V2BASE = 'abcdef012345'.padEnd(40, '0');
+const v2Set = (tasks: { id: string; missions: string[]; split?: 'train' | 'holdout' }[]) =>
+  ({ benchBase: V2BASE, built: '', tasks: tasks.map((t) => ({ split: 'train', ...t })), skipped: [], dropTests: [] }) as unknown as BenchTaskSet;
+
+/** bench history lines of runs: each run starts (base, split, purpose), holds task results [id, solved][], and ends */
+function benchRuns(runs: { id: string; base?: string; split?: string; purpose?: string; end?: string; results: [string, boolean][] }[]): string {
+  const rows: unknown[] = [];
+  for (const r of runs) {
+    rows.push({ event: 'bench', run: r.id, outcome: 'start', split: r.split ?? 'train', purpose: r.purpose ?? 'cycle', strategyVersion: 1, reason: `${r.results.length} tasks on ${r.base ?? V2BASE.slice(0, 12)}` });
+    for (const [task, ok] of r.results) rows.push({ event: 'bench', run: r.id, task, outcome: ok ? 'solved' : 'unsolved', seconds: 3 });
+    rows.push({ event: 'bench', run: r.id, outcome: r.end ?? 'done', reason: 'x' });
+  }
+  return `${jsonl(rows)}{"torn`;
+}
+
+test('nearConstantMissionSets: v2 train tasks solved 90% or more over at least 10 results, by mission set', () => {
+  const v2 = v2Set([
+    { id: 'ta', missions: ['M-11'] }, { id: 'tb', missions: ['M-22', 'M-21'] }, { id: 'tc', missions: ['M-33'] }, { id: 'td', missions: ['M-44'] },
+    { id: 'te', missions: ['M-55'] }, { id: 'tf', missions: ['M-66'] }, { id: 'tg', missions: ['M-77'] }, { id: 'th', missions: ['M-88'], split: 'holdout' },
+  ]);
+  const purposes = ['cycle', 'aa', 'seed', 'rejudge', 'repeat', 'cycle', 'aa', 'seed', 'rejudge', 'repeat'];
+  const runs = purposes.map((purpose, i) => ({
+    id: `r${i}`, purpose,
+    results: [
+      ['ta', true], ['tb', i !== 0], ['tc', i < 5], ['td', true], ['te', true], ['tg', true], ['th', true], ['not-in-v2', true],
+      ...(i === 9 ? [] : [['tf', true] as [string, boolean]]),
+    ] as [string, boolean][],
+  }));
+  // td is left out of the last run: 9 results of 9 (under 10); tf is left out of it too
+  runs[9].results = runs[9].results.filter(([t]) => t !== 'td');
+  // results that must not count (each one would lift tf from 9 results to 10, all solved): another base, a stopped run, a holdout
+  // split, a purpose that is not one of the five, an errored run
+  const extra = benchRuns([
+    { id: 'x1', base: 'ffffffffffff', results: [['tf', true], ['tc', true], ['tc', true], ['tc', true], ['tc', true], ['tc', true], ['tc', true], ['tc', true], ['tc', true], ['tc', true], ['tc', true]] },
+    { id: 'x2', end: 'stopped', results: [['tf', true]] },
+    { id: 'x3', split: 'holdout', results: [['tf', true]] },
+    { id: 'x4', purpose: 'manual', results: [['tf', true]] },
+    { id: 'x5', results: [['tf', true]], end: 'error' },
+  ]);
+  const text = benchRuns(runs) + extra;
+  // ta 10 of 10 and tb 9 of 10 (0.9) are near-constant, and so are te and tg (10 of 10); tc is 5 of 10, td and tf have 9 results,
+  // th is a holdout task and not-in-v2 is no v2 task
+  assert.deepEqual(nearConstantMissionSets(text, v2), [['M-11'], ['M-21', 'M-22'], ['M-55'], ['M-77']]);
+});
+
+test('nearConstantMissionSets: a run without a done line, or on no known base, gives nothing', () => {
+  const v2 = v2Set([{ id: 'ta', missions: ['M-11'] }]);
+  assert.deepEqual(nearConstantMissionSets('', v2), []);
+  const ten = Array.from({ length: 10 }, (_, i) => ({ id: `r${i}`, results: [['ta', true]] as [string, boolean][], end: 'stopped' }));
+  assert.deepEqual(nearConstantMissionSets(benchRuns(ten), v2), []);
+  const nine = Array.from({ length: 10 }, (_, i) => ({ id: `r${i}`, results: [['ta', i < 8] as [string, boolean]] }));
+  assert.deepEqual(nearConstantMissionSets(benchRuns(nine), v2), [], '8 of 10');
+});
+
+const stackTasks = (n: number) => Array.from({ length: n }, (_, i) => ({ id: `s${100 + i}`, missions: [`M-${300 + i}`] }));
+const orderOf = (tasks: { id: string; missions: string[] }[], hard: ReadonlySet<string>, seed?: number) => {
+  const r = selectV3(tasks, { trainOnly: new Set(), hard, train: tasks.length, holdout: 0, seed });
+  return r.train;
+};
+
+test('selectV3: 16 train starting with the hard ones, 8 holdout with no train-only task, the rest left', () => {
+  const tasks = stackTasks(30);
+  const hard = new Set(['M-303', 'M-311', 'M-327']);
+  const trainOnly = new Set(tasks.filter((_, i) => i % 3 === 0).map((t) => t.missions[0]));
+  assert.equal(trainOnly.size, 10);
+  const r = selectV3(tasks, { trainOnly, hard, train: 16, holdout: 8 });
+  assert.equal(r.train.length, 16);
+  assert.equal(r.holdout.length, 8);
+  assert.equal(r.left.length, 6);
+  assert.deepEqual(new Set(r.train.slice(0, 3).map((t) => t.missions[0])), hard, 'the hard tasks come first');
+  assert.ok(r.holdout.every((t) => !trainOnly.has(t.missions[0])), 'no train-only task in holdout');
+  assert.deepEqual([...r.train, ...r.holdout, ...r.left].map((t) => t.id).sort(), tasks.map((t) => t.id).sort(), 'every task is in exactly one part');
+  // the order is the hard group then the rest, each by the seeded shuffle; the holdout follows it
+  const order = orderOf(tasks, hard);
+  assert.deepEqual(r.train.map((t) => t.id), order.slice(0, 16).map((t) => t.id));
+  assert.deepEqual(r.holdout.map((t) => t.id), order.slice(16).filter((t) => !trainOnly.has(t.missions[0])).slice(0, 8).map((t) => t.id));
+  assert.ok(order.slice(3).some((t, i) => t.id !== tasks.filter((x) => !hard.has(x.missions[0]))[i].id), 'the rest is shuffled, not in id order');
+  // deterministic for a seed, whatever the arrival order; another seed gives another order
+  const again = selectV3([...tasks].reverse(), { trainOnly, hard, train: 16, holdout: 8 });
+  assert.deepEqual(again.train.map((t) => t.id), r.train.map((t) => t.id));
+  assert.deepEqual(again.holdout.map((t) => t.id), r.holdout.map((t) => t.id));
+  assert.notDeepEqual(orderOf(tasks, hard, 7).map((t) => t.id), order.map((t) => t.id));
+  // a stack is hard or train-only when any of its missions is
+  const stacked = [{ id: 'stk', missions: ['M-1', 'M-2'] }, ...stackTasks(25)];
+  const s = selectV3(stacked, { trainOnly: new Set(['M-2']), hard: new Set(['M-2']), train: 16, holdout: 8 });
+  assert.equal(s.train[0].id, 'stk');
+  assert.ok(!s.holdout.some((t) => t.id === 'stk'));
+});
+
+test('selectV3: fewer than train + holdout tasks give train two thirds (rounded up), the rest holdout where allowed', () => {
+  const tasks = stackTasks(12);
+  const order = orderOf(tasks, new Set());
+  const trainOnly = new Set(order.slice(0, 8).filter((_, i) => i % 2 === 0).map((t) => t.missions[0]));
+  assert.equal(trainOnly.size, 4);
+  const r = selectV3(tasks, { trainOnly, hard: new Set(), train: 16, holdout: 8 });
+  assert.equal(r.train.length, 8);
+  assert.equal(r.holdout.length, 4);
+  assert.equal(r.left.length, 0);
+  assert.ok(r.holdout.every((t) => !trainOnly.has(t.missions[0])));
+  // 20 tasks: train ceil(2/3 × 20) = 14 (at most 16), holdout the 6 left
+  const r20 = selectV3(stackTasks(20), { trainOnly: new Set(), hard: new Set(), train: 16, holdout: 8 });
+  assert.deepEqual([r20.train.length, r20.holdout.length, r20.left.length], [14, 6, 0]);
+  // 13 tasks: ceil(26 / 3) = 9
+  assert.equal(selectV3(stackTasks(13), { trainOnly: new Set(), hard: new Set(), train: 16, holdout: 8 }).train.length, 9);
+  // a train-only task that falls after the train part is left, never holdout
+  const late = selectV3(stackTasks(12), { trainOnly: new Set([order[11].missions[0]]), hard: new Set(), train: 16, holdout: 8 });
+  assert.deepEqual([late.train.length, late.holdout.length, late.left.map((t) => t.id)], [8, 3, [order[11].id]]);
+  // the holdout is capped at its size: 24 or more tasks with plenty of room
+  const big = selectV3(stackTasks(40), { trainOnly: new Set(), hard: new Set(), train: 16, holdout: 8 });
+  assert.deepEqual([big.train.length, big.holdout.length, big.left.length], [16, 8, 16]);
+  assert.deepEqual(selectV3([], { trainOnly: new Set(), hard: new Set(), train: 16, holdout: 8 }), { train: [], holdout: [], left: [] });
 });

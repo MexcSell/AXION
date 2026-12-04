@@ -148,6 +148,18 @@ export function splitStratified(ids: string[], hard: ReadonlySet<string>, seed =
 /** a task is hard when any of its missions is (a stack of missions) */
 const isHardTask = (t: { missions: string[] }, hard: ReadonlySet<string>) => t.missions.some((m) => hard.has(m));
 
+/** the tasks in the seeded Fisher–Yates order of their ids (sorted first, so the same tasks give the same order whatever order they arrive in) */
+function seededOrder<T extends { id: string }>(xs: T[], seed = SPLIT_SEED): T[] {
+  const byId = new Map(xs.map((t) => [t.id, t]));
+  const order = [...byId.keys()].sort();
+  const rnd = prng(seed);
+  for (let i = order.length - 1; i > 0; i--) {
+    const j = Math.floor(rnd() * (i + 1));
+    [order[i], order[j]] = [order[j], order[i]];
+  }
+  return order.map((id) => byId.get(id)!);
+}
+
 /**
  * S7-R20: at most `max` tasks. More than that: the hard tasks first, then the rest by the seeded shuffle (of the ids in sorted
  * order, so the same tasks give the same pick whatever order they arrive in); more hard tasks than `max`: the shuffle cuts them.
@@ -155,18 +167,8 @@ const isHardTask = (t: { missions: string[] }, hard: ReadonlySet<string>) => t.m
  */
 export function selectTasks<T extends { id: string; missions: string[] }>(tasks: T[], o: { max: number; hard: ReadonlySet<string>; seed?: number }): T[] {
   if (tasks.length <= o.max) return [...tasks].sort((a, b) => a.id.localeCompare(b.id));
-  const shuffled = (xs: T[]): T[] => {
-    const byId = new Map(xs.map((t) => [t.id, t]));
-    const order = [...byId.keys()].sort();
-    const rnd = prng(o.seed ?? SPLIT_SEED);
-    for (let i = order.length - 1; i > 0; i--) {
-      const j = Math.floor(rnd() * (i + 1));
-      [order[i], order[j]] = [order[j], order[i]];
-    }
-    return order.map((id) => byId.get(id)!);
-  };
-  const hard = shuffled(tasks.filter((t) => isHardTask(t, o.hard))).slice(0, o.max);
-  const rest = shuffled(tasks.filter((t) => !isHardTask(t, o.hard))).slice(0, o.max - hard.length);
+  const hard = seededOrder(tasks.filter((t) => isHardTask(t, o.hard)), o.seed).slice(0, o.max);
+  const rest = seededOrder(tasks.filter((t) => !isHardTask(t, o.hard)), o.seed).slice(0, o.max - hard.length);
   return [...hard, ...rest].sort((a, b) => a.id.localeCompare(b.id));
 }
 
@@ -182,6 +184,177 @@ function jsonLines(text: string): Record<string, unknown>[] {
   }
   return out;
 }
+/**
+ * S12-R4: the v3 selection. Order: the hard tasks (any mission hard), then the others, each by the seeded shuffle. Train is the
+ * first `train` of that order; holdout is the first `holdout` of the rest, in the same order, that hold no train-only mission
+ * (a mission of a v1 or v2 train task); everything else is `left`. Fewer than train + holdout tasks: train is two thirds of
+ * them, rounded up (at most `train`), and holdout whatever of the rest may be holdout (at most `holdout`).
+ */
+export function selectV3<T extends { id: string; missions: string[] }>(tasks: T[], o: { trainOnly: ReadonlySet<string>; hard: ReadonlySet<string>; train: number; holdout: number; seed?: number }): { train: T[]; holdout: T[]; left: T[] } {
+  const order = [...seededOrder(tasks.filter((t) => isHardTask(t, o.hard)), o.seed), ...seededOrder(tasks.filter((t) => !isHardTask(t, o.hard)), o.seed)];
+  const nTrain = order.length >= o.train + o.holdout ? o.train : Math.min(o.train, Math.ceil((order.length * 2) / 3));
+  const train = order.slice(0, nTrain);
+  const after = order.slice(nTrain);
+  const holdout = after.filter((t) => !isTrainOnly(t, o.trainOnly)).slice(0, o.holdout);
+  const taken = new Set(holdout);
+  return { train, holdout, left: after.filter((t) => !taken.has(t)) };
+}
+const isTrainOnly = (t: { missions: string[] }, trainOnly: ReadonlySet<string>) => t.missions.some((m) => trainOnly.has(m));
+
+/**
+ * S12-R3: the mission sets (each and the list sorted) of the v2 train tasks that were near-constant on the v2 base: at least 10
+ * results over the train runs of purpose cycle, aa, seed, rejudge or repeat that ended `done` on that base, and 90% solved or
+ * at most one unsolved. `historyText` is runner-history.jsonl; a task is looked up by its id inside v2 only.
+ */
+export function nearConstantMissionSets(historyText: string, v2: BenchTaskSet): string[][] {
+  const base = v2.benchBase.slice(0, 12);
+  const purposes = new Set(['cycle', 'aa', 'seed', 'rejudge', 'repeat']);
+  const started = new Set<string>();
+  const done = new Set<string>();
+  const lines = jsonLines(historyText).filter((r) => typeof r.run === 'string' && (r.event === undefined || r.event === 'bench'));
+  for (const r of lines) {
+    if (r.outcome === 'start' && r.split === 'train' && typeof r.purpose === 'string' && purposes.has(r.purpose) && typeof r.reason === 'string' && / on ([0-9a-f]{12})/.exec(r.reason)?.[1] === base) started.add(r.run as string);
+    if (r.outcome === 'done') done.add(r.run as string);
+  }
+  const train = new Map(v2.tasks.filter((t) => t.split === 'train').map((t) => [t.id, t]));
+  const count = new Map<string, { solved: number; unsolved: number }>();
+  for (const r of lines) {
+    if (!started.has(r.run as string) || !done.has(r.run as string) || typeof r.task !== 'string' || !train.has(r.task)) continue;
+    if (r.outcome !== 'solved' && r.outcome !== 'unsolved') continue;
+    const c = count.get(r.task) ?? { solved: 0, unsolved: 0 };
+    c[r.outcome]++;
+    count.set(r.task, c);
+  }
+  const sets: string[][] = [];
+  for (const [id, c] of count) {
+    const n = c.solved + c.unsolved;
+    if (n >= 10 && (c.solved / n >= 0.9 || c.unsolved <= 1)) sets.push([...train.get(id)!.missions].sort(byMission));
+  }
+  return sets.sort((a, b) => byMission(a.join(','), b.join(',')));
+}
+const byMission = (a: string, b: string) => a.localeCompare(b, 'en', { numeric: true });
+
+/** a string literal at `at` (a quote or backtick): its value, whether a template holds `${`, and the index after it; null when none starts there */
+function literalAt(src: string, at: number): { value: string; dynamic: boolean; end: number } | null {
+  const q = src[at];
+  if (q !== "'" && q !== '"' && q !== '`') return null;
+  let value = '';
+  let dynamic = false;
+  for (let i = at + 1; i < src.length; i++) {
+    const c = src[i];
+    if (c === '\\') {
+      const n = src[++i] ?? '';
+      value += n === 'n' ? '\n' : n === 't' ? '\t' : n === 'r' ? '\r' : n;
+    } else if (c === q) return { value, dynamic, end: i + 1 };
+    else {
+      if (q === '`' && c === '$' && src[i + 1] === '{') dynamic = true;
+      value += c;
+    }
+  }
+  return { value, dynamic, end: src.length };
+}
+const skipSpace = (src: string, at: number) => { let i = at; while (i < src.length && /\s/.test(src[i])) i++; return i; };
+/** the index of the `)` closing a call whose arguments start at `at` (strings are skipped; the end of the source when unclosed) */
+function callEnd(src: string, at: number): number {
+  let depth = 1;
+  for (let i = at; i < src.length; i++) {
+    const lit = literalAt(src, i);
+    if (lit) { i = lit.end - 1; continue; }
+    if (src[i] === '(') depth++;
+    else if (src[i] === ')' && --depth === 0) return i;
+  }
+  return src.length;
+}
+
+const SELECTOR_CALLS = /(?<![\w$])(?:locator|querySelectorAll|querySelector|waitForSelector)\(|(?<![\w$])\$\$?\(/g;
+const TEXT_CALLS = /(?<![\w$])(?:getByText|getByLabel|getByPlaceholder|getByTitle|toHaveText|toContainText)\(/g;
+const DATA_ATTR = /\bdata-[a-z0-9][a-z0-9-]*[a-z0-9]/g;
+const REGEX_TEST = /\/((?:\\.|\[(?:\\.|[^\]\\\n])*\]|[^/\\\n[])+)\/[a-z]*\.test\(/g;
+const META = new Set(['\\', '.', '*', '+', '?', '(', ')', '[', ']', '{', '}', '|', '^', '$']);
+
+/** S12-R1 (d): the literal prefix of a regex source, up to the first unescaped metacharacter, `\/` unescaped */
+function regexPrefix(source: string): string {
+  let out = '';
+  for (let i = 0; i < source.length; i++) {
+    const c = source[i];
+    if (c === '\\' && source[i + 1] === '/') { out += '/'; i++; } else if (META.has(c)) break; else out += c;
+  }
+  return out;
+}
+
+/**
+ * S12-R1: the names a judge file reads that the engineer could not guess: `data-…` attributes (with the values it selects when
+ * the attribute is new), `#id` selectors, texts (getBy…, role names, hasText, toHaveText, text= selectors) and the literal
+ * prefix of a regex used with `.test(` (2 words or more). A name is listed when the tree (`inTree`) lacks it and the request
+ * does not hold it. Files by path, names by first appearance. A template literal with `${` where a name would be, or
+ * `data-${`, sets `dynamic` and lists nothing for that occurrence. `unsafe` is the reason when a listed name is over 120
+ * characters or holds a secret marker (never the name itself), else null.
+ */
+export function checkNamesOf(judgeFiles: Record<string, string>, request: string, inTree: (name: string) => boolean): { names: string[]; dynamic: boolean; unsafe: string | null } {
+  const names: string[] = [];
+  let dynamic = false;
+  for (const path of Object.keys(judgeFiles).sort()) {
+    const src = judgeFiles[path];
+    const found: { pos: number; name: string; tree: string }[] = [];
+    const add = (pos: number, name: string, tree = name) => { if (name.trim() !== '') found.push({ pos, name, tree }); };
+    // a literal in a name position: its value, or a dynamic mark
+    const take = (at: number): string | null => {
+      const lit = literalAt(src, skipSpace(src, at));
+      if (!lit) return null;
+      if (lit.dynamic) { dynamic = true; return null; }
+      return lit.value;
+    };
+    // (a)
+    const values = new Map<string, { pos: number; value: string }[]>();
+    for (const m of src.matchAll(DATA_ATTR)) {
+      if (/^-?\$\{/.test(src.slice(m.index + m[0].length, m.index + m[0].length + 3))) { dynamic = true; continue; }
+      add(m.index, m[0]);
+      for (const v of src.matchAll(new RegExp(`\\[${m[0]}=\\\\?["']([^"'\\\\]*)\\\\?["']`, 'g'))) {
+        const list = values.get(m[0]) ?? [];
+        if (!list.some((x) => x.value === v[1])) list.push({ pos: v.index, value: v[1] });
+        values.set(m[0], list);
+      }
+    }
+    if (/data-\$\{/.test(src)) dynamic = true;
+    for (const [attr, list] of values) {
+      for (let i = found.length - 1; i >= 0; i--) if (found[i].name === attr) found.splice(i, 1);
+      for (const v of list) add(v.pos, `${attr}="${v.value}"`, attr);
+    }
+    // (b) and the text= selectors of (c)
+    for (const m of src.matchAll(SELECTOR_CALLS)) {
+      const at = skipSpace(src, m.index + m[0].length);
+      const lit = literalAt(src, at);
+      if (!lit) continue;
+      if (lit.dynamic) { dynamic = true; continue; }
+      for (const id of lit.value.matchAll(/#([A-Za-z][\w-]*)/g)) add(m.index, `#${id[1]}`);
+      for (const t of lit.value.matchAll(/(?<![\w-])text=(?:"([^"]*)"|'([^']*)'|([^\s/][^]*?)(?=\s*>>|$))/g)) add(m.index, t[1] ?? t[2] ?? t[3] ?? '');
+    }
+    // (c)
+    for (const m of src.matchAll(TEXT_CALLS)) { const t = take(m.index + m[0].length); if (t !== null) add(m.index, t); }
+    for (const m of src.matchAll(/(?<![\w$])getByRole\(/g)) {
+      const args = src.slice(m.index + m[0].length, callEnd(src, m.index + m[0].length));
+      for (const n of args.matchAll(/\bname\s*:\s*/g)) {
+        const lit = literalAt(args, n.index + n[0].length);
+        if (!lit) continue;
+        if (lit.dynamic) dynamic = true; else add(m.index, lit.value);
+      }
+    }
+    for (const m of src.matchAll(/\bhasText\s*:\s*/g)) { const t = take(m.index + m[0].length); if (t !== null) add(m.index, t); }
+    // (d)
+    for (const m of src.matchAll(REGEX_TEST)) {
+      const prefix = regexPrefix(m[1]);
+      if (prefix.split(/\s+/).filter(Boolean).length >= 2) add(m.index, prefix);
+    }
+    for (const f of found.sort((a, b) => a.pos - b.pos)) {
+      if (!inTreeOrRequest(f, request, inTree) && !names.includes(f.name)) names.push(f.name);
+    }
+  }
+  const bad = names.find((n) => n.length > 120 || MARKERS.some((k) => n.includes(k)));
+  const marker = bad === undefined ? undefined : MARKERS.find((k) => bad.includes(k));
+  return { names, dynamic, unsafe: bad === undefined ? null : marker ? `a check name holds ${marker}` : 'a check name is longer than 120 characters' };
+}
+const inTreeOrRequest = (f: { name: string; tree: string }, request: string, inTree: (name: string) => boolean) => inTree(f.tree) || request.includes(f.name);
+
 const MISSION_RE = /^M-\d{1,9}$/;
 
 export type WentLiveEntry = { mission: string; commit: string };
