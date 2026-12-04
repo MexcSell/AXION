@@ -673,6 +673,11 @@ test('selectV3: 16 train starting with the hard ones, 8 holdout with no train-on
   const s = selectV3(stacked, { trainOnly: new Set(['M-2']), hard: new Set(['M-2']), train: 16, holdout: 8 });
   assert.equal(s.train[0].id, 'stk');
   assert.ok(!s.holdout.some((t) => t.id === 'stk'));
+  // a non-hard stack holding one train-only mission, past the train part (placed from the computed order): left, never holdout
+  const withStack = [...stackTasks(29), { id: 'stk2', missions: ['M-401', 'M-402'] }];
+  const pos = orderOf(withStack, new Set()).findIndex((t) => t.id === 'stk2');
+  const p = selectV3(withStack, { trainOnly: new Set(['M-402']), hard: new Set(), train: pos, holdout: 30 - pos });
+  assert.deepEqual([p.train.length, p.holdout.length, p.left.map((t) => t.id)], [pos, 29 - pos, ['stk2']]);
 });
 
 test('selectV3: fewer than train + holdout tasks give train two thirds (rounded up), the rest holdout where allowed', () => {
