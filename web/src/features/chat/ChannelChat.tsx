@@ -1,7 +1,8 @@
 import { useEffect, type ReactNode } from 'react';
 import { Crown, ShieldCheck } from 'lucide-react';
-import { useChannels, openChannel, loadOlderChannel, markChannelRead, flushChannelMark, sendChannelMessage } from '@/api/chat';
+import { useChannels, openChannel, loadOlderChannel, markChannelRead, flushChannelMark, sendChannelMessage, rereadChannel } from '@/api/chat';
 import { Chip } from '@/components/ui/Chips';
+import { LiveStatus } from '@/components/ui/LiveStatus';
 import { AGENT_BY_ID } from '@/data/agents';
 import type { Message } from '@/data/types';
 import { useMe, isAdmin } from '@/store/auth';
@@ -53,7 +54,12 @@ export function ChannelChat({ channel, title, compact, className }: { channel: s
       emptyTitle={ch?.messages ? undefined : ch?.error ? 'Could not load this conversation' : 'Loading the conversation…'}
       emptyText={ch?.error ? <>{ch.error} <button className="btn sm" onClick={() => void openChannel(channel, true)}>Retry</button></> : ch?.messages ? 'Write the first message.' : ''}
       hasOlder={ch?.hasMore} loadingOlder={ch?.loadingOlder} olderError={ch?.olderError} onLoadOlder={() => void loadOlderChannel(channel)}
-      composer={<ChatComposer key={channel} compact={compact} toName={toName} draftKey={`axion.draft.${channel}`} modes={modes} onSend={onSend} />}
+      composer={<>
+        {ch?.messages && ch.staleError && <LiveStatus kind="error" className="dim" style={{ fontSize: 11.5, padding: '6px 10px' }} data-channel-stale="1">
+          The messages shown may be out of date: {ch.staleError} <button type="button" className="btn sm ghost" data-channel-stale-retry onClick={() => void rereadChannel(channel)}>Retry</button>
+        </LiveStatus>}
+        <ChatComposer key={channel} compact={compact} toName={toName} draftKey={`axion.draft.${channel}`} modes={modes} onSend={onSend} />
+      </>}
     />
     </AckLabel.Provider>
   );
