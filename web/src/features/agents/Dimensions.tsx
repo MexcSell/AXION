@@ -93,6 +93,7 @@ export function Dimensions() {
       </div>}>
       {/* a failed metric-guard read says so (instead of every gameable mark silently missing) */}
       {mg.error && <LiveStatus kind="error" className="dim" data-guard-error="1">Gameable marks hidden: metric guard not loaded: {mg.error} <button type="button" className="btn sm ghost" data-guard-retry onClick={mg.retry}>Retry</button></LiveStatus>}
+      {mg.stale && <LiveStatus kind="error" className="dim" data-guard-stale="1">Metric guard refresh failed: {mg.stale}. The gameable marks may be out of date. <button type="button" className="btn sm ghost" data-guard-stale-retry onClick={mg.retry}>Retry</button></LiveStatus>}
       {view === 'process' ? <ProcessView data={procShown} error={procLive.error} w={w} byId={mg.byId} onRetry={procLive.retry} /> : (
       <div className="dim-wrap" data-dimensions={shown ? (live.error ? 'stale' : 'ready') : live.error ? 'error' : 'loading'} data-window={w} data-department={dept ?? ''}>
         {/* a failed refresh keeps the earlier cells (the cache holds them) and says they may be out of date */}

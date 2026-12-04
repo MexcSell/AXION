@@ -27,16 +27,18 @@ const BY_LABEL = new Map(STATIC.filter((g) => g.kind === 'dimension').map((g) =>
 
 /** Row lookup by id, with the demo-mode fallback by label (demo cells carry sample keys but the real labels).
  *  `error` is set when the read failed and no rows are held (so the gameable marks are missing, not absent); `retry` reads
- *  again through the same cache and tick. */
-export function useMetricGuard(): { byId: (id: string, label?: string) => MetricGuardRow | undefined; ready: boolean; error: string | null; retry: () => void } {
+ *  again through the same cache and tick. `stale` is set when rows are held but the latest read failed (the cache keeps the
+ *  earlier rows, so the gameable marks shown may be out of date). */
+export function useMetricGuard(): { byId: (id: string, label?: string) => MetricGuardRow | undefined; ready: boolean; error: string | null; stale: string | null; retry: () => void } {
   const tick = useScorecardTick();
   const entry = useStore((s) => s.byKey.all);
   useEffect(() => { if (isApi()) void cache.load('all', '', tick); }, [tick]);
   const rows = isApi() ? entry?.data?.rows : STATIC;
   const map = rows ? new Map(rows.map((r) => [r.id, r])) : null;
   const error = isApi() && !rows ? entry?.error ?? null : null;
+  const stale = isApi() && rows ? entry?.error ?? null : null;
   return {
-    byId: (id, label) => map?.get(id) ?? (!isApi() && label ? BY_LABEL.get(label) : undefined), ready: !!rows, error,
+    byId: (id, label) => map?.get(id) ?? (!isApi() && label ? BY_LABEL.get(label) : undefined), ready: !!rows, error, stale,
     retry: () => { if (isApi()) void cache.load('all', '', tick); },
   };
 }
