@@ -86,15 +86,15 @@ export function SiteGrants() {
   return (
     <Panel icon={KeyRound} title="Site grants" help="browser.originGrant" delay={.1} sub="Exact origin · one mission"
       actions={<div className="row" style={{ gap: 6 }}><button className="btn primary sm" disabled={!data} onClick={() => openDialog('site-grant', {})}><Plus size={14} />Grant a site</button><HelpTrigger k="grants.add" /></div>}>
-      <div data-site-grants={data ? 'ready' : error ? 'error' : 'loading'}>
-        {error && <div className="oa-banner" role="alert"><ShieldAlert size={15} /><span>Site grants not loaded: {error}</span><button className="btn sm" onClick={retry}>Retry</button></div>}
+      <div data-site-grants={data ? (error ? 'stale' : 'ready') : error ? 'error' : 'loading'}>
+        {error && <div className="oa-banner" role="alert"><ShieldAlert size={15} /><span>{data ? `The grants shown may be out of date: ${error}` : `Site grants not loaded: ${error}`}</span><button className="btn sm" onClick={retry}>Retry</button></div>}
         <div className="row" style={{ gap: 8, margin: '0 0 8px' }}>
           <Chip hue={268} icon={ShieldAlert} size="sm" title="Granting a site is an R3 action: the policy names an administrator as approver">R3 · administrator approves</Chip>
           <Chip hue={205} icon={Clock3} size="sm">max {data?.maxDays ?? 30} days</Chip>
           {data && <span className="dim tnum" style={{ fontSize: 12 }} data-active-count={activeN}>{activeN} active of {list.length}</span>}
           <span className="spacer" /><HelpTrigger k="grants.panel" />
         </div>
-        {!data && !error ? <LiveStatus className="dim" style={{ padding: 10 }}>Loading grants…</LiveStatus>
+        {!data ? (error ? null : <LiveStatus className="dim" style={{ padding: 10 }}>Loading grants…</LiveStatus>)
           : list.length === 0 ? <EmptyState icon={Globe} title="No site grants" body="Agents have no website access. New sites always need a separate, exact grant." />
           : <ul className="sg-list" aria-label="Site grants"><AnimatePresence initial={false}>{list.map((g, i) => <Row key={g.id} g={g} now={now} index={i} />)}</AnimatePresence></ul>}
       </div>
