@@ -253,6 +253,9 @@ function MissionList({ missions, list, selected, onSelect, filter, setFilter, q,
   const me = useMe();
   // no snapshot has loaded and the last load failed: say so, so a server failure does not look like "no missions"
   const loadError = useData((s) => (s.loaded ? '' : s.loadError));
+  // a later reload (e.g. after a reconnect) failed: the rows from the last good load stay, and this says they may be out of date
+  const staleError = useData((s) => (s.loaded ? s.loadError : ''));
+  const retryLoad = () => void loadSnapshot().catch(() => undefined);
 
   // keep the selected mission (and its unfolded team) in view
   useEffect(() => {
@@ -345,6 +348,9 @@ function MissionList({ missions, list, selected, onSelect, filter, setFilter, q,
       </div>
 
       <div className="mission-list" role="listbox" aria-label="Missions" data-journey="missions-ready">
+        {staleError && (
+          <div className="oa-banner" role="alert" data-missions-stale><AlertTriangle size={15} /><span>Missions refresh failed: {staleError.replace(/[.\s]*$/, '.')} The list may be out of date.</span><button className="btn sm" onClick={retryLoad}>Retry</button></div>
+        )}
         <LayoutGroup>
           <AnimatePresence initial={false}>
             {rows.map((m, i) => (
@@ -353,8 +359,8 @@ function MissionList({ missions, list, selected, onSelect, filter, setFilter, q,
           </AnimatePresence>
         </LayoutGroup>
         {loadError ? (
-          <div className="oa-banner" role="alert" data-missions-error><AlertTriangle size={15} /><span>Missions not loaded: {loadError}</span><button className="btn sm" onClick={() => void loadSnapshot().catch(() => undefined)}>Retry</button></div>
-        ) : list.length === 0 && (
+          <div className="oa-banner" role="alert" data-missions-error><AlertTriangle size={15} /><span>Missions not loaded: {loadError}</span><button className="btn sm" onClick={retryLoad}>Retry</button></div>
+        ) : list.length === 0 && !staleError && (
           <EmptyState icon={Inbox} title={q ? 'No missions match' : `No ${filter.toLowerCase()} missions`}
             body={<span id="missions-empty-body">{filter === 'Archived' ? 'Archived missions appear here with their retention date.' : scope === 'shared' ? 'Nobody has shared a mission in this filter yet.' : 'Write what you want done and attach files. The General Manager staffs it.'}</span>}
             action={<button className="btn primary" aria-describedby="missions-empty-body" title="Write what you want done; the General Manager staffs it" onClick={() => openDialog('mission-create')}><Plus size={15} />Add Mission</button>} />
