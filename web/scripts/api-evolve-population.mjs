@@ -4,17 +4,17 @@
 // the same fixed height. The e2e-only harness server/src/cli/e2e-strategy-fixture.ts (it refuses any database that is not axion_e2e*) seeds
 // the pool v1 (active, mean 6.5/12 over 2 runs, novelty 0.62) and v3 (an older row: its first run, 9.0/12 over 1 run, 0.41, re-judged), v2 out
 // of the pool (refused), margin 3 with 2 A/A flips (recorded only: the sequential rule decides) and one draw (seed e2e-cycle-1, v3 chosen);
-// with the argument `saturated` the active's mean is 11 (12 - 11 < 4/3: no child can pass). An administrator sees:
+// with the argument `saturated` the active's mean is 11 (12 - 11 is under the third-run bar: no child can pass). An administrator sees:
 //  - before any bench run: the card's empty state "No population yet: it starts after the A/A runs";
 //  - the fixture: the pool chips (version, mean x.x/N and its runs, novelty to 2 decimals, a crown on the active only, live counts as small text), the
 //    lineage with one edge per child (v2 refused: a faded leaf), the last draw with the chosen version marked and the seed in mono, M and the
-//    flips as "M 3 recorded", no "No child can pass" note; three ? helps, the first one explains the sequential rule (+4/3); no task id in the section; no entry animation under reduced motion; the page still fits 1440×900 with the full scorecard;
+//    flips as "M 3 recorded", no "No child can pass" note; three ? helps, the first one explains the sequential rule (a third-run bar, built from the contract); no task id in the section; no entry animation under reduced motion; the page still fits 1440×900 with the full scorecard;
 //  - a mocked worst case (5 in the pool, an archive, a long lineage, live counts, a saturated margin): the "Show all" toggle adds the archive,
 //    a decided version without a pool row reads "not in the pool" in its tooltip (a candidate: "not scored on this bench base"),
 //    every child keeps exactly one edge, and nothing in the card is clipped or scrolls at 1440×900;
 //  - a failed read: role=alert with Retry; no read before the click; the Retry click itself re-reads and the card recovers;
 //  - a 403 (the server's answer for anyone but an administrator): no switch, no card, no alert; a real member gets 403 and sees neither;
-//  - the fixture with `saturated`: the note "No child can pass: the active's mean is within 4/3 of 12".
+//  - the fixture with `saturated`: the note "No child can pass: the active's mean is within <the third-run bar> of 12".
 // Run: ./scripts/api-e2e.sh api-evolve-population.mjs  (SHOT_DIR=<dir> also saves screenshots of the card)
 import { chromium } from 'playwright';
 import { execFileSync } from 'node:child_process';
@@ -154,7 +154,7 @@ try {
   check('Last draw: the neighbours (v1)', /neighbours?\s*v1/i.test(await text(draw)), await text(draw));
   const helpBtn = card.locator('[data-help-key="evolve.population"]');
   await helpBtn.click().catch(() => {});
-  check('Population: the ? help explains the sequential rule (+4/3, mean over runs)', await until(async () => { const t = await p.locator('.help-pop').first().innerText({ timeout: 1000 }); return t.includes('+4/3') && t.includes('averaged over its benchmark runs'); }, 8000));
+  check('Population: the ? help explains the sequential rule (a third-run bar of the shape +N, mean over runs)', await until(async () => { const t = await p.locator('.help-pop').first().innerText({ timeout: 1000 }); return /third run decides \(\+[0-9.]+ or more passes\)/.test(t) && t.includes('averaged over its benchmark runs'); }, 8000));
   await p.keyboard.press('Escape'); await p.mouse.move(5, 5);
   check('Population: ? help on the card, the lineage and the draw', (await card.locator('[data-help-key="evolve.population"]').count()) === 1 && (await card.locator('[data-help-key="evolve.population.lineage"]').count()) === 1 && (await card.locator('[data-help-key="evolve.population.draw"]').count()) === 1);
   check('Fit (fixture, full scorecard): the page fits 1440×900 (main does not scroll)', (await fits()) <= 2, String(await fits()));
@@ -190,7 +190,7 @@ try {
   check('Wide: the tooltip of a candidate with no pool row (v11) says "not scored on this bench base"', /not scored on this bench base/.test(await tip(11)), await tip(11));
   check('Wide: refused versions out of the pool are faded (v2, v8, v9, v10), a refused pool member is not (v5)', (await lineage.locator('[data-faded]').evaluateAll((ns) => ns.map((n) => n.getAttribute('data-node')).sort().join(','))) === '10,2,8,9' && (await lineage.locator('[data-node="5"][data-faded]').count()) === 0,
     await lineage.locator('[data-faded]').evaluateAll((ns) => ns.map((n) => n.getAttribute('data-node')).join(',')).catch(() => ''));
-  check('Wide: the note "No child can pass" (the active\'s mean 12.7 of 14, within 4/3)', /No child can pass: the active's mean is within 4\/3 of 14/.test(await text(card.locator('[data-population-saturated]'))), await text(card.locator('[data-population-saturated]')));
+  check('Wide: the note "No child can pass" (the active\'s mean 12.7 of 14, within the third-run bar)', /No child can pass: the active's mean is within \+?[0-9.]+ of 14/.test(await text(card.locator('[data-population-saturated]'))), await text(card.locator('[data-population-saturated]')));
   check('Wide: the header shows 5 A/A flips and M 4 recorded', /5 A\/A flips · M 4 recorded/.test(await text(card.locator('[data-margin]'))), await text(card.locator('[data-margin]')));
   check('Wide: the switch shows the saturated warning too', (await sw.locator('[data-population-saturated-dot]').count()) === 1);
   check('Wide: last draw marks v6 among 5 segments', (await draw.getAttribute('data-chosen')) === '6' && (await draw.locator('[data-draw-seg]').count()) === 5 && (await draw.locator('[data-draw-seg="6"][data-chosen]').count()) === 1);
@@ -262,14 +262,14 @@ try {
   check('Member: no Population switch and no card', (await mp.locator('[data-population-switch]').count()) === 0 && (await mp.locator('[data-population]').count()) === 0);
   await mctx.close();
 
-  // 6. saturated (the fixture): the active's mean 11 of 12 is within 4/3 of N
+  // 6. saturated (the fixture): the active's mean 11 of 12 is within the third-run bar of N
   const sx = fixture('saturated');
   check('the saturated fixture: the active\'s mean is 11 over 2 runs', sx?.population?.activeMean === 11 && sx?.population?.activeRuns === 2 && sx?.population?.saturated === true, JSON.stringify(sx?.population));
   await goto('/evolve?tab=scorecard');
   await openPopulation();
   check('Saturated: the card is ready', await until(async () => (await ready.count()) === 1, 10000));
   const sat = card.locator('[data-population-saturated]');
-  check('Saturated: the note reads "No child can pass" (data-population-saturated)', /No child can pass: the active's mean is within 4\/3 of 12/.test(await text(sat)), await text(sat));
+  check('Saturated: the note reads "No child can pass" (data-population-saturated)', /No child can pass: the active's mean is within \+?[0-9.]+ of 12/.test(await text(sat)), await text(sat));
   check('Saturated: v1 shows 11.0/12 over 2 runs', (await text(chip(1))).includes('11.0/12') && /2 runs/.test(await text(chip(1))), await text(chip(1)));
   check('no page errors', errors.length === 0, errors.join(' | ').slice(0, 200));
 } catch (e) { check('script ran to the end', false, String(e.stack ?? e).split('\n').slice(0, 3).join(' | ')); }

@@ -4,7 +4,7 @@ import { Crown, Dna, Dices, GitBranch, RefreshCw, Sparkles, Sprout, TriangleAler
 import { HelpTrigger } from '@/components/ui/HelpTrigger';
 import { LiveStatus } from '@/components/ui/LiveStatus';
 import { cx } from '@/lib/format';
-import { EVOLVE_SEQUENTIAL_PASS3 } from '@contracts';
+import { EVOLVE_SEQUENTIAL, EVOLVE_SEQUENTIAL_PASS3, evolveBarText } from '@contracts';
 import type { PopulationDto, PopulationMemberDto, SelectionDto, StrategyState } from '@contracts';
 import { STATE } from './StrategyPanel';
 
@@ -32,8 +32,8 @@ export function memberScore(m: PopulationMemberDto): { mean: number; runs: numbe
 }
 
 /**
- * S8-R12 (was S7-R13): "saturated" = the sequential rule's last bar can no longer be reached: the active's mean is within 4/3 of N, so no
- * child can pass (its third-run lead must be at least 4/3 over the active's mean) until the task set changes.
+ * S8-R12 (was S7-R13): "saturated" = the sequential rule's last bar can no longer be reached: the active's mean is within the third-run bar of N, so no
+ * child can pass (its third-run lead must be at least that bar over the active's mean; the bar is read from the contract, never typed) until the task set changes.
  */
 export function saturation(d: PopulationDto): { mean: number; total: number; saturated: boolean } | null {
   const active = d.lineage.find((l) => l.state === 'active')?.version;
@@ -227,8 +227,8 @@ export function PopulationCard({ data, error, loading, onRetry }: { data: Popula
         {data?.benchBase && !empty && <span className="dim evo-pop-base" title={`Bench base ${data.benchBase}`}>· base <code>{data.benchBase.slice(0, 7)}</code></span>}
         <span className="spacer" />
         {sat?.saturated && (
-          <span className="chip evo-pop-sat" data-population-saturated="" title="A child needs a lead of at least 4/3 tasks over the active's mean after its third run, and the active's mean leaves less than that: no promotion is possible on this bench base until the task set changes.">
-            <TriangleAlert size={12} aria-hidden />No child can pass: the active's mean is within 4/3 of {sat.total}
+          <span className="chip evo-pop-sat" data-population-saturated="" title={`A child needs a lead of at least ${evolveBarText(EVOLVE_SEQUENTIAL.pass3)} tasks over the active's mean after its third run, and the active's mean leaves less than that: no promotion is possible on this bench base until the task set changes.`}>
+            <TriangleAlert size={12} aria-hidden />No child can pass: the active's mean is within {evolveBarText(EVOLVE_SEQUENTIAL.pass3)} of {sat.total}
           </span>
         )}
       </div>
