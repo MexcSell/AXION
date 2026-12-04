@@ -135,7 +135,9 @@ function AgentRollback({ close, props }: DialogComponentProps<{ agentId?: string
   const [srvErr, setSrvErr] = useState<string | null>(null);
   const submitKey = useRef(newKey());
   const diff = active && target ? versionDiff(active, target) : null;
-  const err = !api_ ? 'Rollbacks happen on the server' : !detail.data ? (detail.error ? 'The versions could not be read' : 'Loading versions…') : !target ? 'Choose a version in the Versions list' : target.id === active?.id ? 'This version is already active' : !why.trim() ? 'Give the reason (it is audited)' : '';
+  // a re-read failed but the earlier versions are kept: the active/target pair may be stale, so no rollback until a re-read works
+  const stale = api_ && !!detail.error && !!detail.data;
+  const err = !api_ ? 'Rollbacks happen on the server' : !detail.data ? (detail.error ? 'The versions could not be read' : 'Loading versions…') : stale ? 'Refresh failed, the versions shown may be out of date. Retry first.' : !target ? 'Choose a version in the Versions list' : target.id === active?.id ? 'This version is already active' : !why.trim() ? 'Give the reason (it is audited)' : '';
   const submit = async () => {
     if (err || busy || !target) return;
     setBusy(true); setSrvErr(null);
@@ -151,8 +153,10 @@ function AgentRollback({ close, props }: DialogComponentProps<{ agentId?: string
       footer={<><button className="btn" onClick={close}>Cancel</button><button className="btn primary" disabled={!!err || busy} title={err || undefined} onClick={submit}>{busy ? <Loader2 size={14} className="spin" /> : <RotateCcw size={14} />}Roll back</button></>}>
       <div className="col" style={{ gap: 12 }}>
         {!api_ && <div className="oa-banner"><Info size={15} /><span>Rollbacks happen on the server. In demo mode this dialog only shows the form.</span></div>}
-        {detail.error && <div className="oa-banner" role="alert"><ShieldAlert size={15} /><span>The versions could not be read: {detail.error}</span><button className="btn sm" onClick={detail.retry}>Retry</button></div>}
-        <div className="row wrap" style={{ gap: 8 }}>
+        {detail.error && (stale
+          ? <div className="oa-banner" role="alert" data-stale="versions"><ShieldAlert size={15} /><span>Refresh failed, the versions shown may be out of date: {detail.error}</span><button className="btn sm" onClick={detail.retry}>Retry</button></div>
+          : <div className="oa-banner" role="alert"><ShieldAlert size={15} /><span>The versions could not be read: {detail.error}</span><button className="btn sm" onClick={detail.retry}>Retry</button></div>)}
+        <div className="row wrap" style={{ gap: 8 }} data-rollback-pair>
           <span className="dim" style={{ fontSize: 12.5 }}>Active</span><Chip hue={145} size="sm" className="mono">{active?.label ?? a.version}</Chip>
           <ArrowRight size={13} className="dim" aria-hidden />
           <span className="dim" style={{ fontSize: 12.5 }}>configuration of</span><Chip hue={190} size="sm" className="mono">{target?.label ?? '—'}</Chip>
