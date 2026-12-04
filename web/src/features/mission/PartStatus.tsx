@@ -21,3 +21,22 @@ export function usePartStatus(missionId: string, part: Part, what: string) {
     </div>
   );
 }
+
+/**
+ * api mode: the part was loaded before but its latest reload failed. The kept content stays shown; this note (rendered
+ * above it, also above an empty state) says it may be out of date, with the error and Retry. Null otherwise.
+ */
+export function usePartStale(missionId: string, part: Part, what: string) {
+  const entry = useMissionControl(missionId, [part]);
+  if (!isApi()) return null;
+  const err = entry?.errors?.[part];
+  if (!err || partState(entry, part) !== 'ready') return null;
+  return (
+    <div className="row part-stale" data-part={part} data-state="stale" role="alert"
+      style={{ gap: 8, padding: '6px 10px', margin: '0 0 8px', borderRadius: 8, border: '1px solid var(--border)', fontSize: 12.5, flex: 'none' }}>
+      <CloudOff size={14} className="warn" aria-hidden />
+      <span style={{ flex: 1, minWidth: 0 }}>{what[0].toUpperCase() + what.slice(1)} not refreshed: {err}. What is shown may be out of date.</span>
+      <button type="button" className="btn sm" onClick={() => retryPart(missionId, part)}><RotateCcw size={14} />Retry</button>
+    </div>
+  );
+}

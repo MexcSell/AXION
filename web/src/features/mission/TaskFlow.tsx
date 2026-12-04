@@ -12,17 +12,21 @@ import type { Mission, Task } from '@/data/types';
 import { openDialog } from '@/store/ui';
 import { cx } from '@/lib/format';
 import { EmptyState } from '@/components/ui/EmptyState';
-import { usePartStatus } from './PartStatus';
+import { usePartStale, usePartStatus } from './PartStatus';
 
 const CW = 200, CH = 98, GX = 64, GY = 18;
 
 /** Executable task DAG with dependency arrows and verified-weight progress (spec §4.4 Task Flow). */
 export function TaskFlow({ mission }: { mission: Mission }) {
   const status = usePartStatus(mission.id, 'tasks', 'the tasks');
+  const stale = usePartStale(mission.id, 'tasks', 'the tasks');
   const mc = getMissionControl(mission);
   if (status) return status;
-  if (!mc.tasks.length) return <EmptyState icon={Network} title="No tasks yet" body="The executor breaks the mission into tasks. Tasks appear here as they are created; agents do not execute them yet." />;
-  return <TaskDag mission={mission} tasks={mc.tasks} />;
+  const body = !mc.tasks.length
+    ? <EmptyState icon={Network} title="No tasks yet" body="The executor breaks the mission into tasks. Tasks appear here as they are created; agents do not execute them yet." />
+    : <TaskDag mission={mission} tasks={mc.tasks} />;
+  // one stable wrapper (no layout box of its own), so the task view keeps its state when the note comes and goes
+  return <div style={{ display: 'contents' }}>{stale}{body}</div>;
 }
 
 function TaskDag({ mission, tasks }: { mission: Mission; tasks: Task[] }) {

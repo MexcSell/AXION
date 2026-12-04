@@ -1,5 +1,5 @@
 import { motion, useReducedMotion } from 'motion/react';
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { ZoomIn, ZoomOut, Maximize2, Network, List, MessageSquare, Move } from 'lucide-react';
 import { RobotAvatar } from '@/components/art/RobotAvatar';
 import { IconButton } from '@/components/ui/IconButton';
@@ -12,7 +12,7 @@ import type { EdgeKind, Mission, MissionEdge, MissionNode } from '@/data/types';
 import { getMissionControl } from '@/data/missionControl';
 import { useLive } from './live';
 import { useMissionControl } from '@/api/missionControl';
-import { usePartStatus } from './PartStatus';
+import { usePartStale, usePartStatus } from './PartStatus';
 import { cx, clock } from '@/lib/format';
 
 const NODE_W = 172, NODE_H = 128, GAP_X = 26, GAP_Y = 96;
@@ -82,10 +82,11 @@ function edgePath(e: MissionEdge, pos: Record<string, Pos>) {
 type GraphProps = { mission: Mission; selected?: string; onSelect: (agentId: string) => void; onOpenChat?: (agentId: string) => void };
 export function HierarchyGraph(props: GraphProps) {
   const status = usePartStatus(props.mission.id, 'hierarchy', 'the hierarchy');
-  return status ?? <HierarchyGraphView {...props} />;
+  const stale = usePartStale(props.mission.id, 'hierarchy', 'the hierarchy');
+  return status ?? <HierarchyGraphView {...props} stale={stale} />;
 }
 
-function HierarchyGraphView({ mission, selected, onSelect, onOpenChat }: GraphProps) {
+function HierarchyGraphView({ mission, selected, onSelect, onOpenChat, stale }: GraphProps & { stale?: ReactNode }) {
   useMissionControl(mission.id, ['hierarchy']);
   const mc = getMissionControl(mission);
   const { pos, w, h } = useMemo(() => layout(mc.nodes), [mc.nodes]);
@@ -135,6 +136,7 @@ function HierarchyGraphView({ mission, selected, onSelect, onOpenChat }: GraphPr
 
   return (
     <div className="hgraph">
+      {stale}
       <div className="hgraph-bar">
         <span className="section-label" style={{ color: 'var(--accent-2)' }}>Live organization</span>
         <span className="dim hg-count" style={{ fontSize: 12 }}>{mc.nodes.length} agent instances · {mc.edges.length} links</span>
