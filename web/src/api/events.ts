@@ -36,6 +36,14 @@ function debounceKeyed(fn: (k: string) => void, ms: number) {
   return call;
 }
 
+/** Test hook (browser scripts, via window.__axion.liveEvent): hand one domain event to the running sync, as the stream would. */
+let liveHandler: ((type: string, e: unknown) => void) | null = null;
+export function liveEvent(type: string, e: unknown): boolean {
+  if (!liveHandler) return false;
+  liveHandler(type, e);
+  return true;
+}
+
 export function startSync(): () => void {
   let es: EventSource | null = null;
   let closed = false;
@@ -46,6 +54,7 @@ export function startSync(): () => void {
 
   const mission = debounceKeyed((id) => { void refreshMission(id).then((r) => { if (r === 'gone') window.dispatchEvent(new CustomEvent('axion:mission-gone', { detail: id })); }).catch(() => undefined); }, 120);
   const approvals = debounceKeyed(() => { void refreshApprovals().catch(() => undefined); }, 150);
+  // a failed re-read keeps the notices shown; refreshNotices records noticesError so the Inbox says they may be out of date
   const notices = debounceKeyed(() => { void refreshNotices().catch(() => undefined); }, 150);
   const people = debounceKeyed(() => { void authApi.refresh(); }, 200);
   const instances = debounceKeyed(() => bumpInstances(), 250);
@@ -115,6 +124,9 @@ export function startSync(): () => void {
     if (type.startsWith('conversation.') || type.startsWith('instance.') || type.startsWith('task.')) onMissionControlEvent(type, e);
   };
 
+  const hook = (type: string, e: unknown) => onEvent(type, { data: JSON.stringify(e), lastEventId: '' } as MessageEvent);
+  liveHandler = hook;
+
   let lastHeard = Date.now();
   const heard = () => { lastHeard = Date.now(); };
   const watchdog = window.setInterval(() => {
@@ -161,6 +173,7 @@ export function startSync(): () => void {
   // if the stream can't open at all, still show the data
   const fallback = window.setTimeout(() => { if (!useData.getState().loaded) void loadSnapshot().catch(() => undefined); }, 3000);
   return () => {
+    if (liveHandler === hook) liveHandler = null;
     closed = true; es?.close(); window.clearTimeout(staleTimer); window.clearTimeout(fallback); window.clearInterval(watchdog);
     mission.cancel(); approvals.cancel(); notices.cancel(); people.cancel(); agents.cancel(); instances.cancel(); proposals.cancel(); versions.cancel(); mentoring.cancel(); grants.cancel(); failures.cancel(); ledgers.cancel(); scorecard.cancel(); reliability.cancel(); departments.cancel(); // no refresh fires after sign-out
     playbooks.cancel(); taskReviews.cancel(); attention.cancel(); // c41, c52, c68
