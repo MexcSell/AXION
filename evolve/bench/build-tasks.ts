@@ -39,6 +39,7 @@
 // product files; an unsafe name skips the task, a name built at run time is only counted); the reverted tree runs twice and the
 // task is kept only when one and the same kept test fails in both (a Guard error is tried once more on the same ref); a task
 // whose mission set formed a near-constant v2 train task is left out; then selectV3 (a v1 or v2 train mission is never holdout).
+// `--qualified-out <file>` also writes every qualifying task before the selection (a controller scratch file: never committed).
 
 import { spawn, spawnSync } from 'node:child_process';
 import { mkdtempSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
@@ -194,17 +195,22 @@ function jsonLines(text: string): Record<string, unknown>[] {
 /**
  * S12-R4: the v3 selection. Order: the hard tasks (any mission hard), then the others, each by the seeded shuffle. Train is the
  * first `train` of that order; holdout is the first `holdout` of the rest, in the same order, that hold no train-only mission
- * (a mission of a v1 or v2 train task); everything else is `left`. Fewer than train + holdout tasks: train is two thirds of
- * them, rounded up (at most `train`), and holdout whatever of the rest may be holdout (at most `holdout`).
+ * (a mission of a v1 or v2 train task); everything else is `left`. Fewer than train + holdout tasks (a short build): train is
+ * two thirds of them, rounded up (at most `train`), holdout whatever of the rest may be holdout (at most `holdout`), and then
+ * the leftovers (train-only ones, which holdout cannot take) top train up, in the same order, to at most `train`.
  */
 export function selectV3<T extends { id: string; missions: string[] }>(tasks: T[], o: { trainOnly: ReadonlySet<string>; hard: ReadonlySet<string>; train: number; holdout: number; seed?: number }): { train: T[]; holdout: T[]; left: T[] } {
   const order = [...seededOrder(tasks.filter((t) => isHardTask(t, o.hard)), o.seed), ...seededOrder(tasks.filter((t) => !isHardTask(t, o.hard)), o.seed)];
-  const nTrain = order.length >= o.train + o.holdout ? o.train : Math.min(o.train, Math.ceil((order.length * 2) / 3));
+  const short = order.length < o.train + o.holdout;
+  const nTrain = short ? Math.min(o.train, Math.ceil((order.length * 2) / 3)) : o.train;
   const train = order.slice(0, nTrain);
   const after = order.slice(nTrain);
   const holdout = after.filter((t) => !isTrainOnly(t, o.trainOnly)).slice(0, o.holdout);
   const taken = new Set(holdout);
-  return { train, holdout, left: after.filter((t) => !taken.has(t)) };
+  const left = after.filter((t) => !taken.has(t));
+  if (!short) return { train, holdout, left };
+  const topUp = left.slice(0, Math.max(0, o.train - train.length));
+  return { train: [...train, ...topUp], holdout, left: left.slice(topUp.length) };
 }
 const isTrainOnly = (t: { missions: string[] }, trainOnly: ReadonlySet<string>) => t.missions.some((m) => trainOnly.has(m));
 
@@ -293,20 +299,26 @@ function regexPrefix(source: string): string {
 }
 
 /**
- * S12-R1: the names a judge file reads that the engineer could not guess: `data-…` attributes (with the values it selects when
- * the attribute is new), `#id` selectors, texts (getBy…, role names, hasText, toHaveText, text= selectors) and the literal
- * prefix of a regex used with `.test(` (2 words or more). A name is listed when the tree (`inTree`) lacks it and the request
- * does not hold it. Files by path, names by first appearance. A template literal with `${` where a name would be, or
- * `data-${`, sets `dynamic` and lists nothing for that occurrence. `unsafe` is the reason when a listed name is over 120
- * characters or holds a secret marker (never the name itself), else null.
+ * S12-R1: the names a judge file reads that the engineer could not guess: `data-…` attributes (with the values it selects:
+ * `data-x="v"`, listed when the attribute is new, or when it exists but none of `data-x="v"`, `data-x='v'`, `"v"`, `'v'` is in
+ * the tree), `#id`, `.class` (listed as `.class`, searched as the bare class name) and `[aria-label="…"]` (listed as the label)
+ * in selector strings, `getByTestId('x')` (listed as `data-testid="x"`, searched as `x`), texts (getBy…, role names, hasText,
+ * toHaveText, text= selectors) and the literal prefix of a regex used with `.test(` (2 words or more). A name is listed when
+ * the tree (`inTree`) lacks it and the request does not hold it. Files by path, names by first appearance. A template literal
+ * with `${` where a name would be, or `data-${`, sets `dynamic` and lists nothing for that occurrence. `unsafe` is the reason
+ * when a listed name is over 120 characters or holds a secret marker (never the name itself), else null.
  */
 export function checkNamesOf(judgeFiles: Record<string, string>, request: string, inTree: (name: string) => boolean): { names: string[]; dynamic: boolean; unsafe: string | null } {
   const names: string[] = [];
   let dynamic = false;
   for (const path of Object.keys(judgeFiles).sort()) {
     const src = judgeFiles[path];
-    const found: { pos: number; name: string; tree: string }[] = [];
-    const add = (pos: number, name: string, tree = name) => { if (name.trim() !== '') found.push({ pos, name, tree }); };
+    const found: { pos: number; name: string; known: () => boolean }[] = [];
+    /** `search`: what the tree and the request are searched for (the name itself unless given); `known`: a rule of its own */
+    const add = (pos: number, name: string, o: { search?: string; known?: () => boolean } = {}) => {
+      const search = o.search ?? name;
+      if (name.trim() !== '' && search.trim() !== '') found.push({ pos, name, known: o.known ?? (() => inTree(search) || request.includes(search)) });
+    };
     // a literal in a name position: its value, or a dynamic mark
     const take = (at: number): string | null => {
       const lit = literalAt(src, skipSpace(src, at));
@@ -328,7 +340,12 @@ export function checkNamesOf(judgeFiles: Record<string, string>, request: string
     if (/data-\$\{/.test(src)) dynamic = true;
     for (const [attr, list] of values) {
       for (let i = found.length - 1; i >= 0; i--) if (found[i].name === attr) found.splice(i, 1);
-      for (const v of list) add(v.pos, `${attr}="${v.value}"`, attr);
+      for (const v of list) {
+        const name = `${attr}="${v.value}"`;
+        // known: the attribute is in the tree with this value (in either quote, or the quoted value alone, as JSX writes it)
+        const inTreeWithValue = () => inTree(attr) && [name, `${attr}='${v.value}'`, `"${v.value}"`, `'${v.value}'`].some(inTree);
+        add(v.pos, name, { known: () => inTreeWithValue() || request.includes(name) });
+      }
     }
     // (b) and the text= selectors of (c)
     for (const m of src.matchAll(SELECTOR_CALLS)) {
@@ -338,7 +355,12 @@ export function checkNamesOf(judgeFiles: Record<string, string>, request: string
       if (lit.dynamic) { dynamic = true; continue; }
       for (const id of lit.value.matchAll(/#([A-Za-z][\w-]*)/g)) add(m.index, `#${id[1]}`);
       for (const t of lit.value.matchAll(/(?<![\w-])text=(?:"([^"]*)"|'([^']*)'|([^\s/][^]*?)(?=\s*>>|$))/g)) add(m.index, t[1] ?? t[2] ?? t[3] ?? '');
+      // `.class` (never after a word character: `1.5`, `file.mjs`; never inside a quoted value or a text= part); the product writes the bare name
+      const bare = lit.value.replace(/"[^"]*"|'[^']*'/g, '""').replace(/(?<![\w-])text=[^]*?(?=>>|$)/g, '');
+      for (const c of bare.matchAll(/(?<!\w)\.([A-Za-z_][\w-]*)/g)) add(m.index, `.${c[1]}`, { search: c[1] });
+      for (const a of lit.value.matchAll(/\[aria-label\s*=\s*(?:"([^"]*)"|'([^']*)')/g)) add(m.index, a[1] ?? a[2] ?? '');
     }
+    for (const m of src.matchAll(/(?<![\w$])getByTestId\(/g)) { const t = take(m.index + m[0].length); if (t !== null) add(m.index, `data-testid="${t}"`, { search: t }); }
     // (c)
     for (const m of src.matchAll(TEXT_CALLS)) { const t = take(m.index + m[0].length); if (t !== null) add(m.index, t); }
     for (const m of src.matchAll(/(?<![\w$])getByRole\(/g)) {
@@ -356,14 +378,13 @@ export function checkNamesOf(judgeFiles: Record<string, string>, request: string
       if (prefix.split(/\s+/).filter(Boolean).length >= 2) add(m.index, prefix);
     }
     for (const f of found.sort((a, b) => a.pos - b.pos)) {
-      if (!inTreeOrRequest(f, request, inTree) && !names.includes(f.name)) names.push(f.name);
+      if (!names.includes(f.name) && !f.known()) names.push(f.name);
     }
   }
   const bad = names.find((n) => n.length > 120 || MARKERS.some((k) => n.includes(k)));
   const marker = bad === undefined ? undefined : MARKERS.find((k) => bad.includes(k));
   return { names, dynamic, unsafe: bad === undefined ? null : marker ? `a check name holds ${marker}` : 'a check name is longer than 120 characters' };
 }
-const inTreeOrRequest = (f: { name: string; tree: string }, request: string, inTree: (name: string) => boolean) => inTree(f.tree) || request.includes(f.name);
 
 const MISSION_RE = /^M-\d{1,9}$/;
 
@@ -525,9 +546,17 @@ export type BuildOptions = {
   /** version 3 (S12-R4): at most this many train and holdout tasks */
   train?: number;
   holdout?: number;
+  /**
+   * version 3: told once, after the selection: every qualifying task (full, before the selection: a re-selection needs no new
+   * Guard run) and the check-name counts of the kept tasks (with listed names, with a name built at run time). Ids and texts
+   * stay with the caller (the CLI's --qualified-out scratch file); the counts are counts only.
+   */
+  v3Summary?: (s: V3Summary) => void;
   log?: (m: string) => void;
   now?: () => number;
 };
+
+export type V3Summary = { qualifying: Omit<BenchTask, 'split'>[]; withNames: number; withDynamicNames: number };
 
 /** S12-R4: the v3 set's size (the CLI's defaults) */
 export const V3_TRAIN = 16;
@@ -726,11 +755,18 @@ export async function buildTasks(o: BuildOptions): Promise<BenchTaskSet> {
     // ---- S12-R4: the hard missions first, then the seeded shuffle; a mission of a v1 or v2 train task is never holdout ----
     const trainOnly = new Set([v3.v1, v3.v2].flatMap((s) => s.tasks.filter((t) => t.split === 'train').flatMap((t) => t.missions)));
     const sel = selectV3(qualifying, { trainOnly, hard, train: v3.train, holdout: v3.holdout });
-    for (const t of sel.left) skip(t.missions, `left out: more than ${v3.train} train and ${v3.holdout} holdout tasks qualify (the hard missions first, then the seeded shuffle)`);
+    // a short build (fewer than train + holdout qualify) leaves only what neither part may take
+    const leftWhy = qualifying.length < v3.train + v3.holdout ? 'left out: no room in train or holdout'
+      : `left out: more than ${v3.train} train and ${v3.holdout} holdout tasks qualify (the hard missions first, then the seeded shuffle)`;
+    for (const t of sel.left) skip(t.missions, leftWhy);
     kept = [...sel.train, ...sel.holdout];
     split = new Map([...sel.train.map((t) => [t.id, 'train'] as const), ...sel.holdout.map((t) => [t.id, 'holdout'] as const)]);
     log(`the v3 selection: ${sel.train.length} train and ${sel.holdout.length} holdout (of ${qualifying.length} qualifying; ${tasks.length - qualifying.length} left out as near-constant, ${sel.left.length} left over)`);
-    log(`check names built at run time (not listed): ${kept.filter((t) => dynamicIds.has(t.id)).length} of the ${kept.length} tasks`);
+    // S12-R1: counts only (exit check 5.2), never a name
+    const withNames = kept.filter((t) => (t.checkNames ?? []).length > 0).length;
+    const withDynamicNames = kept.filter((t) => dynamicIds.has(t.id)).length;
+    log(`check names: ${kept.length} tasks; ${withNames} with listed names; ${withDynamicNames} with a name built at run time (counted, not listed)`);
+    o.v3Summary?.({ qualifying, withNames, withDynamicNames });
   } else {
     // ---- step 7 (S7-R20): over --max: the hard tasks first, then the seeded shuffle; the left-out ones are skipped with why ----
     if (o.max !== undefined) {
@@ -798,9 +834,9 @@ export function guardJudge(o: { guardCli: string; root: string; prefix: string; 
 export class UsageError extends Error {}
 
 export function parseArgs(argv: string[]): { repo: string; base: string; requests: string; out: string; missions?: string[]; guardCli?: string; fromWentLive?: string; history?: string; max: number;
-  version?: 2 | 3; oldSets?: string[]; train?: number; holdout?: number } {
+  version?: 2 | 3; oldSets?: string[]; train?: number; holdout?: number; qualifiedOut?: string } {
   const o: Record<string, string> = {};
-  const keys = ['--repo', '--base', '--requests', '--out', '--missions', '--guard-cli', '--from-went-live', '--history', '--max', '--version', '--old-sets', '--train', '--holdout'];
+  const keys = ['--repo', '--base', '--requests', '--out', '--missions', '--guard-cli', '--from-went-live', '--history', '--max', '--version', '--old-sets', '--train', '--holdout', '--qualified-out'];
   for (let i = 0; i < argv.length; i += 2) {
     const k = argv[i];
     if (!keys.includes(k) || argv[i + 1] === undefined || k in o) throw new UsageError(`unknown or repeated option ${JSON.stringify(k)}`);
@@ -819,7 +855,7 @@ export function parseArgs(argv: string[]): { repo: string; base: string; request
   const version = o['--version'] === undefined ? undefined : o['--version'] === '2' ? 2 as const : o['--version'] === '3' ? 3 as const : null;
   if (version === null) throw new UsageError('--version takes 2 or 3');
   if (version !== undefined && o['--from-went-live'] === undefined) throw new UsageError('--version belongs to --from-went-live');
-  let v3: { oldSets: string[]; train: number; holdout: number } | null = null;
+  let v3: { oldSets: string[]; train: number; holdout: number; qualifiedOut?: string } | null = null;
   if (version === 3) {
     if (o['--max'] !== undefined) throw new UsageError('--max is not used with --version 3 (--train and --holdout are)');
     if (o['--old-sets'] === undefined) throw new UsageError('--version 3 needs --old-sets <tasks-v1.json>,<tasks-v2.json>');
@@ -830,15 +866,17 @@ export function parseArgs(argv: string[]): { repo: string; base: string; request
       if (!Number.isInteger(n) || n < 1 || n > 200) throw new UsageError(`${k} must be an integer from 1 to 200`);
       return n;
     };
-    v3 = { oldSets, train: size('--train', V3_TRAIN), holdout: size('--holdout', V3_HOLDOUT) };
-  } else if (['--old-sets', '--train', '--holdout'].some((k) => o[k] !== undefined)) throw new UsageError('--old-sets, --train and --holdout belong to --version 3');
+    if (o['--qualified-out'] === '') throw new UsageError('--qualified-out takes a file');
+    v3 = { oldSets, train: size('--train', V3_TRAIN), holdout: size('--holdout', V3_HOLDOUT), ...(o['--qualified-out'] !== undefined ? { qualifiedOut: o['--qualified-out'] } : {}) };
+  } else if (['--old-sets', '--train', '--holdout', '--qualified-out'].some((k) => o[k] !== undefined)) throw new UsageError('--old-sets, --train, --holdout and --qualified-out belong to --version 3');
   return { repo: o['--repo'], base: o['--base'], requests: o['--requests'], out: o['--out'], max, ...(missions ? { missions } : {}), ...(o['--guard-cli'] ? { guardCli: o['--guard-cli'] } : {}),
     ...(o['--from-went-live'] !== undefined ? { fromWentLive: o['--from-went-live'], history: o['--history'] } : {}), ...(version !== undefined ? { version } : {}), ...(v3 ?? {}) };
 }
 
 export const USAGE = 'usage: AXION_GUARD_ROOT=<trial root> AXION_GUARD_PREFIX=<trial prefix> node evolve/bench/build-tasks.ts --repo <trial root>/repo.git --base <40-hex> '
   + '--requests <requests.json> --out <tasks.json> [--missions M-1,M-2,…] [--guard-cli <evolve/guard/cli.ts>]\n       or, step 7: … --from-went-live <went-live.jsonl> --history <runner-history.jsonl> [--max 20] (instead of --missions)'
-  + '\n       or, step 12: … --from-went-live <went-live.jsonl> --history <runner-history.jsonl> --version 3 --old-sets <tasks-v1.json>,<tasks-v2.json> --train 16 --holdout 8';
+  + '\n       or, step 12: … --from-went-live <went-live.jsonl> --history <runner-history.jsonl> --version 3 --old-sets <tasks-v1.json>,<tasks-v2.json> --train 16 --holdout 8'
+  + ' [--qualified-out <scratch file>] (every qualifying task before the selection, for a re-selection without new Guard runs; names tasks: never commit it)';
 
 export async function main(argv: string[], env: Record<string, string | undefined> = process.env): Promise<number> {
   let a: ReturnType<typeof parseArgs>;
@@ -917,14 +955,20 @@ export async function main(argv: string[], env: Record<string, string | undefine
     log(`${missions.length} candidates; ${[...hard].filter((m) => missions!.includes(m)).length} hard`);
   }
   const v3 = a.version === 3 && oldSets ? { version: 3 as const, oldSets, history: historyText, train: a.train, holdout: a.holdout } : null;
+  let summary: V3Summary | null = null;
   const set = await buildTasks({ repo: a.repo, base: a.base, requests, judge: guardJudge({ guardCli, root, prefix, log }), log, ...(missions ? { missions } : {}),
-    ...(hard ? (v3 ? { ...v3, hard } : { version: 2 as const, max: a.max, hard }) : {}) });
+    ...(hard ? (v3 ? { ...v3, hard, v3Summary: (s: V3Summary) => { summary = s; } } : { version: 2 as const, max: a.max, hard }) : {}) });
+  const counts = summary as V3Summary | null;
+  // --qualified-out: the controller's scratch file (it names tasks; never committed), written before the set
+  if (a.qualifiedOut !== undefined && counts) {
+    writeFileSync(a.qualifiedOut, `${JSON.stringify({ version: 3, benchBase: set.benchBase, dropTests: set.dropTests, qualifying: counts.qualifying }, null, 1)}\n`);
+  }
   writeFileSync(a.out, `${JSON.stringify(set, null, 1)}\n`);
   const train = set.tasks.filter((t) => t.split === 'train').length;
   const hardTasks = hard ? set.tasks.filter((t) => t.missions.some((m) => hard!.has(m))).map((t) => t.id) : [];
   // v3: counts only (no task id in its summary)
   process.stdout.write(`${JSON.stringify({ out: a.out, benchBase: set.benchBase, ...(v3 ? { version: 3 } : {}), tasks: set.tasks.length, train, holdout: set.tasks.length - train, skipped: set.skipped.length,
-    ...(hard ? { hard: v3 ? hardTasks.length : hardTasks } : {}) })}\n`);
+    ...(hard ? { hard: v3 ? hardTasks.length : hardTasks } : {}), ...(counts ? { withNames: counts.withNames, withDynamicNames: counts.withDynamicNames } : {}) })}\n`);
   return 0;
 }
 

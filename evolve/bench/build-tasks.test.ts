@@ -9,7 +9,7 @@ import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { buildTasks, CANDIDATES, checkNamesOf, historyFacts, main, missionCommits, nearConstantMissionSets, parseArgs, parseWentLive, selectCandidates, selectTasks, selectV3, splitOf, splitStratified, TRAIN_SHARE } from './build-tasks.ts';
-import type { JudgeRun } from './build-tasks.ts';
+import type { JudgeRun, V3Summary } from './build-tasks.ts';
 import { fileKind, parseTaskSet } from '../runner/bench.ts';
 import type { BenchTaskSet } from '../runner/bench.ts';
 
@@ -501,12 +501,55 @@ test('checkNamesOf (a): a new data attribute is listed unless the request names 
   assert.deepEqual(names(j, '', (n) => n === 'data-foo-stale').names, []);
   const v = `await p.locator('[data-forecast="open"]').click(); await p.locator("[data-forecast='shut']").click(); await p.locator('[data-forecast="open"]').click();`;
   assert.deepEqual(names(v).names, ['data-forecast="open"', 'data-forecast="shut"'], 'each value seen, once');
-  assert.deepEqual(names(v, '', (n) => n === 'data-forecast').names, [], 'the attribute is in the tree: no item');
+  // final fix wave (I2): the attribute in the tree is not enough; each value must be there too (else it is a new value)
+  assert.deepEqual(names(v, '', (n) => n === 'data-forecast').names, ['data-forecast="open"', 'data-forecast="shut"'], 'the attribute is in the tree, its values are not');
+  assert.deepEqual(names(v, '', (n) => ['data-forecast', '"open"', "'shut'"].includes(n)).names, [], 'the attribute and both values are in the tree');
   assert.deepEqual(names(v, 'the attribute data-forecast="open" is set').names, ['data-forecast="shut"']);
   // the inTree callback gets the attribute name for a value item, the exact string otherwise
   const asked: string[] = [];
   names(`${v} p.locator('#x-y'); p.getByText('Some text');`, '', (n) => { asked.push(n); return false; });
   assert.deepEqual([...new Set(asked)].sort(), ['#x-y', 'Some text', 'data-forecast'].sort());
+});
+
+test('checkNamesOf (I2): a new value of a data attribute the tree has is listed; a value the tree has is not', () => {
+  const j = `await p.locator('[data-zq-mode="dense"]').click();`;
+  const has = (...xs: string[]) => (n: string) => xs.includes(n);
+  assert.deepEqual(names(j, '', has('data-zq-mode')).names, ['data-zq-mode="dense"'], 'the attribute exists, the value is new');
+  for (const known of ['data-zq-mode="dense"', "data-zq-mode='dense'", '"dense"', "'dense'"]) {
+    assert.deepEqual(names(j, '', has('data-zq-mode', known)).names, [], known);
+  }
+  assert.deepEqual(names(j, '', has('"dense"')).names, ['data-zq-mode="dense"'], 'the value alone without the attribute: a new attribute');
+  assert.deepEqual(names(j, 'mark it data-zq-mode="dense"', has('data-zq-mode')).names, [], 'the request names it');
+});
+
+test('checkNamesOf (I2): .class inside a selector string, listed as .class, searched as the bare class name', () => {
+  assert.deepEqual(names("await p.locator('.zq-panel-head').click();").names, ['.zq-panel-head']);
+  assert.deepEqual(names("p.$$('ul > .zq-a .zq-b'); p.querySelector('li:not(.zq-c)'); p.waitForSelector('#zq-x .zq-d');").names, ['.zq-a', '.zq-b', '.zq-c', '#zq-x', '.zq-d']);
+  // the product writes className="zq-panel-head": the tree and the request are searched for the bare name
+  const asked: string[] = [];
+  names("p.locator('.zq-panel-head')", '', (n) => { asked.push(n); return false; });
+  assert.deepEqual(asked, ['zq-panel-head']);
+  assert.deepEqual(names("p.locator('.zq-panel-head')", '', (n) => n === 'zq-panel-head').names, [], 'in the tree');
+  assert.deepEqual(names("p.locator('.zq-panel-head')", 'give the head the zq-panel-head class').names, [], 'in the request');
+  // a decimal, a file name, a quoted value and a text= part are no class
+  const none = [
+    "p.locator('text=Version 1.5');", "p.locator('a[href$=file.mjs]');", "p.locator('a[href=\"/x/.zq-hidden\"]');",
+    "p.locator('li >> text=See .zq-not here');", "p.locator('div:has-text(\"v2.0 .zq-quoted\")');", "const s = '.zq-outside-a-call';",
+  ].join('\n');
+  assert.deepEqual(names(none).names.filter((n) => n.startsWith('.')), []);
+});
+
+test('checkNamesOf (I2): [aria-label="…"] in a selector string is listed as the label text', () => {
+  assert.deepEqual(names(`p.locator('[aria-label="Close the zq drawer"]'); p.locator("button[aria-label='Zq menu']");`).names, ['Close the zq drawer', 'Zq menu']);
+  assert.deepEqual(names(`p.locator('[aria-label="Close the zq drawer"]')`, '', (n) => n === 'Close the zq drawer').names, [], 'in the tree');
+  assert.deepEqual(names(`p.locator('[aria-label="Close the zq drawer"]')`, 'a button to Close the zq drawer').names, [], 'in the request');
+});
+
+test('checkNamesOf (I2): getByTestId is listed as data-testid="x", searched as x', () => {
+  assert.deepEqual(names("await p.getByTestId('zq-row-total').click();").names, ['data-testid="zq-row-total"']);
+  assert.deepEqual(names("p.getByTestId('zq-row-total')", '', (n) => n === 'zq-row-total').names, [], 'in the tree (as JSX writes it)');
+  assert.deepEqual(names("p.getByTestId('zq-row-total')", 'the zq-row-total cell').names, [], 'in the request');
+  assert.deepEqual(names('p.getByTestId(`zq-row-${i}`)'), { names: [], dynamic: true, unsafe: null });
 });
 
 test('checkNamesOf (b): #id inside the string argument of a selector call', () => {
@@ -695,13 +738,28 @@ test('selectV3: fewer than train + holdout tasks give train two thirds (rounded 
   assert.deepEqual([r20.train.length, r20.holdout.length, r20.left.length], [14, 6, 0]);
   // 13 tasks: ceil(26 / 3) = 9
   assert.equal(selectV3(stackTasks(13), { trainOnly: new Set(), hard: new Set(), train: 16, holdout: 8 }).train.length, 9);
-  // a train-only task that falls after the train part is left, never holdout
+  // a train-only task that falls after the train part is never holdout; a short build tops train up with it (final fix wave M3)
   const late = selectV3(stackTasks(12), { trainOnly: new Set([order[11].missions[0]]), hard: new Set(), train: 16, holdout: 8 });
-  assert.deepEqual([late.train.length, late.holdout.length, late.left.map((t) => t.id)], [8, 3, [order[11].id]]);
+  assert.deepEqual([late.train.map((t) => t.id), late.holdout.length, late.left], [[...order.slice(0, 8), order[11]].map((t) => t.id), 3, []]);
   // the holdout is capped at its size: 24 or more tasks with plenty of room
   const big = selectV3(stackTasks(40), { trainOnly: new Set(), hard: new Set(), train: 16, holdout: 8 });
   assert.deepEqual([big.train.length, big.holdout.length, big.left.length], [16, 8, 16]);
   assert.deepEqual(selectV3([], { trainOnly: new Set(), hard: new Set(), train: 16, holdout: 8 }), { train: [], holdout: [], left: [] });
+});
+
+test('selectV3 (M3): a short build tops train up from the train-only leftovers, in order, to at most train; the rest is left', () => {
+  const tasks = stackTasks(12);
+  const order = orderOf(tasks, new Set());
+  // train two thirds (8); the 4 after it are all train-only: no holdout, all 4 top train up (12 of at most 16)
+  const after4 = new Set(order.slice(8).map((t) => t.missions[0]));
+  const r = selectV3(tasks, { trainOnly: after4, hard: new Set(), train: 16, holdout: 8 });
+  assert.deepEqual([r.train.map((t) => t.id), r.holdout, r.left], [order.map((t) => t.id), [], []]);
+  // at most train: train 9, holdout 8 (12 < 17): two thirds is 8, one leftover fits, the other 3 are left (in order)
+  const capped = selectV3(tasks, { trainOnly: after4, hard: new Set(), train: 9, holdout: 8 });
+  assert.deepEqual([capped.train.map((t) => t.id), capped.holdout, capped.left.map((t) => t.id)], [order.slice(0, 9).map((t) => t.id), [], order.slice(9).map((t) => t.id)]);
+  // a full build is unchanged: no top-up (the train part is full already)
+  const full = selectV3(stackTasks(30), { trainOnly: new Set(orderOf(stackTasks(30), new Set()).slice(16).map((t) => t.missions[0])), hard: new Set(), train: 16, holdout: 8 });
+  assert.deepEqual([full.train.length, full.holdout.length, full.left.length], [16, 0, 14]);
 });
 
 // ---- step 12 (Task 2): the v3 build (S12-R1, S12-R2, S12-R5); synthetic fixtures only (missions M-9xxx) ----
@@ -833,14 +891,18 @@ test('v3: checkNames on the shaped reverted tree: product files only (no helper,
   });
   const base = git(f.repo, ['rev-parse', 'HEAD']);
   const log: string[] = [];
+  const summaries: V3Summary[] = [];
   const set = await buildTasks({ repo: f.repo, base, requests: { 'M-9301': 'Add X. Asked in request.', 'M-9302': 'Add Y.' }, judge: fakeJudge(f.repo), missions: ['M-9301', 'M-9302'],
-    log: (m) => log.push(m), ...v3Opts });
+    log: (m) => log.push(m), ...v3Opts, v3Summary: (x) => summaries.push(x) });
   assert.deepEqual(set.tasks.map((t) => [t.id, t.checkNames]), [
     ['t9301', ['data-new-thing', 'data-helper-only', 'Docs only text', '-q [z]+', 'Fixture only text']],
     ['t9302', []],
   ]);
-  // the dynamic name is counted, never named; no check name reaches the log
-  assert.ok(log.some((l) => /built at run time.*\b1\b/.test(l)), log.join('\n'));
+  // the dynamic name is counted, never named; no check name reaches the log; the counts line (final fix wave I2) and the summary
+  assert.ok(log.includes('check names: 2 tasks; 1 with listed names; 1 with a name built at run time (counted, not listed)'), log.join('\n'));
+  assert.equal(summaries.length, 1);
+  assert.deepEqual([summaries[0].withNames, summaries[0].withDynamicNames, summaries[0].qualifying.map((t) => t.id)], [1, 1, ['t9301', 't9302']]);
+  assert.deepEqual(summaries[0].qualifying[0], (({ split, ...t }) => t)(set.tasks[0]), 'the full task, before the selection');
   for (const n of ['data-new-thing', 'data-helper-only', 'Docs only text', '-q [z]+', 'Fixture only text', 'Count ']) assert.ok(!log.some((l) => l.includes(n)), n);
 });
 
@@ -899,6 +961,23 @@ test('v3: a v1 or v2 train mission is never in holdout; the left ones are skippe
   parseTaskSet(JSON.parse(JSON.stringify(set)));
 });
 
+test('v3 (M3): a short build skips what neither part may take with its own reason; train is topped up first', async () => {
+  const w = v3World(5, 9551);
+  const ids = w.missions.map((m) => ({ id: `t${m.slice(2)}`, missions: [m] }));
+  const order = selectV3(ids, { trainOnly: new Set(), hard: new Set(), train: 5, holdout: 0 }).train;
+  // the 4th and 5th of the order are v1 train missions (train-only)
+  const v1 = oldSet(undefined, [{ id: 'to1', missions: [order[3].missions[0], order[4].missions[0]], split: 'train' }]);
+  const run = (train: number, holdout: number) => buildTasks({ repo: w.repo, base: w.base, requests: w.requests, judge: fakeJudge(w.repo), missions: w.missions, log: () => {},
+    ...v3Opts, oldSets: [v1, V2_EMPTY], train, holdout });
+  // 5 < 3 + 3: train ceil(10 / 3) = 4 at most 3 → 3; the two train-only ones cannot be holdout and train is full: no room
+  const a = await run(3, 3);
+  assert.deepEqual(a.tasks.map((t) => [t.id, t.split]).sort(), order.slice(0, 3).map((t) => [t.id, 'train']).sort());
+  assert.deepEqual(a.skipped.map((s) => [s.mission, s.why]).sort(), [order[3], order[4]].map((t) => [t.missions[0], 'left out: no room in train or holdout']).sort());
+  // 5 < 5 + 3: train 4, then the 5th tops it up to 5
+  const b = await run(5, 3);
+  assert.deepEqual([b.tasks.length, b.tasks.every((t) => t.split === 'train'), b.skipped], [5, true, []]);
+});
+
 test('v3: the old sets must be one v1 and one v2; max is not used with version 3', async () => {
   const w = v3World(1, 9601);
   const o = { repo: w.repo, base: w.base, requests: w.requests, judge: fakeJudge(w.repo), missions: w.missions, log: () => {}, ...v3Opts };
@@ -922,6 +1001,11 @@ test('parseArgs: --version 3 needs --from-went-live, --old-sets (v1,v2); --max i
   assert.throws(() => parseArgs([...base, '--version', '3', '--old-sets', 'a,b', '--train', '0']), /--train/);
   assert.throws(() => parseArgs(['--repo', 'r', '--base', 'a'.repeat(40), '--requests', 'q', '--out', 'o', '--version', '3', '--old-sets', 'a,b']), /--from-went-live/);
   assert.equal(parseArgs(base).version, undefined, 'v2 as today');
+  // final fix wave (M3): --qualified-out <file> with --version 3 only
+  assert.equal(parseArgs([...base, '--version', '3', '--old-sets', 'a,b', '--qualified-out', 'q.json']).qualifiedOut, 'q.json');
+  assert.equal(parseArgs([...base, '--version', '3', '--old-sets', 'a,b']).qualifiedOut, undefined);
+  assert.throws(() => parseArgs([...base, '--qualified-out', 'q.json']), /--version 3/);
+  assert.throws(() => parseArgs([...base, '--version', '3', '--old-sets', 'a,b', '--qualified-out', '']), /--qualified-out/);
 });
 
 test('main --version 3: the old sets are read, version 3 written with checkNames; usage errors exit 2', async () => {
@@ -942,8 +1026,26 @@ test('main --version 3: the old sets are read, version 3 written with checkNames
   const out = join(root, 'tasks.json');
   const env = { AXION_GUARD_ROOT: root, AXION_GUARD_PREFIX: 'axion-t5' };
   const args = ['--repo', w.repo, '--base', w.base, '--requests', req, '--out', out, '--from-went-live', wl, '--history', hist, '--guard-cli', guardCli, '--version', '3', '--old-sets', `${v1},${v2}`];
-  assert.equal(await main([...args, '--train', '1', '--holdout', '1'], env), 0);
+  const qualified = join(root, 'qualified.json');
+  const stdout: string[] = [];
+  const write = process.stdout.write.bind(process.stdout);
+  // only the builder's summary line is taken (the test runner writes to stdout too)
+  process.stdout.write = ((c: string | Uint8Array, ...rest: unknown[]) => {
+    if (typeof c === 'string' && c.startsWith('{"out":')) { stdout.push(c); return true; }
+    return (write as (...a: unknown[]) => boolean)(c, ...rest);
+  }) as typeof process.stdout.write;
+  let code: number;
+  try { code = await main([...args, '--train', '1', '--holdout', '1', '--qualified-out', qualified], env); } finally { process.stdout.write = write; }
+  assert.equal(code, 0);
   const set = parseTaskSet(JSON.parse(readFileSync(out, 'utf8')));
+  // the summary line: counts only (final fix wave I2), never a task id
+  const line = JSON.parse(stdout.join('')) as Record<string, unknown>;
+  assert.deepEqual([line.tasks, line.withNames, line.withDynamicNames], [set.tasks.length, set.tasks.filter((t) => t.checkNames!.length > 0).length, 0]);
+  assert.ok(!/\bt97\d\d\b|M-97/.test(stdout.join('')), stdout.join(''));
+  // --qualified-out: every qualifying task, full, before the selection (both qualify; --train 1 --holdout 1 keeps them as well)
+  const q = JSON.parse(readFileSync(qualified, 'utf8')) as { version: number; benchBase: string; dropTests: string[]; qualifying: { id: string; judgeFiles: Record<string, string> }[] };
+  assert.deepEqual([q.version, q.benchBase, q.dropTests, q.qualifying.map((t) => t.id).sort()], [3, set.benchBase, set.dropTests, ['t9701', 't9702']]);
+  assert.ok(q.qualifying.every((t) => Object.keys(t.judgeFiles).length > 0 && !('split' in t)));
   assert.equal(set.version, 3);
   assert.ok(set.tasks.length > 0 && set.tasks.every((t) => Array.isArray(t.checkNames)));
   assert.equal(set.tasks.find((t) => t.missions.includes('M-9701'))?.split ?? 'train', 'train', 'a v1 train mission is never holdout');
