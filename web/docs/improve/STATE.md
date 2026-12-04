@@ -7,8 +7,9 @@
   deployed only if `git patch-id --stable` is equal; else nothing deployed ("Retry the mission from its page": the server
   refuses a requeue of a waiting mission). S11-R4/R5: golive flock, takes over its own earlier pause, logs every line.
   S11-R6: `axion-guard test` cap 10 min + 60 s/script + 120 s/server test, 30..120 min (pause the runner before a long one).
-- Exit checks 1, 2, 4 passed; 3 (M-252 approved on live after main moved) waits for the owner's approve line (two pastes did
-  not run; the owner's terminal sat on golive's finished window). Ledger `web/docs/evolve/ledgers/2026-12-03-step11-plan/`.
+- Exit checks 1..4 passed. Check 3 (2026-12-04 02:15–02:30Z): approve waited for M-259, replayed M-252 `f851f76b`→`0bc0457f`
+  onto live `1d74be01` (patch id equal), proof passed, live and kept. (Two earlier pastes did not run: the owner's terminal sat
+  on golive's finished window.) Ledger `web/docs/evolve/ledgers/2026-12-03-step11-plan/`.
 - Next: step 12 = task set v3 (S10-R6), design 2026-12-05 after ~2 days of data at 20 cycles a day.
 
 ## Evolution step 10 (make the 20 cycles count): live 2026-12-03 14:45Z (`40a76223`, schema 72), report `web/docs/evolve/step10-report.md`, `release_1.7.0`

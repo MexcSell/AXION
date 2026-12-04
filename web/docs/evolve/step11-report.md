@@ -9,7 +9,7 @@ Date: 2026-12-04. Written for the owner.
 
 ## Result
 
-**Step 11 is live; one exit check waits for your approve.** You asked for the go-live and approval problems of step 10 to be
+**Step 11 is done.** (Updated 03:10Z: your approve of M-252 went live; all four exit checks pass.) You asked for the go-live and approval problems of step 10 to be
 fixed. On live now:
 
 - A browser test's own request to its test server (`p.request.fetch(`) no longer gets a change held for your approval (the
@@ -25,8 +25,8 @@ fixed. On live now:
 |---|---|
 | 1 Tests per ruling | **Pass.** Runner 768/768, Guard 319/319, bench and outcomes 57/57, server and web type checks clean |
 | 2 One `golive.sh` command; the controller checked first | **Pass.** 00:13–00:25Z, exit 0; idle after 34 s; every golive line in its log |
-| 3 M-252 approved after main moved: replayed, proved and live | **Waiting for your approve.** M-252 is still held; its patch replays cleanly onto today's main (checked in a copy). Two pastes of the approve line did not run on the host (no output, no trace); see "What you do now" |
-| 4 The loop kept shipping | **Pass, first 15 minutes.** M-258 filed a minute after go-live, proof passed, attack survived, deploying |
+| 3 M-252 approved after main moved: replayed, proved and live | **Pass.** Your approve waited 17 min for M-259, replayed M-252 from `498cf878` onto `1d74be01` as `0bc0457f` (git patch id equal), proof passed, live 02:29Z, kept 02:30Z |
+| 4 The loop kept shipping | **Pass.** M-258, M-259, M-260 live and kept; a cycle 00:49–01:53Z and the next from 02:52Z; no cycle was stopped for the approve |
 
 ## The day (2026-12-03/04, UTC)
 
@@ -38,6 +38,8 @@ fixed. On live now:
 | 19:3x–20:08 | Whole-branch review (one important finding, below), one fix wave, re-review clean |
 | 20:10–23:46 | Waited for a cycle's repeat run before sending the line; meanwhile M-254..M-257 went live and were merged in |
 | 00:13–00:25 | Your golive line: live, exit 0 |
+| 00:45–02:15 | M-258 and M-259 live; a cycle (child v23 refused after its repeat run) |
+| ~01:58–02:30 | Your approve of M-252: waited for M-259, replayed onto the moved main, proved, live 02:29, kept 02:30 |
 
 ## How it was built
 
@@ -90,6 +92,4 @@ the Guard would have rejected the deploy).
 
 ## What you do now
 
-Press Enter in the golive window, then at the root prompt:
-`axion-evolve approve M-252 2>&1 | tee /srv/axion-evolve/approve-M-252.log; echo "exit ${PIPESTATUS[0]}"`
-I will check the result and add it to this report.
+Nothing for step 11. Your terminal shows approve's `exit 0`; you can close it.
