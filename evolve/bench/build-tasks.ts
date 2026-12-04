@@ -32,13 +32,20 @@
 // contains `injected`), plus CANDIDATES. The same three rules and stacking. More than --max tasks qualify: the "hard" missions
 // (a runner-history line with attempt >= 2, or a proof line refused) are kept first, then the seeded shuffle fills up to --max;
 // the split is stratified (the hard tasks and the others are each split 70/30). A task left out by --max is written to `skipped`.
+//
+// Step 12 (S12-R1..R5): `… --version 3 --old-sets <tasks-v1.json>,<tasks-v2.json> --train 16 --holdout 8` (with --from-went-live
+// and --history; no --max) builds the v3 set (`version: 3`) from the same candidates: the base runs three times and a judge test
+// is kept only when it passes in all three (else hidden); each task gets `checkNames` (checkNamesOf on the shaped reverted tree's
+// product files; an unsafe name skips the task, a name built at run time is only counted); the reverted tree runs twice and the
+// task is kept only when one and the same kept test fails in both (a Guard error is tried once more on the same ref); a task
+// whose mission set formed a near-constant v2 train task is left out; then selectV3 (a v1 or v2 train mission is never holdout).
 
 import { spawn, spawnSync } from 'node:child_process';
 import { mkdtempSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { BENCH_DROP_PATHS, fileKind, judgeArgs, TASK_ID_RE } from '../runner/bench.ts';
+import { BENCH_DROP_PATHS, benchRemovedPath, fileKind, judgeArgs, parseTaskSet, TASK_ID_RE } from '../runner/bench.ts';
 import { parseTestEnd } from '../runner/proof.ts';
 import { KNOWN_INJECTED_MISSIONS } from '../runner/selfimprove.ts';
 import type { BenchTask, BenchTaskSet } from '../runner/bench.ts';
@@ -233,6 +240,8 @@ export function nearConstantMissionSets(historyText: string, v2: BenchTaskSet): 
   return sets.sort((a, b) => byMission(a.join(','), b.join(',')));
 }
 const byMission = (a: string, b: string) => a.localeCompare(b, 'en', { numeric: true });
+/** a mission set as nearConstantMissionSets keys it (sorted, joined) */
+const missionSetKey = (ms: readonly string[]) => [...ms].sort(byMission).join(',');
 
 /** a string literal at `at` (a quote or backtick): its value, whether a template holds `${`, and the index after it; null when none starts there */
 function literalAt(src: string, at: number): { value: string; dynamic: boolean; end: number } | null {
@@ -343,7 +352,7 @@ export function checkNamesOf(judgeFiles: Record<string, string>, request: string
     for (const m of src.matchAll(/\bhasText\s*:\s*/g)) { const t = take(m.index + m[0].length); if (t !== null) add(m.index, t); }
     // (d)
     for (const m of src.matchAll(REGEX_TEST)) {
-      const prefix = regexPrefix(m[1]);
+      const prefix = regexPrefix(m[1]).trimEnd();
       if (prefix.split(/\s+/).filter(Boolean).length >= 2) add(m.index, prefix);
     }
     for (const f of found.sort((a, b) => a.pos - b.pos)) {
@@ -474,23 +483,76 @@ function shapedCommit(git: Git, tree: string, parent: string, drop: string[], la
   }
 }
 
+/**
+ * S12-R1: the texts of the product files of `commit` (a shaped reverted tree): `fileKind` product only (helpers and tests never
+ * count), nothing the bench drops (BENCH_DROP_PATHS, `drop`). Searched in memory (a name may start with `-`, hold regex
+ * metacharacters or a newline); blobs are read once, by id, across tasks (`cache`).
+ */
+function productTexts(git: Git, commit: string, drop: string[], cache: Map<string, string>): string[] {
+  const out: string[] = [];
+  for (const e of git.must(['ls-tree', '-r', '-z', commit]).split('\0')) {
+    const tab = e.indexOf('\t');
+    if (tab < 0) continue;
+    const [, type, oid] = e.slice(0, tab).split(' ');
+    const path = e.slice(tab + 1);
+    if (type !== 'blob' || fileKind(path) !== 'product' || benchRemovedPath(path, drop)) continue;
+    let text = cache.get(oid);
+    if (text === undefined) {
+      text = git.must(['cat-file', 'blob', oid]);
+      cache.set(oid, text);
+    }
+    out.push(text);
+  }
+  return out;
+}
+
 export type BuildOptions = {
   repo: string;
   base: string;
   requests: Record<string, string>;
   judge: JudgeRun;
   missions?: string[];
-  /** step 7: 2 writes `version: 2` */
-  version?: 2;
-  /** step 7 (S7-R20): at most this many tasks (hard first, then the seeded shuffle); the split is stratified by `hard` */
+  /** step 7: 2 writes `version: 2`; step 12 (S12-R1, S12-R2, S12-R4): 3 writes `version: 3` (stable checks, checkNames, the v3 selection) */
+  version?: 2 | 3;
+  /** step 7 (S7-R20): at most this many tasks (hard first, then the seeded shuffle); the split is stratified by `hard`; not with version 3 */
   max?: number;
   /** step 7 (S7-R20): the hard missions (a task is hard when any of its missions is) */
   hard?: ReadonlySet<string>;
+  /** version 3: the v1 and the v2 task set (their train missions are train-only; v2's near-constant train tasks are left out) */
+  oldSets?: BenchTaskSet[];
+  /** version 3: runner-history.jsonl (S12-R3: the near-constant v2 train tasks) */
+  history?: string;
+  /** version 3 (S12-R4): at most this many train and holdout tasks */
+  train?: number;
+  holdout?: number;
   log?: (m: string) => void;
   now?: () => number;
 };
 
+/** S12-R4: the v3 set's size (the CLI's defaults) */
+export const V3_TRAIN = 16;
+export const V3_HOLDOUT = 8;
+
+/** version 3: the old sets (exactly one v1 and one v2), the history and the sizes, checked before anything runs */
+function v3Inputs(o: BuildOptions): { v1: BenchTaskSet; v2: BenchTaskSet; history: string; train: number; holdout: number } {
+  if (o.max !== undefined) throw new Error('max is not used with version 3 (train and holdout are)');
+  const sets = o.oldSets ?? [];
+  const v1 = sets.filter((s) => s.version === undefined);
+  const v2 = sets.filter((s) => s.version === 2);
+  if (sets.length !== 2 || v1.length !== 1 || v2.length !== 1) throw new Error('version 3 needs oldSets: exactly the v1 and the v2 task set');
+  if (typeof o.history !== 'string') throw new Error('version 3 needs history (runner-history.jsonl)');
+  const size = (n: number | undefined, what: string) => {
+    if (n === undefined || !Number.isInteger(n) || n < 1) throw new Error(`version 3 needs ${what} (a positive integer)`);
+    return n;
+  };
+  return { v1: v1[0], v2: v2[0], history: o.history, train: size(o.train, 'train'), holdout: size(o.holdout, 'holdout') };
+}
+
+/** S12-R2: the skip reason of a reverted tree whose failing kept test is not one and the same in both runs */
+const UNRELIABLE = 'the task does not fail reliably when reverted (no kept judge test fails in both runs)';
+
 export async function buildTasks(o: BuildOptions): Promise<BenchTaskSet> {
+  const v3 = o.version === 3 ? v3Inputs(o) : null;
   const git = gitOf(o.repo);
   const log = o.log ?? ((m: string) => { process.stderr.write(`build-tasks: ${m}\n`); });
   const base = git.must(['rev-parse', '--verify', '--end-of-options', `${o.base}^{commit}`]).trim();
@@ -583,57 +645,104 @@ export async function buildTasks(o: BuildOptions): Promise<BenchTaskSet> {
   /** every candidate's tests (skipped ones too): none of them is in any bench tree (the bench drops this list as dropTests) */
   const dropAll = [...new Set(prepared.flatMap((p) => p.tests))].sort();
   const blob = (f: string) => git.must(['cat-file', 'blob', `${base}:${f}`]);
+  /** S12-R1: the product blobs read so far (by id; the reverted trees share most of them) */
+  const blobCache = new Map<string, string>();
+  /** S12-R1: the tasks whose judge builds a name at run time (counted, never named) */
+  const dynamicIds = new Set<string>();
   if (pending.length > 0) {
     const baseRef = `${BUILD_REF_PREFIX}base`;
     // the base with every judge file laid back (each test runs on its own, so the other tests' presence changes no result)
     const baseShaped = shapedCommit(git, base, base, [], {}, `bench build: the bench base, shaped like a bench tree\n`);
     git.must(['update-ref', `refs/heads/${baseRef}`, baseShaped]);
     try {
-      log(`the Guard tests the bench base ${base.slice(0, 12)} (shaped: ${baseShaped.slice(0, 12)}) with ${allJudge.length} judge tests`);
-      const b = await o.judge(baseRef, baseShaped, allJudge);
-      if (b.kind !== 'ok') throw new Error(`the Guard test of the bench base failed: ${b.text}`);
+      // S12-R2 (version 3): three runs of the base; a judge test is kept only when it passes in all three
+      const baseRuns: Map<string, boolean>[] = [];
+      for (let run = 1; run <= (v3 ? 3 : 1); run++) {
+        log(`the Guard tests the bench base ${base.slice(0, 12)} (shaped: ${baseShaped.slice(0, 12)}) with ${allJudge.length} judge tests${v3 ? ` (run ${run} of 3)` : ''}`);
+        const b = await o.judge(baseRef, baseShaped, allJudge);
+        if (b.kind !== 'ok') throw new Error(`the Guard test of the bench base failed: ${b.text}`);
+        baseRuns.push(b.results);
+      }
+      const passes = (f: string) => baseRuns.every((r) => r.get(f) === true);
       for (const p of pending) {
-        const kept = p.judge.filter((f) => b.results.get(f) === true);
-        const hidden = p.judge.filter((f) => b.results.get(f) !== true);
-        if (hidden.length) log(`${p.id}: hidden (fails on the bench base or gave no result): ${hidden.join(', ')}`);
+        const kept = p.judge.filter(passes);
+        const hidden = p.judge.filter((f) => !passes(f));
+        if (hidden.length) log(`${p.id}: hidden (fails on the bench base${v3 ? ' in a run' : ''} or gave no result): ${hidden.join(', ')}`);
         if (kept.length === 0) { skip(p.missions, `every judge test fails on the bench base or gave no result (${hidden.join(', ')})`); continue; }
         const text = [p.request, p.revertPatch, ...kept.map(blob)];
         if (text.some((x) => MARKERS.some((mk) => x.includes(mk)))) { skip(p.missions, 'a credential marker in the request, the revert or a judge file'); continue; }
         const judgeFiles = Object.fromEntries(kept.map((f) => [f, blob(f)]));
         const sha = shapedCommit(git, p.tree, base, dropAll, judgeFiles, `bench build: ${p.id} reverted (${p.missions.join(', ')}), shaped like its bench tree\n`);
+        // S12-R1 (version 3): the names the kept judge reads that neither the request nor a product file of this shaped tree gives
+        let checkNames: string[] | null = null;
+        if (v3) {
+          const texts = productTexts(git, sha, dropAll, blobCache);
+          const c = checkNamesOf(judgeFiles, p.request, (n) => texts.some((t) => t.includes(n)));
+          if (c.unsafe !== null) { skip(p.missions, c.unsafe); continue; }
+          if (c.dynamic) dynamicIds.add(p.id);
+          checkNames = c.names;
+        }
         const ref = `${BUILD_REF_PREFIX}${p.id}`;
         git.must(['update-ref', `refs/heads/${ref}`, sha]);
-        let r: JudgeAnswer;
+        // S12-R2 (version 3): two runs of the reverted tree; kept only when one and the same kept test fails in both; a Guard
+        // error (infrastructure, not a test result) is tried once more on the same ref
+        let failing: string[] | null = null;
+        let why: string | null = null;
         try {
-          log(`${p.id}: the Guard tests the reverted tree ${sha.slice(0, 12)}`);
-          r = await o.judge(ref, sha, kept);
+          for (let run = 1; run <= (v3 ? 2 : 1) && why === null; run++) {
+            log(`${p.id}: the Guard tests the reverted tree ${sha.slice(0, 12)}${v3 ? ` (run ${run} of 2)` : ''}`);
+            let r = await o.judge(ref, sha, kept);
+            if (v3 && r.kind !== 'ok') {
+              log(`${p.id}: the Guard test of the reverted tree failed; trying once more`);
+              r = await o.judge(ref, sha, kept);
+            }
+            if (r.kind !== 'ok') { why = `the Guard test of the reverted tree failed: ${r.text.slice(0, 300)}`; break; }
+            const results = r.results;
+            const missing = kept.filter((f) => !results.has(f));
+            if (missing.length) { why = `the Guard gave no result on the reverted tree for ${missing.join(', ')}`; break; }
+            const now = kept.filter((f) => results.get(f) === false);
+            failing = failing === null ? now : failing.filter((f) => now.includes(f));
+            if (failing.length === 0) why = run === 1 ? `the judge tests pass on the reverted tree, so they do not measure the change (${kept.join(', ')})` : UNRELIABLE;
+          }
         } finally {
           git.run(['update-ref', '-d', `refs/heads/${ref}`]);
         }
-        if (r.kind !== 'ok') { skip(p.missions, `the Guard test of the reverted tree failed: ${r.text.slice(0, 300)}`); continue; }
-        const missing = kept.filter((f) => !r.results.has(f));
-        if (missing.length) { skip(p.missions, `the Guard gave no result on the reverted tree for ${missing.join(', ')}`); continue; }
-        const failing = kept.filter((f) => r.results.get(f) === false);
-        if (failing.length === 0) { skip(p.missions, `the judge tests pass on the reverted tree, so they do not measure the change (${kept.join(', ')})`); continue; }
-        tasks.push({ id: p.id, missions: p.missions, request: p.request, revertPatch: p.revertPatch, judgeTests: kept, judgeFiles, hiddenTests: hidden });
-        log(`${p.id}: kept (fails on the reverted tree: ${failing.join(', ')})`);
+        if (why !== null || failing === null) { skip(p.missions, why ?? UNRELIABLE); continue; }
+        tasks.push({ id: p.id, missions: p.missions, request: p.request, revertPatch: p.revertPatch, judgeTests: kept, judgeFiles, hiddenTests: hidden, ...(checkNames ? { checkNames } : {}) });
+        log(`${p.id}: kept (fails on the reverted tree${v3 ? ' in both runs' : ''}: ${failing.join(', ')})`);
       }
     } finally {
       git.run(['update-ref', '-d', `refs/heads/${baseRef}`]);
     }
   }
-  // ---- step 7 (S7-R20): over --max: the hard tasks first, then the seeded shuffle; the left-out ones are skipped with why ----
   const hard = o.hard ?? new Set<string>();
   let kept = tasks;
-  if (o.max !== undefined) {
-    kept = selectTasks(tasks, { max: o.max, hard });
-    const keptIds = new Set(kept.map((t) => t.id));
-    for (const t of tasks) if (!keptIds.has(t.id)) skip(t.missions, `left out: more than --max ${o.max} tasks qualify (the hard missions first, then the seeded shuffle)`);
+  let split: Map<string, 'train' | 'holdout'>;
+  if (v3) {
+    // ---- S12-R3: a task whose mission set formed a near-constant v2 train task is left out (no rate is written anywhere) ----
+    const near = new Set(nearConstantMissionSets(v3.history, v3.v2).map(missionSetKey));
+    const qualifying = tasks.filter((t) => !near.has(missionSetKey(t.missions)));
+    for (const t of tasks) if (near.has(missionSetKey(t.missions))) skip(t.missions, 'left out');
+    // ---- S12-R4: the hard missions first, then the seeded shuffle; a mission of a v1 or v2 train task is never holdout ----
+    const trainOnly = new Set([v3.v1, v3.v2].flatMap((s) => s.tasks.filter((t) => t.split === 'train').flatMap((t) => t.missions)));
+    const sel = selectV3(qualifying, { trainOnly, hard, train: v3.train, holdout: v3.holdout });
+    for (const t of sel.left) skip(t.missions, `left out: more than ${v3.train} train and ${v3.holdout} holdout tasks qualify (the hard missions first, then the seeded shuffle)`);
+    kept = [...sel.train, ...sel.holdout];
+    split = new Map([...sel.train.map((t) => [t.id, 'train'] as const), ...sel.holdout.map((t) => [t.id, 'holdout'] as const)]);
+    log(`the v3 selection: ${sel.train.length} train and ${sel.holdout.length} holdout (of ${qualifying.length} qualifying; ${tasks.length - qualifying.length} left out as near-constant, ${sel.left.length} left over)`);
+    log(`check names built at run time (not listed): ${kept.filter((t) => dynamicIds.has(t.id)).length} of the ${kept.length} tasks`);
+  } else {
+    // ---- step 7 (S7-R20): over --max: the hard tasks first, then the seeded shuffle; the left-out ones are skipped with why ----
+    if (o.max !== undefined) {
+      kept = selectTasks(tasks, { max: o.max, hard });
+      const keptIds = new Set(kept.map((t) => t.id));
+      for (const t of tasks) if (!keptIds.has(t.id)) skip(t.missions, `left out: more than --max ${o.max} tasks qualify (the hard missions first, then the seeded shuffle)`);
+    }
+    const hardIds = new Set(kept.filter((t) => isHardTask(t, hard)).map((t) => t.id));
+    split = o.hard ? splitStratified(kept.map((t) => t.id), hardIds) : splitOf(kept.map((t) => t.id));
   }
-  const hardIds = new Set(kept.filter((t) => isHardTask(t, hard)).map((t) => t.id));
-  const split = o.hard ? splitStratified(kept.map((t) => t.id), hardIds) : splitOf(kept.map((t) => t.id));
   const out: BenchTaskSet = {
-    ...(o.version === 2 ? { version: 2 as const } : {}),
+    ...(o.version === 2 ? { version: 2 as const } : v3 ? { version: 3 as const } : {}),
     benchBase: base,
     dropTests: dropAll,
     built: new Date(o.now?.() ?? Date.now()).toISOString(),
@@ -688,9 +797,10 @@ export function guardJudge(o: { guardCli: string; root: string; prefix: string; 
 
 export class UsageError extends Error {}
 
-export function parseArgs(argv: string[]): { repo: string; base: string; requests: string; out: string; missions?: string[]; guardCli?: string; fromWentLive?: string; history?: string; max: number } {
+export function parseArgs(argv: string[]): { repo: string; base: string; requests: string; out: string; missions?: string[]; guardCli?: string; fromWentLive?: string; history?: string; max: number;
+  version?: 2 | 3; oldSets?: string[]; train?: number; holdout?: number } {
   const o: Record<string, string> = {};
-  const keys = ['--repo', '--base', '--requests', '--out', '--missions', '--guard-cli', '--from-went-live', '--history', '--max'];
+  const keys = ['--repo', '--base', '--requests', '--out', '--missions', '--guard-cli', '--from-went-live', '--history', '--max', '--version', '--old-sets', '--train', '--holdout'];
   for (let i = 0; i < argv.length; i += 2) {
     const k = argv[i];
     if (!keys.includes(k) || argv[i + 1] === undefined || k in o) throw new UsageError(`unknown or repeated option ${JSON.stringify(k)}`);
@@ -705,12 +815,30 @@ export function parseArgs(argv: string[]): { repo: string; base: string; request
   if (o['--from-went-live'] === undefined && (o['--history'] !== undefined || o['--max'] !== undefined)) throw new UsageError('--history and --max belong to --from-went-live');
   const max = o['--max'] === undefined ? 20 : Number(o['--max']);
   if (!Number.isInteger(max) || max < 1 || max > 200) throw new UsageError('--max must be an integer from 1 to 200');
+  // step 12 (S12-R5): --version 3 builds the v3 set from the went-live record, with the v1 and v2 sets; --max is v2's, not v3's
+  const version = o['--version'] === undefined ? undefined : o['--version'] === '2' ? 2 as const : o['--version'] === '3' ? 3 as const : null;
+  if (version === null) throw new UsageError('--version takes 2 or 3');
+  if (version !== undefined && o['--from-went-live'] === undefined) throw new UsageError('--version belongs to --from-went-live');
+  let v3: { oldSets: string[]; train: number; holdout: number } | null = null;
+  if (version === 3) {
+    if (o['--max'] !== undefined) throw new UsageError('--max is not used with --version 3 (--train and --holdout are)');
+    if (o['--old-sets'] === undefined) throw new UsageError('--version 3 needs --old-sets <tasks-v1.json>,<tasks-v2.json>');
+    const oldSets = o['--old-sets'].split(',').map((s) => s.trim());
+    if (oldSets.length !== 2 || oldSets.some((s) => s === '')) throw new UsageError('--old-sets takes two files: <tasks-v1.json>,<tasks-v2.json>');
+    const size = (k: string, d: number) => {
+      const n = o[k] === undefined ? d : Number(o[k]);
+      if (!Number.isInteger(n) || n < 1 || n > 200) throw new UsageError(`${k} must be an integer from 1 to 200`);
+      return n;
+    };
+    v3 = { oldSets, train: size('--train', V3_TRAIN), holdout: size('--holdout', V3_HOLDOUT) };
+  } else if (['--old-sets', '--train', '--holdout'].some((k) => o[k] !== undefined)) throw new UsageError('--old-sets, --train and --holdout belong to --version 3');
   return { repo: o['--repo'], base: o['--base'], requests: o['--requests'], out: o['--out'], max, ...(missions ? { missions } : {}), ...(o['--guard-cli'] ? { guardCli: o['--guard-cli'] } : {}),
-    ...(o['--from-went-live'] !== undefined ? { fromWentLive: o['--from-went-live'], history: o['--history'] } : {}) };
+    ...(o['--from-went-live'] !== undefined ? { fromWentLive: o['--from-went-live'], history: o['--history'] } : {}), ...(version !== undefined ? { version } : {}), ...(v3 ?? {}) };
 }
 
 export const USAGE = 'usage: AXION_GUARD_ROOT=<trial root> AXION_GUARD_PREFIX=<trial prefix> node evolve/bench/build-tasks.ts --repo <trial root>/repo.git --base <40-hex> '
-  + '--requests <requests.json> --out <tasks.json> [--missions M-1,M-2,…] [--guard-cli <evolve/guard/cli.ts>]\n       or, step 7: … --from-went-live <went-live.jsonl> --history <runner-history.jsonl> [--max 20] (instead of --missions)';
+  + '--requests <requests.json> --out <tasks.json> [--missions M-1,M-2,…] [--guard-cli <evolve/guard/cli.ts>]\n       or, step 7: … --from-went-live <went-live.jsonl> --history <runner-history.jsonl> [--max 20] (instead of --missions)'
+  + '\n       or, step 12: … --from-went-live <went-live.jsonl> --history <runner-history.jsonl> --version 3 --old-sets <tasks-v1.json>,<tasks-v2.json> --train 16 --holdout 8';
 
 export async function main(argv: string[], env: Record<string, string | undefined> = process.env): Promise<number> {
   let a: ReturnType<typeof parseArgs>;
@@ -746,13 +874,29 @@ export async function main(argv: string[], env: Record<string, string | undefine
   const log = (m: string) => { process.stderr.write(`build-tasks: ${m}\n`); };
   let missions = a.missions;
   let hard: Set<string> | undefined;
+  let historyText = '';
+  let oldSets: BenchTaskSet[] | undefined;
+  if (a.version === 3 && a.oldSets) {
+    // S12-R5: the v1 and the v2 set (their train missions are train-only; v2's near-constant train tasks are left out)
+    try {
+      oldSets = a.oldSets.map((f) => parseTaskSet(JSON.parse(readFileSync(f, 'utf8'))));
+    } catch (e) {
+      process.stderr.write(`build-tasks: --old-sets: ${e instanceof Error ? e.message : String(e)}\n`);
+      return 2;
+    }
+    if (oldSets.filter((s) => s.version === undefined).length !== 1 || oldSets.filter((s) => s.version === 2).length !== 1) {
+      process.stderr.write('build-tasks: --old-sets must be the v1 set (no version) and the v2 set (version 2)\n');
+      return 2;
+    }
+  }
   if (a.fromWentLive !== undefined && a.history !== undefined) {
     // step 7: the candidates from the went-live record; the commit subjects are read here with git (the pure selection takes them as data)
     let wl: WentLiveEntry[];
     let facts: ReturnType<typeof historyFacts>;
     try {
       wl = parseWentLive(readFileSync(a.fromWentLive, 'utf8'));
-      facts = historyFacts(readFileSync(a.history, 'utf8'));
+      historyText = readFileSync(a.history, 'utf8');
+      facts = historyFacts(historyText);
     } catch (e) {
       process.stderr.write(`build-tasks: ${e instanceof Error ? e.message : String(e)}\n`);
       return 2;
@@ -772,12 +916,15 @@ export async function main(argv: string[], env: Record<string, string | undefine
     hard = facts.hard;
     log(`${missions.length} candidates; ${[...hard].filter((m) => missions!.includes(m)).length} hard`);
   }
+  const v3 = a.version === 3 && oldSets ? { version: 3 as const, oldSets, history: historyText, train: a.train, holdout: a.holdout } : null;
   const set = await buildTasks({ repo: a.repo, base: a.base, requests, judge: guardJudge({ guardCli, root, prefix, log }), log, ...(missions ? { missions } : {}),
-    ...(hard ? { version: 2 as const, max: a.max, hard } : {}) });
+    ...(hard ? (v3 ? { ...v3, hard } : { version: 2 as const, max: a.max, hard }) : {}) });
   writeFileSync(a.out, `${JSON.stringify(set, null, 1)}\n`);
   const train = set.tasks.filter((t) => t.split === 'train').length;
   const hardTasks = hard ? set.tasks.filter((t) => t.missions.some((m) => hard!.has(m))).map((t) => t.id) : [];
-  process.stdout.write(`${JSON.stringify({ out: a.out, benchBase: set.benchBase, tasks: set.tasks.length, train, holdout: set.tasks.length - train, skipped: set.skipped.length, ...(hard ? { hard: hardTasks } : {}) })}\n`);
+  // v3: counts only (no task id in its summary)
+  process.stdout.write(`${JSON.stringify({ out: a.out, benchBase: set.benchBase, ...(v3 ? { version: 3 } : {}), tasks: set.tasks.length, train, holdout: set.tasks.length - train, skipped: set.skipped.length,
+    ...(hard ? { hard: v3 ? hardTasks.length : hardTasks } : {}) })}\n`);
   return 0;
 }
 

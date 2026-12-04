@@ -545,6 +545,9 @@ test('checkNamesOf (d): the literal prefix of a regex used with .test(, kept at 
   assert.deepEqual(names('assert.ok(/Two words/.test(t)); assert.ok(/^Two words/.test(t)); assert.ok(/Plain\\s+text here/.test(t));').names, ['Two words'], 'a prefix cut by ^ or \\s has fewer than 2 words');
   assert.deepEqual(names('assert.ok(/Same words here/.test(t));', 'it says Same words here').names, []);
   assert.deepEqual(names('const re = /Not tested here/; re.exec(t);').names, [], 'only a regex used with .test(');
+  // the prefix's trailing whitespace is trimmed before the 2-word test and before listing
+  assert.deepEqual(names('assert.ok(/Foo bar (baz)/.test(t));').names, ['Foo bar']);
+  assert.deepEqual(names('assert.ok(/Foo (bar)/.test(t));').names, [], 'one word once trimmed');
 });
 
 test('checkNamesOf: a template literal with ${ is dynamic and lists nothing for that occurrence', () => {
@@ -642,17 +645,21 @@ const orderOf = (tasks: { id: string; missions: string[] }[], hard: ReadonlySet<
 test('selectV3: 16 train starting with the hard ones, 8 holdout with no train-only task, the rest left', () => {
   const tasks = stackTasks(30);
   const hard = new Set(['M-303', 'M-311', 'M-327']);
-  const trainOnly = new Set(tasks.filter((_, i) => i % 3 === 0).map((t) => t.missions[0]));
+  // the train-only tasks are chosen from the computed order (independent of the seed's exact output): 5 inside the first 16
+  // (every 3rd from the 2nd) and 5 after them
+  const order = orderOf(tasks, hard);
+  const trainOnly = new Set(order.filter((_, i) => i % 3 === 1).map((t) => t.missions[0]));
   assert.equal(trainOnly.size, 10);
+  assert.equal(order.slice(0, 16).filter((t) => trainOnly.has(t.missions[0])).length, 5);
   const r = selectV3(tasks, { trainOnly, hard, train: 16, holdout: 8 });
   assert.equal(r.train.length, 16);
   assert.equal(r.holdout.length, 8);
   assert.equal(r.left.length, 6);
   assert.deepEqual(new Set(r.train.slice(0, 3).map((t) => t.missions[0])), hard, 'the hard tasks come first');
   assert.ok(r.holdout.every((t) => !trainOnly.has(t.missions[0])), 'no train-only task in holdout');
+  assert.equal(r.left.filter((t) => trainOnly.has(t.missions[0])).length, 5, 'the train-only tasks the train part does not reach are left');
   assert.deepEqual([...r.train, ...r.holdout, ...r.left].map((t) => t.id).sort(), tasks.map((t) => t.id).sort(), 'every task is in exactly one part');
   // the order is the hard group then the rest, each by the seeded shuffle; the holdout follows it
-  const order = orderOf(tasks, hard);
   assert.deepEqual(r.train.map((t) => t.id), order.slice(0, 16).map((t) => t.id));
   assert.deepEqual(r.holdout.map((t) => t.id), order.slice(16).filter((t) => !trainOnly.has(t.missions[0])).slice(0, 8).map((t) => t.id));
   assert.ok(order.slice(3).some((t, i) => t.id !== tasks.filter((x) => !hard.has(x.missions[0]))[i].id), 'the rest is shuffled, not in id order');
@@ -690,4 +697,254 @@ test('selectV3: fewer than train + holdout tasks give train two thirds (rounded 
   const big = selectV3(stackTasks(40), { trainOnly: new Set(), hard: new Set(), train: 16, holdout: 8 });
   assert.deepEqual([big.train.length, big.holdout.length, big.left.length], [16, 8, 16]);
   assert.deepEqual(selectV3([], { trainOnly: new Set(), hard: new Set(), train: 16, holdout: 8 }), { train: [], holdout: [], left: [] });
+});
+
+// ---- step 12 (Task 2): the v3 build (S12-R1, S12-R2, S12-R5); synthetic fixtures only (missions M-9xxx) ----
+
+const OLD_BASE = '0123456789ab'.padEnd(40, '2');
+/** an old task set (v1: no version; v2: version 2) with full, valid tasks (parseTaskSet accepts it) */
+const oldSet = (version: 2 | undefined, tasks: { id: string; missions: string[]; split: 'train' | 'holdout' }[], benchBase = OLD_BASE): BenchTaskSet => ({
+  ...(version ? { version } : {}), benchBase, built: '', skipped: [], dropTests: [],
+  tasks: tasks.map((t) => ({ request: 'Old request.', revertPatch: 'diff --git a/x b/x\n', judgeTests: ['web/scripts/api-old.mjs'], judgeFiles: { 'web/scripts/api-old.mjs': '' }, hiddenTests: [], ...t })),
+});
+const V1_EMPTY = oldSet(undefined, []);
+const V2_EMPTY = oldSet(2, []);
+
+/** independent missions M-<from+i>, each with its own product file and one judge test needing its token */
+function v3World(n: number, from: number, repoDir?: string) {
+  const f = fixture(repoDir);
+  const base0: Record<string, string> = {};
+  for (let i = 0; i < n; i++) base0[`web/src/v${from + i}.ts`] = lines('export const v = 0;');
+  f.commit('base', base0);
+  const missions = Array.from({ length: n }, (_, i) => `M-${from + i}`);
+  missions.forEach((m, i) => f.commit(`evolve(${m}): feature ${from + i}`, {
+    [`web/src/v${from + i}.ts`]: lines(`export const V${from + i} = 1;`), [`web/scripts/api-v${from + i}.mjs`]: lines(`// needs web/src/v${from + i}.ts V${from + i}`),
+  }));
+  const base = git(f.repo, ['rev-parse', 'HEAD']);
+  return { ...f, base, missions, requests: Object.fromEntries(missions.map((m) => [m, `Add ${m}.`])) };
+}
+
+/** a judge that answers like fakeJudge, then lets `edit` change the answer per call (calls counted per ref) */
+function scriptedJudge(repo: string, edit: (ref: string, call: number, results: Map<string, boolean>) => ReturnType<JudgeRun> | void, calls: { ref: string; sha: string; judge: string[] }[] = []): JudgeRun {
+  const inner = fakeJudge(repo, calls);
+  const count = new Map<string, number>();
+  return async (ref, sha, judge) => {
+    const n = (count.get(ref) ?? 0) + 1;
+    count.set(ref, n);
+    const a = await inner(ref, sha, judge);
+    if (a.kind !== 'ok') return a;
+    return (await edit(ref, n, a.results)) ?? a;
+  };
+}
+
+const v3Opts = { version: 3 as const, oldSets: [V1_EMPTY, V2_EMPTY], history: '', train: 16, holdout: 8 };
+
+test('v3: a judge test must pass in all three base runs (else hidden); every task has checkNames; version 3', async () => {
+  const f = fixture();
+  f.commit('base', { 'web/src/a.ts': lines('a'), 'web/src/b.ts': lines('b') });
+  f.commit('evolve(M-9101): A with two tests', {
+    'web/src/a.ts': lines('a', 'FEATURE_A'),
+    'web/scripts/api-p.mjs': lines('// needs web/src/a.ts FEATURE_A'),
+    'web/scripts/api-q.mjs': lines('// needs web/src/a.ts FEATURE_A'),
+  });
+  f.commit('evolve(M-9102): B, its only test flaky on the base', { 'web/src/b.ts': lines('b', 'FEATURE_B'), 'web/scripts/api-b.mjs': lines('// needs web/src/b.ts FEATURE_B') });
+  const base = git(f.repo, ['rev-parse', 'HEAD']);
+  const calls: { ref: string; sha: string; judge: string[] }[] = [];
+  // the base: api-q true, true, false; api-b false in the 2nd run only
+  const judge = scriptedJudge(f.repo, (ref, n, res) => {
+    if (!ref.endsWith('-base')) return;
+    if (n === 3) res.set('web/scripts/api-q.mjs', false);
+    if (n === 2) res.set('web/scripts/api-b.mjs', false);
+  }, calls);
+  const set = await buildTasks({ repo: f.repo, base, requests: { 'M-9101': 'A', 'M-9102': 'B' }, judge, missions: ['M-9101', 'M-9102'], log: () => {}, ...v3Opts });
+  assert.equal(set.version, 3);
+  assert.equal(calls.filter((c) => c.ref === 'incoming/bench-build-base').length, 3, 'the base runs three times');
+  assert.ok(calls.filter((c) => c.ref === 'incoming/bench-build-base').every((c) => c.sha === calls[0].sha && c.judge.length === 3), 'the same shaped base, every judge test');
+  assert.deepEqual(set.tasks.map((t) => [t.id, t.judgeTests, t.hiddenTests, t.checkNames]), [['t9101', ['web/scripts/api-p.mjs'], ['web/scripts/api-q.mjs'], []]]);
+  assert.match(set.skipped.find((s) => s.mission === 'M-9102')!.why, /every judge test fails on the bench base or gave no result/);
+  assert.deepEqual(parseTaskSet(JSON.parse(JSON.stringify(set))).tasks.map((t) => t.checkNames), [[]]);
+});
+
+test('v3: the reverted tree runs twice; kept only when one and the same kept test fails in both; a Guard error is retried once', async () => {
+  const f = fixture();
+  f.commit('base', { 'web/src/a.ts': lines('a'), 'web/src/b.ts': lines('b'), 'web/src/c.ts': lines('c'), 'web/src/d.ts': lines('d'), 'web/src/e.ts': lines('e') });
+  // M-9201: two tests; the reverted tree fails api-a1 in run 1 and api-a2 in run 2 (a different test each time)
+  f.commit('evolve(M-9201): A', { 'web/src/a.ts': lines('a', 'A'), 'web/scripts/api-a1.mjs': lines('// needs web/src/a.ts A'), 'web/scripts/api-a2.mjs': lines('// needs web/src/a.ts A') });
+  // M-9202: fails in both runs (kept)
+  f.commit('evolve(M-9202): B', { 'web/src/b.ts': lines('b', 'B'), 'web/scripts/api-b.mjs': lines('// needs web/src/b.ts B') });
+  // M-9203: a Guard error on the first reverted run, ok on its retry (kept)
+  f.commit('evolve(M-9203): C', { 'web/src/c.ts': lines('c', 'C'), 'web/scripts/api-c.mjs': lines('// needs web/src/c.ts C') });
+  // M-9204: a Guard error twice (skipped with the Guard's text)
+  f.commit('evolve(M-9204): D', { 'web/src/d.ts': lines('d', 'D'), 'web/scripts/api-d.mjs': lines('// needs web/src/d.ts D') });
+  // M-9205: fails in run 1, passes in run 2 (skipped)
+  f.commit('evolve(M-9205): E', { 'web/src/e.ts': lines('e', 'E'), 'web/scripts/api-e.mjs': lines('// needs web/src/e.ts E') });
+  const base = git(f.repo, ['rev-parse', 'HEAD']);
+  const calls: { ref: string; sha: string; judge: string[] }[] = [];
+  const judge = scriptedJudge(f.repo, (ref, n, res) => {
+    if (ref.endsWith('t9201')) {
+      res.set(n === 1 ? 'web/scripts/api-a2.mjs' : 'web/scripts/api-a1.mjs', true);
+      return;
+    }
+    if (ref.endsWith('t9203') && n === 1) return Promise.resolve({ kind: 'error', text: 'docker hiccup' });
+    if (ref.endsWith('t9204')) return Promise.resolve({ kind: 'error', text: 'boom from the Guard' });
+    if (ref.endsWith('t9205') && n === 2) res.set('web/scripts/api-e.mjs', true);
+  }, calls);
+  const missions = ['M-9201', 'M-9202', 'M-9203', 'M-9204', 'M-9205'];
+  const set = await buildTasks({ repo: f.repo, base, requests: Object.fromEntries(missions.map((m) => [m, `Do ${m}.`])), judge, missions, log: () => {}, ...v3Opts });
+  assert.deepEqual(set.tasks.map((t) => t.id), ['t9202', 't9203']);
+  assert.ok(set.tasks.every((t) => Array.isArray(t.checkNames)));
+  const why = Object.fromEntries(set.skipped.map((s) => [s.mission, s.why]));
+  assert.deepEqual(Object.keys(why).sort(), ['M-9201', 'M-9204', 'M-9205']);
+  assert.match(why['M-9201'], /does not fail reliably when reverted/);
+  assert.match(why['M-9205'], /does not fail reliably when reverted/);
+  assert.match(why['M-9204'], /the Guard test of the reverted tree failed: boom from the Guard/);
+  const count = (id: string) => calls.filter((c) => c.ref === `incoming/bench-build-${id}`).length;
+  // two runs each; the error is retried once on the same ref (3 calls: error, ok, ok); error twice stops at the retry
+  assert.deepEqual([count('t9201'), count('t9202'), count('t9203'), count('t9204'), count('t9205')], [2, 2, 3, 2, 2]);
+  const t9203 = calls.filter((c) => c.ref === 'incoming/bench-build-t9203');
+  assert.ok(t9203.every((c) => c.sha === t9203[0].sha), 'the retry uses the same ref and commit');
+  assert.equal(git(f.repo, ['for-each-ref', 'refs/heads/incoming/']), '');
+});
+
+test('v3: checkNames on the shaped reverted tree: product files only (no helper, no dropped path), not in the request', async () => {
+  const f = fixture();
+  f.commit('base', {
+    'web/src/x.ts': lines('export const x = 0;', '// data-old-one, -x (y)*'),
+    'web/src/y.ts': lines('y'),
+    'web/scripts/_h.mjs': lines('// data-helper-only'),
+    'evolve/bench/tasks.json': lines('{"note": "data-new-thing"}'),
+    'web/docs/n.md': lines('Docs only text'),
+    'server/test/fixture-x.ts': lines('// Fixture only text'),
+  });
+  f.commit('evolve(M-9301): X', {
+    'web/src/x.ts': lines('export const x = 0;', '// data-old-one, -x (y)*', 'export const FEATX = "data-new-thing";'),
+    'web/scripts/api-x.mjs': lines('// needs web/src/x.ts FEATX',
+      "p.locator('[data-new-thing]'); p.locator('[data-old-one]'); p.locator('[data-helper-only]');",
+      "p.getByText('Docs only text'); p.getByText('Asked in request'); p.getByText('-x (y)*'); p.getByText('-q [z]+'); p.getByText('Fixture only text');"),
+  });
+  f.commit('evolve(M-9302): Y, a name built at run time', {
+    'web/src/y.ts': lines('y', 'FEATY'),
+    'web/scripts/api-y.mjs': lines('// needs web/src/y.ts FEATY', 'p.getByText(`Count ${n}`);'),
+  });
+  const base = git(f.repo, ['rev-parse', 'HEAD']);
+  const log: string[] = [];
+  const set = await buildTasks({ repo: f.repo, base, requests: { 'M-9301': 'Add X. Asked in request.', 'M-9302': 'Add Y.' }, judge: fakeJudge(f.repo), missions: ['M-9301', 'M-9302'],
+    log: (m) => log.push(m), ...v3Opts });
+  assert.deepEqual(set.tasks.map((t) => [t.id, t.checkNames]), [
+    ['t9301', ['data-new-thing', 'data-helper-only', 'Docs only text', '-q [z]+', 'Fixture only text']],
+    ['t9302', []],
+  ]);
+  // the dynamic name is counted, never named; no check name reaches the log
+  assert.ok(log.some((l) => /built at run time.*\b1\b/.test(l)), log.join('\n'));
+  for (const n of ['data-new-thing', 'data-helper-only', 'Docs only text', '-q [z]+', 'Fixture only text', 'Count ']) assert.ok(!log.some((l) => l.includes(n)), n);
+});
+
+test('v3: a name over 120 characters skips the task with the reason (never the name)', async () => {
+  const f = fixture();
+  f.commit('base', { 'web/src/a.ts': lines('a') });
+  const long = 'L'.repeat(121);
+  f.commit('evolve(M-9351): A', { 'web/src/a.ts': lines('a', 'A'), 'web/scripts/api-a.mjs': lines('// needs web/src/a.ts A', `p.getByText('${long}');`) });
+  const base = git(f.repo, ['rev-parse', 'HEAD']);
+  const calls: { ref: string; sha: string; judge: string[] }[] = [];
+  const set = await buildTasks({ repo: f.repo, base, requests: { 'M-9351': 'A' }, judge: fakeJudge(f.repo, calls), missions: ['M-9351'], log: () => {}, ...v3Opts });
+  assert.deepEqual(set.tasks, []);
+  assert.equal(set.skipped[0].why, 'a check name is longer than 120 characters');
+  assert.equal(calls.filter((c) => c.ref !== 'incoming/bench-build-base').length, 0, 'no reverted run');
+});
+
+test('v3: a task whose mission set formed a near-constant v2 train task is left out (by mission set, any order)', async () => {
+  const f = fixture();
+  f.commit('base', { 'web/src/s.ts': lines('s0', 'x'), 'web/src/u.ts': lines('u'), 'web/src/w.ts': lines('w') });
+  // a same-line stack M-9411 + M-9412 (one task), and two single ones
+  f.commit('evolve(M-9411): S1', { 'web/src/s.ts': lines('s0 S1', 'x'), 'web/scripts/api-s1.mjs': lines('// needs web/src/s.ts S1') });
+  f.commit('evolve(M-9412): S2', { 'web/src/s.ts': lines('s0 S1 S2', 'x'), 'web/scripts/api-s2.mjs': lines('// needs web/src/s.ts S2') });
+  f.commit('evolve(M-9413): U', { 'web/src/u.ts': lines('u', 'U'), 'web/scripts/api-u.mjs': lines('// needs web/src/u.ts U') });
+  f.commit('evolve(M-9414): W', { 'web/src/w.ts': lines('w', 'W'), 'web/scripts/api-w.mjs': lines('// needs web/src/w.ts W') });
+  const base = git(f.repo, ['rev-parse', 'HEAD']);
+  const v2 = oldSet(2, [{ id: 'tv1', missions: ['M-9412', 'M-9411'], split: 'train' }, { id: 'tv2', missions: ['M-9413'], split: 'train' }, { id: 'tv3', missions: ['M-9414'], split: 'train' }], V2BASE);
+  // tv1 and tv2 solved 10 of 10 (near-constant); tv3 5 of 10
+  const history = benchRuns(Array.from({ length: 10 }, (_, i) => ({ id: `r${i}`, results: [['tv1', true], ['tv2', true], ['tv3', i < 5]] as [string, boolean][] })));
+  const missions = ['M-9411', 'M-9412', 'M-9413', 'M-9414'];
+  const set = await buildTasks({ repo: f.repo, base, requests: Object.fromEntries(missions.map((m) => [m, `Do ${m}.`])), judge: fakeJudge(f.repo), missions, log: () => {},
+    ...v3Opts, oldSets: [V1_EMPTY, v2], history });
+  assert.deepEqual(set.tasks.map((t) => t.id), ['t9414']);
+  assert.deepEqual(set.skipped.map((s) => [s.mission, s.why]), [['M-9411', 'left out'], ['M-9412', 'left out'], ['M-9413', 'left out']]);
+  // a train-only task may still be train
+  assert.equal(set.tasks[0].split, 'train');
+});
+
+test('v3: a v1 or v2 train mission is never in holdout; the left ones are skipped with why; train and holdout counts are logged', async () => {
+  const w = v3World(6, 9501);
+  const ids = w.missions.map((m) => ({ id: `t${m.slice(2)}`, missions: [m] }));
+  // the order selectV3 uses (no hard missions): train the first 3; train-only the 4th (v1 train) and the 5th (v2 train, in a
+  // stack-free set); the 6th is a v2 holdout mission, which may be holdout
+  const order = selectV3(ids, { trainOnly: new Set(), hard: new Set(), train: 6, holdout: 0 }).train;
+  const v1 = oldSet(undefined, [{ id: 'to1', missions: [order[3].missions[0]], split: 'train' }]);
+  const v2 = oldSet(2, [{ id: 'to2', missions: ['M-1', order[4].missions[0]], split: 'train' }, { id: 'to3', missions: [order[5].missions[0]], split: 'holdout' }]);
+  const log: string[] = [];
+  const set = await buildTasks({ repo: w.repo, base: w.base, requests: w.requests, judge: fakeJudge(w.repo), missions: w.missions, log: (m) => log.push(m),
+    ...v3Opts, oldSets: [v1, v2], train: 3, holdout: 2 });
+  assert.equal(set.version, 3);
+  const split = Object.fromEntries(set.tasks.map((t) => [t.id, t.split]));
+  assert.deepEqual(split, { [order[0].id]: 'train', [order[1].id]: 'train', [order[2].id]: 'train', [order[5].id]: 'holdout' });
+  assert.deepEqual(set.skipped.map((s) => s.mission).sort(), [order[3].missions[0], order[4].missions[0]].sort());
+  for (const s of set.skipped) assert.equal(s.why, 'left out: more than 3 train and 2 holdout tasks qualify (the hard missions first, then the seeded shuffle)');
+  assert.ok(log.some((l) => /3 train and 1 holdout/.test(l)), log.join('\n'));
+  assert.ok(set.tasks.every((t) => Array.isArray(t.checkNames)));
+  parseTaskSet(JSON.parse(JSON.stringify(set)));
+});
+
+test('v3: the old sets must be one v1 and one v2; max is not used with version 3', async () => {
+  const w = v3World(1, 9601);
+  const o = { repo: w.repo, base: w.base, requests: w.requests, judge: fakeJudge(w.repo), missions: w.missions, log: () => {}, ...v3Opts };
+  await assert.rejects(buildTasks({ ...o, oldSets: [V1_EMPTY] }), /v1.*v2/);
+  await assert.rejects(buildTasks({ ...o, oldSets: [V2_EMPTY, V2_EMPTY] }), /v1.*v2/);
+  await assert.rejects(buildTasks({ ...o, max: 20 }), /max/);
+});
+
+test('parseArgs: --version 3 needs --from-went-live, --old-sets (v1,v2); --max is not allowed with it; --train 16 --holdout 8', () => {
+  const base = ['--repo', 'r', '--base', 'a'.repeat(40), '--requests', 'q', '--out', 'o', '--from-went-live', 'w', '--history', 'h'];
+  const p = parseArgs([...base, '--version', '3', '--old-sets', 'v1.json,v2.json', '--train', '16', '--holdout', '8']);
+  assert.deepEqual([p.version, p.oldSets, p.train, p.holdout], [3, ['v1.json', 'v2.json'], 16, 8]);
+  const d = parseArgs([...base, '--version', '3', '--old-sets', 'v1.json,v2.json']);
+  assert.deepEqual([d.train, d.holdout], [16, 8]);
+  assert.throws(() => parseArgs([...base, '--version', '3']), /--old-sets/);
+  assert.throws(() => parseArgs([...base, '--version', '3', '--old-sets', 'v1.json,v2.json', '--max', '20']), /--max/);
+  assert.throws(() => parseArgs([...base, '--version', '3', '--old-sets', 'v1.json']), /--old-sets/);
+  assert.throws(() => parseArgs([...base, '--version', '4', '--old-sets', 'v1.json,v2.json']), /--version/);
+  assert.throws(() => parseArgs([...base, '--old-sets', 'v1.json,v2.json']), /--version 3/);
+  assert.throws(() => parseArgs([...base, '--train', '16']), /--version 3/);
+  assert.throws(() => parseArgs([...base, '--version', '3', '--old-sets', 'a,b', '--train', '0']), /--train/);
+  assert.throws(() => parseArgs(['--repo', 'r', '--base', 'a'.repeat(40), '--requests', 'q', '--out', 'o', '--version', '3', '--old-sets', 'a,b']), /--from-went-live/);
+  assert.equal(parseArgs(base).version, undefined, 'v2 as today');
+});
+
+test('main --version 3: the old sets are read, version 3 written with checkNames; usage errors exit 2', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'bench-trial-'));
+  const w = v3World(2, 9701, join(root, 'repo.git'));
+  const wl = join(root, 'went-live.jsonl');
+  writeFileSync(wl, jsonl(w.missions.map((m) => ({ at: '2026-12-04T00:00:00.000Z', mission: m, commit: git(w.repo, ['log', '-1', '--format=%H', `--grep=^evolve(${m})`, w.base]) }))));
+  const hist = join(root, 'runner-history.jsonl');
+  writeFileSync(hist, jsonl([{ mission: 'M-9702', event: 'claim', attempt: 1 }]));
+  const guardCli = join(root, 'fake-guard.mjs');
+  writeFileSync(guardCli, FAKE_GUARD);
+  const req = join(root, 'requests.json');
+  writeFileSync(req, JSON.stringify(w.requests));
+  const v1 = join(root, 'tasks-v1.json');
+  const v2 = join(root, 'tasks-v2.json');
+  writeFileSync(v1, JSON.stringify(oldSet(undefined, [{ id: 't9701', missions: ['M-9701'], split: 'train' }])));
+  writeFileSync(v2, JSON.stringify(oldSet(2, [])));
+  const out = join(root, 'tasks.json');
+  const env = { AXION_GUARD_ROOT: root, AXION_GUARD_PREFIX: 'axion-t5' };
+  const args = ['--repo', w.repo, '--base', w.base, '--requests', req, '--out', out, '--from-went-live', wl, '--history', hist, '--guard-cli', guardCli, '--version', '3', '--old-sets', `${v1},${v2}`];
+  assert.equal(await main([...args, '--train', '1', '--holdout', '1'], env), 0);
+  const set = parseTaskSet(JSON.parse(readFileSync(out, 'utf8')));
+  assert.equal(set.version, 3);
+  assert.ok(set.tasks.length > 0 && set.tasks.every((t) => Array.isArray(t.checkNames)));
+  assert.equal(set.tasks.find((t) => t.missions.includes('M-9701'))?.split ?? 'train', 'train', 'a v1 train mission is never holdout');
+  // usage errors: --version 3 without --old-sets, or with --max; an old set that is not one v1 and one v2
+  assert.equal(await main(args.slice(0, -2), env), 2);
+  assert.equal(await main([...args, '--max', '20'], env), 2);
+  assert.equal(await main([...args.slice(0, -1), `${v2},${v2}`], env), 2);
+  assert.equal(await main([...args.slice(0, -1), `${v1},${join(root, 'missing.json')}`], env), 2);
 });
