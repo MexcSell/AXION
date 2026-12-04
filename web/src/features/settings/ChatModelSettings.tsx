@@ -36,6 +36,7 @@ export function ChatModelSettings({ admin }: { admin: boolean }) {
   const byId = useMemo(() => new Map((data?.entries ?? []).map((e) => [e.id, e])), [data]);
   const others = (data?.entries ?? []).filter((e) => !cur.includes(e.id));
   const toast = useUI((s) => s.toast);
+  const [usageTick, setUsageTick] = useState(0); // the panel's Refresh re-reads the chat usage too
 
   const move = (i: number, d: -1 | 1) => { const n = [...cur]; [n[i], n[i + d]] = [n[i + d], n[i]]; setOrder(n); };
   const toggle = (id: string, on: boolean) => setOrder(on ? [...cur, id] : cur.filter((x) => x !== id));
@@ -66,7 +67,12 @@ export function ChatModelSettings({ admin }: { admin: boolean }) {
   return (
     <div className="chatm">
       <Panel icon={Route} title="Chat model" sub="which model answers the General Manager and agent chats" help="settings.chatModel" delay={.02}
-        actions={<button className="btn sm ghost" onClick={refresh} aria-label="Refresh model states"><RefreshCw size={13} /></button>}>
+        actions={<button className="btn sm ghost" onClick={() => { refresh(); setUsageTick((x) => x + 1); }} aria-label="Refresh model states"><RefreshCw size={13} /></button>}>
+        {/* a later re-read failed: the hook keeps the earlier route, so keep the rows and say they may be out of date */}
+        {error && <LiveStatus kind="error" className="warn" style={{ fontSize: 12.5, margin: '0 0 10px' }} data-chat-model-stale="1">
+          Model states not refreshed: may be out of date. {error}{' '}
+          <button type="button" className="btn sm ghost" onClick={refresh}><RefreshCw size={13} />Retry</button>
+        </LiveStatus>}
         <p className="dim" style={{ fontSize: 12.5, margin: '0 0 10px' }}>
           The first usable model answers. When it is disabled or removed on Models, reaches a usage limit, times out or fails, the model router moves to the next one and goes back once it recovers.
           {!data.custom && ' This is the default order.'}
@@ -86,18 +92,24 @@ export function ChatModelSettings({ admin }: { admin: boolean }) {
           </div>
         ) : <div className="dim" style={{ fontSize: 12, marginTop: 10 }}>Only administrators can change the chat model.</div>}
       </Panel>
-      {admin && <ChatUsage />}
+      {admin && <ChatUsage tick={usageTick} />}
     </div>
   );
 }
 
-function ChatUsage() {
+function ChatUsage({ tick }: { tick: number }) {
   const [days, setDays] = useState<'1' | '7' | '30'>('7');
   const { data, error, refresh } = useChatUsage(Number(days), true);
+  useEffect(() => { if (tick) refresh(); }, [tick, refresh]);
   const total = (data?.rows ?? []).reduce((s, r) => ({ calls: s.calls + r.calls, errors: s.errors + r.errors, inT: s.inT + r.inputTokens, outT: s.outT + r.outputTokens }), { calls: 0, errors: 0, inT: 0, outT: 0 });
   return (
     <Panel icon={BarChart3} title="Chat usage" sub="model calls made by the chats (from the audit log)" help="settings.chatUsage" delay={.06}
       actions={<Segmented ariaLabel="Period" size="sm" value={days} onChange={setDays} options={[{ key: '1', label: 'Today' }, { key: '7', label: '7 days' }, { key: '30', label: '30 days' }]} />}>
+      {/* a later re-read failed: the hook keeps this period's rows, so keep them and the totals and say they may be out of date */}
+      {data && error && <LiveStatus kind="error" className="warn" style={{ fontSize: 12.5, margin: '0 0 10px' }} data-chat-usage-stale="1">
+        Chat usage not refreshed: may be out of date. {error}{' '}
+        <button type="button" className="btn sm ghost" onClick={refresh}><RefreshCw size={13} />Retry</button>
+      </LiveStatus>}
       {!data ? (error
         ? <LiveStatus kind="error"><EmptyState icon={BarChart3} title="Could not load the chat usage" body={error} action={<button className="btn sm" onClick={refresh}><RefreshCw size={13} />Retry</button>} /></LiveStatus>
         : <LiveStatus className="dim">Loading…</LiveStatus>) : !data.rows.length ? <EmptyState icon={BarChart3} title="No chat answers in this period" body="Answers from the General Manager and the agents show up here." /> : <>
