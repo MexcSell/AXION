@@ -170,8 +170,12 @@ export function AgentHierarchy({ agents = AGENTS, highlight }: { agents?: Agent[
     return { e, d, col: t.col };
   }) : [];
 
-  return (
-    <ZoomCanvas width={W} height={H} label="Agent hierarchy" note={org.data?.revision ? <span data-org-revision={org.data.revision.seq} title={org.data.revision.note}>Org revision {org.data.revision.seq} · {org.data.revision.note || 'active'}</span> : org.error ? <span role="alert">Reporting lines not loaded</span> : null}>
+  /** a refresh failed after a good read: the reporting lines drawn are the last ones read and may be out of date */
+  const stale = org.data && org.error ? org.error : null;
+
+  return (<>
+    {stale && <div className="oa-banner" role="alert" data-org-graph-stale style={{ marginBottom: 8 }}><AlertOctagon size={15} /><span>Reporting lines may be out of date: {stale}</span><button type="button" className="btn sm" data-org-graph-stale-retry aria-label="Retry" onClick={org.retry}>Retry</button></div>}
+    <ZoomCanvas width={W} height={H} label="Agent hierarchy" note={org.data?.revision ? <span data-org-revision={org.data.revision.seq} data-org-stale={stale ? '' : undefined} title={org.data.revision.note}>Org revision {org.data.revision.seq} · {stale ? 'may be out of date' : org.data.revision.note || 'active'}</span> : org.error ? <span role="alert">Reporting lines not loaded</span> : null}>
       <svg className="ah-links" width={W} height={H} aria-hidden>
         <defs>
           <filter id="ah-glow"><feGaussianBlur stdDeviation="2.4" result="b" /><feMerge><feMergeNode in="b" /><feMergeNode in="SourceGraphic" /></feMerge></filter>
@@ -250,5 +254,5 @@ export function AgentHierarchy({ agents = AGENTS, highlight }: { agents?: Agent[
         );
       })}
     </ZoomCanvas>
-  );
+  </>);
 }
