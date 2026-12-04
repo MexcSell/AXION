@@ -2179,6 +2179,22 @@ test('S12-R5: forbiddenOf adds the check names that are data- names, 2+ words or
   assert.equal(pre('Offer a Retry button when a refresh fails, and keep the change small.'), null);
 });
 
+test('S12-R5 (final fix wave I1): a valued check name data-x="v" forbids the bare attribute data-x too', () => {
+  const v3: BenchTaskSet = { ...SET([{ ...task('t411', 'train', 'web/scripts/api-v3-valued.mjs'), checkNames: ['data-zq-mode="dense"'] }]), version: 3 };
+  const u = forbiddenUnion([v3, V2_SET(), V1_SET()]);
+  assert.deepEqual(u.names, ['data-zq-mode="dense"'], 'the list itself is unchanged');
+  const pre = (g: string) => preScreen({ candidate: { engineerGuidance: g, ideaGuidance: ACTIVE.ideaGuidance, rationale: 'r' }, parent: ACTIVE, forbidden: u });
+  for (const g of ['Give the list a data-zq-mode attribute.', "Write data-zq-mode='dense' on the list.", 'Set data-zq-mode="dense" on the list.', 'Set DATA-ZQ-MODE on it.']) {
+    assert.equal(namesTask(g, u), true, g);
+    assert.equal(pre(g), 'it names a benchmark task, mission or judge test', g);
+  }
+  assert.equal(namesTask('Use data-zq-moder or data-zq-mode-x for something else.', u), false, 'a longer attribute name is another name');
+  // a tree line is scrubbed: the whole valued name first, else the bare attribute
+  const scrub = scrubber(u);
+  assert.equal(scrub('<ul data-zq-mode={mode} className="x">'), '<ul [task]={mode} className="x">');
+  assert.equal(scrub(`<ul data-zq-mode="dense"> <li data-zq-mode='dense'>`), `<ul [task]> <li [task]='dense'>`);
+});
+
 test('S12-R5: a population tick on tasks.json v3 with tasks-v1.json and tasks-v2.json runs; an old file missing, torn, unusable or of another version fails closed (nothing else runs, no parse error text); v2 + v1 reads no tasks-v2.json', async () => {
   const REASON = 'the task set is not v2 or v3, or an older task set file is missing';
   const ran = fake({ active: V2, list: LIST, v3: true, v2: V2_SET(), v1: V1_SET() });
@@ -2311,6 +2327,9 @@ const subsetRun = (o: { id: string; v: number; tasks: string[]; solved: string[]
 };
 /** v1's first run as its seed row names it (the bench's runIds start with it) */
 const RJ_V1_SEED = 'b20261128110000-ssssv1';
+/** RJ_RUNS with v1's seed solving t201..t205 (d1 3; its subset t202..t205): a run 2 solving t202..t204 is 4.5 over 2, the run-2 pass bar */
+const RJ_RUNS_SEED5 = (): BenchRunRow[] => RJ_RUNS().map((r) => (r.id === RJ_V1_SEED ? popRun({ id: r.id, v: 1, purpose: 'seed', solved: T(1, 2, 3, 4, 5), at: NOW - 2 * DAY + 3 * 3_600_000 }) : r));
+const RJ_SEEDED5 = { 1: T(1, 2, 3, 4, 5), 3: T(1, 2, 3) };
 /** the re-judge on RJ_RUNS: member v solves `member[v][n - 1]` in the n-th bench run of it started here (a holdout run counts too),
  * every member and the active t207 on the holdout (v2's from its cached seed holdout); a child (v4 on) t201 only */
 const rjFake = (member: Record<number, string[][]> = {}, o: PopOpts = {}) => popFake({ pool: [1, 2, 3], seeded: { 1: T(1, 2, 3, 4), 3: T(1, 2, 3) }, runs: RJ_RUNS(),
@@ -2500,6 +2519,8 @@ test('step 8: no task id, per-task result or repeat subset in any reason', async
     // final review F2 (clarified): a failure before any start yesterday (its rejudge-error line) and again today: given up at once
     rjFake({ 1: [T(2, 3, 4), T(2, 3, 4)] }, { history: [{ at: new Date(NOW - DAY).toISOString(), event: 'population', base: BASE, outcome: 'rejudge-error', version: 1,
       reason: 'v1\'s re-judge run failed before it started; the re-judge waits for tomorrow' }] }),
+    // final fix wave T5-2: promoted after run 2 (S12-R7: at the run-2 bar exactly), no third run
+    rjFake({ 1: [T(2, 3, 4)] }, { runs: RJ_RUNS_SEED5(), seeded: RJ_SEEDED5 }),
   ];
   Object.assign(rj[7].fx, { async secrets() { return []; } });
   for (const f of rj) await popTick(f);
@@ -2526,7 +2547,8 @@ test('step 8: no task id, per-task result or repeat subset in any reason', async
     assert.deepEqual(leaks(f.logs.filter((l) => l.startsWith('rejudge'))), []);
   }
   // every re-judge path above was taken
-  assert.deepEqual(rj.map((f) => f.rejudges.map((r) => r.outcome).join('+')), ['active', 'refused', 'active', 'refused', 'active+refused', '', 'refused', 'refused']);
+  assert.deepEqual(rj.map((f) => f.rejudges.map((r) => r.outcome).join('+')), ['active', 'refused', 'active', 'refused', 'active+refused', '', 'refused', 'refused', 'active']);
+  assert.deepEqual([rj[8].rejudges[0].bench.runs, rj[8].rejudges[0].bench.meanSolved, rejudgeLines(rj[8].history).length], [2, 4.5, 1]);
   assert.deepEqual([rj[7].rejudges[0].reason, rj[7].benchStarts.length, popLines(rj[7].history).filter((e) => e.outcome === 'rejudge-error').length], [GIVE_UP(1), 0, 2]);
   assert.equal(rj[6].rejudges[0].reason, 're-judged: refused: the re-judge could not be completed in 2 days (1 of up to 3 runs done)');
   assert.deepEqual([rj[6].benchStarts, rejudgeLines(rj[6].history).length], [[], 1]);
@@ -2727,6 +2749,28 @@ test('step 8: active_changed at the write writes nothing; the next tick judges a
   const r = f.rejudges.at(-1)!;
   assert.deepEqual([r.version, r.outcome, r.againstVersion, r.bench.runs, r.bench.againstMean], [1, 'refused', 3, 3, 3]);
   assert.equal(r.reason, `re-judged: refused: mean 4.0 over 3 runs vs the active's 3.0 over 1 (${P3} needed to pass)`);
+  // final fix wave T5-1: the resume WITH a run against the changed active. v1's seed solves t201..t205 (d1 3); its bench runs here:
+  // run 2 (t202..t204 of its subset t202..t205: 4.5 over 2, d 2.5 → pass), its holdout, then run 3 (nothing solved)
+  refusal = 'active_changed';
+  const g = rjFake({ 1: [T(2, 3, 4), [], []] }, { runs: RJ_RUNS_SEED5(), seeded: RJ_SEEDED5, rejudge: () => (refusal ? { ok: false as const, refusal: { error: refusal } } : undefined) });
+  assert.deepEqual(await popTick(g), { kind: 'self-improve', outcome: 'rejudge', rejudge: 'skipped' });
+  assert.deepEqual(seqStarts(g), [[1, 'train', 'rejudge'], [1, 'holdout', 'rejudge']]);
+  assert.deepEqual(g.rejudges.map((x) => [x.version, x.outcome, x.againstVersion, x.bench.runs, x.bench.meanSolved]), [[1, 'active', 2, 2, 4.5]]);
+  assert.deepEqual([rejudgeLines(g.history), g.members.find((m) => m.version === 1)!.rejudgedAt], [[], null]);
+  // against the new active v3 (3.0 over 1) the same 4.5 over 2 is d 1.5, the continue bar exactly: run 3 follows on this tick
+  refusal = null;
+  g.activate(3);
+  assert.equal(SEQUENTIAL.continue2, 4.5 - 3, 'the case sits on the continue bar');
+  const k = g.benchStarts.length;
+  assert.equal((await popTick(g))?.rejudge, 'decided');
+  assert.deepEqual(seqStarts(g).slice(k), [[1, 'train', 'rejudge']], 'one train run, no holdout run again');
+  // run 3 is on the same subset and solves none of it: 1 + 3 × 2/3 + 1/3 = 3.3 over 3 runs, d 0.3 under the run-3 bar → refused
+  const run3 = g.runs.filter((x) => x.strategyVersion === 1 && x.purpose === 'rejudge' && x.split === 'train').at(-1)!;
+  assert.deepEqual([run3.state, run3.results!.map((y) => y.taskId), run3.solved], ['done', T(2, 3, 4, 5), 0]);
+  const rg = g.rejudges.at(-1)!;
+  assert.deepEqual([rg.version, rg.outcome, rg.againstVersion, rg.bench.runs, rg.bench.meanSolved, rg.bench.againstMean], [1, 'refused', 3, 3, 3.3, 3]);
+  assert.equal(rg.reason, `re-judged: refused: mean 3.3 over 3 runs vs the active's 3.0 over 1 (${P3} needed to pass)`);
+  assert.deepEqual(rejudgeLines(g.history).map((e) => [e.version, e.runs]), [[1, 3]]);
   // cooling_off likewise writes nothing; idea_changed is written refused with that reason
   const c = rjFake({ 1: [T(2, 3, 4), T(2, 3, 4)] }, { rejudge: () => ({ ok: false as const, refusal: { error: 'cooling_off' } }) });
   assert.equal((await popTick(c))?.rejudge, 'skipped');

@@ -10,6 +10,7 @@ import { HOST_LIMITS } from './limits.ts';
 import { isQuotaError } from './limits.ts';
 import { courtesyOf } from './oneoff.ts';
 import { SEQUENTIAL, barText } from './calibrate.ts';
+import { parseTaskSet, TASK_SET_UNUSABLE } from './bench.ts';
 
 test('parseArgs: the commands; run takes nothing (never --inject-failure); once takes only --inject-failure', () => {
   assert.deepEqual(parseArgs(['run']), { cmd: 'run' });
@@ -750,6 +751,22 @@ test('step 12 (S12-R5): population prints the task set version: v3 for a v3 set,
     const err: string[] = [];
     assert.equal(await main(['population'], { env: { AXION_GUARD_ROOT: '/nonexistent-root' }, out: (s: string) => out.push(s), err: (s: string) => err.push(s), effects: () => f.fx, noSignals: true }), 0, err.join('\n'));
     assert.ok(out.join('\n').includes(`bench base: ${BASE7} (task set v${version}, built 2026-12-01T00:00:00.000Z; 3 train tasks)`), out.join('\n'));
+  }
+});
+
+test('final fix wave M1: population on an unusable task set prints only the fixed text (exit 1), never the parse or read error', async () => {
+  const PLANTED = 't9933';
+  // the parser's own message names the planted task (so the test is not vacuous)
+  const bad = { ...TASKS7, tasks: [{ ...TASKS7.tasks[0], id: PLANTED, request: '' }] };
+  assert.throws(() => parseTaskSet(bad), new RegExp(PLANTED));
+  const torn = popFx();
+  Object.assign(torn.fx, { async benchTasks() { throw new Error(`Unexpected token in "{${PLANTED}" is not valid JSON`); } });
+  for (const [what, f] of [['unusable', (() => { const u = popFx(); Object.assign(u.fx, { async benchTasks() { return bad; } }); return u; })()], ['unreadable', torn]] as const) {
+    const out: string[] = [];
+    const err: string[] = [];
+    assert.equal(await main(['population'], { env: { AXION_GUARD_ROOT: '/nonexistent-root' }, out: (s: string) => out.push(s), err: (s: string) => err.push(s), effects: () => f.fx, noSignals: true }), 1, what);
+    assert.deepEqual([out, err], [[], [`axion-evolve population: ${TASK_SET_UNUSABLE}`]], what);
+    assert.ok(!f.calls.includes('populationList'), 'nothing else is read');
   }
 });
 

@@ -175,12 +175,15 @@ export function cleanText(s: string, secrets: string[], scrub?: (s: string) => s
   return storable(scrub ? scrub(n) : n);
 }
 
-/** the patterns of every forbidden name: check names (S12-R5), test paths (whole, file name, stem), mission ids (also "mission 148"), task ids */
+/** the patterns of every forbidden name: check names (S12-R5; a valued `data-x="v"` also as `data-x`), test paths (whole, file name, stem), mission ids (also "mission 148"), task ids */
 function forbiddenPatterns(f: Forbidden): RegExp[] {
   const out: RegExp[] = [];
   // S12-R5: the check names first (whole, before a shorter pattern can split one), longest first, any case; any run of white space
   // between their words (a tree file is not normalized)
-  const checkNames = [...new Set(f.names.map((n) => normalize(n).trim()).filter((n) => n !== ''))].sort((a, b) => b.length - a.length);
+  const whole = f.names.map((n) => normalize(n).trim()).filter((n) => n !== '');
+  // a valued name `data-x="v"` forbids the bare attribute `data-x` too (`data-x='v'`, `data-x={…}`, "a data-x attribute")
+  const bare = whole.flatMap((n) => /^(data-[a-z0-9-]+)=/i.exec(n)?.[1] ?? []);
+  const checkNames = [...new Set([...whole, ...bare])].sort((a, b) => b.length - a.length);
   for (const n of checkNames) out.push(new RegExp(`(?<![A-Za-z0-9_-])${n.split(' ').map(esc).join('\\s+')}(?![A-Za-z0-9_-])`, 'gi'));
   const names = new Set<string>();
   for (const p of f.paths) {

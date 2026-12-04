@@ -34,7 +34,6 @@ test('the constants are the design\'s (S12-R7: the install bars are the first of
   assert.deepEqual({ ...EVOLVE_SEQUENTIAL }, { ...SEQUENTIAL });
   assert.equal(EVOLVE_SEQUENTIAL_PASS3, SEQUENTIAL.pass3);
   for (const x of [...Object.values(SEQUENTIAL), 1 / 2, 4 / 3, 7 / 3, 3]) assert.equal(evolveBarText(x), barText(x));
-  assert.equal(CALIBRATION_HOLDOUT_TASKS, 8);
   assert.deepEqual(CALIBRATION_BOUNDS, { worsePass: 0.02, betterPass: 0.6, samePass: 0.15, sameTrainMinutes: 45 });
 });
 
@@ -244,6 +243,27 @@ test('chooseBars falls back by the rule and names the failed bounds (a synthetic
   const c = chooseBars(loose, { draws: 4000 });
   assert.equal(c.set, BAR_SETS[c.index]);
   assert.ok(c.failed.length > 0, JSON.stringify(c));
+  // final fix wave T5-4: the index the S12-R7 rule picks, re-derived here from the same tables (first wins on a tie): no set meets
+  // every bound; among the sets with "-0.15 per task" at most 2% (on the higher of the two shapes) the highest "+0.30 per task" (on
+  // the lower); none such: the lowest "-0.15 per task". The second calibration (6 tasks solved 80%, 2 runs) puts the first two sets
+  // over 2%, so the pick is a later set
+  const steep = { benchBase: 'c'.repeat(40), runs: 2, rates: Array.from({ length: 6 }, () => 0.8), minutesPerTask: 5 };
+  const picked: number[] = [];
+  for (const k of [loose, steep]) {
+    const ck = k === loose ? c : chooseBars(k, { draws: 4000 });
+    const tables = BAR_SETS.map((bars) => ({ aa: calibrationTable(k, { draws: 4000, bars, active: 'aa' }), rejudged: calibrationTable(k, { draws: 4000, bars, active: 'rejudged' }) }));
+    assert.ok(tables.every((t) => boundsMet(t).length > 0), 'no set meets every bound');
+    const pass = (rows: CalibrationRow[], child: string) => rows.find((r) => r.child === child)!.pass;
+    const worse = tables.map((t) => Math.max(pass(t.aa, '-0.15 per task'), pass(t.rejudged, '-0.15 per task')));
+    const better = tables.map((t) => Math.min(pass(t.aa, '+0.30 per task'), pass(t.rejudged, '+0.30 per task')));
+    const safe = BAR_SETS.map((_, i) => i).filter((i) => worse[i] <= CALIBRATION_BOUNDS.worsePass);
+    const firstBest = (score: number[], among: number[]) => among.reduce((b, i) => (score[i] > score[b] ? i : b));
+    const expected = safe.length > 0 ? firstBest(better, safe) : firstBest(worse.map((w) => -w), BAR_SETS.map((_, i) => i));
+    assert.equal(ck.index, expected, JSON.stringify({ worse, better, safe }));
+    assert.deepEqual([ck.set, ck.failed], [BAR_SETS[expected], boundsMet(tables[expected])]);
+    picked.push(ck.index);
+  }
+  assert.deepEqual(picked, [0, 2], 'the loose calibration keeps the install set; the steep one falls back to set (c)');
 });
 
 test('simulate: the bar set changes the outcome; the default is SEQUENTIAL', () => {

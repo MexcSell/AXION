@@ -96,7 +96,7 @@ import type { DbSettings, Limits } from './limits.ts';
 import { blockedAreas } from './churn.ts';
 import type { RunnerPaths } from './config.ts';
 import { capGuidance, SEED_STRATEGY } from './strategy.ts';
-import { benchStopReason, closeLeftoverBenchRuns, parseTaskSet, runBench } from './bench.ts';
+import { benchStopReason, closeLeftoverBenchRuns, parseTaskSet, runBench, TASK_SET_UNUSABLE } from './bench.ts';
 import { coolingOff, cyclesPerDay, cyclesToday, proposeDryRun, selfImproveTick } from './selfimprove.ts';
 import { COURTESY_CLEARED, COURTESY_CLEARED_REASON } from './oneoff.ts';
 import { POPULATION } from './population.ts';
@@ -370,7 +370,9 @@ const rejudgedText = (reason: string): string => (/^re-judged\b/.test(reason) ? 
 async function populationText(fx: RunnerEffects): Promise<{ code: number; text: string }> {
   const cfg = await fx.missions.config();
   if (cfg.population !== true) return { code: 1, text: 'axion-evolve population: the live image is older than step 7 (its config does not report population: true); nothing to show' };
-  const set = parseTaskSet(await fx.benchTasks());
+  // a read or parse failure prints only the fixed text: the parser's message can quote a task id or text (anti-gaming)
+  let set: ReturnType<typeof parseTaskSet>;
+  try { set = parseTaskSet(await fx.benchTasks()); } catch { return { code: 1, text: `axion-evolve population: ${TASK_SET_UNUSABLE}` }; }
   const base = set.benchBase;
   const N = set.tasks.filter((t) => t.split === 'train').length;
   const m = await fx.missions.benchMargin({ benchBase: base });
