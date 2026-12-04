@@ -12,7 +12,7 @@ import App from './App';
 // Test-only controls are loaded only in development or when a browser test enables them.
 const hookOn = (() => { try { return import.meta.env.DEV || localStorage.getItem('axion.testhook') === '1'; } catch { return import.meta.env.DEV; } })();
 if (hookOn) {
-  void Promise.all([import('./store/ui'), import('./store/data')]).then(([{ useUI }, { useData, refreshApprovals, refreshNotices }]) => {
+  void Promise.all([import('./store/ui'), import('./store/data')]).then(([{ useUI }, { useData, refreshApprovals, refreshNotices, loadSnapshot }]) => {
     (window as unknown as { __axion: unknown }).__axion = {
       openDialog: useUI.getState().openDialog,
       closeAll: () => useUI.setState({ dialogs: [] }),
@@ -21,6 +21,7 @@ if (hookOn) {
       data: useData,
       refreshApprovals,
       refreshNotices,
+      loadSnapshot,
     };
   });
 }

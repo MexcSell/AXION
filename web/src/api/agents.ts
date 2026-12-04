@@ -11,8 +11,9 @@ import { isApi } from './mode';
  * renders (AuthGate waits for `loaded`), and again on every agent.* event and stream reconnect. The arrays in
  * data/agents.ts are filled in place; `v` changes each time, so views that list agents subscribe to it.
  */
-interface CatalogState { v: number; loaded: boolean; failed: boolean }
-export const useAgentsVersion = create<CatalogState>(() => ({ v: 0, loaded: false, failed: false }));
+/** `stale`: a reload after the first good load failed, so the agents shown may be out of date (cleared by the next good load). */
+interface CatalogState { v: number; loaded: boolean; failed: boolean; stale: boolean }
+export const useAgentsVersion = create<CatalogState>(() => ({ v: 0, loaded: false, failed: false, stale: false }));
 /** Subscribe a view to catalog changes; returns the version (use it in memo deps). */
 export const useAgentsCatalog = () => useAgentsVersion((s) => s.v);
 
@@ -40,10 +41,16 @@ export function loadAgents(): Promise<void> {
   const mine = ++gen;
   let run!: Promise<void>;
   run = (async (): Promise<void> => {
-    const r = await api<{ agents: AgentDto[] }>('GET', '/agents');
+    let r: { agents: AgentDto[] };
+    try { r = await api<{ agents: AgentDto[] }>('GET', '/agents'); }
+    catch (e) {
+      // a reload after a good load failed: keep the agents shown and say they may be out of date
+      if (mine === gen && useAgentsVersion.getState().loaded) useAgentsVersion.setState({ stale: true });
+      throw e;
+    }
     if (mine !== gen) return latest === run ? undefined : latest; // a newer load started meanwhile: wait for it instead of returning with nothing applied
     applyAgentCatalog(r.agents.map(toAgent));
-    useAgentsVersion.setState((s) => ({ v: s.v + 1, loaded: true, failed: false }));
+    useAgentsVersion.setState((s) => ({ v: s.v + 1, loaded: true, failed: false, stale: false }));
   })();
   latest = run;
   return run;
@@ -53,7 +60,7 @@ export function loadAgents(): Promise<void> {
 export function resetAgentsCatalog() {
   gen++;
   applyAgentCatalog([]);
-  useAgentsVersion.setState(s => ({ loaded: false, failed: false, v: s.v + 1 }));
+  useAgentsVersion.setState(s => ({ loaded: false, failed: false, stale: false, v: s.v + 1 }));
 }
 
 export async function loadAgentsOnce() {

@@ -37,7 +37,7 @@ export function useAgentsSection() {
   const [dept, setDept] = useState('');
   const canEdit = useCanEditAgents();
   useAgentsCatalog();
-  const { loaded, failed } = useAgentsVersion();
+  const { loaded, failed, stale } = useAgentsVersion();
   const departments = [...new Set(AGENTS.map(a => a.dept))].sort();
   const list = AGENTS.filter(a => (!dept || dept === a.dept) && [a.name, a.role, a.duty, a.dept, ...a.skills].join(' ').toLowerCase().includes(query.toLowerCase()));
   const directory = tab === 'Directory';
@@ -49,6 +49,7 @@ export function useAgentsSection() {
     )}</div>
   </>;
   const body = <>
+    {directory && loaded && !failed && stale && <div role="alert" data-agents-stale="">The agent list may be out of date: it could not be reloaded. <button className="btn sm" onClick={() => void loadAgents().catch(() => {})}>Retry</button></div>}
     {directory && (failed ? <span role="alert">The agent catalog could not be loaded. <button className="btn sm" onClick={() => void loadAgents().catch(() => {})}>Retry</button></span>
       : !loaded ? <span role="status">Loading agents…</span> : !list.length ? <EmptyState icon={Bot} title="No matching agents" />
       : view === 'hierarchy' ? <AgentHierarchy highlight={a => list.includes(a)} /> : view === 'list' ? <div className="table-wrap"><table className="table ag-table">

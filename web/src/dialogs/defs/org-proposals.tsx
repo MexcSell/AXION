@@ -96,6 +96,7 @@ function OrgProposalNew({ close }: DialogComponentProps) {
             <HelpTrigger k="org.proposal.changes" />
           </div>
           {api_ && !base?.revision && org.error && <div className="oa-banner" role="alert" data-org-chart-error><AlertOctagon size={15} /><span>Organisation chart not loaded: {org.error}</span><button type="button" className="btn sm" data-org-chart-retry aria-label="Retry loading the organisation chart" onClick={org.retry}>Retry</button></div>}
+          {api_ && base?.revision && org.error && <div className="oa-banner" role="alert" data-org-chart-stale><AlertOctagon size={15} /><span>The organisation chart may be out of date: {org.error}</span><button type="button" className="btn sm" data-org-chart-stale-retry aria-label="Retry loading the organisation chart" onClick={org.retry}>Retry</button></div>}
           {!api_ && <div className="oa-banner"><Info size={15} /><span>Proposals are stored on the server. In demo mode this dialog only shows the pickers.</span></div>}
           {changes.map((c, i) => {
             const cur = c.agentId ? managerOf(c.agentId) : undefined;

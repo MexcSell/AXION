@@ -180,6 +180,8 @@ export function LedgerTab({ m }: { m: Mission }) {
   const edit = (kind: LedgerKind) => openDialog('ledger-edit', { missionId: m.id, kind });
   return (
     <motion.div className="ld-root" data-ledger-state="ready" initial={{ opacity: 0 }} animate={{ opacity: 1 }}>
+      {/* a failed refresh keeps the earlier ledgers on screen; say so until a refresh succeeds */}
+      {error && <LiveStatus kind="error" className="dim ld-note" data-ledger-stale="">Ledgers not refreshed: {error}. What is shown may be out of date. <button type="button" className="btn sm ghost" onClick={retry} data-ledger-stale-retry><RefreshCw size={12} aria-hidden /><span>Retry</span></button></LiveStatus>}
       <div className="ld-top">
         <ScrollText size={18} className="info" aria-hidden /><b>Mission ledger</b><HelpTrigger k="ledger.overview" />
         {demo && <DemoTag title="DEMO sample ledger: illustrative, no agent wrote it" />}
