@@ -13,6 +13,7 @@ import type { EngineerResult } from '../../evolve/runner/workshop.ts';
 import { benchRunOf, evidenceOf, populationMembersOf, strategyOfCli, strategyRowsOf } from '../../evolve/runner/effects.ts';
 import { oneOffStep, selfImproveTick } from '../../evolve/runner/selfimprove.ts';
 import { parseTaskSet } from '../../evolve/runner/bench.ts';
+import { SEQUENTIAL, barText } from '../../evolve/runner/calibrate.ts';
 import { HOST_LIMITS } from '../../evolve/runner/limits.ts';
 import { closeLeftoverBenchRuns, runBench } from '../../evolve/runner/bench.ts';
 import type { BenchTask, GuardTestAnswer } from '../../evolve/runner/bench.ts';
@@ -999,7 +1000,8 @@ describe('step 4 (Task 6): the self-improvement cycle through the real mission C
     for (let i = 0; i < 6 && r?.outcome === 'one-off'; i++) { oneOff.push(r.oneOff); r = await selfImproveTick(f.fx, HOST_LIMITS, cfg); }
     expect(oneOff).toEqual(['ran', 'ran', 'ran']);
     // then the cycle: v1 (1 of 3 on train, its A/A mean 1.0) is the only pool member; the child solves 3 of 3 (+2 after run 1: a repeat
-    // run on the informative tasks follows, 2 of 2: mean 3.0 over 2 runs, +2 → the train part passes) → promoted (step 8's sequential rule)
+    // run on the informative tasks follows, 2 of 2: mean 3.0 over 2 runs, +2, under the run-2 pass bar (step 12): a third run, 2 of 2:
+    // mean 3.0 over 3 runs, +2 → the train part passes) → promoted (step 8's sequential rule)
     expect(r, JSON.stringify(f.bodies.filter((b) => b.code !== 0))).toEqual({ kind: 'self-improve', outcome: 'promoted', version: 2 });
     expect(f.bodies.filter((b) => b.code !== 0)).toEqual([]);
     expect(f.bodies.find((b) => b.cmd === 'strategy-evidence')?.body).toEqual({ since: '2026-11-29T00:00:00.000Z', excludeMissions: ['M-1', 'M-2', 'M-3', 'M-4', 'M-141', 'M-145', 'M-146', 'M-173'], limit: 30 });
@@ -1007,19 +1009,20 @@ describe('step 4 (Task 6): the self-improvement cycle through the real mission C
     const decide = f.bodies.filter((b) => b.cmd === 'strategy-decide').at(-1)!.body as { state: string; bench: { againstVersion?: number; runs?: number; meanSolved?: number; againstMean?: number } };
     expect([decide.state, decide.bench.againstVersion]).toEqual(['active', 1]);
     // step 8: the decision's bench carries the runs and both means (the store's schema accepts them)
-    expect([decide.bench.runs, decide.bench.meanSolved, decide.bench.againstMean]).toEqual([2, 3, 1]);
+    expect([decide.bench.runs, decide.bench.meanSolved, decide.bench.againstMean]).toEqual([3, 3, 1]);
     expect(await strategies()).toEqual([{ version: 1, state: 'retired', parent_version: null, proposed_by: 'seed' }, { version: 2, state: 'active', parent_version: 1, proposed_by: 'gm' }]);
     const runs = (await t.pool.query('select strategy_version, split, state, purpose, solved, total from evolve_bench_runs order by started_at, id')).rows;
     expect(runs).toEqual([
       { strategy_version: 1, split: 'train', state: 'done', purpose: 'aa', solved: 1, total: 3 }, { strategy_version: 1, split: 'train', state: 'done', purpose: 'aa', solved: 1, total: 3 },
       { strategy_version: 1, split: 'holdout', state: 'done', purpose: 'seed', solved: 0, total: 1 },
       { strategy_version: 2, split: 'train', state: 'done', purpose: 'cycle', solved: 3, total: 3 }, { strategy_version: 2, split: 'train', state: 'done', purpose: 'repeat', solved: 2, total: 2 },
+      { strategy_version: 2, split: 'train', state: 'done', purpose: 'repeat', solved: 2, total: 2 },
       { strategy_version: 2, split: 'holdout', state: 'done', purpose: 'cycle', solved: 1, total: 1 }]);
     const v2 = (await f.fx.missions.strategyList()).find((s) => s.version === 2)!;
     expect(v2.bench).toMatchObject({ trainSolved: 3, trainTotal: 3, holdoutSolved: 1, holdoutTotal: 1, engineerSeconds: 0 });
     // the store kept the runs and both means of the decision's bench
-    expect((await t.pool.query('select bench from evolve_strategies where version = 2')).rows[0].bench).toMatchObject({ runs: 2, meanSolved: 3, againstMean: 1, againstVersion: 1 });
-    expect(v2.decisionReason).toBe('promoted: mean 3.0 over 2 runs vs 1.0 (+2 needed); holdout 1 vs 0, engineer 0 vs 0 min');
+    expect((await t.pool.query('select bench from evolve_strategies where version = 2')).rows[0].bench).toMatchObject({ runs: 3, meanSolved: 3, againstMean: 1, againstVersion: 1 });
+    expect(v2.decisionReason).toBe(`promoted: mean 3.0 over 3 runs vs 1.0 (${barText(SEQUENTIAL.pass3)} needed); holdout 1 vs 0, engineer 0 vs 0 min`);
     // the promoted child joined the pool as the active; the old active stays
     const pool = async () => ((await cli(['population-list'], { benchBase: BASE })).members as { version: number; inPool: boolean }[]).map((m) => [m.version, m.inPool]);
     expect(await pool()).toEqual([[1, true], [2, true]]);

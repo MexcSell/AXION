@@ -341,10 +341,19 @@ export interface PopulationDto {
 }
 
 /**
- * Evolution step 8: the sequential rule's third-run bar, shown on the Population card ("no child can pass: the active's mean is within
- * 4/3 of N"). Display only: the rule's constants live in `SEQUENTIAL` (evolve/runner/calibrate.ts), pinned equal by its test.
+ * Evolution step 12 (S12-R7): the sequential rule's bars as the page and the help read them (run 1: under `go` refused; run 2: `pass2`
+ * or more passes, under `continue2` refused; run 3: `pass3` or more passes). Display only: the rule's one source is `SEQUENTIAL`
+ * (evolve/runner/calibrate.ts), pinned equal by its test.
  */
-export const EVOLVE_SEQUENTIAL_PASS3 = 4 / 3;
+export const EVOLVE_SEQUENTIAL = { go: 1, continue2: 3 / 2, pass2: 5 / 2, pass3: 5 / 3 } as const;
+
+/** A bar as text ("+1", "+1.5", "+2.5", "+1.67"), as the runner's `barText`: every displayed bar is built with this, never typed. */
+export function evolveBarText(x: number): string {
+  return `+${Number(x.toFixed(2))}`;
+}
+
+/** Evolution step 8: the third-run bar, shown on the Population card ("no child can pass: the active's mean is within it of N"). */
+export const EVOLVE_SEQUENTIAL_PASS3: number = EVOLVE_SEQUENTIAL.pass3;
 
 /** Evolution step 8 (S8-R10): the most characters of a re-judge's reason (`strategy-rejudge`; the population row's `rejudge_reason`). */
 export const EVOLVE_REJUDGE_REASON_MAX = 600;

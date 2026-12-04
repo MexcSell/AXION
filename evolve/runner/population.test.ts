@@ -9,6 +9,7 @@ import {
 } from './population.ts';
 import * as population from './population.ts';
 import * as calibrate from './calibrate.ts';
+import { barText } from './calibrate.ts';
 import type { Member, MeanScore, TaskOutcome } from './population.ts';
 import type { BenchRunRow } from './bench.ts';
 import type { HistoryEntry } from './loop.ts';
@@ -465,31 +466,35 @@ test('repeatSubsetOf: T1\'s subset over the others\' shares, sorted', () => {
 
 test('sequentialDecision reasons hold counts and means only', () => {
   const d = sequentialDecision;
+  // the bars as text, built from SEQUENTIAL (S12-R7: go +1, continue2 +1.5, pass2 +2.5, pass3 +1.67)
+  const [go, c2, p2, p3] = [barText(SEQUENTIAL.go), barText(SEQUENTIAL.continue2), barText(SEQUENTIAL.pass2), barText(SEQUENTIAL.pass3)];
   assert.deepEqual(d({ k: 2, childMean: 6, activeMean: 5.5, activeRuns: 2 }), {
-    step: 'refuse', d: 0.5, reason: 'refused: mean 6.0 over 2 runs vs the active\'s 5.5 over 2 (+2 needed to pass, +1 to continue)',
+    step: 'refuse', d: 0.5, reason: `refused: mean 6.0 over 2 runs vs the active's 5.5 over 2 (${p2} needed to pass, ${c2} to continue)`,
   });
   const three = d({ k: 3, childMean: 23 / 3, activeMean: 5.5, activeRuns: 2 });
   assert.equal(three.step, 'pass');
-  assert.equal(three.reason, 'train passed: mean 7.7 over 3 runs vs 5.5 (+1.33 needed)');
+  assert.equal(three.reason, `train passed: mean 7.7 over 3 runs vs 5.5 (${p3} needed)`);
+  // each step at its bar exactly (run 1: 6.5 - 5.5 = 1; run 2: 1.5 continues, 2.5 passes; run 3: 43/6 - 5.5 = 5/3 passes) and under it
   const all = [
     d({ k: 1, childMean: 5, activeMean: 5.5, activeRuns: 2 }),
-    d({ k: 1, childMean: 7, activeMean: 5.5, activeRuns: 2 }),
+    d({ k: 1, childMean: 6.5, activeMean: 5.5, activeRuns: 2 }),
     d({ k: 2, childMean: 6, activeMean: 5.5, activeRuns: 1 }),
-    d({ k: 2, childMean: 6.5, activeMean: 5.5, activeRuns: 2 }),
-    d({ k: 2, childMean: 7.5, activeMean: 5.5, activeRuns: 2 }),
-    d({ k: 3, childMean: 6, activeMean: 5.5, activeRuns: 2 }),
+    d({ k: 2, childMean: 7, activeMean: 5.5, activeRuns: 2 }),
+    d({ k: 2, childMean: 8, activeMean: 5.5, activeRuns: 2 }),
     d({ k: 3, childMean: 7, activeMean: 5.5, activeRuns: 2 }),
+    d({ k: 3, childMean: 43 / 6, activeMean: 5.5, activeRuns: 2 }),
   ];
   assert.deepEqual(all.map((x) => x.step), ['refuse', 'continue', 'refuse', 'continue', 'pass', 'refuse', 'pass']);
   assert.deepEqual(all.map((x) => x.reason), [
-    'refused: mean 5.0 over 1 run vs the active\'s 5.5 over 2 (+0.5 needed to continue)',
-    'continue: mean 7.0 over 1 run vs the active\'s 5.5 over 2 (+0.5 reached; a repeat run follows)',
-    'refused: mean 6.0 over 2 runs vs the active\'s 5.5 over 1 (+2 needed to pass, +1 to continue)',
-    'continue: mean 6.5 over 2 runs vs the active\'s 5.5 over 2 (+1 reached, +2 needed to pass; a third run follows)',
-    'train passed: mean 7.5 over 2 runs vs 5.5 (+2 needed)',
-    'refused: mean 6.0 over 3 runs vs the active\'s 5.5 over 2 (+1.33 needed to pass)',
-    'train passed: mean 7.0 over 3 runs vs 5.5 (+1.33 needed)',
+    `refused: mean 5.0 over 1 run vs the active's 5.5 over 2 (${go} needed to continue)`,
+    `continue: mean 6.5 over 1 run vs the active's 5.5 over 2 (${go} reached; a repeat run follows)`,
+    `refused: mean 6.0 over 2 runs vs the active's 5.5 over 1 (${p2} needed to pass, ${c2} to continue)`,
+    `continue: mean 7.0 over 2 runs vs the active's 5.5 over 2 (${c2} reached, ${p2} needed to pass; a third run follows)`,
+    `train passed: mean 8.0 over 2 runs vs 5.5 (${p2} needed)`,
+    `refused: mean 7.0 over 3 runs vs the active's 5.5 over 2 (${p3} needed to pass)`,
+    `train passed: mean 7.2 over 3 runs vs 5.5 (${p3} needed)`,
   ]);
+  assert.deepEqual([go, c2, p2, p3], ['+1', '+1.5', '+2.5', '+1.67']);
   for (const x of all) assert.doesNotMatch(x.reason, /\bt\d/);
 });
 
@@ -522,7 +527,8 @@ test('rejudgeQueue (S8-R11)', () => {
     ({ version, inPool: true, active: false, rejudgedAt: null, score, ...o });
   const out = rejudgeQueue([
     mem(1, sc(7)),
-    mem(3, sc(6)),
+    mem(3, sc(6.5)),
+    mem(13, sc(6)),
     mem(4, sc(7, { runs: 2, repeatRuns: 1 })),
     mem(5, sc(8), { rejudgedAt: '2026-12-03T00:00:00Z' }),
     mem(6, sc(8), { inPool: false }),
@@ -533,8 +539,9 @@ test('rejudgeQueue (S8-R11)', () => {
     mem(11, sc(7, { runs: 2, rejudgeRuns: 1 })),
     mem(12, sc(7)),
   ], 5.5);
-  // S10-R3: the qualification reads SEQUENTIAL.go (1/2), so v3 (mean 6 against 5.5, d1 exactly the bar) now qualifies, last in the queue
-  assert.deepEqual(out, [{ version: 7, d1: 2.5 }, { version: 1, d1: 1.5 }, { version: 11, d1: 1.5 }, { version: 12, d1: 1.5 }, { version: 3, d1: 0.5 }]);
+  // S10-R3, S12-R7: the qualification reads SEQUENTIAL.go (1), so v3 (mean 6.5 against 5.5, d1 exactly the bar) qualifies, last in the
+  // queue; v13 (a lead of 1/2, the old bar) no longer does
+  assert.deepEqual(out, [{ version: 7, d1: 2.5 }, { version: 1, d1: 1.5 }, { version: 11, d1: 1.5 }, { version: 12, d1: 1.5 }, { version: 3, d1: 1 }]);
 });
 
 test('cycleBudget: the 70-minute reserve within the weekly budget in force (240 by default)', () => {

@@ -1,26 +1,45 @@
 // Step 8 (Task 1, design §5.2, §5.3, S8-R12): the one source of the sequential promotion rule (SEQUENTIAL, sequentialStep, repeatSubset)
 // and of the evidence table: a seeded simulation over evolve/bench/calibration.json (sorted rates, no task ids). Pure: imports only node:.
-// Run as a script (`node evolve/runner/calibrate.ts`) it prints the table.
+// Step 12 (Task 5, S12-R7/R8/R10): the strict install bars, the children named by their per-task shift, the one-task view, the fixed
+// list of bar sets with `chooseBars` and the bounds, holdout 8. Run as a script (`node evolve/runner/calibrate.ts`) it prints the table
+// for both shapes of the active, the one-task view and `chooseBars`' result.
 import { readFileSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
 
-/** Thresholds on d = (the child's solved count) - (the active's mean count) after run k. Nowhere else in the runner. */
-export const SEQUENTIAL = { go: 1 / 2, pass2: 2, continue2: 1, pass3: 4 / 3 } as const;
+/** A set of thresholds on d = (the child's solved count) - (the active's mean count) after run k; each a multiple of 1/6. */
+export type Bars = { readonly go: number; readonly continue2: number; readonly pass2: number; readonly pass3: number };
+
+/**
+ * The install bars (S12-R7): the one source in the runner, mirrored by `EVOLVE_SEQUENTIAL` in the contract (pinned equal by a test).
+ * Run 1: under `go` refused; run 2: `pass2` or more passes, under `continue2` refused; run 3: `pass3` or more passes.
+ */
+export const SEQUENTIAL: Bars = { go: 1, pass2: 5 / 2, continue2: 3 / 2, pass3: 5 / 3 };
 export type SeqStep = 'refuse' | 'continue' | 'pass';
 
-/** A bar as text ("+0.5", "+1", "+2", "+1.33"): every text that states a bar is built with this, never typed (S10-R4). */
+/**
+ * S12-R7's fixed list, in order (each stricter on "the same" than the one before): (a) the install's, (b) go 1, continue2 3/2, pass2 3,
+ * pass3 2, (c) go 1, continue2 2, pass2 3, pass3 7/3, (d) go 3/2, continue2 2, pass2 3, pass3 7/3.
+ */
+export const BAR_SETS: readonly Bars[] = [
+  SEQUENTIAL,
+  { go: 1, continue2: 3 / 2, pass2: 3, pass3: 2 },
+  { go: 1, continue2: 2, pass2: 3, pass3: 7 / 3 },
+  { go: 3 / 2, continue2: 2, pass2: 3, pass3: 7 / 3 },
+];
+
+/** A bar as text ("+1", "+1.5", "+2.5", "+1.67"): every text that states a bar is built with this, never typed (S10-R4). */
 export function barText(x: number): string {
   return `+${Number(x.toFixed(2))}`;
 }
 
-/** Every d is a multiple of 1/6 and float sums miss the bars (19/3 - 5 < 4/3), so compare in sixths. */
+/** Every d is a multiple of 1/6 and float sums miss the bars (26/3 - 7 < 5/3), so compare in sixths. */
 const sixths = (x: number): number => Math.round(6 * x);
 
-export function sequentialStep(k: 1 | 2 | 3, d: number): SeqStep {
+export function sequentialStep(k: 1 | 2 | 3, d: number, bars: Bars = SEQUENTIAL): SeqStep {
   const s = sixths(d);
-  if (k === 1) return s < sixths(SEQUENTIAL.go) ? 'refuse' : 'continue';
-  if (k === 2) return s >= sixths(SEQUENTIAL.pass2) ? 'pass' : s < sixths(SEQUENTIAL.continue2) ? 'refuse' : 'continue';
-  return s >= sixths(SEQUENTIAL.pass3) ? 'pass' : 'refuse';
+  if (k === 1) return s < sixths(bars.go) ? 'refuse' : 'continue';
+  if (k === 2) return s >= sixths(bars.pass2) ? 'pass' : s < sixths(bars.continue2) ? 'refuse' : 'continue';
+  return s >= sixths(bars.pass3) ? 'pass' : 'refuse';
 }
 
 /**
@@ -56,8 +75,12 @@ export function parseCalibration(v: unknown): Calibration {
 
 export const CALIBRATION_SEED = 20261203;
 export const CALIBRATION_DRAWS = 100_000;
-/** The holdout part has 6 tasks (evolve/bench/tasks.json); a test pins this against the file (S8-R8). */
-export const CALIBRATION_HOLDOUT_TASKS = 6;
+/** S12-R10: the holdout part has 8 tasks (the v3 evolve/bench/tasks.json); a test pins this against the file once v3 is in (S8-R8). */
+export const CALIBRATION_HOLDOUT_TASKS = 8;
+
+/** S12-R7/R8 (§5.4), each against both shapes of the active: "-0.15 per task" passes at most 2%, "+0.30 per task" at least 60%,
+ * "the same" at most 15% and trains at most 45 engineer-minutes per cycle on average. */
+export const CALIBRATION_BOUNDS = { worsePass: 0.02, betterPass: 0.6, samePass: 0.15, sameTrainMinutes: 45 } as const;
 
 export function mulberry32(seed: number): () => number {
   let a = seed >>> 0;
@@ -70,11 +93,12 @@ export function mulberry32(seed: number): () => number {
   };
 }
 
+/** S12-R7: the children are named by their per-task shift (the model is S8-R12's, unchanged). */
 export const CHILDREN: readonly { name: string; shift: number; novel: number }[] = [
-  { name: '1 task worse', shift: -1, novel: 0 },
+  { name: '-0.15 per task', shift: -1, novel: 0 },
   { name: 'the same', shift: 0, novel: 0 },
-  { name: '1 task better', shift: 1, novel: 0 },
-  { name: '2 tasks better', shift: 2, novel: 0 },
+  { name: '+0.15 per task', shift: 1, novel: 0 },
+  { name: '+0.30 per task', shift: 2, novel: 0 },
   { name: 'solves 1 task nobody solved', shift: 0, novel: 1 },
   { name: 'solves 2 tasks nobody solved', shift: 0, novel: 2 },
 ];
@@ -87,6 +111,20 @@ export function childRates(rates: readonly number[], c: { shift: number; novel: 
     if (r === 0 && novel > 0) { novel--; return 0.8; }
     return r;
   });
+}
+
+/** S12-R7, for information: a child exactly `k` tasks better (or worse), whatever the set's size. */
+export const ONE_TASK_CHILDREN: readonly { name: string; k: number }[] = [
+  { name: '1 task worse', k: -1 },
+  { name: 'the same', k: 0 },
+  { name: '1 task better', k: 1 },
+  { name: '2 tasks better', k: 2 },
+];
+
+/** Every varying rate (0 < r < 1) moves by k / (the number of varying rates), clamped to 0..1; the constant rates stay. */
+export function oneTaskRates(rates: readonly number[], k: number): number[] {
+  const varying = rates.filter((r) => r > 0 && r < 1).length;
+  return rates.map((r) => (r > 0 && r < 1 ? Math.min(1, Math.max(0, r + k / varying)) : r));
 }
 
 export type CalibrationRow = { child: string; pass: number; second: number; third: number; trainMinutes: number; cycleMinutes: number };
@@ -104,9 +142,10 @@ export type SimActive = 'aa' | 'rejudged';
  * `repeatSubset` over the recorded rates; the child's mean per task is its share over the runs that included it.
  */
 export function simulate(
-  cal: Calibration, child: readonly number[], o: { draws?: number; seed?: number; holdoutTasks?: number; active?: SimActive } = {},
+  cal: Calibration, child: readonly number[], o: { draws?: number; seed?: number; holdoutTasks?: number; active?: SimActive; bars?: Bars } = {},
 ): Omit<CalibrationRow, 'child'> {
   const draws = o.draws ?? CALIBRATION_DRAWS;
+  const bars = o.bars ?? SEQUENTIAL;
   const holdout = o.holdoutTasks ?? CALIBRATION_HOLDOUT_TASKS;
   const activeShape = o.active ?? 'aa';
   const rand = mulberry32(o.seed ?? CALIBRATION_SEED);
@@ -135,14 +174,14 @@ export function simulate(
     const runsOf = indexes.map(() => 1);
     const total = (): number => indexes.reduce((s, i) => s + solved[i]! / runsOf[i]!, 0);
     tasksRun += n;
-    let step = sequentialStep(1, total() - activeMean);
+    let step = sequentialStep(1, total() - activeMean, bars);
     if (step === 'continue') {
       const subset = repeatSubset(indexes, known, (i) => run1[i]!);
       for (const k of [2, 3] as const) {
         if (k === 2) second++; else third++;
         for (const i of subset) { solved[i] = solved[i]! + (rand() < child[i]! ? 1 : 0); runsOf[i] = runsOf[i]! + 1; }
         tasksRun += subset.length;
-        step = sequentialStep(k, total() - activeMean);
+        step = sequentialStep(k, total() - activeMean, bars);
         if (step !== 'continue') break;
       }
     }
@@ -155,8 +194,71 @@ export function simulate(
   };
 }
 
-export function calibrationTable(cal: Calibration, o: { draws?: number; seed?: number; active?: SimActive } = {}): CalibrationRow[] {
+export type SimOptions = { draws?: number; seed?: number; active?: SimActive; bars?: Bars };
+
+export function calibrationTable(cal: Calibration, o: SimOptions = {}): CalibrationRow[] {
   return CHILDREN.map((c) => ({ child: c.name, ...simulate(cal, childRates(cal.rates, c), o) }));
+}
+
+/** S12-R7's second view, for information (not a bound): the children of `ONE_TASK_CHILDREN`. */
+export function oneTaskView(cal: Calibration, o: SimOptions = {}): CalibrationRow[] {
+  return ONE_TASK_CHILDREN.map((c) => ({ child: c.name, ...simulate(cal, oneTaskRates(cal.rates, c.k), o) }));
+}
+
+/** A table per shape of the active (S10-R2b): the bounds hold against both. */
+export type ShapeRows = { aa: CalibrationRow[]; rejudged: CalibrationRow[] };
+const SHAPE_NAME: Record<SimActive, string> = { aa: 'active A/A', rejudged: 'active re-judged' };
+const pctText = (x: number): string => `${(x * 100).toFixed(1)}%`;
+const rowOf = (rows: CalibrationRow[], child: string): CalibrationRow => {
+  const r = rows.find((x) => x.child === child);
+  if (r === undefined) throw new Error(`calibration: no row "${child}"`);
+  return r;
+};
+
+/** The bounds of `CALIBRATION_BOUNDS` that fail, as text (shape, row, number, bound); [] = all met. */
+export function boundsMet(rows: ShapeRows): string[] {
+  const B = CALIBRATION_BOUNDS;
+  const failed: string[] = [];
+  for (const shape of ['aa', 'rejudged'] as const) {
+    const s = SHAPE_NAME[shape];
+    const worse = rowOf(rows[shape], '-0.15 per task'), better = rowOf(rows[shape], '+0.30 per task'), same = rowOf(rows[shape], 'the same');
+    if (!(worse.pass <= B.worsePass)) failed.push(`${s}: "-0.15 per task" passes ${pctText(worse.pass)} (bound: at most ${B.worsePass * 100}%)`);
+    if (!(better.pass >= B.betterPass)) failed.push(`${s}: "+0.30 per task" passes ${pctText(better.pass)} (bound: at least ${B.betterPass * 100}%)`);
+    if (!(same.pass <= B.samePass)) failed.push(`${s}: "the same" passes ${pctText(same.pass)} (bound: at most ${B.samePass * 100}%)`);
+    if (!(same.trainMinutes <= B.sameTrainMinutes)) {
+      failed.push(`${s}: "the same" trains ${same.trainMinutes.toFixed(1)} minutes per cycle (bound: at most ${B.sameTrainMinutes})`);
+    }
+  }
+  return failed;
+}
+
+/**
+ * S12-R7's rule over the tables of the fixed list, in order: the first set meeting every bound; else, among the sets meeting the 2%
+ * bound in both shapes, the highest "+0.30 per task" pass (the lower of the two shapes; ties keep the earlier set); never one failing
+ * the 2% bound: if none meets it, the strictest by that bound (the lowest "-0.15 per task" pass, the higher of the two shapes).
+ */
+export function pickBars(tables: readonly ShapeRows[]): number {
+  if (tables.length === 0) throw new Error('calibration: no bar set');
+  const met = tables.findIndex((t) => boundsMet(t).length === 0);
+  if (met >= 0) return met;
+  const worse = (t: ShapeRows): number => Math.max(rowOf(t.aa, '-0.15 per task').pass, rowOf(t.rejudged, '-0.15 per task').pass);
+  const better = (t: ShapeRows): number => Math.min(rowOf(t.aa, '+0.30 per task').pass, rowOf(t.rejudged, '+0.30 per task').pass);
+  const best = (score: (t: ShapeRows) => number, among: number[]): number => among.reduce((b, i) => (score(tables[i]!) > score(tables[b]!) ? i : b));
+  const safe = tables.map((_, i) => i).filter((i) => worse(tables[i]!) <= CALIBRATION_BOUNDS.worsePass);
+  if (safe.length > 0) return best(better, safe);
+  return best((t) => -worse(t), tables.map((_, i) => i));
+}
+
+/** S12-R7: the bar set to install on `cal` (a set of `BAR_SETS`, its index) and the bounds it fails ([] = every bound met). */
+export function chooseBars(cal: Calibration, o: { draws?: number; seed?: number } = {}): { set: Bars; index: number; failed: string[] } {
+  const tables: ShapeRows[] = [];
+  for (const bars of BAR_SETS) {
+    const t = { aa: calibrationTable(cal, { ...o, bars, active: 'aa' }), rejudged: calibrationTable(cal, { ...o, bars, active: 'rejudged' }) };
+    tables.push(t);
+    if (boundsMet(t).length === 0) break; // the first set meeting every bound wins: the later ones need not be simulated
+  }
+  const index = pickBars(tables);
+  return { set: BAR_SETS[index]!, index, failed: boundsMet(tables[index]!) };
 }
 
 export function tableMarkdown(cal: Calibration, rows: CalibrationRow[], o: { draws: number; seed: number }): string {
@@ -173,9 +275,18 @@ export function tableMarkdown(cal: Calibration, rows: CalibrationRow[], o: { dra
 
 if (process.argv[1] !== undefined && pathToFileURL(process.argv[1]).href === import.meta.url) {
   const cal = parseCalibration(JSON.parse(readFileSync(CALIBRATION_FILE, 'utf8')));
+  const bars = (b: Bars): string => `go ${barText(b.go)}, continue2 ${barText(b.continue2)}, pass2 ${barText(b.pass2)}, pass3 ${barText(b.pass3)}`;
+  const varying = cal.rates.filter((r) => r > 0 && r < 1).length;
+  console.log(`Install bars: ${bars(SEQUENTIAL)}.`);
+  console.log('');
   for (const active of ['aa', 'rejudged'] as const) {
     console.log(`Active: ${active === 'aa' ? 'two full runs (A/A)' : 'one full run and two repeat runs on the subset (as on live)'}`);
     console.log(tableMarkdown(cal, calibrationTable(cal, { active }), { draws: CALIBRATION_DRAWS, seed: CALIBRATION_SEED }));
     console.log('');
+    console.log(`One task worse / better, whatever the size (for information): each of the ${varying} varying rates moves by k / ${varying}.`);
+    console.log(tableMarkdown(cal, oneTaskView(cal, { active }), { draws: CALIBRATION_DRAWS, seed: CALIBRATION_SEED }));
+    console.log('');
   }
+  const c = chooseBars(cal);
+  console.log(`chooseBars: set ${'abcd'[c.index]} (${bars(c.set)}); ${c.failed.length === 0 ? 'every bound met' : `failed: ${c.failed.join('; ')}`}.`);
 }

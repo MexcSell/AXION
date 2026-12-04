@@ -9,6 +9,7 @@ import { SEED_STRATEGY } from './strategy.ts';
 import { HOST_LIMITS } from './limits.ts';
 import { isQuotaError } from './limits.ts';
 import { courtesyOf } from './oneoff.ts';
+import { SEQUENTIAL, barText } from './calibrate.ts';
 
 test('parseArgs: the commands; run takes nothing (never --inject-failure); once takes only --inject-failure', () => {
   assert.deepEqual(parseArgs(['run']), { cmd: 'run' });
@@ -771,7 +772,8 @@ test("population prints each member's mean over its runs (an older row: its firs
   assert.equal(await main(['population'], deps), 0, err.join('\n'));
   const text = out.join('\n');
   assert.match(text, new RegExp(`bench base: ${BASE7}`));
-  assert.ok(text.split('\n').includes('judge: sequential (+0.5 to continue after run 1; +2 passes after run 2, under +1 refused; +1.33 passes after run 3); M 3 recorded (A/A flips 2), no longer decides'), text);
+  const [go, c2, p2, p3] = [barText(SEQUENTIAL.go), barText(SEQUENTIAL.continue2), barText(SEQUENTIAL.pass2), barText(SEQUENTIAL.pass3)];
+  assert.ok(text.split('\n').includes(`judge: sequential (${go} to continue after run 1; ${p2} passes after run 2, under ${c2} refused; ${p3} passes after run 3); M 3 recorded (A/A flips 2), no longer decides`), text);
   assert.ok(!/^margin:/m.test(text), 'the old margin line is gone');
   assert.match(text, /pool \(2 of 5\):/);
   // the stored reason already starts with "re-judged: " (rejudge.ts): printed once, never "re-judged: re-judged: "
@@ -795,7 +797,7 @@ test("population prints each member's mean over its runs (an older row: its firs
   (u.fx.missions as unknown as { benchMargin: () => Promise<unknown> }).benchMargin = async () => ({ margin: null, flips: 0 });
   const out2: string[] = [];
   assert.equal(await main(['population'], { ...deps, out: (s: string) => out2.push(s), effects: () => u.fx }), 0);
-  assert.match(out2.join('\n'), /\+1\.33 passes after run 3\); M not set yet \(the one-off work is not done\), no longer decides$/m);
+  assert.ok(out2.join('\n').split('\n').some((l) => l.endsWith(`${p3} passes after run 3); M not set yet (the one-off work is not done), no longer decides`)), out2.join('\n'));
   assert.match(USAGE, /axion-evolve population .*mean.*runs/i);
 });
 
