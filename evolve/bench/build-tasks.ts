@@ -244,7 +244,8 @@ function literalAt(src: string, at: number): { value: string; dynamic: boolean; 
     const c = src[i];
     if (c === '\\') {
       const n = src[++i] ?? '';
-      value += n === 'n' ? '\n' : n === 't' ? '\t' : n === 'r' ? '\r' : n;
+      const hex = n === 'x' ? /^[0-9a-fA-F]{2}/.exec(src.slice(i + 1, i + 3)) : n === 'u' ? /^(?:\{([0-9a-fA-F]{1,6})\}|[0-9a-fA-F]{4})/.exec(src.slice(i + 1, i + 8)) : null;
+      if (hex) { value += String.fromCodePoint(parseInt(hex[1] ?? hex[0], 16)); i += hex[0].length; } else value += n === 'n' ? '\n' : n === 't' ? '\t' : n === 'r' ? '\r' : n;
     } else if (c === q) return { value, dynamic, end: i + 1 };
     else {
       if (q === '`' && c === '$' && src[i + 1] === '{') dynamic = true;

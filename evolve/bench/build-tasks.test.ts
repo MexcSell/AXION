@@ -392,7 +392,7 @@ test('parseTaskSet accepts version 2 and a v1 file', () => {
   assert.equal(v1.tasks.length, 8);
   assert.equal(parseTaskSet({ ...v1raw, version: 2 }).version, 2);
   assert.equal(parseTaskSet({ ...v1raw, version: 1 }).version, undefined);
-  assert.throws(() => parseTaskSet({ ...v1raw, version: 3 }), /version/);
+  assert.throws(() => parseTaskSet({ ...v1raw, version: 4 }), /version/);
   assert.throws(() => parseTaskSet({ ...v1raw, version: '2' }), /version/);
 });
 
@@ -519,7 +519,7 @@ test('checkNamesOf (b): #id inside the string argument of a selector call', () =
 });
 
 test('checkNamesOf (c): texts of getBy…, getByRole name, hasText, toHaveText, toContainText and text= selectors', () => {
-  assert.deepEqual(names("await expect(p.getByText('Queue not refreshed')).toBeVisible();").names, ['Queue not refreshed']);
+  assert.deepEqual(names("await expect(p.getByText('Feed not synced')).toBeVisible();").names, ['Feed not synced']);
   assert.deepEqual(names("p.getByRole('button', { name: 'Retry' })", 'Press Retry now').names, []);
   assert.deepEqual(names("p.getByRole('button', { name: 'Retry' })").names, ['Retry']);
   const all = [
@@ -529,9 +529,13 @@ test('checkNamesOf (c): texts of getBy…, getByRole name, hasText, toHaveText, 
   ].join('\n');
   assert.deepEqual(names(all).names, ['Agent label', 'Search here', 'A title', 'Has text one', 'Have text two', 'Contain text three', 'Text four', 'Text five']);
   // the match is a case-sensitive substring of the request
-  assert.deepEqual(names("p.getByText('Queue not refreshed')", 'the queue not refreshed message').names, ['Queue not refreshed']);
-  assert.deepEqual(names("p.getByText('Queue not refreshed')", 'say Queue not refreshed.').names, []);
+  assert.deepEqual(names("p.getByText('Feed not synced')", 'the feed not synced message').names, ['Feed not synced']);
+  assert.deepEqual(names("p.getByText('Feed not synced')", 'say Feed not synced.').names, []);
   assert.deepEqual(names("p.getByText('A text')", '', (n) => n === 'A text').names, []);
+});
+
+test('checkNamesOf: escapes in a literal are decoded', () => {
+  assert.deepEqual(names("p.getByText('Saved\\u2026 \\u{1F600} \\x41 \\'q\\'');").names, ['Saved\u2026 \u{1F600} A \'q\'']);
 });
 
 test('checkNamesOf (d): the literal prefix of a regex used with .test(, kept at 2 words or more', () => {
