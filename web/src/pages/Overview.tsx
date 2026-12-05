@@ -20,7 +20,8 @@ import { ROLES } from '@/data/roles';
 import type { Approval, Mission, Priority } from '@/data/types';
 import { useTab } from '@/hooks/useTab';
 import { useFitCount } from '@/hooks/useFit';
-import { useData, allApprovals, useVisibleMissions } from '@/store/data';
+import { useData, allApprovals, useVisibleMissions, loadSnapshot } from '@/store/data';
+import { isApi } from '@/api/mode';
 import { GateNote, useGate } from '@/features/approvals/ApprovalBinding';
 import { NeedsYou } from '@/features/attention/NeedsYou';
 import { openDialog } from '@/store/ui';
@@ -280,8 +281,17 @@ function ActivityStream() {
   const missions = useVisibleMissions();
   const nav = useNavigate();
   const rows = [...missions].filter(m => m.lastEvent).sort((a, b) => a.lastEventAgoMin - b.lastEventAgoMin);
+  // api mode: the missions come from the snapshot; until it has loaded, no rows does not mean "no activity"
+  const api_ = isApi();
+  const loaded = useData((s) => s.loaded);
+  const loadError = useData((s) => s.loadError);
+  const state: 'ready' | 'loading' | 'error' | 'stale' = !api_ ? 'ready' : !loaded ? (loadError ? 'error' : 'loading') : loadError ? 'stale' : 'ready';
+  const retry = () => void loadSnapshot().catch(() => undefined);
   return <Panel icon={Activity} title="Latest mission activity" help="overview.activity">
-    {rows.length === 0 ? <p>No mission activity has been recorded.</p> : rows.map(m => (
+    {state === 'loading' && <p role="status" data-activity-loading>Loading missions…</p>}
+    {state === 'error' && <div className="oa-banner" role="alert" data-activity-error><AlertTriangle size={15} /><span>Mission activity not loaded: {loadError}</span><button type="button" className="btn sm" onClick={retry}>Retry</button></div>}
+    {state === 'stale' && <div className="oa-banner" role="alert" data-activity-stale><AlertTriangle size={15} /><span>Missions refresh failed: {loadError.replace(/[.\s]*$/, '.')} The activity may be out of date.</span><button type="button" className="btn sm" onClick={retry}>Retry</button></div>}
+    {state === 'loading' || state === 'error' ? null : rows.length === 0 ? <p>No mission activity has been recorded.</p> : rows.map(m => (
       <button className="list-row" key={m.id} onClick={() => nav('/missions/' + m.id + '?tab=timeline')}>
         <b>{m.title}</b><span>{m.lastEvent}</span><small>{ago(m.lastEventAgoMin)}</small>
       </button>
