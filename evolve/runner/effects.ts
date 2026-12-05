@@ -949,8 +949,12 @@ export function makeEffects(o: EffectsOptions): RunnerEffects {
       const n = (x: unknown): x is number => typeof x === 'number' && Number.isInteger(x) && x >= 0;
       const bad = () => new Error(`evolve-missions bench-task-counts: exit ${code} ${JSON.stringify(Object.keys(out)).slice(0, 200)}`);
       if (code !== 0 || !Array.isArray(out.tasks) || !n(out.seconds)) throw bad();
+      const seen = new Set<string>();
       const tasks = out.tasks.map((t): { taskId: string; solved: number; of: number } => {
         if (!isRec(t) || !isStr(t.taskId) || !TASK_ID_RE.test(t.taskId) || !n(t.solved) || !n(t.of) || t.solved > t.of) throw bad();
+        // a repeated task id would double-count in the screening step's sums (the text names no id)
+        if (seen.has(t.taskId)) throw new Error('evolve-missions bench-task-counts: a task id is repeated');
+        seen.add(t.taskId);
         return { taskId: t.taskId, solved: t.solved, of: t.of };
       });
       return { tasks, seconds: out.seconds };

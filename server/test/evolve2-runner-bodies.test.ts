@@ -203,6 +203,8 @@ function realMissions(bodies: { cmd: string; body: unknown; code: number; out: u
     // step 8: the re-judge's body is the RejudgeBody as is (strict schema: a drift is exit 2 and throws here)
     strategyRejudge: (r) => write(['strategy-rejudge'], r),
     selectionRecord: (x) => write(['selection-record'], x),
+    // step 13 (S13-R2): not exercised here (the screening step is not run by these stubs)
+    async benchTaskCounts() { return { tasks: [], seconds: 0 }; },
     async benchMargin(q) {
       const r = await call(['bench-margin'], q);
       if (r.code !== 0 || typeof r.out.flips !== 'number') throw new Error(`evolve-missions bench-margin: exit ${r.code} ${JSON.stringify(r.out)}`);
@@ -389,6 +391,8 @@ function fakeRunner(plan: Plan = {}) {
     async benchTasksV1() { return { benchBase: BASE, built: '2026-11-29T00:00:00Z', tasks: plan.benchTasks ?? [], skipped: [], dropTests: [] }; },
     // step 12 (S12-R5): no tasks-v2.json (tasks.json is v2 here: the v2 + v1 path never reads it)
     async benchTasksV2() { return null; },
+    // step 13 (S13-R2): no reserve file in this test
+    async benchReserve() { return null; },
     async benchPrepare(o) { attemptNow = 1; return { changeDir: `/bench/${o.run}/${o.task}`, sha: shaOf(7) }; },
     async benchJudgeCommit() { return shaOf(8); },
     async guardTest(ref, scripts, serverTests) {

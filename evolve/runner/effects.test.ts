@@ -1768,6 +1768,9 @@ test('mission CLI step 13 (S13-R2): bench-task-counts sends {benchBase, purpose}
     answers['bench-task-counts'] = { code: 0, stdout: bad };
     await assert.rejects(w.fx.missions.benchTaskCounts({ benchBase: B8, purpose: 'screen' }), /bench-task-counts/, bad);
   }
+  // a repeated task id is refused (the screening step sums the counts); the text names no id
+  answers['bench-task-counts'] = { code: 0, stdout: '{"tasks":[{"taskId":"t7","solved":1,"of":3},{"taskId":"t7","solved":0,"of":2}],"seconds":5}\n' };
+  await assert.rejects(w.fx.missions.benchTaskCounts({ benchBase: B8, purpose: 'screen' }), (e: Error) => /bench-task-counts: a task id is repeated$/.test(e.message) && !e.message.includes('t7'));
   answers['bench-task-counts'] = { code: 1, stdout: '{"error":"x"}\n' };
   await assert.rejects(w.fx.missions.benchTaskCounts({ benchBase: B8, purpose: 'screen' }), /bench-task-counts/);
 });
