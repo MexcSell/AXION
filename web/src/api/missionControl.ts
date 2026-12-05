@@ -33,6 +33,8 @@ export interface ThreadState {
   error?: string; failures?: number;
   /** the last older-page load failed (cleared on retry and on success): shown with a Retry, never as "no more history" */
   olderError?: string;
+  /** the last re-read of the loaded messages failed (cleared on the next good re-read): the messages stay, with a note and Retry */
+  staleError?: string;
   /** events that arrive while the first page loads, merged into it */
   early?: Message[]; earlyReceipts?: Record<string, Message['status']>;
   /** my own posts whose POST answer has not arrived yet: their event copies wait here (matched by the returned id) */
@@ -251,9 +253,10 @@ export async function loadOlder(mid: string, tid: string) {
 /**
  * Re-read an open thread's newest page. When more arrived than one page holds (a long outage), the fresh page does not
  * touch what is loaded: then the thread restarts from that page with its own cursor, so scrolling up fills the rest —
- * there is never a hole in the middle.
+ * there is never a hole in the middle. A failure keeps the messages and records staleError (shown with Retry); a success clears it.
  */
-async function rereadThread(mid: string, tid: string) {
+export async function rereadThread(mid: string, tid: string) {
+  if (!useMC.getState().byMission[mid]?.threads?.[tid]?.messages) return;
   try {
     const r = await api<Page>('GET', `/threads/${tid}/messages?limit=${PAGE}&mark=0`); // a background re-read never marks the thread read
     patchThread(mid, tid, (x) => {
@@ -261,10 +264,13 @@ async function rereadThread(mid: string, tid: string) {
       const loaded = x.messages ?? [];
       const oldest = page.reduce((s, m) => Math.min(s, m.seq ?? s), Number.MAX_SAFE_INTEGER);
       const gap = r.hasMore && page.length > 0 && oldest > maxSeq(loaded) + 1;
-      if (gap) return { ...x, messages: upsert(page, loaded.filter((m) => m.pending)), hasMore: r.hasMore, nextBefore: r.nextBefore, last: page[0] ?? x.last };
-      return { ...x, messages: upsert(loaded, page), last: page[0] && (page[0].seq ?? 0) >= (x.last?.seq ?? 0) ? page[0] : x.last };
+      if (gap) return { ...x, messages: upsert(page, loaded.filter((m) => m.pending)), hasMore: r.hasMore, nextBefore: r.nextBefore, last: page[0] ?? x.last, staleError: undefined };
+      return { ...x, messages: upsert(loaded, page), last: page[0] && (page[0].seq ?? 0) >= (x.last?.seq ?? 0) ? page[0] : x.last, staleError: undefined };
     });
-  } catch { /* the next reconnect tries again */ }
+  } catch (e) {
+    patchThread(mid, tid, (x) => ({ ...x, staleError: msgOf(e) })); // the messages stay; the note offers Retry, and the next reconnect tries again
+    if (e instanceof ApiFailure && e.status === 404) void confirmMissionGone(mid);
+  }
 }
 
 /** After a reconnect: everything this tab shows is read again (failed parts and threads too). */

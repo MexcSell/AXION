@@ -172,7 +172,9 @@ function PlaybookRollback({ close, props }: DialogComponentProps<{ agentId?: str
   const [why, setWhy] = useState('');
   const [busy, setBusy] = useState(false);
   const [srvErr, setSrvErr] = useState<string | null>(null);
-  const err = !api_ ? 'Playbooks are stored on the server' : to === null ? 'Choose a version in History' : cur === null ? 'Loading the playbook' : to >= cur ? 'Choose an older version' : !why.trim() ? 'Say why you roll back' : '';
+  const pbFailed = api_ && cur === null && !!pb.error;
+  const diffFailed = api_ && !diff.data && !!diff.error;
+  const err = !api_ ? 'Playbooks are stored on the server' : to === null ? 'Choose a version in History' : pbFailed ? 'Playbook not loaded' : cur === null ? 'Loading the playbook' : to >= cur ? 'Choose an older version' : !diff.data ? 'Changes not loaded' : !why.trim() ? 'Say why you roll back' : '';
   const submit = async () => {
     if (err || busy || to === null || cur === null) return;
     setBusy(true); setSrvErr(null);
@@ -188,6 +190,8 @@ function PlaybookRollback({ close, props }: DialogComponentProps<{ agentId?: str
       footer={<><button className="btn" onClick={close}>Cancel</button><button className="btn primary" disabled={!!err || busy} title={err || undefined} onClick={submit}>{busy ? <Loader2 size={14} className="spin" /> : <Undo2 size={14} />}Roll back</button></>}>
       <div className="col" style={{ gap: 12 }}>
         {!api_ && <div className="oa-banner"><Info size={15} /><span>Playbooks are stored on the server. In demo mode this dialog only shows the form.</span></div>}
+        {pbFailed && <div className="oa-banner" role="alert" data-rollback-playbook-error><ShieldAlert size={15} /><span>Playbook not loaded: {pb.error}</span><button type="button" className="btn sm" data-rollback-playbook-retry onClick={pb.retry}>Retry</button></div>}
+        {diffFailed && <div className="oa-banner" role="alert" data-rollback-diff-error><ShieldAlert size={15} /><span>Changes not loaded: {diff.error}</span><button type="button" className="btn sm" data-rollback-diff-retry onClick={diff.retry}>Retry</button></div>}
         {diff.data && (
           <div className="oa-lines" data-rollback-diff style={{ flexDirection: 'column', alignItems: 'flex-start' }}>
             {diff.data.added.map((i) => <span key={'a' + i.lessonId} className="oa-line add"><Plus size={11} aria-label="comes back" /><b>{i.text}</b></span>)}

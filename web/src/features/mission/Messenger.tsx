@@ -2,7 +2,7 @@ import { AnimatePresence, motion } from 'motion/react';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Send, MoreHorizontal, UserRound,
-  ChevronUp, ChevronDown, Crown, Users, ArrowLeftRight, CornerDownRight } from 'lucide-react';
+  ChevronUp, ChevronDown, Crown, Users, ArrowLeftRight, CornerDownRight, CloudOff, RotateCcw } from 'lucide-react';
 import { RobotAvatar } from '@/components/art/RobotAvatar';
 import { IconButton } from '@/components/ui/IconButton';
 import { HelpTrigger } from '@/components/ui/HelpTrigger';
@@ -14,7 +14,7 @@ import { getMissionControl, threadKey } from '@/data/missionControl';
 import type { Attachment, Mission } from '@/data/types';
 import { openDialog, toast } from '@/store/ui';
 import { isApi } from '@/api/mode';
-import { HUMAN, useMissionControl, findThread, openThread, loadOlder, sendMissionMessage, partState, retryPart } from '@/api/missionControl';
+import { HUMAN, useMissionControl, findThread, openThread, loadOlder, sendMissionMessage, partState, retryPart, rereadThread } from '@/api/missionControl';
 import { useLive } from './live';
 import { clock, cx } from '@/lib/format';
 import { ChatThreadView, ChatComposer } from '@/features/chat/ChatView';
@@ -56,7 +56,7 @@ export function Messenger({ mission, agentId, layout = 'narrow', onCounterpartCh
   mission: Mission; agentId: string; layout?: 'narrow' | 'wide'; onCounterpartChange?: (id: string) => void; initialCounterpart?: string;
 }) {
   const a = AGENT_BY_ID[agentId];
-  useMissionControl(mission.id);
+  const entry = useMissionControl(mission.id);
   const mc = getMissionControl(mission);
   const node = mc.nodes.find((n) => n.agentId === agentId);
   const cps = useCounterparts(mission, agentId);
@@ -71,6 +71,16 @@ export function Messenger({ mission, agentId, layout = 'narrow', onCounterpartCh
   const [cpW, setCpW, resetCpW] = usePaneWidth('conv.partners', 270);
   // api mode: the threads loaded before but a later reload failed — the kept conversation stays, with this note and Retry
   const stale = usePartStale(mission.id, 'threads', 'the conversations');
+  // api mode: the open thread's messages are shown but their last re-read (after a reconnect) failed — same note, with Retry
+  const openTh = findThread(entry, threadKey(agentId, cp));
+  const threadStale = openTh?.messages && openTh.staleError ? (
+    <div className="row part-stale" data-thread-stale="1" role="alert"
+      style={{ gap: 8, padding: '6px 10px', margin: '0 0 8px', borderRadius: 8, border: '1px solid var(--border)', fontSize: 12.5, flex: 'none' }}>
+      <CloudOff size={14} className="warn" aria-hidden />
+      <span style={{ flex: 1, minWidth: 0 }}>The messages shown may be out of date: {openTh.staleError}</span>
+      <button type="button" className="btn sm" onClick={() => void rereadThread(mission.id, openTh.id)}><RotateCcw size={14} />Retry</button>
+    </div>
+  ) : null;
   if (!a) return null;
 
   const directory = (
@@ -102,6 +112,7 @@ export function Messenger({ mission, agentId, layout = 'narrow', onCounterpartCh
         </div>
       ) : null}
       {stale}
+      {threadStale}
       <div className={cx('msg-main', layout)}>
         {layout === 'wide' && <>
           <div className="cp-col" style={{ ['--cp-w' as string]: `${cpW}px` }}><div className="section-label" style={{ padding: '4px 8px 8px' }}>Conversation partners</div>{directory}</div>
