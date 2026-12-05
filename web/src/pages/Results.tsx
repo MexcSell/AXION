@@ -8,7 +8,7 @@ import { useTab } from '@/hooks/useTab';
 import { plainError } from '@/lib/plainError';
 import { isAdmin, useMe } from '@/store/auth';
 
-function useRecords<T>(path: string) {
+function useRecords<T>(path: string, token = 0) {
   // the records are kept with the path they came from, so a refresh of the same path keeps showing them
   const [loaded, setLoaded] = useState<{ path: string; value: T }>();
   const [error, setError] = useState('');
@@ -20,7 +20,7 @@ function useRecords<T>(path: string) {
       .then(result => { if (!stop.signal.aborted) setLoaded({ path, value: result }); })
       .catch(e => { if (!stop.signal.aborted) setError(plainError(e)); });
     return () => stop.abort();
-  }, [path, revision]);
+  }, [path, revision, token]);
   const data = loaded?.path === path ? loaded.value : undefined;
   return { data, error, refresh: () => setRevision(n => n + 1) };
 }
@@ -31,23 +31,30 @@ function StaleAlert({ name, error, onRetry }: { name: string; error: string; onR
     <button className="btn sm" data-stale-retry onClick={onRetry}>Retry</button></div>;
 }
 
-function Versions({ id }: { id: string }) {
-  const { data, error, refresh } = useRecords<ArtifactDetailDto>('/artifacts/' + encodeURIComponent(id));
-  if (error) return <div role="alert">{error} <button className="btn sm" onClick={refresh}>Retry</button></div>;
+/** refreshToken: bumped by the Artifacts Refresh, so the open version list is read again together with the list */
+function Versions({ id, refreshToken }: { id: string; refreshToken: number }) {
+  const { data, error, refresh } = useRecords<ArtifactDetailDto>('/artifacts/' + encodeURIComponent(id), refreshToken);
+  if (error && !data) return <div role="alert">{error} <button className="btn sm" onClick={refresh}>Retry</button></div>;
   if (!data) return <span role="status">Loading versions…</span>;
-  return <ul>{data.versions.map(v => <li key={v.version}>v{v.version} · {v.mediaType} · {v.sizeBytes.toLocaleString()} bytes · {v.producer}
-    <div className="mono dim" style={{ overflowWrap: 'anywhere' }}>SHA-256 {v.sha256}</div></li>)}</ul>;
+  return <>
+    {error && <StaleAlert name="versions" error={error} onRetry={refresh} />}
+    {data.versions.length === 0 ? <p>No versions have been recorded.</p> :
+      <ul data-versions>{data.versions.map(v => <li key={v.version}>v{v.version} · {v.mediaType} · {v.sizeBytes.toLocaleString()} bytes · {v.producer}
+        <div className="mono dim" style={{ overflowWrap: 'anywhere' }}>SHA-256 {v.sha256}</div></li>)}</ul>}
+  </>;
 }
 
 function ArtifactLibrary() {
   const { data, error, refresh } = useRecords<ArtifactsDto>('/artifacts');
   const [selected, setSelected] = useState('');
-  return <Panel title="Artifacts" icon={FileBox} actions={<button className="btn sm" onClick={refresh}><RefreshCw size={14} />Refresh</button>}>
+  const [refreshToken, setRefreshToken] = useState(0);
+  const refreshAll = () => { refresh(); setRefreshToken(n => n + 1); };
+  return <Panel title="Artifacts" icon={FileBox} actions={<button className="btn sm" onClick={refreshAll}><RefreshCw size={14} />Refresh</button>}>
     {error && data && <StaleAlert name="artifacts" error={error} onRetry={refresh} />}
     {error && !data ? <span role="alert" data-artifacts-error>{error} <button className="btn sm" data-artifacts-retry onClick={refresh}>Retry</button></span> : !data ? <span role="status">Loading artifacts…</span> : data.artifacts.length === 0 ? <p>No artifacts have been recorded.</p> :
       data.artifacts.map(a => <div className="subpanel" key={a.id}>
         <button className="btn ghost" aria-expanded={selected === a.id} onClick={() => setSelected(selected === a.id ? '' : a.id)}>{a.name} · {a.versionCount} {a.versionCount === 1 ? 'version' : 'versions'}</button>
-        {selected === a.id && <Versions id={a.id} />}
+        {selected === a.id && <Versions id={a.id} refreshToken={refreshToken} />}
       </div>)}
   </Panel>;
 }
