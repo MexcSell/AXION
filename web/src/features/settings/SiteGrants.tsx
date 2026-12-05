@@ -95,7 +95,7 @@ export function SiteGrants() {
           <span className="spacer" /><HelpTrigger k="grants.panel" />
         </div>
         {!data ? (error ? null : <LiveStatus className="dim" style={{ padding: 10 }}>Loading grants…</LiveStatus>)
-          : list.length === 0 ? <EmptyState icon={Globe} title="No site grants" body="Agents have no website access. New sites always need a separate, exact grant." />
+          : list.length === 0 ? (error ? null /* a failed re-read cannot back "no website access" */ : <EmptyState icon={Globe} title="No site grants" body="Agents have no website access. New sites always need a separate, exact grant." />)
           : <ul className="sg-list" aria-label="Site grants"><AnimatePresence initial={false}>{list.map((g, i) => <Row key={g.id} g={g} now={now} index={i} />)}</AnimatePresence></ul>}
       </div>
     </Panel>
