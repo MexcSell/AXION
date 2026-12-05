@@ -12,7 +12,7 @@
  *  - the promotion margin 3 with 2 A/A flips (evolve_bench_margins);
  *  - one parent draw (evolve_selections: id e2e-selection-1, seed e2e-cycle-1, weights for v1 and v3, v3 chosen, v1 as the neighbour).
  * Step 7 Task 5 (web/scripts/api-evolve-population.mjs): the argument `saturated` gives the active v1 a larger mean (step 8: 11 over its 2 runs
- * instead of 6.5), so 12 - 11 = 1 is under the third-run bar (5/3, from the contract) (S8-R12: no child can pass, the page says so). Without it nothing changes.
+ * instead of 6.5), so 12 - 11 = 1 is under the third-run bar, from the contract (S8-R12: no child can pass, the page says so). Without it nothing changes.
  * Step 8 (S8-R15): v1's pool row has runs 2 and mean_solved 6.5 (train_solved stays 7, of 12); v3's row is an older one (null runs and
  * mean_solved: the page shows its first run, 9.0/12 over 1 run) with a re-judge mark (rejudged_at, a counts-only rejudge_reason).
  * Earlier strategy, bench and population rows of the tenant are removed first, so a rerun gives the same picture. evolve_settings is not touched.
@@ -31,7 +31,7 @@ const c = await pool.connect();
 const ago = (h: number) => new Date(Date.now() - h * 3600_000).toISOString();
 const base = 'b'.repeat(40);
 const SATURATED = process.argv.slice(2).includes('saturated');
-// step 8 (S8-R15): v1 has 2 runs: its first run solved 7 of 12 and the mean is 6.5 (with `saturated`: 11, so 12 - 11 = 1 < the third-run bar 5/3, no child can pass);
+// step 8 (S8-R15): v1 has 2 runs: its first run solved 7 of 12 and the mean is 6.5 (with `saturated`: 11, so 12 - 11 = 1 < the third-run bar, from the contract: no child can pass);
 // v3 is an older row (no runs, no mean: shown as its first run, 9.0/12 over 1 run)
 const v1Mean = SATURATED ? 11 : 6.5;
 const v1Solved = 7;

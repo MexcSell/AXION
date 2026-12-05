@@ -2493,9 +2493,9 @@ const endLine = (f: ReturnType<typeof fake>) => cycleLines(f.history).filter((e)
 /** the cases the tests below decide (run 1, then each repeat run's solved tasks) */
 const SEQ_CASES: string[][][] = [
   [T(1)],
-  [T(1, 2, 3, 4, 5), T(2, 3, 4)],
-  [T(1, 2, 3, 4), T(2, 4), T(2, 3, 4)],
-  [T(1, 2, 3, 4), T(2, 4), T(2)],
+  [T(1, 2, 3, 4, 5, 6), T(2, 3, 4)],
+  [T(1, 2, 3, 4, 5), T(2), T(2, 3, 4, 5)],
+  [T(1, 2, 3, 4, 5), T(2), T(2, 3, 4)],
   [T(1, 2, 3, 4), []],
 ];
 
@@ -2513,9 +2513,15 @@ const subsetRun = (o: { id: string; v: number; tasks: string[]; solved: string[]
 };
 /** v1's first run as its seed row names it (the bench's runIds start with it) */
 const RJ_V1_SEED = 'b20261128110000-ssssv1';
-/** RJ_RUNS with v1's seed solving T(1..5) (d1 3; its subset T(2..5)): a run 2 solving T(2..4) is 4.5 over 2, the run-2 pass bar */
-const RJ_RUNS_SEED5 = (): BenchRunRow[] => RJ_RUNS().map((r) => (r.id === RJ_V1_SEED ? popRun({ id: r.id, v: 1, purpose: 'seed', solved: T(1, 2, 3, 4, 5), at: NOW - 2 * DAY + 3 * 3_600_000 }) : r));
-const RJ_SEEDED5 = { 1: T(1, 2, 3, 4, 5), 3: T(1, 2, 3) };
+/** RJ_RUNS with v1's seed solving T(1..6) (d1 4; its subset T(2..6)): a run 2 solving T(2..4) is 1 + 3 + 2 × 0.5 = 5.0 over 2, d 3, the
+ * run-2 pass bar exactly */
+const RJ_RUNS_SEED6 = (): BenchRunRow[] => RJ_RUNS().map((r) => (r.id === RJ_V1_SEED ? popRun({ id: r.id, v: 1, purpose: 'seed', solved: T(1, 2, 3, 4, 5, 6), at: NOW - 2 * DAY + 3 * 3_600_000 }) : r));
+const RJ_SEEDED6 = { 1: T(1, 2, 3, 4, 5, 6), 3: T(1, 2, 3) };
+/** a done run 2 of v1 on RJ_RUNS_SEED6 (in the CLI state) solving none of its subset: 1 + 5 × 0.5 = 3.5 over 2, d 1.5, the continue bar
+ * exactly; a run 3 solving T(2..5) then makes 1 + 4 × 2/3 + 1/3 = 4.0 over 3, d 2, the run-3 bar exactly */
+const RJ_RUN2 = (): BenchRunRow => subsetRun({ id: 'b20261129090000-c0ffe2', v: 1, tasks: T(2, 3, 4, 5, 6), solved: [] });
+/** the restart fixture: RJ_RUNS_SEED6 with RJ_RUN2 stored; v1's run 3 (its first bench run here) solves T(2..5) */
+const rjRestart = (o: PopOpts = {}) => rjFake({ 1: [T(2, 3, 4, 5)] }, { runs: [...RJ_RUNS_SEED6(), RJ_RUN2()], seeded: RJ_SEEDED6, ...o });
 /** the re-judge on RJ_RUNS: member v solves `member[v][n - 1]` in the n-th bench run of it started here (a holdout run counts too),
  * every member and the active t207 on the holdout (v2's from its cached seed holdout); a child (v4 on) t201 only */
 const rjFake = (member: Record<number, string[][]> = {}, o: PopOpts = {}) => popFake({ pool: [1, 2, 3], seeded: { 1: T(1, 2, 3, 4), 3: T(1, 2, 3) }, runs: RJ_RUNS(),
@@ -2555,47 +2561,50 @@ test('step 8: refused after run 1 under the go bar (S10-R2, S12-R7), no repeat r
   assert.deepEqual(f.popSets.filter((p) => p.version === SEQ_CHILD).map((p) => [p.inPool, p.fitness, p.trainSolved, p.runs, p.meanSolved]), [[true, 1 / 6, 1, 1, 1]]);
 });
 
-test('step 8: run 1 at +3 then a repeat run on the subset passes at the run-2 bar exactly (S12-R7: +2.5)', async () => {
-  // run 1 solves t201..t205 (5 vs 2.0: continue); the repeat run solves t202..t204, not t205: mean 4.5 over 2 runs, d 2.5 → pass
+test(`step 8: run 1 at +4 then a repeat run on the subset passes at the run-2 bar exactly (S13-R5: ${P2})`, async () => {
+  // run 1 solves t201..t206 (6 vs 2.0: continue); the repeat run solves t202..t204, not t205, t206: mean 1 + 3 + 2 × 0.5 = 5.0 over 2
+  // runs, d 3 → pass
   const f = seqFake(SEQ_CASES[1]);
   assert.equal((await popTick(f))?.outcome, 'promoted', JSON.stringify(cycleLines(f.history)));
   assert.deepEqual(seqStarts(f), [[SEQ_CHILD, 'train', 'cycle'], [SEQ_CHILD, 'train', 'repeat'], [SEQ_CHILD, 'holdout', 'cycle']]);
-  // the subset: t202 and t203 varied between the A/A runs, t204 and t205 were never solved and run 1 solved them; t201 (always solved), t206 (never) stay out
+  // the subset: t202 and t203 varied between the A/A runs, t204..t206 were never solved and run 1 solved them; t201 (always solved) stays out
   const repeat = f.runs.find((x) => x.strategyVersion === SEQ_CHILD && x.purpose === 'repeat')!;
-  assert.deepEqual(repeat.results!.map((x) => x.taskId), T(2, 3, 4, 5));
-  assert.deepEqual([repeat.state, repeat.total], ['done', 4]);
+  assert.deepEqual(repeat.results!.map((x) => x.taskId), T(2, 3, 4, 5, 6));
+  assert.deepEqual([repeat.state, repeat.total], ['done', 5]);
   const d = lastDecide(f);
   assert.deepEqual([d.version, d.state], [SEQ_CHILD, 'active']);
-  assert.equal(SEQUENTIAL.pass2, 4.5 - 2, 'the case sits on the bar');
-  assert.equal(d.reason, `promoted: mean 4.5 over 2 runs vs 2.0 (${P2} needed); holdout 1 vs 1, engineer 6 vs 6 min`);
-  assert.deepEqual([d.bench?.runs, d.bench?.meanSolved, d.bench?.againstMean, d.bench?.trainSolved, d.bench?.againstVersion], [2, 4.5, 2, 5, 2]);
+  assert.equal(SEQUENTIAL.pass2, 5 - 2, 'the case sits on the bar');
+  assert.equal(d.reason, `promoted: mean 5.0 over 2 runs vs 2.0 (${P2} needed); holdout 1 vs 1, engineer 6 vs 6 min`);
+  assert.deepEqual([d.bench?.runs, d.bench?.meanSolved, d.bench?.againstMean, d.bench?.trainSolved, d.bench?.againstVersion], [2, 5, 2, 6, 2]);
   assert.deepEqual(d.bench?.runIds, f.runs.filter((x) => x.strategyVersion === SEQ_CHILD).map((x) => x.id));
   // the end line: runs and means on both sides, one repeat run
   const e = endLine(f);
-  assert.deepEqual([e.repeatRuns, e.scores?.candidate?.runs, e.scores?.candidate?.mean, e.scores?.active?.runs, e.scores?.active?.mean], [1, 2, 4.5, 2, 2]);
+  assert.deepEqual([e.repeatRuns, e.scores?.candidate?.runs, e.scores?.candidate?.mean, e.scores?.active?.runs, e.scores?.active?.mean], [1, 2, 5, 2, 2]);
   // the promoted child's pool row is what meanScore reads back from its runs (no recomputation next cycle)
   const joined = f.popSets.filter((p) => p.version === SEQ_CHILD);
   const back = poolAggregates(meanScore(f.runs, { version: SEQ_CHILD, benchBase: BASE, trainIds: SEQ_TRAIN })!, 6);
   assert.deepEqual(joined.map((p) => [p.inPool, p.fitness, p.trainSolved, p.trainTotal, p.engineerSeconds, p.runs, p.meanSolved]),
     [[true, back.fitness, back.trainSolved, back.trainTotal, back.engineerSeconds, back.runs, back.meanSolved]]);
-  assert.deepEqual([back.runs, back.meanSolved, back.trainSolved], [2, 4.5, 5]);
+  assert.deepEqual([back.runs, back.meanSolved, back.trainSolved], [2, 5, 6]);
 });
 
 test('step 8: a third run decides', async () => {
-  // run 2 solves {t202, t204}: mean 3.5 (d 1.5, the continue bar exactly); run 3 solves all three: mean 3.67, d 5/3 (the run-3 bar) → pass
+  // run 1 solves t201..t205 (subset T(2..5)); run 2 solves only t202: mean 1 + 1 + 3 × 0.5 = 3.5 (d 1.5, the continue bar exactly);
+  // run 3 solves all four: mean 1 + 1 + 3 × 2/3 = 4.0, d 2 (the run-3 bar exactly) → pass
+  assert.deepEqual([SEQUENTIAL.continue2, SEQUENTIAL.pass3], [3.5 - 2, 4 - 2], 'the cases sit on the bars');
   const f = seqFake(SEQ_CASES[2]);
   assert.equal((await popTick(f))?.outcome, 'promoted', JSON.stringify(cycleLines(f.history)));
   assert.deepEqual(seqStarts(f), [[SEQ_CHILD, 'train', 'cycle'], [SEQ_CHILD, 'train', 'repeat'], [SEQ_CHILD, 'train', 'repeat'], [SEQ_CHILD, 'holdout', 'cycle']]);
-  for (const r of f.runs.filter((x) => x.strategyVersion === SEQ_CHILD && x.purpose === 'repeat')) assert.deepEqual(r.results!.map((x) => x.taskId), T(2, 3, 4));
-  assert.ok(lastDecide(f).reason.startsWith(`promoted: mean 3.7 over 3 runs vs 2.0 (${P3} needed); holdout 1 vs 1`), lastDecide(f).reason);
-  assert.deepEqual([lastDecide(f).bench?.runs, lastDecide(f).bench?.meanSolved, lastDecide(f).bench?.againstMean], [3, 3.7, 2]);
+  for (const r of f.runs.filter((x) => x.strategyVersion === SEQ_CHILD && x.purpose === 'repeat')) assert.deepEqual(r.results!.map((x) => x.taskId), T(2, 3, 4, 5));
+  assert.ok(lastDecide(f).reason.startsWith(`promoted: mean 4.0 over 3 runs vs 2.0 (${P3} needed); holdout 1 vs 1`), lastDecide(f).reason);
+  assert.deepEqual([lastDecide(f).bench?.runs, lastDecide(f).bench?.meanSolved, lastDecide(f).bench?.againstMean], [3, 4, 2]);
   assert.equal(endLine(f).repeatRuns, 2);
-  // run 3 solves only t202: mean 3.0 (d 1 < 5/3) → refused, no holdout run
+  // run 3 solves t202..t204, not t205: mean 1 + 1 + 2 × 2/3 + 1/3 = 3.67 (d 5/3, a sixth under the run-3 bar) → refused, no holdout run
   const g = seqFake(SEQ_CASES[3]);
   assert.equal((await popTick(g))?.outcome, 'refused');
   assert.deepEqual(seqStarts(g), [[SEQ_CHILD, 'train', 'cycle'], [SEQ_CHILD, 'train', 'repeat'], [SEQ_CHILD, 'train', 'repeat']]);
-  assert.ok(lastDecide(g).reason.startsWith(`refused: mean 3.0 over 3 runs vs the active's 2.0 over 2 (${P3} needed to pass)`), lastDecide(g).reason);
-  assert.deepEqual([lastDecide(g).bench?.runs, lastDecide(g).bench?.meanSolved, lastDecide(g).bench?.holdoutSolved], [3, 3, null]);
+  assert.ok(lastDecide(g).reason.startsWith(`refused: mean 3.7 over 3 runs vs the active's 2.0 over 2 (${P3} needed to pass)`), lastDecide(g).reason);
+  assert.deepEqual([lastDecide(g).bench?.runs, lastDecide(g).bench?.meanSolved, lastDecide(g).bench?.holdoutSolved], [3, 3.7, null]);
 });
 
 test('step 8: refused after run 2 under the continue bar', async () => {
@@ -2689,12 +2698,11 @@ test('step 8: no task id, per-task result or repeat subset in any reason', async
   fakes.push(s);
   // step 8 (Task 6): the re-judge's reasons, lines and rows: promoted after a third run, refused after run 2, promoted after a third run
   // following a restart, the 1.5× rule before any holdout, idea_changed at the write (written refused), the cap's rejudge-ended line
-  const run2 = subsetRun({ id: 'b20261129090000-c0ffe2', v: 1, tasks: T(2, 3, 4), solved: T(2, 4) });
   const slowV1 = RJ_RUNS().map((r) => (r.id === RJ_V1_SEED ? { ...r, engineerSeconds: 900 } : r));
   const rj = [
     rjFake({ 1: [T(2, 3, 4), T(2, 3, 4)] }),
     rjFake({ 1: [[]] }),
-    rjFake({ 1: [T(2, 3, 4), T(2, 3, 4)] }, { runs: [...RJ_RUNS(), run2] }),
+    rjRestart(),
     rjFake({ 1: [T(2, 3, 4), T(2, 3, 4)] }, { runs: slowV1 }),
     rjFake({ 1: [T(2, 3, 4), T(2, 3, 4)] }, { rejudge: (b) => (b.outcome === 'active' ? { ok: false as const, refusal: { error: 'idea_changed' } } : undefined) }),
     rjFake({ 1: [T(2, 3, 4), T(2, 3, 4)] }, { usage: () => ({ weekSeconds: 0, oneOffSeconds: 0, rejudgeSeconds: 240 * 60 + 1 }) }),
@@ -2706,7 +2714,7 @@ test('step 8: no task id, per-task result or repeat subset in any reason', async
     rjFake({ 1: [T(2, 3, 4), T(2, 3, 4)] }, { history: [{ at: new Date(NOW - DAY).toISOString(), event: 'population', base: BASE, outcome: 'rejudge-error', version: 1,
       reason: 'v1\'s re-judge run failed before it started; the re-judge waits for tomorrow' }] }),
     // final fix wave T5-2: promoted after run 2 (S12-R7: at the run-2 bar exactly), no third run
-    rjFake({ 1: [T(2, 3, 4)] }, { runs: RJ_RUNS_SEED5(), seeded: RJ_SEEDED5 }),
+    rjFake({ 1: [T(2, 3, 4)] }, { runs: RJ_RUNS_SEED6(), seeded: RJ_SEEDED6 }),
   ];
   Object.assign(rj[7].fx, { async secrets() { return []; } });
   for (const f of rj) await popTick(f);
@@ -2734,7 +2742,7 @@ test('step 8: no task id, per-task result or repeat subset in any reason', async
   }
   // every re-judge path above was taken
   assert.deepEqual(rj.map((f) => f.rejudges.map((r) => r.outcome).join('+')), ['active', 'refused', 'active', 'refused', 'active+refused', '', 'refused', 'refused', 'active']);
-  assert.deepEqual([rj[8].rejudges[0].bench.runs, rj[8].rejudges[0].bench.meanSolved, rejudgeLines(rj[8].history).length], [2, 4.5, 1]);
+  assert.deepEqual([rj[8].rejudges[0].bench.runs, rj[8].rejudges[0].bench.meanSolved, rejudgeLines(rj[8].history).length], [2, 5, 1]);
   assert.deepEqual([rj[7].rejudges[0].reason, rj[7].benchStarts.length, popLines(rj[7].history).filter((e) => e.outcome === 'rejudge-error').length], [GIVE_UP(1), 0, 2]);
   assert.equal(rj[6].rejudges[0].reason, 're-judged: refused: the re-judge could not be completed in 2 days (1 of up to 3 runs done)');
   assert.deepEqual([rj[6].benchStarts, rejudgeLines(rj[6].history).length], [[], 1]);
@@ -2787,7 +2795,7 @@ test('step 8: re-judge: v1 first (highest d1), repeat runs of purpose rejudge on
   const [run2, run3] = f.runs.filter((x) => x.strategyVersion === 1 && x.purpose === 'rejudge' && x.split === 'train');
   for (const x of [run2!, run3!]) assert.deepEqual([x.results!.map((y) => y.taskId), x.state, x.total], [T(2, 3, 4), 'done', 3]);
   const hold = f.runs.find((x) => x.strategyVersion === 1 && x.split === 'holdout')!;
-  // runs 2 and 3 solve all three: mean 4.0 over 2, d 2 (under the run-2 pass bar: a third run); 4.0 over 3, d 2 ≥ 5/3 → the holdouts
+  // runs 2 and 3 solve all three: mean 4.0 over 2, d 2 (under the run-2 pass bar: a third run); 4.0 over 3, d 2 (the run-3 bar exactly) → the holdouts
   // (v1's a rejudge run, v2's cached) → active
   assert.equal(f.rejudges.length, 1);
   const r = f.rejudges[0];
@@ -2818,18 +2826,18 @@ test('step 8: re-judge: v1 first (highest d1), repeat runs of purpose rejudge on
 });
 
 test('step 12 (S12-R7): a re-judge passes after run 2 at the run-2 bar exactly: the holdouts follow, no third run', async () => {
-  // v1's seed solves t201..t205 (d1 3); its subset over the others' runs: t202/t203 vary, t204/t205 were never solved and v1 solved them;
-  // run 2 solves t202..t204, not t205: mean 1 + 1 + 1 + 1 + 0.5 = 4.5 over 2, d 2.5 → the holdouts → active
-  const runs = RJ_RUNS().map((r) => (r.id === RJ_V1_SEED ? popRun({ id: r.id, v: 1, purpose: 'seed', solved: T(1, 2, 3, 4, 5), at: NOW - 2 * DAY + 3 * 3_600_000 }) : r));
-  const f = rjFake({ 1: [T(2, 3, 4)] }, { runs, seeded: { 1: T(1, 2, 3, 4, 5), 3: T(1, 2, 3) } });
+  // v1's seed solves t201..t206 (d1 4); its subset over the others' runs: t202/t203 vary, t204..t206 were never solved and v1 solved them;
+  // run 2 solves t202..t204, not t205, t206: mean 1 + 3 + 2 × 0.5 = 5.0 over 2, d 3 → the holdouts → active
+  const runs = RJ_RUNS().map((r) => (r.id === RJ_V1_SEED ? popRun({ id: r.id, v: 1, purpose: 'seed', solved: T(1, 2, 3, 4, 5, 6), at: NOW - 2 * DAY + 3 * 3_600_000 }) : r));
+  const f = rjFake({ 1: [T(2, 3, 4)] }, { runs, seeded: { 1: T(1, 2, 3, 4, 5, 6), 3: T(1, 2, 3) } });
   assert.deepEqual(await popTick(f), { kind: 'self-improve', outcome: 'rejudge', rejudge: 'decided' });
   assert.deepEqual(seqStarts(f), [[1, 'train', 'rejudge'], [1, 'holdout', 'rejudge']]);
   const run2 = f.runs.find((x) => x.strategyVersion === 1 && x.purpose === 'rejudge' && x.split === 'train')!;
-  assert.deepEqual(run2.results!.map((x) => x.taskId), T(2, 3, 4, 5));
-  assert.equal(SEQUENTIAL.pass2, 4.5 - 2, 'the case sits on the bar');
+  assert.deepEqual(run2.results!.map((x) => x.taskId), T(2, 3, 4, 5, 6));
+  assert.equal(SEQUENTIAL.pass2, 5 - 2, 'the case sits on the bar');
   const r = f.rejudges[0];
-  assert.deepEqual([r.version, r.outcome, r.bench.runs, r.bench.meanSolved, r.bench.againstMean], [1, 'active', 2, 4.5, 2]);
-  assert.equal(r.reason, `re-judged: promoted: mean 4.5 over 2 runs vs 2.0 (${P2} needed); holdout 1 vs 1, engineer 6 vs 6 min`);
+  assert.deepEqual([r.version, r.outcome, r.bench.runs, r.bench.meanSolved, r.bench.againstMean], [1, 'active', 2, 5, 2]);
+  assert.equal(r.reason, `re-judged: promoted: mean 5.0 over 2 runs vs 2.0 (${P2} needed); holdout 1 vs 1, engineer 6 vs 6 min`);
 });
 
 test('step 8: the re-judge rewrites the stored rows first', async () => {
@@ -2868,24 +2876,25 @@ test('step 8: re-judge refused after run 2 under the continue bar is written ref
 });
 
 test('step 8: re-judge continues after a restart', async () => {
-  // a done rejudge run of v1 (run 2: t202, t204 of t202..t204) in the CLI state; a fresh fake is a new process
-  const run2 = subsetRun({ id: 'b20261129090000-c0ffe2', v: 1, tasks: T(2, 3, 4), solved: T(2, 4) });
-  const f = rjFake({ 1: [T(2, 3, 4), T(2, 3, 4)] }, { runs: [...RJ_RUNS(), run2] });
+  // a done rejudge run of v1 (run 2: none of its subset t202..t206, RJ_RUN2) in the CLI state; a fresh fake is a new process
+  const run2 = RJ_RUN2();
+  const f = rjRestart();
   assert.deepEqual(await popTick(f), { kind: 'self-improve', outcome: 'rejudge', rejudge: 'decided' });
-  // mean 3.5 over 2 (continue) → only run 3 → mean 1 + 1 + 2/3 + 1 = 3.67 over 3 (≥ 2 + 5/3) → the holdouts; never run 2 again
+  // mean 3.5 over 2 (d 1.5: continue) → only run 3 (T(2..5)) → mean 1 + 4 × 2/3 + 1/3 = 4.0 over 3 (d 2, the run-3 bar) → the holdouts;
+  // never run 2 again
   assert.deepEqual(seqStarts(f), [[1, 'train', 'rejudge'], [1, 'holdout', 'rejudge']]);
   assert.equal(f.rejudges.length, 1);
   const r = f.rejudges[0];
-  // [first run, run 3] alone would be 4.0 over 2: the stored run 2 counts
-  assert.deepEqual([r.outcome, r.bench.runs, r.bench.meanSolved], ['active', 3, 3.7]);
-  assert.equal(r.reason, `re-judged: promoted: mean 3.7 over 3 runs vs 2.0 (${P3} needed); holdout 1 vs 1, engineer 6 vs 6 min`);
+  // [first run, run 3] alone would be 1 + 4 + 0.5 = 5.5 over 2: the stored run 2 counts
+  assert.deepEqual([r.outcome, r.bench.runs, r.bench.meanSolved], ['active', 3, 4]);
+  assert.equal(r.reason, `re-judged: promoted: mean 4.0 over 3 runs vs 2.0 (${P3} needed); holdout 1 vs 1, engineer 6 vs 6 min`);
   assert.deepEqual(r.bench.runIds.slice(0, 2), [RJ_V1_SEED, run2.id]);
   // runs 2 and 3 both done before the restart (the holdouts stopped): the next process runs only the holdouts
-  const run3 = subsetRun({ id: 'b20261129093000-c0ffe3', v: 1, tasks: T(2, 3, 4), solved: T(2, 3, 4), at: NOW - 1_800_000 });
-  const g = rjFake({}, { runs: [...RJ_RUNS(), run2, run3] });
+  const run3 = subsetRun({ id: 'b20261129093000-c0ffe3', v: 1, tasks: T(2, 3, 4, 5, 6), solved: T(2, 3, 4, 5), at: NOW - 1_800_000 });
+  const g = rjFake({}, { runs: [...RJ_RUNS_SEED6(), run2, run3], seeded: RJ_SEEDED6 });
   assert.equal((await popTick(g))?.rejudge, 'decided');
   assert.deepEqual(seqStarts(g), [[1, 'holdout', 'rejudge']]);
-  assert.deepEqual([g.rejudges.length, g.rejudges[0].outcome, g.rejudges[0].bench.runs, g.rejudges[0].bench.meanSolved], [1, 'active', 3, 3.7]);
+  assert.deepEqual([g.rejudges.length, g.rejudges[0].outcome, g.rejudges[0].bench.runs, g.rejudges[0].bench.meanSolved], [1, 'active', 3, 4]);
 });
 
 test('step 8: re-judge cap and reserve', async () => {
@@ -2908,9 +2917,8 @@ test('step 8: re-judge cap and reserve', async () => {
   const b = await popTick(g);
   assert.equal(b?.outcome, 'budget');
   assert.deepEqual([g.benchStarts, g.rejudges, popLines(g.history).filter((e) => /^rejudge/.test(String(e.outcome)))], [[], [], []]);
-  // a started member (a done rejudge run) runs whatever the budget
-  const run2 = subsetRun({ id: 'b20261129090000-c0ffe2', v: 1, tasks: T(2, 3, 4), solved: T(2, 4) });
-  const h = rjFake({ 1: [T(2, 3, 4), T(2, 3, 4)] }, { runs: [...RJ_RUNS(), run2], usage: () => ({ weekSeconds: 240 * 60, oneOffSeconds: 0, rejudgeSeconds: 320 * 60 }) });
+  // a started member (a done rejudge run: the restart fixture) runs whatever the budget
+  const h = rjRestart({ usage: () => ({ weekSeconds: 240 * 60, oneOffSeconds: 0, rejudgeSeconds: 320 * 60 }) });
   assert.equal((await popTick(h))?.rejudge, 'decided');
   assert.deepEqual(seqStarts(h), [[1, 'train', 'rejudge'], [1, 'holdout', 'rejudge']]);
 });
@@ -2926,7 +2934,8 @@ test('step 8: active_changed at the write writes nothing; the next tick judges a
   assert.ok(!f.popSets.some((p) => /^re-judged/.test(p.reason)));
   assert.equal(f.members.find((m) => m.version === 1)!.rejudgedAt, null);
   assert.deepEqual(cycleLines(f.history), []);
-  // the active changed (to v3: 3 over 1); the next tick judges v1 from its done runs (first + runs 2 and 3: 4.0 over 3, d 1 < 5/3): no run
+  // the active changed (to v3: 3 over 1); the next tick judges v1 from its done runs (first + runs 2 and 3: 4.0 over 3, d 1 under the
+  // run-3 bar): no run
   refusal = null;
   f.activate(3);
   const n = f.benchStarts.length;
@@ -2935,27 +2944,29 @@ test('step 8: active_changed at the write writes nothing; the next tick judges a
   const r = f.rejudges.at(-1)!;
   assert.deepEqual([r.version, r.outcome, r.againstVersion, r.bench.runs, r.bench.againstMean], [1, 'refused', 3, 3, 3]);
   assert.equal(r.reason, `re-judged: refused: mean 4.0 over 3 runs vs the active's 3.0 over 1 (${P3} needed to pass)`);
-  // final fix wave T5-1: the resume WITH a run against the changed active. v1's seed solves T(1..5) (d1 3); its bench runs here:
-  // run 2 (T(2..4) of its subset T(2..5): 4.5 over 2, d 2.5 → pass), its holdout, then run 3 (nothing solved)
+  // final fix wave T5-1: the resume WITH a run against the changed active. v1's seed solves T(1..6) (d1 4) and, here only, v3's seed
+  // T(1..4) (d1 2; v3 becomes the 4.0 active below); v1's subset is T(2..6) (t204 now varies through v3). v1's bench runs here: run 2
+  // (T(2..5): 1 + 4 + 0.5 = 5.5 over 2, d 3.5 → pass), its holdout, then run 3 (nothing solved)
   refusal = 'active_changed';
-  const g = rjFake({ 1: [T(2, 3, 4), [], []] }, { runs: RJ_RUNS_SEED5(), seeded: RJ_SEEDED5, rejudge: () => (refusal ? { ok: false as const, refusal: { error: refusal } } : undefined) });
+  const v3Seed4 = RJ_RUNS_SEED6().map((r) => (r.id === 'b20261128120000-ssssv3' ? popRun({ id: r.id, v: 3, purpose: 'seed', solved: T(1, 2, 3, 4), at: NOW - 2 * DAY + 4 * 3_600_000 }) : r));
+  const g = rjFake({ 1: [T(2, 3, 4, 5), [], []] }, { runs: v3Seed4, seeded: { 1: T(1, 2, 3, 4, 5, 6), 3: T(1, 2, 3, 4) }, rejudge: () => (refusal ? { ok: false as const, refusal: { error: refusal } } : undefined) });
   assert.deepEqual(await popTick(g), { kind: 'self-improve', outcome: 'rejudge', rejudge: 'skipped' });
   assert.deepEqual(seqStarts(g), [[1, 'train', 'rejudge'], [1, 'holdout', 'rejudge']]);
-  assert.deepEqual(g.rejudges.map((x) => [x.version, x.outcome, x.againstVersion, x.bench.runs, x.bench.meanSolved]), [[1, 'active', 2, 2, 4.5]]);
+  assert.deepEqual(g.rejudges.map((x) => [x.version, x.outcome, x.againstVersion, x.bench.runs, x.bench.meanSolved]), [[1, 'active', 2, 2, 5.5]]);
   assert.deepEqual([rejudgeLines(g.history), g.members.find((m) => m.version === 1)!.rejudgedAt], [[], null]);
-  // against the new active v3 (3.0 over 1) the same 4.5 over 2 is d 1.5, the continue bar exactly: run 3 follows on this tick
+  // against the new active v3 (4.0 over 1) the same 5.5 over 2 is d 1.5, the continue bar exactly: run 3 follows on this tick
   refusal = null;
   g.activate(3);
-  assert.equal(SEQUENTIAL.continue2, 4.5 - 3, 'the case sits on the continue bar');
+  assert.equal(SEQUENTIAL.continue2, 5.5 - 4, 'the case sits on the continue bar');
   const k = g.benchStarts.length;
   assert.equal((await popTick(g))?.rejudge, 'decided');
   assert.deepEqual(seqStarts(g).slice(k), [[1, 'train', 'rejudge']], 'one train run, no holdout run again');
-  // run 3 is on the same subset and solves none of it: 1 + 3 × 2/3 + 1/3 = 3.3 over 3 runs, d 0.3 under the run-3 bar → refused
+  // run 3 is on the same subset and solves none of it: 1 + 4 × 2/3 + 1/3 = 4.0 over 3 runs, d 0 under the run-3 bar → refused
   const run3 = g.runs.filter((x) => x.strategyVersion === 1 && x.purpose === 'rejudge' && x.split === 'train').at(-1)!;
-  assert.deepEqual([run3.state, run3.results!.map((y) => y.taskId), run3.solved], ['done', T(2, 3, 4, 5), 0]);
+  assert.deepEqual([run3.state, run3.results!.map((y) => y.taskId), run3.solved], ['done', T(2, 3, 4, 5, 6), 0]);
   const rg = g.rejudges.at(-1)!;
-  assert.deepEqual([rg.version, rg.outcome, rg.againstVersion, rg.bench.runs, rg.bench.meanSolved, rg.bench.againstMean], [1, 'refused', 3, 3, 3.3, 3]);
-  assert.equal(rg.reason, `re-judged: refused: mean 3.3 over 3 runs vs the active's 3.0 over 1 (${P3} needed to pass)`);
+  assert.deepEqual([rg.version, rg.outcome, rg.againstVersion, rg.bench.runs, rg.bench.meanSolved, rg.bench.againstMean], [1, 'refused', 3, 3, 4, 4]);
+  assert.equal(rg.reason, `re-judged: refused: mean 4.0 over 3 runs vs the active's 4.0 over 1 (${P3} needed to pass)`);
   assert.deepEqual(rejudgeLines(g.history).map((e) => [e.version, e.runs]), [[1, 3]]);
   // cooling_off likewise writes nothing; idea_changed is written refused with that reason
   const c = rjFake({ 1: [T(2, 3, 4), T(2, 3, 4)] }, { rejudge: () => ({ ok: false as const, refusal: { error: 'cooling_off' } }) });
