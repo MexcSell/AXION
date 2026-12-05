@@ -1,7 +1,8 @@
 import { motion } from 'motion/react';
 import { useNavigate } from 'react-router-dom';
 import { GitBranch } from 'lucide-react';
-import { useAgentsCatalog } from '@/api/agents';
+import { useAgentsCatalog, useAgentsVersion, loadAgents } from '@/api/agents';
+import { isApi } from '@/api/mode';
 import { RobotAvatar } from '@/components/art/RobotAvatar';
 import { EmptyState } from '@/components/ui/EmptyState';
 import { AGENTS, AGENT_BY_ID } from '@/data/agents';
@@ -28,9 +29,17 @@ function layout(root: Agent) {
 
 export function Lineage() {
   useAgentsCatalog();
+  const { loaded, failed, stale } = useAgentsVersion();
+  const retry = () => void loadAgents().catch(() => {});
+  // api mode: an empty catalog that failed or is still loading is not "no derived agents" (demo data is always loaded)
+  if (isApi()) {
+    if (failed) return <div role="alert" data-lineage-failed="">The agent catalog could not be loaded. <button className="btn sm" onClick={retry}>Retry</button></div>;
+    if (!loaded) return <span role="status">Loading agents…</span>;
+  }
   const roots = AGENTS.filter(a => !a.parentId && AGENTS.some(child => child.parentId === a.id));
-  if (!roots.length) return <EmptyState icon={GitBranch} title="No derived agents" />;
-  return <div className="lin-trees">{roots.map((root, i) => <Tree key={root.id} root={root} delay={i * .05} />)}</div>;
+  const staleAlert = isApi() && stale && <div role="alert" data-lineage-stale="">The lineage shown may be out of date: the agent catalog could not be reloaded. <button className="btn sm" onClick={retry}>Retry</button></div>;
+  if (!roots.length) return <>{staleAlert}<EmptyState icon={GitBranch} title="No derived agents" /></>;
+  return <>{staleAlert}<div className="lin-trees">{roots.map((root, i) => <Tree key={root.id} root={root} delay={i * .05} />)}</div></>;
 }
 
 function Tree({ root, delay }: { root: Agent; delay: number }) {
