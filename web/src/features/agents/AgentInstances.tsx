@@ -18,6 +18,8 @@ export function AgentInstances({ agentId }: { agentId?: string }) {
     : null;
   const visible = new Map(missions.filter(m => !m.demo).map(m => [m.id, m]));
   const rows = records.data.filter(i => !i.simulated && visible.has(i.missionId) && (agentId || !i.endedAt));
+  // after a failed refresh, the plain empty state would state as fact what the alert says may be out of date
+  if (!rows.length && stale) return <>{stale}<p className="muted" data-stale-empty="instances">None in the last successful load.</p></>;
   if (!rows.length) return <>{stale}<EmptyState icon={Boxes} title={agentId ? 'No recorded instances' : 'No live instances'} /></>;
   return <>{stale}<div className="table-wrap"><table className="table" data-live-instances>
     <thead><tr><th>Instance</th><th>Agent</th><th>Mission</th><th>Task</th><th>State</th><th>Pinned version</th><th>Progress</th></tr></thead>

@@ -130,6 +130,10 @@ export function CompanyScorecard() {
         {mg.error && (
           <LiveStatus kind="error" className="dim sc-empty" data-guard-error="1">Gameable marks hidden: metric guard not loaded: {mg.error} <button type="button" className="btn sm ghost" data-guard-retry onClick={mg.retry}>Retry</button></LiveStatus>
         )}
+        {/* a failed metric-guard refresh while rows are held says the marks may be out of date (the marks stay) */}
+        {mg.stale && (
+          <LiveStatus kind="error" className="dim sc-empty" data-guard-stale="1">Metric guard refresh failed: {mg.stale}. The gameable marks may be out of date. <button type="button" className="btn sm ghost" data-guard-stale-retry onClick={mg.retry}>Retry</button></LiveStatus>
+        )}
         {tput && tputError && (
           <LiveStatus kind="error" className="dim sc-empty" data-tput-stale="1">Weekly throughput refresh failed: {tputError}. The chart may be out of date. <button type="button" className="btn sm ghost" data-tput-stale-retry onClick={bumpScorecard}>Retry</button></LiveStatus>
         )}
