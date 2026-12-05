@@ -6,7 +6,7 @@ import { HelpTrigger } from '@/components/ui/HelpTrigger';
 import { Chip } from '@/components/ui/Chips';
 import { isApi } from '@/api/mode';
 import { checkOrigin, issueGrant, newKey } from '@/api/siteGrants';
-import { useVisibleMissions } from '@/store/data';
+import { loadSnapshot, useData, useVisibleMissions } from '@/store/data';
 import { cx } from '@/lib/format';
 import { toast } from '@/store/ui';
 import type { DialogComponentProps } from '@/dialogs/DialogHost';
@@ -29,6 +29,11 @@ const DURATIONS: { key: string; label: string; ms: number }[] = [
 function SiteGrant({ close, props }: DialogComponentProps<{ missionId?: string }>) {
   const api_ = isApi();
   const missions = useVisibleMissions();
+  // api mode: the missions come from the snapshot; until it has loaded, an empty list does not mean "no missions"
+  const loaded = useData((s) => s.loaded);
+  const loadError = useData((s) => s.loadError);
+  const missionsState: 'ready' | 'loading' | 'error' | 'stale' = !api_ ? 'ready' : !loaded ? (loadError ? 'error' : 'loading') : loadError ? 'stale' : 'ready';
+  const retryMissions = () => void loadSnapshot().catch(() => undefined);
   const [origin, setOrigin] = useState('');
   const [missionId, setMissionId] = useState(props.missionId ?? '');
   useEffect(() => { if (!missionId && missions.length) setMissionId(missions[0].id); }, [missions, missionId]);
@@ -48,7 +53,10 @@ function SiteGrant({ close, props }: DialogComponentProps<{ missionId?: string }
     return () => { window.clearTimeout(t); ac.abort(); };
   }, [origin, api_, tries]);
   const verdict = check && check.for === origin ? check : null;
-  const err = !api_ ? 'Site grants are stored on the server' : !origin.trim() ? 'Enter the exact origin' : verdict && !verdict.ok ? verdict.message ?? 'That origin cannot be granted' : !verdict ? 'Checking the origin…' : !missionId ? 'Choose a mission' : caps.length === 0 ? 'Allow at least one action' : '';
+  const err = !api_ ? 'Site grants are stored on the server'
+    : missionsState === 'error' ? 'Missions not loaded: retry to choose a mission'
+    : missionsState === 'loading' ? 'Loading missions…'
+    : !origin.trim() ? 'Enter the exact origin' : verdict && !verdict.ok ? verdict.message ?? 'That origin cannot be granted' : !verdict ? 'Checking the origin…' : !missionId ? 'Choose a mission' : caps.length === 0 ? 'Allow at least one action' : '';
   const touch = () => { setSrvErr(null); setFields({}); };
   const submit = async () => {
     if (err || busy) return;
@@ -77,11 +85,15 @@ function SiteGrant({ close, props }: DialogComponentProps<{ missionId?: string }
         {shown && <div className="sg-preview" data-normal-form>Will be stored as <b className="mono">{shown}</b></div>}
         {shown && <div className="oa-banner" data-exact-warning><Info size={15} /><span>A grant covers exactly this origin: not subdomains, other ports or look-alike names. On shared hosting (for example a name under github.io) it covers that whole site.</span></div>}
         <Field label="Mission" help="grants.mission" htmlFor="sg-mission" required error={fields.missionId}>
-          <select id="sg-mission" className="select" aria-label="Mission" value={missionId} onChange={(e) => { touch(); setMissionId(e.target.value); }}>
-            {missions.length === 0 && <option value="">No missions yet</option>}
+          <select id="sg-mission" className="select" aria-label="Mission" value={missionId} data-missions-state={missionsState} disabled={missionsState === 'error' || missionsState === 'loading'} onChange={(e) => { touch(); setMissionId(e.target.value); }}>
+            {missions.length === 0 && missionsState === 'loading' && <option value="">Loading missions…</option>}
+            {missions.length === 0 && missionsState === 'error' && <option value="">Missions not loaded</option>}
+            {missions.length === 0 && (missionsState === 'ready' || missionsState === 'stale') && <option value="">No missions yet</option>}
             {missions.map((m) => <option key={m.id} value={m.id}>{m.id} · {m.title}</option>)}
           </select>
         </Field>
+        {missionsState === 'error' && <div className="oa-banner" role="alert" data-missions-error><ShieldAlert size={15} /><span>Missions not loaded: {loadError}</span><button type="button" className="btn sm" onClick={retryMissions}>Retry</button></div>}
+        {missionsState === 'stale' && <div className="oa-banner" role="alert" data-missions-stale><ShieldAlert size={15} /><span>Missions refresh failed: {loadError.replace(/[.\s]*$/, '.')} The list may be out of date.</span><button type="button" className="btn sm" onClick={retryMissions}>Retry</button></div>}
         <Field label="Allowed actions" help="grants.capabilities" error={fields.capabilities} hint="Low-risk actions only. Submitting or sending is approved one action at a time.">
           <div className="row wrap" style={{ gap: 6 }} role="group" aria-label="Allowed actions">
             {CAPS.map((c) => { const on = caps.includes(c.key); return <button key={c.key} type="button" title={c.hint} className={cx('oa-filter', on && 'on')} aria-pressed={on} onClick={() => { touch(); setCaps(on ? caps.filter((x) => x !== c.key) : [...caps, c.key]); }}>{c.label}</button>; })}
