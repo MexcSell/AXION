@@ -127,6 +127,12 @@ export interface SelfImproveEffects {
  * what the proposer, its evidence and a candidate must never name: the task set's missions, task ids and test paths; step 12
  * (S12-R5): and the specific check names of a v3 set (forbiddenName)
  */
+/**
+ * S13-R1: the data attributes the product and its scripts use everywhere (the loop's "may be out of date" banners, test hooks): never
+ * derived as a bare attribute from a valued check name (the whole valued name stays forbidden)
+ */
+export const GENERIC_DATA_ATTRS = ['data-testid', 'data-stale'] as const;
+
 export type Forbidden = { missions: string[]; taskIds: string[]; paths: string[]; names: string[] };
 
 /**
@@ -148,7 +154,7 @@ export function forbiddenOf(set: BenchTaskSet): Forbidden {
 
 /**
  * step 7 (S7-R9): what the proposer must never see when several task sets exist (the current set and the old sets kept in
- * tasks-v1.json and, from step 12 (S12-R5), tasks-v2.json): the union of forbiddenOf over every set, each list sorted and without repeats
+ * tasks-v1.json and, from step 12 (S12-R5), tasks-v<k>.json; step 13 (S13-R1): and the reserve): the union of forbiddenOf over every set, each list sorted and without repeats
  */
 export function forbiddenUnion(sets: BenchTaskSet[]): Forbidden {
   const fs = sets.map(forbiddenOf);
@@ -181,8 +187,12 @@ function forbiddenPatterns(f: Forbidden): RegExp[] {
   // S12-R5: the check names first (whole, before a shorter pattern can split one), longest first, any case; any run of white space
   // between their words (a tree file is not normalized)
   const whole = f.names.map((n) => normalize(n).trim()).filter((n) => n !== '');
-  // a valued name `data-x="v"` forbids the bare attribute `data-x` too (`data-x='v'`, `data-x={…}`, "a data-x attribute")
-  const bare = whole.flatMap((n) => /^(data-[a-z0-9-]+)=/i.exec(n)?.[1] ?? []);
+  // a valued name `data-x="v"` forbids the bare attribute `data-x` too (`data-x='v'`, `data-x={…}`, "a data-x attribute"); S13-R1: not
+  // for a generic attribute (GENERIC_DATA_ATTRS: the product and its scripts use it): that valued name stays forbidden whole
+  const bare = whole.flatMap((n) => {
+    const a = /^(data-[a-z0-9-]+)=/i.exec(n)?.[1];
+    return a !== undefined && !(GENERIC_DATA_ATTRS as readonly string[]).includes(a.toLowerCase()) ? [a] : [];
+  });
   const checkNames = [...new Set([...whole, ...bare])].sort((a, b) => b.length - a.length);
   for (const n of checkNames) out.push(new RegExp(`(?<![A-Za-z0-9_-])${n.split(' ').map(esc).join('\\s+')}(?![A-Za-z0-9_-])`, 'gi'));
   const names = new Set<string>();
@@ -666,40 +676,48 @@ async function courtesySkip(fx: RunnerEffects, h: HistoryEntry[], now: number, t
 }
 
 /**
- * final review F4: the population tick's fail-closed reason (a fixed text: no file content, no task); step 12 (S12-R5): a v3 set needs
- * tasks-v2.json and tasks-v1.json, a v2 set tasks-v1.json
+ * final review F4: the population tick's fail-closed reason (a fixed text: no file content, no task); step 13 (S13-R4): the task set's
+ * version is not supported (2, 3 or 4), or an older task set file (tasks-v1.json, tasks-v<k>.json) or the reserve is missing or unusable
  */
-export const TASK_SET_SKIP_REASON = 'the task set is not v2 or v3, or an older task set file is missing';
+export const TASK_SET_SKIP_REASON = 'the task set version is not supported, or an older task set file or the reserve is missing';
 
-/**
- * S12-R5: a cycle's reasons when a task set file cannot be used: fixed texts (a parse error can quote a task id, a check name or the
- * file's content, never a reason's)
- */
 // a re-export (a live binding: bench.ts may finish loading after this module through the import cycle)
 export { TASK_SET_UNUSABLE as TASK_SET_UNUSABLE_REASON } from './bench.ts';
-export const V1_UNUSABLE_REASON = 'no usable v1 task set (tasks-v1.json cannot be read or parsed)';
-export const V2_UNUSABLE_REASON = 'no usable v2 task set (tasks-v2.json cannot be read or parsed)';
-/** S12-R5: a v3 set's cycle when an old file is missing, or holds another version than its own (tasks-v2.json 2, tasks-v1.json 1) */
-export const V3_OLD_SETS_REASON = 'the task set is v3 and an older task set file is missing or not of its version';
+/**
+ * S13-R4: a cycle's reason when an older task set file or the reserve cannot be used (missing, torn, or of another version than its
+ * own): one fixed text (a parse error can quote a task id, a check name or the file's content, never a reason's)
+ */
+export const OLD_SETS_REASON = 'an older task set file or the reserve is missing or not of its version';
+
+/** S13-R4: the old task set versions a set of version n needs: tasks-v1.json (no version written) and tasks-v<k>.json for k = 2 .. n - 1 */
+export function requiredOldVersions(n: number): number[] {
+  return Array.from({ length: Math.max(0, n - 1) }, (_, i) => i + 1);
+}
 
 /**
- * S12-R5: whether the old task set files the current set needs are there and usable (parsed): v3: tasks-v2.json (version 2) and
- * tasks-v1.json (version 1: none written); v2: tasks-v1.json, as in step 7. tasks-v2.json is read only for a v3 set. Any read or parse
- * failure answers false (never thrown: its text can quote the file)
+ * S13-R1, S13-R4: the old sets a set of version 3 or more needs, each present and parsing with its own version (tasks-v1.json: none
+ * written; tasks-v<k>.json: k), and the reserve: present, it must parse with version 3; absent, it fails closed from version 4. A set
+ * below version 3 needs tasks-v1.json only (step 7: the reserve is not read). Never throws (a read or parse error can quote the file).
  */
-async function oldSetsUsable(fx: RunnerEffects, set: BenchTaskSet): Promise<boolean> {
-  if (set.version !== 2 && set.version !== 3) return false;
+export async function loadOldSets(fx: RunnerEffects, set: BenchTaskSet): Promise<{ ok: true; old: BenchTaskSet[]; reserve: BenchTaskSet | null } | { ok: false }> {
+  const n = set.version;
+  if (n !== 2 && n !== 3 && n !== 4) return { ok: false };
   try {
-    if (set.version === 3) {
-      const raw2 = await fx.benchTasksV2();
-      if (raw2 === null || raw2 === undefined || parseTaskSet(raw2).version !== 2) return false;
+    const old: BenchTaskSet[] = [];
+    for (const k of requiredOldVersions(n)) {
+      const raw = await fx.benchTasksOld(k);
+      if (raw === null || raw === undefined) return { ok: false };
+      const parsed = parseTaskSet(raw);
+      if (parsed.version !== (k === 1 ? undefined : k)) return { ok: false };
+      old.push(parsed);
     }
-    const raw1 = await fx.benchTasksV1();
-    if (raw1 === null || raw1 === undefined) return false;
-    const v1 = parseTaskSet(raw1);
-    return set.version !== 3 || v1.version === undefined;
+    if (n < 3) return { ok: true, old, reserve: null };
+    const rawR = await fx.benchReserve();
+    if (rawR === null || rawR === undefined) return n >= 4 ? { ok: false } : { ok: true, old, reserve: null };
+    const reserve = parseTaskSet(rawR);
+    return reserve.version === 3 ? { ok: true, old, reserve } : { ok: false };
   } catch {
-    return false;
+    return { ok: false };
   }
 }
 
@@ -752,9 +770,9 @@ async function populationTick(fx: RunnerEffects, st: DbSettings, perDay: number 
       return null;
     }
     // final review F4: fail closed: the population runs only on the rebuilt v2 set with the v1 set kept beside it (S7-R9, S7-R14),
-    // or (step 12, S12-R5) on the v3 set with the v2 and v1 sets kept beside it; otherwise no one-off, no pre-join and no cycle: one
+    // or (step 12, S12-R5; step 13, S13-R4) on a v3 or v4 set with every older set kept beside it (and, on v4, the reserve); otherwise no one-off, no pre-join and no cycle: one
     // `skipped` line per UTC day
-    if (!(await oldSetsUsable(fx, set))) return await failClosed(fx, h, now, TASK_SET_SKIP_REASON);
+    if (!(await loadOldSets(fx, set)).ok) return await failClosed(fx, h, now, TASK_SET_SKIP_REASON);
     // ruling 3: the active is always in the pool: checked at this process's first tick and after every rollback (the config's
     // lastRollbackAt changes), before the one-off step (a rowless active would reopen it) and before the cooling-off (at once)
     key = `${set.benchBase}|${String((st as Partial<DbSettings>).lastRollbackAt ?? '')}`;
@@ -905,26 +923,27 @@ async function runCycle(fx: RunnerEffects, o: { dryRun: boolean; population?: bo
     // ---- the task set: what must never reach the proposer, and the bench base ----
     let set: BenchTaskSet;
     try { set = parseTaskSet(await fx.benchTasks()); } catch { return await end('error', TASK_SET_UNUSABLE); }
-    // step 7 (S7-R9): the v1 task set (tasks-v1.json) stays out of the proposer's sight too; a file that is there and unusable fails closed
-    let v1: BenchTaskSet | null = null;
-    try {
-      const raw = await fx.benchTasksV1();
-      if (raw !== null && raw !== undefined) v1 = parseTaskSet(raw);
-    } catch { return await end('error', V1_UNUSABLE_REASON); }
-    // step 12 (S12-R5): a v3 set keeps the v2 set (tasks-v2.json) out of the proposer's sight too; on a v3 set a missing or unusable
-    // old file, or one of another version, fails closed (a v2 set reads no tasks-v2.json: the step 7 cycle is unchanged)
-    let v2: BenchTaskSet | null = null;
-    if (set.version === 3) {
+    // step 7 (S7-R9), step 13 (S13-R1, S13-R4): the old task sets and the reserve stay out of the proposer's sight too. A set of version 3
+    // or more needs every older set (tasks-v1.json .. tasks-v<n-1>.json) and the reserve (loadOldSets: a missing or unusable file fails
+    // closed with one fixed reason); a v2 set (step 7) reads tasks-v1.json when it is there, and one that is there and unusable fails closed
+    let old: BenchTaskSet[] = [];
+    let reserve: BenchTaskSet | null = null;
+    if (set.version !== undefined && set.version >= 3) {
+      const l = await loadOldSets(fx, set);
+      if (!l.ok) return await end('error', OLD_SETS_REASON);
+      old = l.old;
+      reserve = l.reserve;
+    } else {
       try {
-        const raw = await fx.benchTasksV2();
-        if (raw !== null && raw !== undefined) v2 = parseTaskSet(raw);
-      } catch { return await end('error', V2_UNUSABLE_REASON); }
-      if (!v2 || !v1 || v2.version !== 2 || v1.version !== undefined) return await end('error', V3_OLD_SETS_REASON);
+        const raw = await fx.benchTasksOld(1);
+        if (raw !== null && raw !== undefined) old = [parseTaskSet(raw)];
+      } catch { return await end('error', OLD_SETS_REASON); }
     }
     // S7-R9: the evidence starts at the v1 set's build time when that set exists (it excludes the missions of every set)
+    const v1: BenchTaskSet | null = old[0] ?? null;
     const since = Date.parse((v1 ?? set).built);
     if (!Number.isFinite(since)) return await end('error', 'the task set has no build time (built): the evidence cannot be limited to missions after it');
-    const forbidden = forbiddenUnion([set, ...(v2 ? [v2] : []), ...(v1 ? [v1] : [])]);
+    const forbidden = forbiddenUnion([set, ...old, ...(reserve ? [reserve] : [])]);
     // ---- the active strategy (the DB's: a fallback is no parent) ----
     let activeRaw: Strategy | null;
     try { activeRaw = await fx.missions.strategyActive(); } catch (e) { return await end('error', `the active strategy cannot be read (${msg(e).slice(0, 200)})`); }

@@ -388,9 +388,8 @@ function fakeRunner(plan: Plan = {}) {
     // step 7 (S7-R14; final review F4): the rebuilt v2 set, and a tasks-v1.json beside it (here the same tasks, so the forbidden names and
     // the evidence start do not move); the step 4 path ignores both, the population path needs both (it fails closed without)
     async benchTasks() { return { benchBase: BASE, built: '2026-11-29T00:00:00Z', tasks: plan.benchTasks ?? [], skipped: [], dropTests: [], version: 2 }; },
-    async benchTasksV1() { return { benchBase: BASE, built: '2026-11-29T00:00:00Z', tasks: plan.benchTasks ?? [], skipped: [], dropTests: [] }; },
-    // step 12 (S12-R5): no tasks-v2.json (tasks.json is v2 here: the v2 + v1 path never reads it)
-    async benchTasksV2() { return null; },
+    // step 13 (S13-R4): tasks-v1.json only (tasks.json is v2 here: the v2 + v1 path never reads another old set)
+    async benchTasksOld(k: number) { return k === 1 ? { benchBase: BASE, built: '2026-11-29T00:00:00Z', tasks: plan.benchTasks ?? [], skipped: [], dropTests: [] } : null; },
     // step 13 (S13-R2): no reserve file in this test
     async benchReserve() { return null; },
     async benchPrepare(o) { attemptNow = 1; return { changeDir: `/bench/${o.run}/${o.task}`, sha: shaOf(7) }; },

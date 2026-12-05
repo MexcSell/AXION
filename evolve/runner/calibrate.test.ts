@@ -122,17 +122,18 @@ test('parseCalibration refuses task ids and bad shapes', () => {
   assert.throws(() => parseCalibration(null));
 });
 
-test('the calibration is for the current task set (S8-R8, S12-R7: the v2 base\'s rates until v3 data exists)', () => {
+test('the calibration is for the current task set or the previous one (S8-R8, S13-R4: tasks-v<n-1>.json until the new set\'s runs exist)', () => {
   type TaskSet = { version: number; benchBase: string; tasks: { split: string }[] };
   const read = (name: string): TaskSet => JSON.parse(readFileSync(new URL(`../bench/${name}`, import.meta.url), 'utf8')) as TaskSet;
   const tasks = read('tasks.json');
-  const v2 = new URL('../bench/tasks-v2.json', import.meta.url);
-  // tasks.json is v3 once tasks-v2.json exists: the file keeps the v2 base until the controller rewrites it from B12's runs
-  const bases = existsSync(v2) ? [tasks.benchBase, read('tasks-v2.json').benchBase] : [tasks.benchBase];
-  assert.ok(bases.includes(cal().benchBase), `${cal().benchBase} is none of ${bases.join(', ')}`);
-  // S12-R10: the holdout follows the v3 set (8); today's v2 tasks.json still has its 6
-  if (existsSync(v2)) assert.equal(CALIBRATION_HOLDOUT_TASKS, tasks.tasks.filter((t) => t.split === 'holdout').length);
-  else assert.deepEqual([tasks.version, tasks.tasks.filter((t) => t.split === 'holdout').length], [2, 6]);
+  // the previous set of a set of version n is tasks-v<n-1>.json (S13-R4); a v2 set has none (its v1 set predates the calibration)
+  const prevFile = `tasks-v${tasks.version - 1}.json`;
+  const prev = tasks.version >= 3 && existsSync(new URL(`../bench/${prevFile}`, import.meta.url)) ? read(prevFile) : null;
+  const candidates = [tasks, ...(prev ? [prev] : [])];
+  const mine = candidates.find((t) => t.benchBase === cal().benchBase);
+  assert.ok(mine, `${cal().benchBase} is none of ${candidates.map((t) => t.benchBase).join(', ')}`);
+  // S12-R10: the holdout follows the set the calibration is of (8 on v3, which the rates came from)
+  assert.equal(CALIBRATION_HOLDOUT_TASKS, mine.tasks.filter((t) => t.split === 'holdout').length);
 });
 
 test('childRates', () => {

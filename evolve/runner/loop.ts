@@ -361,10 +361,8 @@ export type ReplayResult = { ok: true; sha: string; heldPatchId: string; replaye
 
 /** Step 4: the bench's host effects are in BenchEffects (Task 5, bench.ts), the proposer's in SelfImproveEffects (Task 6, selfimprove.ts). */
 export interface RunnerEffects extends BenchEffects, SelfImproveEffects {
-  /** step 7 (S7-R9): evolve/bench/tasks-v1.json of the runner's own installed copy, parsed JSON; null when the file is missing */
-  benchTasksV1(): Promise<unknown | null>;
-  /** step 12 (S12-R5): evolve/bench/tasks-v2.json of the runner's own installed copy, parsed JSON; null when the file is missing */
-  benchTasksV2(): Promise<unknown | null>;
+  /** step 13 (S13-R4): evolve/bench/tasks-v<k>.json (k >= 1; tasks-v1.json has no version) of the runner's own installed copy, parsed JSON; null when the file is missing */
+  benchTasksOld(k: number): Promise<unknown | null>;
   missions: MissionCli;
   /** the values of secrets/*.env (≥ 12 characters), read now; empty = refuse to work */
   secrets(): Promise<string[]>;

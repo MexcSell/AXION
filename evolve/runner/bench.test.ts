@@ -94,8 +94,7 @@ function fakeBench(plan: Plan = {}) {
   const fx = {
     missions,
     async secrets() { return [SECRET]; },
-    async benchTasksV1() { return null; },
-    async benchTasksV2() { return null; },
+    async benchTasksOld() { return null; },
     async benchReserve() {
       if (plan.reserveRaw) return plan.reserveRaw();
       return plan.reserve ? { benchBase: RBASE, built: 'r', tasks: plan.reserve, skipped: [], dropTests: ['web/scripts/api-rskipped.mjs'], version: 3 } : null;
@@ -602,15 +601,19 @@ test('step 12 (S12-R1): the bench engineer\'s mission text carries the names lin
   assert.ok(!JSON.stringify(f.history).includes('data-a') && !JSON.stringify(f.history).includes('Feed not synced'));
 });
 
-test('step 12 (S12-R5): benchTasksV2 reads tasks-v2.json (parsed) and answers null when the file is missing; a torn file throws', async () => {
-  const root = mkdtempSync(join(tmpdir(), 'axion-t12-v2-'));
+test('step 13 (S13-R4): benchTasksOld(k) reads tasks-v<k>.json (parsed) through benchOldFile and answers null when the file is missing; a torn file throws', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'axion-t13-old-'));
   const proc: Proc = async () => ({ code: 0, stdout: '', stderr: '', truncated: false });
-  const mk = (file: string) => testEffects({ paths: runnerPaths({ AXION_GUARD_ROOT: root }), proc, log: () => {}, uidGid: '999:999', workerIds: '64999:64998', benchTasksV2File: file });
-  assert.equal(await mk(join(root, 'missing.json')).benchTasksV2(), null);
-  writeFileSync(join(root, 'v2.json'), JSON.stringify({ benchBase: 'a'.repeat(40), version: 2, tasks: [] }));
-  assert.deepEqual(await mk(join(root, 'v2.json')).benchTasksV2(), { benchBase: 'a'.repeat(40), version: 2, tasks: [] });
+  const mk = (file: (k: number) => string) => testEffects({ paths: runnerPaths({ AXION_GUARD_ROOT: root }), proc, log: () => {}, uidGid: '999:999', workerIds: '64999:64998', benchOldFile: file });
+  assert.equal(await mk((k) => join(root, `missing-${k}.json`)).benchTasksOld(3), null);
+  writeFileSync(join(root, 'v3.json'), JSON.stringify({ benchBase: 'a'.repeat(40), version: 3, tasks: [] }));
+  const seen: number[] = [];
+  assert.deepEqual(await mk((k) => { seen.push(k); return join(root, 'v3.json'); }).benchTasksOld(3), { benchBase: 'a'.repeat(40), version: 3, tasks: [] });
+  assert.deepEqual(seen, [3]);
   writeFileSync(join(root, 'torn.json'), '{"benchBase');
-  await assert.rejects(() => mk(join(root, 'torn.json')).benchTasksV2());
+  await assert.rejects(() => mk(() => join(root, 'torn.json')).benchTasksOld(2));
+  // only a plain version number names a file
+  for (const k of [0, -1, 1.5, 100, Number.NaN]) await assert.rejects(() => mk((x) => join(root, `v${x}.json`)).benchTasksOld(k), /invalid old task set version/, String(k));
 });
 
 // ---- the real effects (git in a temporary root; no Docker) ----
@@ -822,18 +825,13 @@ test('axion-evolve bench: usage, the runner lock (exit 4), an unknown version (e
   assert.equal(await main(['bench', '--strategy', '2'], deps), 4);
 });
 
-test('step 7: benchTasksV1 reads tasks-v1.json (parsed) and answers null when the file is missing; a torn file throws', async () => {
+test('step 7 (S13-R4): the shipped copies next to the runner: benchTasksOld(1) is the step 4 set, benchTasksOld(2) the step 7 set', async () => {
   const root = mkdtempSync(join(tmpdir(), 'axion-t7t-v1-'));
   const proc: Proc = async () => ({ code: 0, stdout: '', stderr: '', truncated: false });
-  const mk = (file: string) => testEffects({ paths: runnerPaths({ AXION_GUARD_ROOT: root }), proc, log: () => {}, uidGid: '999:999', workerIds: '64999:64998', benchTasksV1File: file });
-  assert.equal(await mk(join(root, 'missing.json')).benchTasksV1(), null);
-  writeFileSync(join(root, 'v1.json'), JSON.stringify({ benchBase: 'a'.repeat(40), tasks: [] }));
-  assert.deepEqual(await mk(join(root, 'v1.json')).benchTasksV1(), { benchBase: 'a'.repeat(40), tasks: [] });
-  writeFileSync(join(root, 'torn.json'), '{"benchBase');
-  await assert.rejects(() => mk(join(root, 'torn.json')).benchTasksV1());
-  // the shipped copy next to the runner is the step 4 set
-  const shipped = await testEffects({ paths: runnerPaths({ AXION_GUARD_ROOT: root }), proc, log: () => {}, uidGid: '999:999', workerIds: '64999:64998' }).benchTasksV1();
-  assert.equal(parseTaskSet(shipped).benchBase, '0f0c0de3a9933e0f4743e05b47d778c4125073f9');
+  const fx = testEffects({ paths: runnerPaths({ AXION_GUARD_ROOT: root }), proc, log: () => {}, uidGid: '999:999', workerIds: '64999:64998' });
+  assert.equal(parseTaskSet(await fx.benchTasksOld(1)).benchBase, '0f0c0de3a9933e0f4743e05b47d778c4125073f9');
+  assert.equal(parseTaskSet(await fx.benchTasksOld(2)).version, 2);
+  assert.equal(await fx.benchTasksOld(9), null);
 });
 
 // ---- step 7 (Task 4a): purposes aa and seed, racing ----

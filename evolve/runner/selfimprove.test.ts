@@ -81,10 +81,18 @@ type Plan = {
   v1?: unknown;
   /** step 12 (S12-R5): tasks-v2.json's content (null or absent: the file is missing, as in today's repo) */
   v2?: unknown;
-  /** step 12 (fix round 1): benchTasksV2 throws this (a torn tasks-v2.json: the loader's JSON.parse error) */
+  /** step 12 (fix round 1): benchTasksOld(2) throws this (a torn tasks-v2.json: the loader's JSON.parse error) */
   v2Throws?: string;
   /** step 12 (S12-R5): tasks.json is `version: 3` (on any image) */
   v3?: boolean;
+  /** step 13 (S13-R1): tasks.json is `version: 4` (or 3); wins over v3 */
+  setVersion?: 3 | 4;
+  /** step 13 (S13-R1): tasks-v<k>.json for k >= 3 (absent or null: the file is missing) */
+  old?: Record<number, unknown>;
+  /** step 13 (S13-R1): reserve.json's content (null or absent: missing) */
+  reserve?: unknown;
+  /** step 13 (S13-R1): benchReserve throws this (a torn reserve.json) */
+  reserveThrows?: string;
   /** step 7 (final review F4): a population image's files: tasks.json is `version: 2` and tasks-v1.json exists (by default the same
    * tasks, so nothing a test pins moves); popTick and popFake set it */
   popImage?: boolean;
@@ -285,10 +293,14 @@ function fake(plan: Plan = {}) {
   const fx = {
     missions,
     async secrets() { return [SECRET]; },
-    async benchTasks() { return { ...SET(tasks), built: plan.built ?? BUILT, ...(plan.v3 ? { version: 3 } : popImage ? { version: 2 } : {}) }; },
-    async benchTasksV2() { v2Reads++; if (plan.v2Throws !== undefined) throw new Error(plan.v2Throws); return plan.v2 ?? null; },
-    async benchTasksV1() { return 'v1' in plan ? plan.v1 ?? null : popImage ? { ...SET(tasks), built: plan.built ?? BUILT } : null; },
-    async benchReserve() { return null; },
+    async benchTasks() { return { ...SET(tasks), built: plan.built ?? BUILT, ...(plan.setVersion ? { version: plan.setVersion } : plan.v3 ? { version: 3 } : popImage ? { version: 2 } : {}) }; },
+    // step 13 (S13-R1): the old sets by number: 1 = tasks-v1.json, 2 = tasks-v2.json (counted), k >= 3 = plan.old[k]
+    async benchTasksOld(k: number) {
+      if (k === 1) return 'v1' in plan ? plan.v1 ?? null : popImage ? { ...SET(tasks), built: plan.built ?? BUILT } : null;
+      if (k === 2) { v2Reads++; if (plan.v2Throws !== undefined) throw new Error(plan.v2Throws); return plan.v2 ?? null; }
+      return plan.old?.[k] ?? null;
+    },
+    async benchReserve() { if (plan.reserveThrows !== undefined) throw new Error(plan.reserveThrows); return plan.reserve ?? null; },
     stopping: () => false,
     async paused() { return plan.paused?.() ?? null; },
     async approveWaiting() { return null; },
@@ -878,7 +890,7 @@ test('S7-R9: the cycle forbids the union of the v2 and the v1 task set; a v1 fil
   await tick(g);
   assert.deepEqual(g.treeForbidden, [], 'no proposer tree');
   // step 12 (fix round 1): a fixed reason, never the parse error's text
-  assert.deepEqual(cycleLines(g.history).filter((e) => e.outcome === 'error').map((e) => e.reason), ['no usable v1 task set (tasks-v1.json cannot be read or parsed)']);
+  assert.deepEqual(cycleLines(g.history).filter((e) => e.outcome === 'error').map((e) => e.reason), ['an older task set file or the reserve is missing or not of its version']);
 });
 
 test('F3: a cycle past its 3 h wall-time limit ends stopped with no decision: before the next bench task, before the train check\'s decision and before the decision', async () => {
@@ -2117,7 +2129,7 @@ test('step 7 (final review F1): self-improve --now exits 1 when nothing ran: the
 });
 
 test('step 7 (final review F4): on a population image a task set that is not v2, or no tasks-v1.json, fails closed: no one-off, no cycle, one skipped line a day; the step 4 path is unchanged', async () => {
-  const REASON = 'the task set is not v2 or v3, or an older task set file is missing';
+  const REASON = 'the task set version is not supported, or an older task set file or the reserve is missing';
   const notV2 = (f: ReturnType<typeof fake>) => { (f.fx as unknown as { benchTasks: () => Promise<unknown> }).benchTasks = async () => SET(); return f; };
   for (const [name, make] of [['tasks.json is not v2', () => notV2(fake({ active: V2, list: LIST }))], ['tasks-v1.json is missing', () => fake({ active: V2, list: LIST, v1: null })]] as const) {
     const f = make();
@@ -2136,7 +2148,7 @@ test('step 7 (final review F4): on a population image a task set that is not v2,
   // self-improve --now: nothing ran → exit 1
   const n = await nowOf(fake({ active: V2, list: LIST, v1: null }));
   assert.equal(n.code, 1);
-  assert.match(n.err.at(-1)!, /nothing ran: the task set is not v2 or v3, or an older task set file is missing/);
+  assert.match(n.err.at(-1)!, /nothing ran: the task set version is not supported, or an older task set file or the reserve is missing/);
   // the step 4 path (an older image): no version, no tasks-v1.json → its cycle runs as before
   const s4 = fake();
   assert.equal((await tick(s4))?.outcome, 'promoted');
@@ -2197,7 +2209,7 @@ test('S12-R5 (final fix wave I1): a valued check name data-x="v" forbids the bar
 });
 
 test('S12-R5: a population tick on tasks.json v3 with tasks-v1.json and tasks-v2.json runs; an old file missing, torn, unusable or of another version fails closed (nothing else runs, no parse error text); v2 + v1 reads no tasks-v2.json', async () => {
-  const REASON = 'the task set is not v2 or v3, or an older task set file is missing';
+  const REASON = 'the task set version is not supported, or an older task set file or the reserve is missing';
   const ran = fake({ active: V2, list: LIST, v3: true, v2: V2_SET(), v1: V1_SET() });
   assert.deepEqual(await popTick(ran), { kind: 'self-improve', outcome: 'one-off', oneOff: 'ran' });
   assert.ok(ran.benchStarts.length > 0 && ran.v2Reads() > 0);
@@ -2254,9 +2266,9 @@ test('S12-R5: a cycle on v3 forbids the union of v3, v2 and v1, and its evidence
   assert.deepEqual(f.evidenceQueries.map((q) => (q as { since: string }).since), ['2026-11-20T00:00:00.000Z']);
   // an unusable or torn old file, or one of another version: a fixed reason, never the parse error (it can quote a task id, a check
   // name or the file's content)
-  const V2_BAD = 'no usable v2 task set (tasks-v2.json cannot be read or parsed)';
-  const V1_BAD = 'no usable v1 task set (tasks-v1.json cannot be read or parsed)';
-  const OLD = 'the task set is v3 and an older task set file is missing or not of its version';
+  const OLD = 'an older task set file or the reserve is missing or not of its version';
+  const V2_BAD = OLD;
+  const V1_BAD = OLD;
   const bad = { benchBase: BASE, version: 2, tasks: [{ id: 't300', missions: ['M-300'] }] };
   const cases: [string, Plan, string][] = [
     ['v2 missing', { v2: null, v1 }, OLD],
@@ -2286,6 +2298,159 @@ test('S12-R5: a cycle on v3 forbids the union of v3, v2 and v1, and its evidence
   await tick(h);
   assert.equal(h.v2Reads(), 0);
   assert.deepEqual(h.treeForbidden, [forbiddenUnion([SET(), v1])]);
+});
+
+// ---- step 13 (S13-R1, S13-R4): old sets for any version, the reserve forbidden, generic data attributes ----
+
+const SKIP13 = 'the task set version is not supported, or an older task set file or the reserve is missing';
+const OLD13 = 'an older task set file or the reserve is missing or not of its version';
+const V3_OLD = (): BenchTaskSet => ({ ...SET([task('t333', 'train', 'web/scripts/api-v3-old.mjs')]), version: 3, benchBase: 'c'.repeat(40) });
+/** a synthetic reserve (version 3): its own base, task id, mission, judge path and a distinctive check name */
+const RESERVE13 = (): BenchTaskSet => ({ ...SET([{ ...task('t501', 'train', 'web/scripts/api-reserve-one.mjs'), checkNames: ['Reserve only phrase', 'data-rsv-zq="on"'] }]), version: 3, benchBase: 'e'.repeat(40) });
+
+test('S13-R4: the constants and requiredOldVersions (2 -> [1], 3 -> [1, 2], 4 -> [1, 2, 3])', () => {
+  assert.deepEqual(SI.requiredOldVersions(2), [1]);
+  assert.deepEqual(SI.requiredOldVersions(3), [1, 2]);
+  assert.deepEqual(SI.requiredOldVersions(4), [1, 2, 3]);
+  assert.equal(SI.OLD_SETS_REASON, OLD13);
+  assert.equal(SI.TASK_SET_SKIP_REASON, SKIP13);
+  assert.deepEqual([...SI.GENERIC_DATA_ATTRS], ['data-testid', 'data-stale']);
+  for (const gone of ['V1_UNUSABLE_REASON', 'V2_UNUSABLE_REASON', 'V3_OLD_SETS_REASON']) assert.ok(!(gone in SI), `${gone} is gone`);
+});
+
+test('S13-R4: loadOldSets reads the old sets by version and the reserve; it never throws', async () => {
+  const v3set: BenchTaskSet = { ...SET(), version: 3 };
+  const v4set: BenchTaskSet = { ...SET(), version: 4 };
+  const good = fake({ setVersion: 4, v1: V1_SET(), v2: V2_SET(), old: { 3: V3_OLD() }, reserve: RESERVE13() });
+  const r = await SI.loadOldSets(good.fx, v4set);
+  assert.ok(r.ok);
+  if (r.ok) {
+    assert.deepEqual(r.old.map((x) => x.version), [undefined, 2, 3]);
+    assert.equal(r.reserve?.benchBase, 'e'.repeat(40));
+  }
+  // a v3 set: the reserve is optional
+  const noRes = await SI.loadOldSets(fake({ v1: V1_SET(), v2: V2_SET() }).fx, v3set);
+  assert.ok(noRes.ok && noRes.reserve === null && noRes.old.length === 2);
+  // a v4 set: the reserve is required; every file must be of its own version
+  for (const [name, plan, set] of [
+    ['no reserve on v4', { v1: V1_SET(), v2: V2_SET(), old: { 3: V3_OLD() } }, v4set],
+    ['no v3 file on v4', { v1: V1_SET(), v2: V2_SET(), reserve: RESERVE13() }, v4set],
+    ['v3 file of version 2', { v1: V1_SET(), v2: V2_SET(), old: { 3: V2_SET() }, reserve: RESERVE13() }, v4set],
+    ['v1 file with a version', { v1: V2_SET(), v2: V2_SET(), reserve: RESERVE13() }, v3set],
+    ['reserve of version 2', { v1: V1_SET(), v2: V2_SET(), reserve: V2_SET() }, v3set],
+    ['reserve without a version', { v1: V1_SET(), v2: V2_SET(), reserve: SET() }, v3set],
+    ['torn reserve', { v1: V1_SET(), v2: V2_SET(), reserveThrows: 'Unexpected token t501 in JSON' }, v3set],
+    ['torn v2', { v1: V1_SET(), v2Throws: 'Unexpected token t300 in JSON' }, v3set],
+  ] as [string, Plan, BenchTaskSet][]) {
+    const x = await SI.loadOldSets(fake(plan).fx, set);
+    assert.deepEqual(x, { ok: false }, name);
+  }
+});
+
+test('S13-R4: the population tick on a v4 set: tasks-v3 missing, a torn or unusable reserve, or no reserve -> skipped with the fixed reason; v3 with no reserve runs', async () => {
+  const full: Plan = { active: V2, list: LIST, setVersion: 4, v1: V1_SET(), v2: V2_SET(), old: { 3: V3_OLD() }, reserve: RESERVE13() };
+  const ran = fake(full);
+  assert.deepEqual(await popTick(ran), { kind: 'self-improve', outcome: 'one-off', oneOff: 'ran' });
+  const TORN = 'Unexpected token \'d\', "{"tasks": data-rsv-zq t501}" is not valid JSON';
+  const cases: [string, Plan][] = [
+    ['tasks-v3 missing', { ...full, old: {} }],
+    ['tasks-v3 of another version', { ...full, old: { 3: V2_SET() } }],
+    ['torn reserve', { ...full, reserve: undefined, reserveThrows: TORN }],
+    ['unusable reserve', { ...full, reserve: { benchBase: 'nope' } }],
+    ['reserve of version 2', { ...full, reserve: V2_SET() }],
+    ['no reserve on v4', { ...full, reserve: null }],
+  ];
+  for (const [name, o] of cases) {
+    const f = fake(o);
+    assert.deepEqual(await popTick(f), { kind: 'self-improve', outcome: 'skipped', reason: SKIP13 }, name);
+    assert.deepEqual(f.benchStarts, [], name);
+    assert.ok(!f.calls.some((c) => c === 'propose' || c.startsWith('bench') || c.startsWith('population') || c === 'strategyActive'), `${name}: ${f.calls.join(',')}`);
+    const out = JSON.stringify([f.logs, f.history]);
+    for (const x of ['t501', 't333', 'data-rsv-zq', 'not valid JSON', 'checkNames']) assert.ok(!out.includes(x), `${name}: ${x} in a log or line`);
+  }
+  // a v3 set: no reserve file is no skip; a present but torn one is
+  const v3 = fake({ active: V2, list: LIST, v3: true, v2: V2_SET(), v1: V1_SET() });
+  assert.deepEqual(await popTick(v3), { kind: 'self-improve', outcome: 'one-off', oneOff: 'ran' });
+  const v3torn = fake({ active: V2, list: LIST, v3: true, v2: V2_SET(), v1: V1_SET(), reserveThrows: TORN });
+  assert.deepEqual(await popTick(v3torn), { kind: 'self-improve', outcome: 'skipped', reason: SKIP13 });
+  // a version 4 set needs tasks-v2.json and tasks-v1.json too
+  const noV2 = fake({ ...full, v2: null });
+  assert.deepEqual(await popTick(noV2), { kind: 'self-improve', outcome: 'skipped', reason: SKIP13 });
+});
+
+test('S13-R1: a cycle on v3 with a reserve forbids the reserve too: the evidence is scrubbed of its check name, its task id is refused by the pre-screen', async () => {
+  const v1 = { ...V1_SET(), built: '2026-11-20T00:00:00.000Z' };
+  const res = RESERVE13();
+  const evidence = [evid('M-190', '2026-11-29T08:00:00.000Z', { title: 'Fix the banner', feedback: [{ by: 'tester-01', text: 'The page said Reserve only phrase and set data-rsv-zq="on" for t501.' }] })];
+  const f = fake({ tasks: V3_TASKS, v3: true, v2: V2_SET(), v1, reserve: res, evidence });
+  await tick(f);
+  assert.deepEqual(f.treeForbidden, [forbiddenUnion([{ ...SET(V3_TASKS), version: 3 }, V2_SET(), v1, res])]);
+  const prompt = f.proposeInputs[0].prompt;
+  for (const x of ['Reserve only phrase', 'data-rsv-zq', 't501']) assert.ok(!prompt.includes(x), `${x} reached the proposer`);
+  assert.ok(prompt.includes('[task]'));
+  // the pre-screen: a guidance naming the reserve's task id is screened out, no model screen, no bench
+  const g = fake({ tasks: V3_TASKS, v3: true, v2: V2_SET(), v1, reserve: res, proposal: () => ok(proposalText('Start from t501 when the list is empty, and read the callers first.')) });
+  assert.deepEqual(await tick(g), { kind: 'self-improve', outcome: 'screened_out', version: 2 });
+  assert.ok(!g.calls.includes('judge') && !g.calls.some((c) => c.startsWith('bench')));
+  assert.match(g.decides[0].reason, /^screened out: /);
+  // without the reserve file (v3) the id is no task name
+  const h = fake({ tasks: V3_TASKS, v3: true, v2: V2_SET(), v1, proposal: () => ok(proposalText('Start from t501 when the list is empty, and read the callers first.')) });
+  assert.notEqual((await tick(h))?.outcome, 'screened_out');
+  // a torn reserve ends the cycle with the fixed reason; a v4 set without a reserve too
+  const torn = fake({ tasks: V3_TASKS, v3: true, v2: V2_SET(), v1, reserveThrows: 'Unexpected token t501 in JSON' });
+  await tick(torn);
+  assert.deepEqual(torn.treeForbidden, []);
+  assert.deepEqual(cycleLines(torn.history).filter((e) => e.outcome === 'error').map((e) => e.reason), [OLD13]);
+  assert.ok(!JSON.stringify([torn.logs, torn.history]).includes('t501'));
+  const v4 = fake({ tasks: V3_TASKS, setVersion: 4, v2: V2_SET(), v1, old: { 3: V3_OLD() } });
+  await tick(v4);
+  assert.deepEqual(cycleLines(v4.history).filter((e) => e.outcome === 'error').map((e) => e.reason), [OLD13]);
+  // a v4 set with every file: the union holds all four sets and the reserve
+  const ok4 = fake({ tasks: V3_TASKS, setVersion: 4, v2: V2_SET(), v1, old: { 3: V3_OLD() }, reserve: res });
+  await tick(ok4);
+  assert.deepEqual(ok4.treeForbidden, [forbiddenUnion([{ ...SET(V3_TASKS), version: 4 }, v1, V2_SET(), V3_OLD(), res])]);
+});
+
+test('S13-R4: a v2 set keeps its optional v1 file; an unusable one ends the cycle with the fixed reason', async () => {
+  const v1 = { ...V1_SET(), built: '2026-11-20T00:00:00.000Z' };
+  const f = fake({ v1 });
+  await tick(f);
+  assert.deepEqual(f.treeForbidden, [forbiddenUnion([SET(), v1])]);
+  const bad = fake({ v1: { benchBase: 'nope' } });
+  await tick(bad);
+  assert.deepEqual(bad.treeForbidden, []);
+  assert.deepEqual(cycleLines(bad.history).filter((e) => e.outcome === 'error').map((e) => e.reason), [OLD13]);
+});
+
+test('S13-R1: a valued data-stale="x" forbids the whole name, not the bare data-stale (nor data-testid); a valued data-foo="x" still forbids data-foo', () => {
+  const mk = (names: string[]): BenchTaskSet => ({ ...SET([{ ...task('t601', 'train', 'web/scripts/api-valued-one.mjs'), checkNames: names }]), version: 3 });
+  const u = forbiddenUnion([mk(['data-stale="x"', 'data-testid="save-button"', 'data-foo="x"'])]);
+  assert.deepEqual(u.names, ['data-foo="x"', 'data-stale="x"', 'data-testid="save-button"']);
+  const scrub = scrubber(u);
+  assert.equal(scrub('<p data-stale="x"> and <p data-stale>'), '<p [task]> and <p data-stale>');
+  assert.equal(scrub('<b data-testid="save-button"> and <b data-testid="other">'), '<b [task]> and <b data-testid="other">');
+  assert.equal(namesTask('Keep the data-stale banner and a data-testid on the list.', u), false);
+  assert.equal(namesTask('Set data-stale="x" on it.', u), true);
+  assert.equal(namesTask('Set data-foo on it.', u), true);
+  assert.equal(scrub('<i data-foo={v}>'), '<i [task]={v}>');
+  // the constants are the only exceptions: another name next to them is still derived
+  assert.equal(namesTask('Use data-stalely here.', u), false);
+});
+
+test('S13-R4: on a v4 set the one-off seeds from tasks-v3\'s base pool; a v3 set still reads tasks-v2.json', async () => {
+  const V4 = (): BenchTaskSet => ({ ...SET(), version: 4 });
+  const OLD3 = { benchBase: 'c'.repeat(40), version: 3, tasks: [] };
+  const f = longFake({ setVersion: 4, old: { 3: OLD3 }, oldMembers: [OM(1, 9), OM(14, 7.5), OM(18, 7.5), OM(17, 7), OM(23, 8)] });
+  assert.deepEqual(await seededOrder(f, V4()), [23, 18, 14]);
+  assert.ok(f.calls.includes('populationList:cccc'), f.calls.join(','));
+  assert.ok(!f.calls.includes(`populationList:${OLD_BASE.slice(0, 4)}`), 'tasks-v2.json is not the previous set of a v4 set');
+  // tasks-v3 missing: today's rule, one fixed line
+  const g = longFake({ setVersion: 4, oldMembers: [OM(14, 9)] });
+  assert.deepEqual(await seededOrder(g, V4()), [23, 18, 14]);
+  assert.ok(g.logs.some((l) => /old base's pool/.test(l)));
+  const h = longFake({ oldMembers: [OM(14, 9), OM(17, 8), OM(18, 7)] });
+  await seededOrder(h, V3());
+  assert.ok(h.calls.includes(`populationList:${OLD_BASE.slice(0, 4)}`));
 });
 
 // ---- step 8 (Task 5): the fair score (the mean over a strategy's runs) and the sequential cycle (repeat runs on the informative tasks) ----

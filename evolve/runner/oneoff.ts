@@ -3,7 +3,7 @@
 //   the active's two A/A runs (train, purpose `aa`) → the promotion margin M = nextMargin(flips) (`bench-margin`, raise-only) →
 //   seeding (purpose `seed`): a train run of every version in `strategy-list` that is not a candidate and not the active, at most 3:
 //   the versions that were ever active first (v1 always), then the refused ones, newest first within each (final review F2); on a
-//   version 3 task set (step 12, S12-R6) first the non-active members of the v2 base's pool, highest mean first (seedTargets); each
+//   version 3 or 4 task set (step 12, S12-R6; step 13, S13-R4: the previous set's base) first the non-active members of the previous base's pool, highest mean first (seedTargets); each
 //   joining the pool (`population-set`) → one holdout run of the active → the active joins the pool with
 //   its merged A/A result (the last write: the one-off work is over once the margin is set and the active is a pool member).
 // Completion is read from the mission CLI on every call (`bench-margin`, `population-list`, `bench-results`, `bench-cached`),
@@ -432,16 +432,16 @@ export async function oneOffStep(fx: RunnerEffects, set: BenchTaskSet): Promise<
     };
     let started = false;
     const onStart = () => { started = true; };
-    // the versions to seed (S12-R6 on a version 3 task set: the old pool's best first; else, and when the old pool cannot be read,
+    // the versions to seed (S12-R6 on a version 3 or 4 task set: the old pool's best first; else, and when the old pool cannot be read,
     // final review F2's rule); read once per call, and only when the seeding or the cap branch needs it
     let targetsMemo: CliStrategyRow[] | null = null;
     const seedList = async (): Promise<CliStrategyRow[]> => {
       if (targetsMemo) return targetsMemo;
       let oldPool: PopulationMember[] | null = null;
-      if (set.version === 3) {
+      if (set.version !== undefined && set.version >= 3) {
         // anti-gaming: a failed read says so in one fixed line, never an error text (it can name a task)
         try {
-          const raw = await fx.benchTasksV2();
+          const raw = await fx.benchTasksOld(set.version - 1);
           const oldBase = raw === null ? null : parseTaskSet(raw).benchBase;
           if (oldBase === null || oldBase === base) quiet('old-pool', 'the old base\'s pool is not available; seeding by the usual rule');
           else oldPool = await fx.missions.populationList({ benchBase: oldBase });

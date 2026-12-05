@@ -560,15 +560,13 @@ export type EffectsOptions = {
   maxDiffBytes?: number;
   /** step 4 (Task 5), tests: the task set instead of the installed copy's evolve/bench/tasks.json */
   benchTasksFile?: string | URL;
-  /** step 7: tasks-v1.json (default: evolve/bench/tasks-v1.json next to the runner) */
-  benchTasksV1File?: string | URL;
-  /** step 12 (S12-R5): tasks-v2.json (default: evolve/bench/tasks-v2.json next to the runner) */
-  benchTasksV2File?: string | URL;
+  /** step 13 (S13-R4), tests: tasks-v<k>.json (default: evolve/bench/tasks-v<k>.json next to the runner) */
+  benchOldFile?: (k: number) => string | URL;
   /** step 13 (S13-R2): reserve.json (default: evolve/bench/reserve.json next to the runner) */
   reserveFile?: string | URL;
 };
 
-/** an old task set file (tasks-v1.json, tasks-v2.json), parsed JSON; null when the file is missing (any other failure throws) */
+/** an old task set file (tasks-v<k>.json) or the reserve, parsed JSON; null when the file is missing (any other failure throws) */
 async function readOldTaskSet(file: string | URL): Promise<unknown | null> {
   let text: string;
   try { text = await readFile(file, 'utf8'); } catch (e) {
@@ -2044,11 +2042,9 @@ export function makeEffects(o: EffectsOptions): RunnerEffects {
       const file = o.benchTasksFile ?? new URL('../bench/tasks.json', import.meta.url);
       return JSON.parse(await readFile(file, 'utf8')) as unknown;
     },
-    async benchTasksV1() {
-      return readOldTaskSet(o.benchTasksV1File ?? new URL('../bench/tasks-v1.json', import.meta.url));
-    },
-    async benchTasksV2() {
-      return readOldTaskSet(o.benchTasksV2File ?? new URL('../bench/tasks-v2.json', import.meta.url));
+    async benchTasksOld(k) {
+      if (!Number.isInteger(k) || k < 1 || k > 99) throw new Error('invalid old task set version');
+      return readOldTaskSet(o.benchOldFile ? o.benchOldFile(k) : new URL(`../bench/tasks-v${k}.json`, import.meta.url));
     },
     async benchReserve() {
       return readOldTaskSet(o.reserveFile ?? new URL('../bench/reserve.json', import.meta.url));
