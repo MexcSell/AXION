@@ -16,7 +16,7 @@ import { useMe, isAdmin } from '@/store/auth';
 import { isApi } from '@/api/mode';
 import { toast } from '@/store/ui';
 import { AGENT_BY_ID, AGENTS } from '@/data/agents';
-import { useAgentsCatalog } from '@/api/agents';
+import { useAgentsCatalog, useAgentsVersion, loadAgents } from '@/api/agents';
 import type { MissionFile, MissionFileKind } from '@/data/types';
 import { deriveTitle, fileKind, guessKind, staffingPlan } from '@/features/mission/staffing';
 import { orgStaffing, type OrgView } from '@/features/mission/staffing-org';
@@ -86,6 +86,10 @@ function MissionAdd({ close, props }: DialogComponentProps<{ text?: string; clon
   // api mode (cycle 11): the server staffs a new mission from the active organisation; preview the same choice
   const plan = useMemo(() => (isApi() ? orgStaffing(kind, staffingPlan(kind, text), catalogOrg()) : staffingPlan(kind, text)), [kind, text, catalog]); // eslint-disable-line react-hooks/exhaustive-deps
   const exec = AGENT_BY_ID[plan.executorId];
+  // the catalog never loaded or its last reload failed: the preview above may not match what the server picks
+  const catalogFailed = useAgentsVersion((s) => s.failed);
+  const catalogStale = useAgentsVersion((s) => s.stale);
+  const catalogOff = isApi() && (catalogFailed || catalogStale);
 
   const submit = () => {
     if (empty || !me || busy) return;
@@ -177,6 +181,12 @@ function MissionAdd({ close, props }: DialogComponentProps<{ text?: string; clon
           </div>
         ))}
       </div>
+      {catalogOff && (
+        <div role="alert" data-mission-catalog-stale="" className="ma-catalog-stale" style={{ display: 'flex', alignItems: 'center', gap: 8, marginTop: 10, fontSize: 12.5 }}>
+          <span className="warn">The agent catalog could not be {catalogFailed ? 'loaded' : 'reloaded'}, so this preview may be out of date. The server will staff the mission from the active organisation.</span>
+          <button type="button" className="btn sm" onClick={() => void loadAgents().catch(() => {})}>Retry</button>
+        </div>
+      )}
     </Modal>
   );
 }

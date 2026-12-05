@@ -184,8 +184,14 @@ export function OrgHistory({ switcher, onRolledBack }: { switcher: ReactNode; on
                     </div>
                     {cur.appliedFromProposal && <Chip hue={260} icon={GitPullRequest} size="sm" title={cur.appliedFromProposal}>from a proposal</Chip>}
                   </div>
-                  {diff.error ? <div className="oa-banner" role="alert"><AlertOctagon size={15} /><span>Diff not loaded: {diff.error}</span><button className="btn sm" data-diff-retry="" onClick={diff.retry}>Retry</button></div>
-                    : !diff.data ? <div className="dim" style={{ padding: 12 }}>Comparing…</div> : <DiffView d={diff.data} />}
+                  {/* a failed first read shows only this alert; a failed re-read keeps the diff already shown and says it may be out of date */}
+                  {diff.error && !diff.data ? <div className="oa-banner" role="alert" data-diff-error="unloaded"><AlertOctagon size={15} /><span>Diff not loaded: {diff.error}</span><button className="btn sm" data-diff-retry="" onClick={diff.retry}>Retry</button></div>
+                    : !diff.data ? <div className="dim" style={{ padding: 12 }}>Comparing…</div> : (
+                      <>
+                        {diff.error && <div className="oa-banner" role="alert" style={{ marginBottom: 10 }} data-diff-error="stale"><AlertOctagon size={15} /><span>Diff shown may be out of date: {diff.error}</span><button className="btn sm" data-diff-retry="" onClick={diff.retry}>Retry</button></div>}
+                        <DiffView d={diff.data} />
+                      </>
+                    )}
                   {cur.coverage && (
                     <Section title="Structure in this revision" help="org.history.coverage">
                       <CoverageFacts c={cur.coverage} id={String(cur.seq)} />
