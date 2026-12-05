@@ -157,7 +157,7 @@ export function splitStratified(ids: string[], hard: ReadonlySet<string>, seed =
 const isHardTask = (t: { missions: string[] }, hard: ReadonlySet<string>) => t.missions.some((m) => hard.has(m));
 
 /** the tasks in the seeded Fisher–Yates order of their ids (sorted first, so the same tasks give the same order whatever order they arrive in) */
-function seededOrder<T extends { id: string }>(xs: T[], seed = SPLIT_SEED): T[] {
+export function seededOrder<T extends { id: string }>(xs: T[], seed = SPLIT_SEED): T[] {
   const byId = new Map(xs.map((t) => [t.id, t]));
   const order = [...byId.keys()].sort();
   const rnd = prng(seed);
