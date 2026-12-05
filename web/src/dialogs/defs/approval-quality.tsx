@@ -65,6 +65,7 @@ function ApprovalQuality({ close }: DialogComponentProps) {
               <div className="row aq-ph"><Users size={14} aria-hidden /><b>Per approver</b><HelpTrigger k="approval.quality.approvers" /><span className="spacer" />{!admin && <span className="dim row" style={{ gap: 4, fontSize: 12 }}><Lock size={12} aria-hidden />administrators only</span>}</div>
               {!admin ? <p className="dim aq-note" data-approvers="hidden">Per-person numbers describe an individual, so only administrators see them. You see the totals above.</p>
                 : !approvers ? <LiveStatus className="dim">Reading approvers…</LiveStatus>
+                  : approvers.approvers.length === 0 && api_ && live.error ? <p className="dim aq-note" data-approvers="unrefreshed">Approvers not refreshed.</p>
                   : approvers.approvers.length === 0 ? <p className="dim aq-note" data-approvers="empty">No recorded decisions in this window.</p> : (
                     <table className="aq-table" data-approvers="table">
                       <thead><tr><th scope="col">Approver</th><th scope="col" className="r">n</th><th scope="col" className="r">Approval rate</th><th scope="col" className="r">Median time</th><th scope="col" className="r">Quick runs</th></tr></thead>
