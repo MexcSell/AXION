@@ -464,11 +464,12 @@ async function resultsOf(db: Q, tenant: string, runIds: string[]): Promise<Map<s
   return out;
 }
 
-/** The latest `limit` runs, newest first. Per-task results for train runs only; a holdout run shows its aggregates only (§6.5, C9). */
+/** The latest `limit` runs, newest first. Per-task results for train runs only, and not for a screening run; a holdout run shows its aggregates only (§6.5, C9). */
 export async function listBenchRuns(db: Q, tenant: string, limit = 30): Promise<BenchRunDto[]> {
   const runs = (await db.query(`select ${RUN_COLS} from evolve_bench_runs where tenant_id = $1 order by started_at desc, id desc limit $2`, [tenant, limit])).rows;
-  const res = await resultsOf(db, tenant, runs.filter((r) => r.split === 'train').map((r) => r.id));
-  return runs.map((r) => runDto(r, r.split === 'train' ? res.get(r.id) ?? [] : null));
+  const withResults = (r: Record<string, any>) => r.split === 'train' && r.purpose !== 'screen';
+  const res = await resultsOf(db, tenant, runs.filter(withResults).map((r) => r.id));
+  return runs.map((r) => runDto(r, withResults(r) ? res.get(r.id) ?? [] : null));
 }
 
 export async function startBenchRun(c: Tx, tenant: string, b: { id: string; strategyVersion: number; split: BenchSplit; benchBase: string; purpose: BenchPurpose }): Promise<'ok' | 'exists' | 'no_strategy'> {

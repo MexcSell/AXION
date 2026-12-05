@@ -6,7 +6,7 @@ import { makeTestApp, withAdmin, type TestApp } from './helpers.ts';
 import { tx } from '../src/db.ts';
 import { lintMigration } from './migration-lint.ts';
 import { runCli, readsStdin } from '../src/cli/evolve-missions.ts';
-import { seedStrategy, insertCandidate, decideStrategy, startBenchRun, endBenchRun, benchUsage, currentBenchBase, activateStrategy, benchTaskCounts } from '../src/evolve-loop/store.ts';
+import { seedStrategy, insertCandidate, decideStrategy, startBenchRun, endBenchRun, benchUsage, currentBenchBase, activateStrategy, benchTaskCounts, listBenchRuns } from '../src/evolve-loop/store.ts';
 import { BENCH_PURPOSES, FULL_SET_PURPOSES } from '../../shared/contracts/src/evolve-loop.ts';
 
 // Evolution step 13, task 1 (S13-R2): migration 0073 and the bench purpose `screen`: the CHECK, no manual cap, the budgets and the population's base
@@ -119,6 +119,20 @@ describe('the screen purpose', () => {
     expect((await t.pool.query('select version, state from evolve_strategies order by version')).rows).toEqual([{ version: 1, state: 'retired' }, { version: v2, state: 'active' }]);
     await tx(t.pool, (c) => endBenchRun(c, TENANT, { runId: 'busy-screen', state: 'done', solved: 0, total: 0, engineerSeconds: 0 }));
     expect((await activate()).kind).toBe('ok');
+  });
+
+  it('listBenchRuns gives a train screen run no per-task results (null, as a holdout run), a train cycle run keeps them', async () => {
+    await run('l-screen', { tasks: [['S-1', true], ['S-2', false]], ageMs: 0 });
+    await run('l-cycle', { purpose: 'cycle', tasks: [['S-1', true], ['S-2', false]], ageMs: HOUR });
+    await run('l-holdout', { purpose: 'cycle', split: 'holdout', tasks: [['S-3', true]], ageMs: 2 * HOUR });
+    const byId = new Map((await listBenchRuns(t.pool, TENANT)).map((r) => [r.id, r]));
+    expect(byId.get('l-screen')!.purpose).toBe('screen');
+    expect(byId.get('l-screen')!.results).toBeNull();
+    expect(byId.get('l-holdout')!.results).toBeNull();
+    expect(byId.get('l-cycle')!.results).toEqual([
+      { taskId: 'S-1', solved: true, failedStep: null, engineerSeconds: 0, filesChanged: 0 },
+      { taskId: 'S-2', solved: false, failedStep: null, engineerSeconds: 0, filesChanged: 0 },
+    ]);
   });
 });
 

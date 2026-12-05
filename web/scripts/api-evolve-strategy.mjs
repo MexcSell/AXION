@@ -116,6 +116,19 @@ try {
   check('Bench runs: a screen run is titled "Screening run", a manual run "Manual run"', await until(async () => (await sec.locator('li[data-run="e2e-run-screen"]').getAttribute('title', { timeout: 500 }).catch(() => ''))?.startsWith('Screening run') && (await sec.locator('li[data-run="e2e-run-manual"]').getAttribute('title', { timeout: 500 }).catch(() => ''))?.startsWith('Manual run'), 10000));
   await p.unroute(runsRe).catch(() => {});
 
+  // 2c. step 13 (final review): a strategy without stored bench numbers falls back to its newest done train run of a FULL-SET purpose
+  // (cycle, manual, aa, seed), never to a newer screening chunk's numbers
+  const stratsRe = /\/api\/v1\/evolve\/strategies(\?|$)/;
+  const older = new Date(Date.parse(now) - 3_600_000).toISOString();
+  const fbStrategy = { version: 1, parentVersion: null, engineerGuidance: 'g', ideaGuidance: 'g', rationale: 'r', proposedBy: 'seed', state: 'active', createdAt: older, decidedAt: older, decisionReason: null, bench: null, canActivate: false };
+  const fbRuns = [{ ...stub('e2e-run-fb-screen', 'screen'), solved: 3, total: 6 }, { ...stub('e2e-run-fb-cycle', 'cycle'), solved: 5, total: 9, startedAt: older, endedAt: older }];
+  await p.route(stratsRe, (route) => (route.request().method() === 'GET' ? route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify([fbStrategy]) }) : route.continue()));
+  await p.route(runsRe, (route) => (route.request().method() === 'GET' ? route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(fbRuns) }) : route.continue()));
+  await goto('/evolve?tab=scorecard');
+  check('History: a strategy without stored bench numbers shows its newest full-set train run (5/9), not the newer screening run (3/6)', await until(async () => { const t = await row(1).innerText({ timeout: 500 }).catch(() => ''); return /5\/9\s*·/.test(t) && !/3\/6\s*·/.test(t); }, 10000), await row(1).innerText({ timeout: 500 }).catch(() => ''));
+  await p.unroute(stratsRe).catch(() => {});
+  await p.unroute(runsRe).catch(() => {});
+
   // 3. Settings › Evolution: the rollback select and the self-improvement switch
   await goto('/settings?tab=evolution');
   const sel = p.locator('#evo-strategy-select');

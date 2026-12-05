@@ -126,15 +126,15 @@ export interface SelfImproveEffects {
 // ---- the anti-gaming scrub ----
 
 /**
- * what the proposer, its evidence and a candidate must never name: the task set's missions, task ids and test paths; step 12
- * (S12-R5): and the specific check names of a v3 set (forbiddenName)
- */
-/**
  * S13-R1: the data attributes the product and its scripts use everywhere (the loop's "may be out of date" banners, test hooks): never
  * derived as a bare attribute from a valued check name (the whole valued name stays forbidden)
  */
 export const GENERIC_DATA_ATTRS = ['data-testid', 'data-stale'] as const;
 
+/**
+ * what the proposer, its evidence and a candidate must never name: the task set's missions, task ids and test paths; step 12
+ * (S12-R5): and the specific check names of a v3 set (forbiddenName)
+ */
 export type Forbidden = { missions: string[]; taskIds: string[]; paths: string[]; names: string[] };
 
 /**

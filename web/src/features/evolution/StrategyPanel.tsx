@@ -6,7 +6,7 @@ import { Segmented } from '@/components/ui/Form';
 import { LiveStatus } from '@/components/ui/LiveStatus';
 import { Modal } from '@/components/ui/Modal';
 import { cx } from '@/lib/format';
-import type { BenchRunDto, BenchSplit, StrategyDto, StrategyState } from '@contracts';
+import { FULL_SET_PURPOSES, type BenchRunDto, type BenchSplit, type StrategyDto, type StrategyState } from '@contracts';
 import { fmtDuration } from './Scorecard';
 import { useEvolvePopulation } from './api';
 import { PopulationCard, saturation } from './Population';
@@ -56,14 +56,15 @@ export const rollbackOptions = (list: StrategyDto[]): StrategyDto[] =>
 const num = (x: unknown): number | null => (typeof x === 'number' && Number.isFinite(x) ? x : null);
 /**
  * A version's score on a split: the decision's own `bench` record (`trainSolved`/`trainTotal`, `holdoutSolved`/`holdoutTotal`; a nested
- * `{train: {solved, total}}` is read too), else the newest finished run of that version on that split. Aggregates only. Null when none.
+ * `{train: {solved, total}}` is read too), else the newest finished full-set run (FULL_SET_PURPOSES: never a screening chunk or a subset
+ * repeat) of that version on that split. Aggregates only. Null when none.
  */
 export function scoreOf(s: StrategyDto, runs: BenchRunDto[], split: BenchSplit): { solved: number; total: number } | null {
   const b = (s.bench && typeof s.bench === 'object' ? s.bench : {}) as Record<string, unknown>;
   const nested = (b[split] && typeof b[split] === 'object' ? b[split] : {}) as Record<string, unknown>;
   const solved = num(nested.solved) ?? num(b[`${split}Solved`]), total = num(nested.total) ?? num(b[`${split}Total`]);
   if (solved != null && total != null) return { solved, total };
-  const run = runs.filter((r) => r.strategyVersion === s.version && r.split === split && r.state === 'done').sort((x, y) => (y.startedAt > x.startedAt ? 1 : y.startedAt < x.startedAt ? -1 : 0))[0];
+  const run = runs.filter((r) => r.strategyVersion === s.version && r.split === split && r.state === 'done' && (FULL_SET_PURPOSES as readonly string[]).includes(r.purpose)).sort((x, y) => (y.startedAt > x.startedAt ? 1 : y.startedAt < x.startedAt ? -1 : 0))[0];
   return run ? { solved: run.solved, total: run.total } : null;
 }
 const fmtScore = (x: { solved: number; total: number } | null) => (x ? `${x.solved}/${x.total}` : '—');
