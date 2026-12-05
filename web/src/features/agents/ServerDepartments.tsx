@@ -45,7 +45,7 @@ export function ServerDepartments() {
         : <div className="dim dpa-empty" data-state="loading">Counting department facts…</div>)
         : <>
           {stale && <LiveStatus kind="error" className="dim dpa-stale" data-state="stale" style={{ marginBottom: 10 }}>Department facts may be out of date: {error} <button type="button" className="btn sm ghost" data-departments-retry onClick={retry}>Retry</button></LiveStatus>}
-          {list.length === 0 ? <EmptyState icon={Building2} title="No departments" body="Departments come from the agents' catalog department." />
+          {list.length === 0 ? (stale ? null : <EmptyState icon={Building2} title="No departments" body="Departments come from the agents' catalog department." />)
             : <div className="oa-dept-grid">{list.map((d, i) => <DeptCard key={d.name} d={d} i={i} win={win} canEdit={canEdit} />)}</div>}
         </>}
     </Panel>
