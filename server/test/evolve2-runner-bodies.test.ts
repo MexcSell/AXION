@@ -88,8 +88,8 @@ function realMissions(bodies: { cmd: string; body: unknown; code: number; out: u
     async config() {
       const r = await call(['config']);
       if (r.code !== 0) throw new Error(`evolve-missions config: exit ${r.code} ${JSON.stringify(r.out)}`);
-      // the CLI's output has exactly the host CliConfig's keys (step 7: population, the C6 capability flag; step 8: sequential)
-      expect(Object.keys(r.out).sort()).toEqual(['population', 'queuedIdeas', 'revertRequests', 'sequential', 'settings']);
+      // the CLI's output has exactly the host CliConfig's keys (step 7: population, the C6 capability flag; step 8: sequential; step 13: screening)
+      expect(Object.keys(r.out).sort()).toEqual(['population', 'queuedIdeas', 'revertRequests', 'screening', 'sequential', 'settings']);
       return r.out as unknown as CliConfig;
     },
     async sync(p) {
