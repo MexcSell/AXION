@@ -12,10 +12,10 @@ import {
 import { EVOLVE_SEQUENTIAL, EVOLVE_SEQUENTIAL_PASS3, evolveBarText } from '../../shared/contracts/src/evolve-loop.ts';
 
 const GOOD = {
-  benchBase: 'b9d4418130c2a42a3c66f7557ce9cc4f2cb09541',
-  runs: 6,
-  rates: [0, 0, 0, 0, 0, 0.16666666666666666, 0.3333333333333333, 0.5, 0.5, 0.5, 0.6666666666666666, 0.8333333333333334, 1, 1],
-  minutesPerTask: 1.6428571428571428,
+  benchBase: '363189c61e73a15a419d2894d17a58eda0f6cd11',
+  runs: 8,
+  rates: [0, 0.125, 0.25, 0.375, 0.5, 0.75, 0.75, 0.75, 0.875, 1, 1, 1, 1, 1, 1, 1],
+  minutesPerTask: 1.6390625,
 };
 const cal = () => parseCalibration(JSON.parse(readFileSync(CALIBRATION_FILE, 'utf8')));
 const near = (a: number, b: number, eps = 1e-12) => assert.ok(Math.abs(a - b) <= eps, `${a} is not ${b}`);
@@ -160,7 +160,7 @@ test('the table is deterministic', () => {
 // decimal (100 000 draws, seed 20261203; `node evolve/runner/calibrate.ts`).
 const FULL = { aa: calibrationTable(cal(), { active: 'aa' }), rejudged: calibrationTable(cal(), { active: 'rejudged' }) };
 const pct1 = (x: number): string => (x * 100).toFixed(1);
-for (const [active, worse, same, sameTrain, plus30] of [['aa', '0.7', '6.8', '27.8', '61.8'], ['rejudged', '0.3', '4.7', '27.1', '62.6']] as const) {
+for (const [active, worse, same, sameTrain, plus30] of [['aa', '0.6', '6.8', '31.6', '66.0'], ['rejudged', '0.2', '4.7', '30.8', '67.7']] as const) {
   test(`the exit bounds hold at the install bars, active ${active} (100 000 draws, the fixed seed)`, () => {
     assert.equal(CALIBRATION_DRAWS, 100_000);
     const rows = FULL[active];
