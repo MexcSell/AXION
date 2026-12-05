@@ -145,13 +145,14 @@ export function ServerMentoring({ agentId, agentName, canStart }: { agentId: str
       <Panel icon={GraduationCap} title="Mentoring plan" help="mentoring.plan" delay={.05}
         sub={`Recorded plan for ${agentName}: mentor, target skill, milestones, re-evaluation date.`}
         actions={canStart ? <div className="row" style={{ gap: 6 }}>
-          <button className="btn primary" disabled={!data || !!active} title={active ? 'This agent already has an active plan: close it first' : undefined} onClick={() => openDialog('mentoring-plan', { agentId })}><Plus size={15} />Start a plan</button>
+          <button className="btn primary" disabled={!data || !!active || !!error} title={active ? 'This agent already has an active plan: close it first' : data && error ? 'The mentoring plans may be out of date: Retry the read first' : undefined} onClick={() => openDialog('mentoring-plan', { agentId })}><Plus size={15} />Start a plan</button>
           <HelpTrigger k="mentoring.start" />
         </div> : <Chip hue={225} icon={Lock} size="sm" title="Only administrators start and close plans">Read only</Chip>}>
         {error && <ReadAlert hasData={!!data} error={error} retry={retry} />}
         {!data && !error ? <LiveStatus className="dim" style={{ padding: 12 }}>Loading plans…</LiveStatus>
           : !data ? null /* a failed read is not "none": only the alert above, with Retry */
           : active ? <MentoringPlanCard p={active} admin={admin} index={0} err={errs[active.id]} setErr={setErr(active.id)} stale={!!error} />
+          : error ? null /* a failed refresh does not show there is no plan: only the stale alert above */
           : <EmptyState icon={GraduationCap} title="No active mentoring plan" body={admin ? 'Start a plan: choose a mentor agent, a target skill, up to five milestones and a re-evaluation date.' : 'Administrators record mentoring plans here.'} />}
       </Panel>
       <Panel icon={History} title="History" help="mentoring.history" delay={.1} sub="Closed plans are kept: completed or cancelled, never deleted.">
@@ -175,7 +176,7 @@ export function ServerMentoringList() {
       {error && <ReadAlert hasData={!!data} error={error} retry={retry} />}
       {!data && !error ? <LiveStatus className="dim" style={{ padding: 12 }}>Loading plans…</LiveStatus>
         : !data ? null /* a failed read is not "none": only the alert above, with Retry */
-        : active.length === 0 ? <EmptyState icon={GraduationCap} title="No active mentoring plans" body={admin ? 'Open an agent › Mentoring and use “Start a plan”.' : 'Administrators record mentoring plans here.'} />
+        : active.length === 0 ? (error ? null /* a failed refresh does not show there are none */ : <EmptyState icon={GraduationCap} title="No active mentoring plans" body={admin ? 'Open an agent › Mentoring and use “Start a plan”.' : 'Administrators record mentoring plans here.'} />)
         : <div className="oa-prop-grid"><AnimatePresence>{active.map((p, i) => <MentoringPlanCard key={p.id} p={p} admin={admin} index={i} showMentee err={errs[p.id]} setErr={setErr(p.id)} stale={!!error} />)}</AnimatePresence></div>}
     </Panel>
   );
