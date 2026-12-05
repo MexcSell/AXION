@@ -164,7 +164,7 @@ export function OrgHistory({ switcher, onRolledBack }: { switcher: ReactNode; on
       {error && <div className="oa-banner" role="alert" style={{ marginBottom: 10 }} data-history-error={data ? 'stale' : 'unloaded'}><AlertOctagon size={15} />
         <span>{data ? `Revisions shown may be out of date: ${error}` : `History not loaded: ${error}`}</span><button className="btn sm" onClick={retry}>Retry</button></div>}
       {!data ? (error ? null : <LiveStatus className="dim" style={{ padding: 20 }}>Loading history…</LiveStatus>)
-        : revs.length === 0 ? <EmptyState icon={History} title="No revisions yet" body="The organisation chart has no stored revision." />
+        : revs.length === 0 ? (error ? null : <EmptyState icon={History} title="No revisions yet" body="The organisation chart has no stored revision." />)
         : (
           <div className="oa-hist">
             <div className="oa-htimeline" role="list" aria-label="Org revisions">
