@@ -5,9 +5,10 @@ import assert from 'node:assert/strict';
 import { existsSync, readFileSync } from 'node:fs';
 import {
   BAR_SETS, CALIBRATION_BOUNDS, CALIBRATION_DRAWS, CALIBRATION_FILE, CALIBRATION_HOLDOUT_TASKS, CALIBRATION_SEED, CHILDREN, ONE_TASK_CHILDREN, SEQUENTIAL,
-  barText, boundsMet, calibrationTable, childRates, chooseBars, mulberry32, oneTaskRates, oneTaskView, parseCalibration, pickBars, powerMet,
+  B12_BASE, barSetIndex, barText, boundsMet, calibrationTable, childRates, chooseBars, chosenBars, chosenBarsOnDisk, mulberry32, oneTaskRates, oneTaskView,
+  parseCalibration, pickBars, powerMet,
   chooseIndex, repeatSubset, sequentialStep, simulate,
-  type Bars, type CalibrationRow,
+  type CalibrationRow,
 } from './calibrate.ts';
 import { EVOLVE_SEQUENTIAL, EVOLVE_SEQUENTIAL_PASS3, evolveBarText } from '../../shared/contracts/src/evolve-loop.ts';
 
@@ -21,22 +22,11 @@ const cal = () => parseCalibration(JSON.parse(readFileSync(CALIBRATION_FILE, 'ut
 type TaskSet = { version: number; benchBase: string; tasks: { split: string }[] };
 const readSet = (name: string): TaskSet => JSON.parse(readFileSync(new URL(`../bench/${name}`, import.meta.url), 'utf8')) as TaskSet;
 /**
- * S13-R5 (controller ruling): the committed calibration is checked at the bars it was chosen under. Of the current set's base
- * (tasks.json): the install bars, `SEQUENTIAL`. Of the previous set's (tasks-v<n-1>.json, until the 8-run rewrite on the new base):
- * set (a), `BAR_SETS[0]`, which step 12 chose on that base. `index` is the set's place in the fixed list.
+ * S13-R5 (controller ruling): the committed calibration is checked at the bars it was chosen under (`chosenBarsOnDisk`, shared with the
+ * calibrate.ts CLI): the install bars once it is the current set's; B12's file (the previous set's until the 8-run rewrite on B13) at
+ * set (a), the recorded fact of step 12's choice; any other previous-set file throws until its set is recorded.
  */
-const calibrationBars = (): { bars: Bars; index: number; of: 'current' | 'previous' } => {
-  const base = cal().benchBase;
-  const tasks = readSet('tasks.json');
-  if (tasks.benchBase === base) {
-    const index = BAR_SETS.findIndex((b) => b.go === SEQUENTIAL.go && b.continue2 === SEQUENTIAL.continue2 && b.pass2 === SEQUENTIAL.pass2 && b.pass3 === SEQUENTIAL.pass3);
-    if (index < 0) throw new Error('calibration: the install bars are not a set of the fixed list');
-    return { bars: SEQUENTIAL, index, of: 'current' };
-  }
-  const prevFile = `tasks-v${tasks.version - 1}.json`;
-  if (existsSync(new URL(`../bench/${prevFile}`, import.meta.url)) && readSet(prevFile).benchBase === base) return { bars: BAR_SETS[0]!, index: 0, of: 'previous' };
-  throw new Error(`calibration: ${base} is the base of neither tasks.json nor ${prevFile}`);
-};
+const calibrationBars = () => chosenBarsOnDisk(cal());
 const near = (a: number, b: number, eps = 1e-12) => assert.ok(Math.abs(a - b) <= eps, `${a} is not ${b}`);
 
 test('the constants are the design\'s (S13-R5: the install bars are set (b) of the fixed list; the contract mirrors them)', () => {
@@ -158,6 +148,19 @@ test('the calibration is for the current task set or the previous one (S8-R8, S1
   assert.ok(mine, `${cal().benchBase} is none of ${candidates.map((t) => t.benchBase).join(', ')}`);
   // S12-R10: the holdout follows the set the calibration is of (8 on v3, which the rates came from)
   assert.equal(CALIBRATION_HOLDOUT_TASKS, mine.tasks.filter((t) => t.split === 'holdout').length);
+});
+
+test('chosenBars (S13-R5): current base → the install bars; B12 as the previous base → set (a); any other previous base or none → throws', () => {
+  const cur = 'f'.repeat(40);
+  assert.equal(barSetIndex(SEQUENTIAL), 1);
+  assert.equal(barSetIndex({ go: 9, continue2: 9, pass2: 9, pass3: 9 }), -1);
+  assert.deepEqual(chosenBars(cur, cur, B12_BASE), { bars: SEQUENTIAL, index: barSetIndex(SEQUENTIAL), of: 'current' });
+  assert.deepEqual(chosenBars(B12_BASE, cur, B12_BASE), { bars: BAR_SETS[0], index: 0, of: 'previous' });
+  assert.throws(() => chosenBars('e'.repeat(40), cur, 'e'.repeat(40)), /record the bar set the previous file was chosen under/);
+  assert.throws(() => chosenBars(B12_BASE, cur, null), /neither/);
+  assert.throws(() => chosenBars('e'.repeat(40), cur, B12_BASE), /neither/);
+  // the committed file today
+  assert.equal(calibrationBars().of, cal().benchBase === B12_BASE ? 'previous' : 'current');
 });
 
 test('childRates', () => {

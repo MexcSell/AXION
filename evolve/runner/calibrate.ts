@@ -3,7 +3,7 @@
 // Step 12 (Task 5, S12-R7/R8/R10): the strict install bars, the children named by their per-task shift, the one-task view, the fixed
 // list of bar sets with `chooseBars` and the bounds, holdout 8. Run as a script (`node evolve/runner/calibrate.ts`) it prints the table
 // for both shapes of the active, the one-task view and `chooseBars`' result.
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
 
 /** A set of thresholds on d = (the child's solved count) - (the active's mean count) after run k; each a multiple of 1/6. */
@@ -317,18 +317,60 @@ export function tableMarkdown(cal: Calibration, rows: CalibrationRow[], o: { dra
   ].join('\n');
 }
 
+/** The place of `b` in `BAR_SETS` (field by field; -1 = none). */
+export function barSetIndex(b: Bars): number {
+  return BAR_SETS.findIndex((x) => x.go === b.go && x.continue2 === b.continue2 && x.pass2 === b.pass2 && x.pass3 === b.pass3);
+}
+
+/** B12, the base of task set v3: its calibration.json was chosen under set (a) by step 12 (S12-R7). */
+export const B12_BASE = '363189c61e73a15a419d2894d17a58eda0f6cd11';
+
+/**
+ * S13-R5 (the controller's ruling): the bars a committed calibration was chosen under, by its base. The current set's base: the
+ * install bars, `SEQUENTIAL`. The previous set's base: a recorded fact, not a rule; only B12's is recorded (set (a), step 12's choice),
+ * so any other previous-set base throws until its set is recorded here. Any other base throws.
+ */
+export function chosenBars(calBase: string, currentBase: string, previousBase: string | null): { bars: Bars; index: number; of: 'current' | 'previous' } {
+  if (calBase === currentBase) {
+    const index = barSetIndex(SEQUENTIAL);
+    if (index < 0) throw new Error('calibration: the install bars are not a set of the fixed list');
+    return { bars: SEQUENTIAL, index, of: 'current' };
+  }
+  if (previousBase !== null && calBase === previousBase) {
+    if (calBase === B12_BASE) return { bars: BAR_SETS[0]!, index: 0, of: 'previous' };
+    throw new Error(`calibration: the previous set's file (${calBase.slice(0, 12)}) has no recorded bar set: record the bar set the previous file was chosen under`);
+  }
+  throw new Error(`calibration: ${calBase.slice(0, 12)} is the base of neither the current task set nor the previous one`);
+}
+
+/** `chosenBars` on the bench files: tasks.json and, for a set of version n, tasks-v<n-1>.json if it exists (S13-R4). */
+export function chosenBarsOnDisk(cal: Calibration): ReturnType<typeof chosenBars> {
+  const read = (name: string): { version: number; benchBase: string } =>
+    JSON.parse(readFileSync(new URL(`../bench/${name}`, import.meta.url), 'utf8')) as { version: number; benchBase: string };
+  const current = read('tasks.json');
+  const prevFile = `tasks-v${current.version - 1}.json`;
+  const previous = existsSync(new URL(`../bench/${prevFile}`, import.meta.url)) ? read(prevFile).benchBase : null;
+  return chosenBars(cal.benchBase, current.benchBase, previous);
+}
+
 if (process.argv[1] !== undefined && pathToFileURL(process.argv[1]).href === import.meta.url) {
   const cal = parseCalibration(JSON.parse(readFileSync(CALIBRATION_FILE, 'utf8')));
   const bars = (b: Bars): string => `go ${barText(b.go)}, continue2 ${barText(b.continue2)}, pass2 ${barText(b.pass2)}, pass3 ${barText(b.pass3)}`;
+  const setName = (i: number): string => `(${'abcde'[i]})`;
   const varying = cal.rates.filter((r) => r > 0 && r < 1).length;
-  console.log(`Install bars: ${bars(SEQUENTIAL)}.`);
+  // S13-R5: the tables are simulated at the bars the file was chosen under (the install bars once it is the current set's)
+  const chosen = chosenBarsOnDisk(cal);
+  console.log(`Install bars: set ${setName(barSetIndex(SEQUENTIAL))} (${bars(SEQUENTIAL)}).`);
+  if (chosen.of === 'previous') {
+    console.log(`calibration.json is the previous set's (B12, ${cal.benchBase.slice(0, 12)}): tables at set ${setName(chosen.index)} (${bars(chosen.bars)}), the bars it was chosen under; the install bars are set ${setName(barSetIndex(SEQUENTIAL))}.`);
+  }
   console.log('');
   for (const active of ['aa', 'rejudged'] as const) {
     console.log(`Active: ${active === 'aa' ? 'two full runs (A/A)' : 'one full run and two repeat runs on the subset (as on live)'}`);
-    console.log(tableMarkdown(cal, calibrationTable(cal, { active }), { draws: CALIBRATION_DRAWS, seed: CALIBRATION_SEED }));
+    console.log(tableMarkdown(cal, calibrationTable(cal, { active, bars: chosen.bars }), { draws: CALIBRATION_DRAWS, seed: CALIBRATION_SEED }));
     console.log('');
     console.log(`One task worse / better, whatever the size (for information): each of the ${varying} varying rates moves by k / ${varying}.`);
-    console.log(tableMarkdown(cal, oneTaskView(cal, { active }), { draws: CALIBRATION_DRAWS, seed: CALIBRATION_SEED }));
+    console.log(tableMarkdown(cal, oneTaskView(cal, { active, bars: chosen.bars }), { draws: CALIBRATION_DRAWS, seed: CALIBRATION_SEED }));
     console.log('');
   }
   const c = chooseBars(cal);

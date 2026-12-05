@@ -4,7 +4,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash, randomBytes } from 'node:crypto';
-import { mkdirSync, mkdtempSync, existsSync, symlinkSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, existsSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
@@ -17,7 +17,7 @@ import { youngLeaver } from './popcycle.ts';
 import { COURTESY_CLEARED, COURTESY_CLEARED_REASON, COURTESY_REASON } from './oneoff.ts';
 import type { PopulationMember, PopulationSetBody, RejudgeBody, SelectionBody } from './oneoff.ts';
 import { isQuotaError } from './limits.ts';
-import { drawParent, meanScore, POPULATION, poolAggregates, quotaCourtesy } from './population.ts';
+import { drawParent, meanScore, POPULATION, poolAggregates, quotaCourtesy, rejudgeBudget } from './population.ts';
 import * as SI from './selfimprove.ts';
 import type { BenchRunRow, BenchTask, BenchTaskSet, CliStrategyRow } from './bench.ts';
 import type { CliConfig, HistoryEntry, RunnerEffects, WriteResult } from './loop.ts';
@@ -33,6 +33,7 @@ import { screeningKnown, screeningStep } from './screen.ts';
 import { parseTaskSet } from './bench.ts';
 import { loadPopulation, rewriteStored } from './popcycle.ts';
 import { SEQUENTIAL, barText } from './calibrate.ts';
+import { EVOLVE_BENCH_WEEKLY } from '../../shared/contracts/src/evolve-loop.ts';
 
 /** the judge's bars as text, built from SEQUENTIAL (S12-R7: never typed) */
 const [GO, C2, P2, P3] = [barText(SEQUENTIAL.go), barText(SEQUENTIAL.continue2), barText(SEQUENTIAL.pass2), barText(SEQUENTIAL.pass3)];
@@ -2367,6 +2368,26 @@ test('S13-R4: loadOldSets reads the old sets by version and the reserve; it neve
   }
 });
 
+test('S13-R4 (committed files): the real tasks.json loads its old sets and the reserve from evolve/bench through loadOldSets', async () => {
+  // counts and booleans only in every message: the bench files are never printed (anti-gaming)
+  const benchFile = (name: string) => new URL(`../bench/${name}`, import.meta.url);
+  const readJson = (name: string): unknown | null => (existsSync(benchFile(name)) ? JSON.parse(readFileSync(benchFile(name), 'utf8')) as unknown : null);
+  let set: BenchTaskSet;
+  try { set = parseTaskSet(readJson('tasks.json')); } catch { assert.fail('tasks.json does not parse'); }
+  const asked: number[] = [];
+  const fx = {
+    async benchTasksOld(k: number) { asked.push(k); return readJson(`tasks-v${k}.json`); },
+    async benchReserve() { return readJson('reserve.json'); },
+  } as unknown as RunnerEffects;
+  const r = await SI.loadOldSets(fx, set);
+  assert.equal(r.ok, true, 'loadOldSets ok');
+  assert.deepEqual(asked, SI.requiredOldVersions(set.version));
+  if (r.ok) {
+    assert.deepEqual(r.old.map((x) => x.version ?? 1), SI.requiredOldVersions(set.version));
+    if (set.version >= 3) assert.equal(r.reserve !== null, true, 'the reserve is present');
+  }
+});
+
 test('S13-R4: the population tick on a v4 set: tasks-v3 missing, a torn or unusable reserve, or no reserve -> skipped with the fixed reason; v3 with no reserve runs', async () => {
   const full: Plan = { active: V2, list: LIST, setVersion: 4, v1: V1_SET(), v2: V2_SET(), old: { 3: V3_OLD() }, reserve: RESERVE13() };
   const ran = fake(full);
@@ -2599,7 +2620,7 @@ test('step 8: a third run decides', async () => {
   assert.ok(lastDecide(f).reason.startsWith(`promoted: mean 4.0 over 3 runs vs 2.0 (${P3} needed); holdout 1 vs 1`), lastDecide(f).reason);
   assert.deepEqual([lastDecide(f).bench?.runs, lastDecide(f).bench?.meanSolved, lastDecide(f).bench?.againstMean], [3, 4, 2]);
   assert.equal(endLine(f).repeatRuns, 2);
-  // run 3 solves t202..t204, not t205: mean 1 + 1 + 2 × 2/3 + 1/3 = 3.67 (d 5/3, a sixth under the run-3 bar) → refused, no holdout run
+  // run 3 solves t202..t204, not t205: mean 1 + 1 + 2 × 2/3 + 1/3 = 3.67 (d 5/3, a third under the run-3 bar) → refused, no holdout run
   const g = seqFake(SEQ_CASES[3]);
   assert.equal((await popTick(g))?.outcome, 'refused');
   assert.deepEqual(seqStarts(g), [[SEQ_CHILD, 'train', 'cycle'], [SEQ_CHILD, 'train', 'repeat'], [SEQ_CHILD, 'train', 'repeat']]);
@@ -2785,7 +2806,13 @@ test('step 8: population true without sequential fails closed', async () => {
   noWrite();
 });
 
-// ---- step 8 (Task 6): the re-judge (one pool member per idle tick, sequential runs, strategy-rejudge, 60 minutes per base) ----
+// ---- step 8 (Task 6): the re-judge (one pool member per idle tick, sequential runs, strategy-rejudge, POPULATION.rejudgeCapMin minutes
+// per base, a member reserving POPULATION.rejudgeReserveMin; S13-R6) ----
+
+/** the default weekly budget (settings() has none: EVOLVE_BENCH_WEEKLY.default) less a reserve: over the first a member that has not
+ * started waits (S13-R6); over the second the cycle's own reserve records `budget` */
+const RJ_WEEK_EDGE = (EVOLVE_BENCH_WEEKLY.default - POPULATION.rejudgeReserveMin) * 60;
+const CYCLE_WEEK_EDGE = (EVOLVE_BENCH_WEEKLY.default - POPULATION.cycleReserveMin) * 60;
 
 test('step 8: re-judge: v1 first (highest d1), repeat runs of purpose rejudge on its subset, then the decision; no self-improve line', async () => {
   const f = rjFake({ 1: [T(2, 3, 4), T(2, 3, 4)] });
@@ -2912,15 +2939,33 @@ test('step 8: re-judge cap and reserve', async () => {
   f.advance(DAY);
   await popTick(f);
   assert.equal(ended().length, 1);
-  // the week + 80 over 240: none; the cycle's own reserve records budget
-  const g = rjFake({ 1: [T(2, 3, 4), T(2, 3, 4)] }, { usage: () => ({ weekSeconds: 195 * 60 + 1, oneOffSeconds: 0, rejudgeSeconds: 0 }) });
+  // the week + the re-judge's reserve just over the default week: no member starts, no re-judge line; the cycle's own (smaller) reserve
+  // still fits, so the cycle starts in the same tick (its child refused after run 1)
+  assert.ok(RJ_WEEK_EDGE + 1 + POPULATION.cycleReserveMin * 60 <= EVOLVE_BENCH_WEEKLY.default * 60, 'the cycle fits at the re-judge edge');
+  const g = rjFake({ 1: [T(2, 3, 4), T(2, 3, 4)] }, { usage: () => ({ weekSeconds: RJ_WEEK_EDGE + 1, oneOffSeconds: 0, rejudgeSeconds: 0 }) });
   const b = await popTick(g);
-  assert.equal(b?.outcome, 'budget');
-  assert.deepEqual([g.benchStarts, g.rejudges, popLines(g.history).filter((e) => /^rejudge/.test(String(e.outcome)))], [[], [], []]);
+  assert.equal(b?.outcome, 'refused', JSON.stringify(b));
+  assert.ok(!g.benchStarts.some((x) => x.purpose === 'rejudge') && g.calls.includes('propose'), 'no member starts; the cycle runs');
+  assert.deepEqual([g.rejudges, popLines(g.history).filter((e) => /^rejudge/.test(String(e.outcome)))], [[], []]);
+  // over the cycle's own edge too: no member starts and the cycle's reserve records budget
+  const gb = rjFake({ 1: [T(2, 3, 4), T(2, 3, 4)] }, { usage: () => ({ weekSeconds: CYCLE_WEEK_EDGE + 1, oneOffSeconds: 0, rejudgeSeconds: 0 }) });
+  assert.equal((await popTick(gb))?.outcome, 'budget');
+  assert.deepEqual([gb.benchStarts, gb.rejudges, popLines(gb.history).filter((e) => /^rejudge/.test(String(e.outcome)))], [[], [], []]);
   // a started member (a done rejudge run: the restart fixture) runs whatever the budget
   const h = rjRestart({ usage: () => ({ weekSeconds: 240 * 60, oneOffSeconds: 0, rejudgeSeconds: 320 * 60 }) });
   assert.equal((await popTick(h))?.rejudge, 'decided');
   assert.deepEqual(seqStarts(h), [[1, 'train', 'rejudge'], [1, 'holdout', 'rejudge']]);
+});
+
+test(`step 13 (S13-R6): a week of 165 minutes of the default ${EVOLVE_BENCH_WEEKLY.default} holds a re-judge member back (reserve ${POPULATION.rejudgeReserveMin}) while the cycle (reserve ${POPULATION.cycleReserveMin}) starts in the same tick`, async () => {
+  assert.ok(RJ_WEEK_EDGE < 165 * 60 && 165 * 60 <= CYCLE_WEEK_EDGE, 'between the two edges');
+  const f = rjFake({ 1: [T(2, 3, 4), T(2, 3, 4)] }, { usage: () => ({ weekSeconds: 165 * 60, oneOffSeconds: 0, rejudgeSeconds: 0 }) });
+  const r = await popTick(f);
+  assert.equal(r?.outcome, 'refused', JSON.stringify(r));
+  assert.ok(!f.benchStarts.some((b) => b.purpose === 'rejudge'), 'no re-judge member starts');
+  assert.deepEqual(f.rejudges, []);
+  assert.ok(f.calls.includes('propose') && f.benchStarts.some((b) => b.purpose === 'cycle'), 'the cycle runs');
+  assert.equal(cycleLines(f.history).filter((e) => e.outcome === 'budget').length, 0);
 });
 
 test('step 8: active_changed at the write writes nothing; the next tick judges against the new active', async () => {
@@ -3056,10 +3101,14 @@ const GIVE_UP = (k: number) => `re-judged: refused: the re-judge could not be co
 /** the CLI calls a waiting tick makes besides the tick's own bench-stop check */
 const readsOf = (f: ReturnType<typeof fake>) => f.calls.filter((c) => c !== 'claimable').length;
 
-test('step 8 (final review F1): two stopped rejudge runs past 15 minutes never cut the started member: the next day it continues and is decided', async () => {
+test(`step 8 (final review F1): two stopped rejudge runs that put the base over its cap (${POPULATION.rejudgeCapMin} minutes, S13-R6) never cut the started member: the next day it continues and is decided`, async () => {
   let claim = false;
+  // the base's re-judge minutes before this member: 15 under the cap less a member's reserve, so it may start; its two stopped runs
+  // (8 minutes each) then put the base over, which stops any member that has not started
+  const before = (POPULATION.rejudgeCapMin - POPULATION.rejudgeReserveMin - 15) * 60;
+  const rejudgeSecs = () => before + f.runs.filter((r) => r.purpose === 'rejudge').reduce((s, r) => s + r.engineerSeconds, 0);
   // v1's runs 1 and 2 here stop after their first task (a claimable mission); runs 3 and 4 solve its subset; run 5 is its holdout
-  const f = rjFake({}, { claimable: () => claim, seconds: () => 480, solveRun: (v, t, n) => {
+  const f: ReturnType<typeof rjFake> = rjFake({}, { claimable: () => claim, seconds: () => 480, usage: () => ({ weekSeconds: 0, oneOffSeconds: 0, rejudgeSeconds: rejudgeSecs() }), solveRun: (v, t, n) => {
     if (v === 1 && n <= 2 && t === 't202') claim = true;
     return t === 't207' || (v === 1 && (n === 3 || n === 4) && T(2, 3, 4).includes(t));
   } });
@@ -3069,7 +3118,8 @@ test('step 8 (final review F1): two stopped rejudge runs past 15 minutes never c
   claim = false;
   const stopped = f.runs.filter((r) => r.purpose === 'rejudge');
   assert.deepEqual(stopped.map((r) => [r.strategyVersion, r.state]), [[1, 'stopped'], [1, 'stopped']]);
-  assert.ok(stopped.reduce((s, r) => s + r.engineerSeconds, 0) > 15 * 60, 'the member\'s stopped runs count in the base\'s re-judge minutes; a started member continues');
+  // the budget bites: the base is over its cap for any member that has not started; this one has (its stopped runs), so it continues
+  assert.equal(rejudgeBudget({ weekSeconds: 0, rejudgeSeconds: rejudgeSecs(), started: false, weeklyMin: EVOLVE_BENCH_WEEKLY.default })?.stop, 'cap');
   assert.equal((await popTick(f))?.rejudge, 'skipped', 'two stopped today: it waits');
   f.advance(DAY);
   assert.deepEqual(await popTick(f), { kind: 'self-improve', outcome: 'rejudge', rejudge: 'decided' });
@@ -3411,10 +3461,11 @@ test('step 9: the budget line is written once per UTC day; with room for more cy
 });
 
 test('step 9 (S9-R5): no weekly budget → a re-judge member starts whatever the week used; its own cap per base (320 minutes, S13-R6) stays', async () => {
-  // 195 + 80 over 240 with the default: no member starts (the cycle's own reserve then records budget)
-  const g = rjFake({ 1: [T(2, 3, 4), T(2, 3, 4)] }, { usage: () => ({ weekSeconds: 195 * 60 + 1, oneOffSeconds: 0, rejudgeSeconds: 0 }) });
-  assert.equal((await popTick(g))?.outcome, 'budget');
-  assert.ok(!g.benchStarts.some((b) => b.purpose === 'rejudge'));
+  // just over the default week less the re-judge's reserve (S13-R6): no member starts; the cycle's own smaller reserve still fits, so the
+  // cycle runs in the same tick (its child refused after run 1)
+  const g = rjFake({ 1: [T(2, 3, 4), T(2, 3, 4)] }, { usage: () => ({ weekSeconds: RJ_WEEK_EDGE + 1, oneOffSeconds: 0, rejudgeSeconds: 0 }) });
+  assert.equal((await popTick(g))?.outcome, 'refused');
+  assert.ok(!g.benchStarts.some((b) => b.purpose === 'rejudge') && g.calls.includes('propose'));
   // weekly 0: the member starts
   const f = rjFake({ 1: [T(2, 3, 4), T(2, 3, 4)] }, { usage: () => ({ weekSeconds: 100_000 * 60, oneOffSeconds: 0, rejudgeSeconds: 0 }) });
   const r = await popTick(f, settings({ benchWeeklyMinutes: 0 }));

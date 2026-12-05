@@ -5,8 +5,9 @@
 //   started members first (final review F1: a member has started once runner-history holds a `bench` start line of purpose `rejudge`
 //   of its version on the base, in any outcome, or it has a done `rejudge` run) → a started member whose first such start line is
 //   2 UTC days old or more is given up (final review F2: `strategy-rejudge` refused with a counts-only reason, durable; if that write
-//   fails the member is skipped for the UTC day and the queue moves on) → the budget (a member that has not started reserves 45
-//   minutes in the week's budget (the setting, default 240; none at 0) and in the base's re-judge minutes (POPULATION.rejudgeCapMin, 320 since S13-R6); a started member is never cut) → 2 stopped or failed `rejudge`
+//   fails the member is skipped for the UTC day and the queue moves on) → the budget (a member that has not started reserves
+//   POPULATION.rejudgeReserveMin minutes (80 since S13-R6) in the week's budget (the setting, default 240; none at 0) and in the base's
+//   re-judge minutes (POPULATION.rejudgeCapMin, 320 since S13-R6); a started member is never cut) → 2 stopped or failed `rejudge`
 //   runs today wait for tomorrow (S7-R12) → repeat runs of purpose `rejudge` on the informative tasks (repeatSubsetOf, the member's
 //   first run left out of the known records) → sequentialDecision → the 1.5× rule → the member's holdout and the active's
 //   (bench-cached, else a `rejudge` run; bench-cached never returns a rejudge run, so a done holdout is kept in memory for the UTC
@@ -299,7 +300,9 @@ async function step(fx: RunnerEffects, set: BenchTaskSet, o: RejudgeOpts, io: Io
           await line({ outcome: 'rejudge-ended', reason: red(`the re-judge ended at its cap: ${over.reason}; members not yet re-judged keep their one run`).slice(0, 300) });
         }
       }
-      // the week: the cycle's own 70-minute reserve records `budget`
+      // the week: the re-judge's reserve (POPULATION.rejudgeReserveMin, 80) is larger than a cycle's (cycleReserveMin, 70), so with a
+      // 240-minute week a week of more than 160 and at most 170 minutes holds the member back and the cycle starts in the same tick;
+      // over 170 the cycle's own reserve records `budget`
       onceADay(fx, `rejudge-${over.stop}`, `rejudge ${base.slice(0, 12)}: no member starts: ${over.reason}`);
       return 'none';
     }
