@@ -100,6 +100,7 @@ import { benchStopReason, closeLeftoverBenchRuns, parseTaskSet, runBench, TASK_S
 import { coolingOff, cyclesPerDay, cyclesToday, proposeDryRun, selfImproveTick } from './selfimprove.ts';
 import { COURTESY_CLEARED, COURTESY_CLEARED_REASON } from './oneoff.ts';
 import { POPULATION } from './population.ts';
+import { SCREENING, screeningState } from './screen.ts';
 import { SEQUENTIAL, barText } from './calibrate.ts';
 import type { HistoryEntry } from './loop.ts';
 import { ATTACKER_OFF, ATTACKER_ON, attackerState } from './attack.ts';
@@ -389,6 +390,10 @@ async function populationText(fx: RunnerEffects): Promise<{ code: number; text: 
   const last = [...h].reverse().find((e) => e.event === 'self-improve' && e.selection);
   const sel = last?.selection;
   const usage = await fx.missions.benchUsage({ benchBase: base }).catch(() => null);
+  // step 13 (S13-R2): the screening line, only while screening is open (the step's own state; a read failure prints no line, never its text)
+  const sc = await screeningState(fx, set).catch(() => null);
+  const screening = sc?.kind === 'open'
+    ? `screening: ${sc.k} of ${sc.n * SCREENING.resultsPerTask} task results on ${sc.base.slice(0, 12)} (${Math.round(sc.seconds / 60)} of ${SCREENING.capMin} engineer-minutes)` : null;
   const rejudgeLine = usage ? `re-judge: ${(usage.rejudgeSeconds / 60).toFixed(1)} of ${POPULATION.rejudgeCapMin} engineer-minutes used on this base`
     : 're-judge: not known (the live image does not report the re-judge minutes)';
   const lines = [
@@ -403,6 +408,7 @@ async function populationText(fx: RunnerEffects): Promise<{ code: number; text: 
         + `  novelty ${r.novelty === null ? '?' : r.novelty.toFixed(2)}  joined ${r.joinedAt}${r.rejudgedAt && r.rejudgeReason ? `  ${rejudgedText(r.rejudgeReason).slice(0, 120)}` : ''}`;
     })),
     rejudgeLine,
+    ...(screening ? [screening] : []),
     `archive: ${archive} strategies with a train run on this base`,
     sel ? `last draw: ${last!.at} (cycle ${last!.cycle ?? '?'}, seed ${sel.seed}): v${sel.chosen} chosen; weights ${sel.versions.map((v, i) => `v${v} ${(sel.weights[i] ?? 0).toFixed(2)}`).join(', ')}`
       : 'last draw: none yet',
@@ -412,7 +418,7 @@ async function populationText(fx: RunnerEffects): Promise<{ code: number; text: 
 
 /**
  * `axion-evolve self-improve --now` (step 7, §5.7): one self-improvement tick now, under runner.lock, as an idle tick runs it (the
- * one-off work while it is open, then step 8's re-judge, else the cycle), when the switch is on. Step 9: the day cap is the tick's own:
+ * one-off work while it is open, then step 13's screening, then step 8's re-judge, else the cycle), when the switch is on. Step 9: the day cap is the tick's own:
  * it refuses only a cycle (a cycle counts toward it); a qualifying re-judge or the one-off work runs whatever the day count (neither
  * takes a day slot). Refused otherwise, with the reason. Prints the result as one JSON line.
  */
@@ -448,11 +454,13 @@ async function selfImproveNow(fx: RunnerEffects, out: (s: string) => void, err: 
     // `skipped` names its candidate), the weekly budget, a one-off tick that could not run anything; step 8: a re-judge tick that was skipped
     const nothing = r.outcome === 'budget' || (r.outcome === 'skipped' && r.version === undefined) || (r.outcome === 'one-off' && r.oneOff === 'skipped')
       || (r.outcome === 'rejudge' && r.rejudge === 'skipped');
+    // step 13 (S13-R2): a screening chunk whose run failed exits 1 (a stopped one ran until the stop: 0)
+    const failed = r.outcome === 'screening' && r.screening === 'error';
     if (nothing) {
       err(`axion-evolve self-improve --now: nothing ran: ${r.reason ?? (r.outcome === 'one-off' ? 'the one-off work could not run now (see the runner log)'
         : r.outcome === 'rejudge' ? 'the re-judge could not run now (see the runner log)' : r.outcome)}`);
     }
-    return r.outcome === 'error' || nothing ? 1 : 0;
+    return r.outcome === 'error' || nothing || failed ? 1 : 0;
   } catch (e) {
     const sec = await fx.secrets().catch(() => [] as string[]);
     const m = e instanceof Error ? e.message : String(e);

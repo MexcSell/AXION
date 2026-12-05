@@ -73,13 +73,15 @@ export interface PopulationCli {
 const dayOf = (t: number) => new Date(t).toISOString().slice(0, 10);
 const msg = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
-const CYCLE_PURPOSES: string[] = ['cycle', 'repeat'];
+/** the purposes whose stops for a claimable mission or a waiting approve are not counted: the cycle's runs and (step 13) screening */
+const CYCLE_PURPOSES: string[] = ['cycle', 'repeat', 'screen'];
 
 /**
  * S7-R12: the bench runs of `purpose` that ended `stopped` or `error` on the UTC day of `now` (runner-history: an end line joined to
  * its run's start line, which names the purpose). An error counts as well: a run that fails every time must not repeat every tick.
  * S10-R7: for the cycle's runs (`cycle`, `repeat`: the "2 stopped cycle runs a day" rule) a stop because a mission was claimable (the
- * loop's change takes the slot; not a fault) is not counted. S11-R2: nor is a stop because an approve waits for the runner lock. The A/A, seed and re-judge runs keep counting every stop.
+ * loop's change takes the slot; not a fault) is not counted. S11-R2: nor is a stop because an approve waits for the runner lock. Step 13
+ * (S13-R2): the same holds for screening runs (`screen`). The A/A, seed and re-judge runs keep counting every stop.
  */
 export function stoppedToday(h: HistoryEntry[], purpose: BenchPurpose, now: number): number {
   const day = dayOf(now);

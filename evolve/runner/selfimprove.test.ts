@@ -28,7 +28,9 @@ import { SEED_STRATEGY, STRATEGY_HEADER } from './strategy.ts';
 import { pruneProposerTree } from './effects.ts';
 import { secretForms } from './gates.ts';
 import { main, parseArgs, UsageError } from './cli.ts';
-import { REJUDGE_QUIET_MS, rejudgeStarts } from './rejudge.ts';
+import { REJUDGE_QUIET_MS, rejudgeKnown, rejudgeStarts, rejudgeStep } from './rejudge.ts';
+import { screeningKnown } from './screen.ts';
+import { parseTaskSet } from './bench.ts';
 import { loadPopulation, rewriteStored } from './popcycle.ts';
 import { SEQUENTIAL, barText } from './calibrate.ts';
 
@@ -93,6 +95,8 @@ type Plan = {
   reserve?: unknown;
   /** step 13 (S13-R1): benchReserve throws this (a torn reserve.json) */
   reserveThrows?: string;
+  /** step 13 (S13-R2): config answers screening: true (a function: read at each config call) */
+  screening?: boolean | (() => boolean);
   /** step 7 (final review F4): a population image's files: tasks.json is `version: 2` and tasks-v1.json exists (by default the same
    * tasks, so nothing a test pins moves); popTick and popFake set it */
   popImage?: boolean;
@@ -184,7 +188,10 @@ function fake(plan: Plan = {}) {
   const iso = (t: number) => new Date(t).toISOString();
   const missions = {
     async halted() { return { halted: false }; },
-    async config() { return cfgOf(plan.settingsNow ? plan.settingsNow() : plan.settings === undefined ? settings() : plan.settings); },
+    async config() {
+      const scr = typeof plan.screening === 'function' ? plan.screening() : plan.screening === true;
+      return { ...cfgOf(plan.settingsNow ? plan.settingsNow() : plan.settings === undefined ? settings() : plan.settings), ...(scr ? { screening: true } : {}) };
+    },
     async claimable() { calls.push('claimable'); return { claimable: plan.claimable?.(checks++) ?? (checks++, false) }; },
     async strategyActive() { calls.push('strategyActive'); return active; },
     async strategyList() { return plan.list ?? [{ ...ACTIVE, state: 'active', decidedAt: null, decisionReason: null, bench: null }]; },
@@ -244,9 +251,20 @@ function fake(plan: Plan = {}) {
       // as the store (step 8): repeat and rejudge runs count toward the week in any state; rejudgeSeconds: rejudge runs on the base, any state and age
       const rejudge = runs.filter((r) => r.purpose === 'rejudge' && r.benchBase === q.benchBase).reduce((s, r) => s + r.engineerSeconds, 0);
       if (plan.usage) return { rejudgeSeconds: rejudge, ...plan.usage() };
-      const week = runs.filter((r) => Date.parse(r.startedAt) > now - 7 * 86_400_000 && (['cycle', 'manual', 'repeat', 'rejudge'].includes(r.purpose) || r.state !== 'done'));
+      // step 13 (S13-R2): screening is outside the weekly budget (weekSeconds leaves `screen` out)
+      const week = runs.filter((r) => Date.parse(r.startedAt) > now - 7 * 86_400_000 && r.purpose !== 'screen' && (['cycle', 'manual', 'repeat', 'rejudge'].includes(r.purpose) || r.state !== 'done'));
       const oneOff = runs.filter((r) => (r.purpose === 'aa' || r.purpose === 'seed') && r.state === 'done' && r.benchBase === q.benchBase);
       return { weekSeconds: week.reduce((s, r) => s + r.engineerSeconds, 0), oneOffSeconds: oneOff.reduce((s, r) => s + r.engineerSeconds, 0), rejudgeSeconds: rejudge };
+    },
+    // step 13 (S13-R2): as the store: per-task results of done and stopped runs of that purpose on that base; seconds of runs in every state
+    async benchTaskCounts(q: { benchBase: string; purpose: string }) {
+      calls.push(`benchTaskCounts:${q.purpose}`);
+      const mine = runs.filter((r) => r.purpose === q.purpose && r.benchBase === q.benchBase);
+      const per = new Map<string, { solved: number; of: number }>();
+      for (const r of mine.filter((x) => x.state === 'done' || x.state === 'stopped')) {
+        for (const x of r.results ?? []) { const c = per.get(x.taskId) ?? { solved: 0, of: 0 }; c.of++; if (x.solved) c.solved++; per.set(x.taskId, c); }
+      }
+      return { tasks: [...per].map(([taskId, c]) => ({ taskId, ...c })), seconds: mine.reduce((s, r) => s + r.engineerSeconds, 0) };
     },
     async populationList(q: { benchBase: string }) {
       if (q.benchBase !== BASE) {
@@ -346,7 +364,9 @@ function fake(plan: Plan = {}) {
       plan.onJudge?.(benchVersion, t);
       const g = plan.guard?.(benchVersion, t);
       if (g) return g;
-      return { kind: 'ok' as const, results: new Map(tasks.find((x) => x.id === t)!.judgeTests.map((p) => [p, solve(benchVersion, t)])) };
+      // step 13 (S13-R2): a screening run judges the reserve's tasks
+      const reserveTasks = (plan.reserve as { tasks?: BenchTask[] } | null | undefined)?.tasks ?? [];
+      return { kind: 'ok' as const, results: new Map([...tasks, ...reserveTasks].find((x) => x.id === t)!.judgeTests.map((p) => [p, solve(benchVersion, t)])) };
     },
     async benchRemove() {},
   } as unknown as RunnerEffects;
@@ -3453,4 +3473,95 @@ test('step 9 (fix round 1, I2): over the weekly budget with day slots left, an i
   assert.equal((await popTick(g, s))?.outcome, 'budget');
   g.advance(60_000);
   assert.equal((await popTick(g, settings({ benchCyclesPerDay: 0, benchWeeklyMinutes: 600 })))?.outcome, 'refused');
+});
+
+// ---- step 13 (Task 4, S13-R2): the screening step in the idle tick (synthetic reserve ids t501..t534) ----
+
+const RIDS13 = Array.from({ length: 34 }, (_, i) => `t${501 + i}`);
+const RBASE13 = `5630c7c9dd89${'a'.repeat(28)}`;
+const RESERVE34 = (): BenchTaskSet => ({ ...SET(RIDS13.map((id) => task(id, 'train', `web/scripts/api-rsv-${id}.mjs`))), version: 3, benchBase: RBASE13, skipped: [], dropTests: [] });
+/** a v3 set with its old sets, a reserve on another base, and an image that reports screening: true */
+const SCR: PopOpts = { v3: true, v1: V1_SET(), v2: V2_SET(), reserve: RESERVE34(), screening: true };
+/** a screen run on the reserve base that used `seconds` (an error run: no results, its seconds count toward the cap) */
+const screenRun = (seconds: number): BenchRunRow => ({ id: 'b20261129050000-scrscr', strategyVersion: 2, split: 'train', benchBase: RBASE13, state: 'error', purpose: 'screen',
+  solved: 0, total: 8, engineerSeconds: seconds, startedAt: new Date(NOW - 5 * 3_600_000).toISOString(), endedAt: new Date(NOW - 4 * 3_600_000).toISOString(), results: [] });
+const screenStarts = (f: ReturnType<typeof fake>) => (f.benchStarts as { purpose: string; benchBase?: string; strategyVersion: number }[]).filter((b) => b.purpose === 'screen');
+/** no reserve id or judge path in a log or a history line other than the bench's own */
+const noReserveIds = (f: ReturnType<typeof fake>) => {
+  const out = JSON.stringify([f.logs.filter((l) => !l.startsWith('bench run')), f.history.filter((e) => e.event !== 'bench')]);
+  for (const id of RIDS13) assert.ok(!out.includes(id), `${id} leaked: ${out.slice(0, 400)}`);
+  assert.ok(!out.includes('api-rsv'), 'a reserve judge path leaked');
+};
+
+test('step 13 (S13-R2): the tick order: the one-off first; screening open → before the re-judge and the cycle; screening done → the re-judge runs', async () => {
+  // the one-off due: it goes first
+  const one = fake({ active: V2, list: LIST, ...SCR });
+  assert.deepEqual(await popTick(one), { kind: 'self-improve', outcome: 'one-off', oneOff: 'ran' });
+  assert.deepEqual(screenStarts(one), []);
+  // screening open: a chunk of 8 on the reserve base with the active; nothing re-judged, no proposal, no self-improve line
+  const f = rjFake({ 1: [T(2, 3, 4), T(2, 3, 4)] }, SCR);
+  assert.deepEqual(await popTick(f), { kind: 'self-improve', outcome: 'screening', screening: 'ran' });
+  assert.deepEqual(f.benchStarts.map((b) => [b.purpose, (b as { benchBase?: string }).benchBase, b.strategyVersion]), [['screen', RBASE13, 2]]);
+  assert.deepEqual([f.rejudges, cycleLines(f.history)], [[], []]);
+  assert.ok(!f.calls.includes('propose'));
+  // the next tick screens the next chunk (8 results more)
+  assert.deepEqual(await popTick(f), { kind: 'self-improve', outcome: 'screening', screening: 'ran' });
+  assert.equal(screenStarts(f).length, 2);
+  // screening done (its 200 minutes used) → the re-judge runs as today
+  const d = rjFake({ 1: [T(2, 3, 4), T(2, 3, 4)] }, { ...SCR, runs: [...RJ_RUNS(), screenRun(12_000)] });
+  assert.deepEqual(await popTick(d), { kind: 'self-improve', outcome: 'rejudge', rejudge: 'decided' });
+  assert.deepEqual(screenStarts(d), []);
+  // without the flag the tick is today's (and one log line a day says why)
+  const off = rjFake({ 1: [T(2, 3, 4), T(2, 3, 4)] }, { ...SCR, screening: false });
+  assert.deepEqual(await popTick(off), { kind: 'self-improve', outcome: 'rejudge', rejudge: 'decided' });
+  assert.ok(off.logs.includes('screening: the live image has no screening (config screening: true is missing)'));
+  for (const x of [one, f, d, off]) noReserveIds(x);
+});
+
+test('step 13 (S13-R2): the day\'s cycles used and the re-judge known none: screening open still runs (the early returns wait for screeningKnown too)', async () => {
+  const used: HistoryEntry = { at: new Date(NOW - 3_600_000).toISOString(), event: 'self-improve', cycle: 's20261129090000', outcome: 'refused' };
+  let on = false;
+  const f = rjFake({}, { ...SCR, screening: () => on, rejudged: [1, 3], history: [used] });
+  // without the flag: screening none, the re-judge none, the day's cycle used → null; then for the quiet window no CLI read
+  assert.equal(await popTick(f), null);
+  assert.equal(screeningKnown(f.fx, BASE), 'none');
+  const before = f.calls.length;
+  on = true;
+  f.advance(REJUDGE_QUIET_MS - 60_000);
+  assert.equal(await popTick(f), null);
+  assert.equal(f.calls.length, before, 'no CLI read within the quiet window');
+  // the window over; the re-judge known none (it answered none now), screening not known: the tick does not return early
+  f.advance(120_000);
+  const set = parseTaskSet(await f.fx.benchTasks());
+  assert.equal(await rejudgeStep(f.fx, set, { ownerStop: async () => null, weeklyMin: 240 }), 'none');
+  assert.equal(rejudgeKnown(f.fx, BASE), 'none');
+  assert.equal(screeningKnown(f.fx, BASE), null);
+  assert.deepEqual(await popTick(f), { kind: 'self-improve', outcome: 'screening', screening: 'ran' });
+  assert.equal(screenStarts(f).length, 1);
+  assert.ok(!f.calls.includes('propose'));
+  noReserveIds(f);
+});
+
+test('step 13 (S13-R2): over the weekly budget screening still runs; the cooling-off and a claimable mission start nothing', async () => {
+  const b = rjFake({}, { ...SCR, rejudged: [1, 3], usage: () => ({ weekSeconds: 10_000 * 60, oneOffSeconds: 0 }) });
+  assert.deepEqual(await popTick(b), { kind: 'self-improve', outcome: 'screening', screening: 'ran' });
+  assert.deepEqual(cycleLines(b.history), [], 'no budget line: screening is outside the weekly budget');
+  const cool = settings({ lastRollbackAt: new Date(NOW - 3_600_000).toISOString() });
+  const c = rjFake({}, { ...SCR, rejudged: [1, 3], settings: cool });
+  assert.equal(await popTick(c, cool), null);
+  assert.deepEqual(c.benchStarts, []);
+  const m = rjFake({}, { ...SCR, rejudged: [1, 3], claimable: () => true });
+  assert.equal(await popTick(m), null);
+  assert.deepEqual(m.benchStarts, []);
+  assert.ok(!m.calls.some((x) => x.startsWith('benchTaskCounts')), 'a claimable mission: screening is not even read');
+  for (const x of [b, c, m]) noReserveIds(x);
+});
+
+test('step 13 (S13-R2): self-improve --now prints a screening tick: exit 0 when it ran, 1 when its run failed', async () => {
+  const ran = await nowOf(rjFake({}, { ...SCR, rejudged: [1, 3] }));
+  assert.deepEqual([ran.code, JSON.parse(ran.out.at(-1)!)], [0, { kind: 'self-improve', outcome: 'screening', screening: 'ran' }], ran.err.join('\n'));
+  const failed = await nowOf(rjFake({}, { ...SCR, rejudged: [1, 3], guard: (_v, t) => (t.startsWith('t5') ? { kind: 'error', text: 'the Guard is down' } : undefined) }));
+  assert.deepEqual([failed.code, JSON.parse(failed.out.at(-1)!)], [1, { kind: 'self-improve', outcome: 'screening', screening: 'error' }]);
+  const stopped = await nowOf(rjFake({}, { ...SCR, rejudged: [1, 3], claimable: (n) => n >= 2 }));
+  assert.deepEqual([stopped.code, JSON.parse(stopped.out.at(-1)!)], [0, { kind: 'self-improve', outcome: 'screening', screening: 'stopped' }], stopped.err.join('\n'));
 });

@@ -712,8 +712,9 @@ const SETTINGS7 = { changesPerDay: 12, wallMinutes: 45, engineerMinutes: 30, rol
 const run7 = (id: string, v: number, state: string) => ({ id, strategyVersion: v, split: 'train', benchBase: BASE7, state, purpose: 'cycle', solved: 1, total: 3, engineerSeconds: 60,
   startedAt: '2026-11-27T08:00:00.000Z', endedAt: '2026-11-27T08:10:00.000Z', results: [] });
 
-function popFx(o: { population?: boolean; history?: HistoryEntry[]; settings?: Record<string, unknown> } = {}) {
-  const f = fakeFx({ config: () => ({ settings: { ...SETTINGS7, ...(o.settings ?? {}) }, revertRequests: [], queuedIdeas: 0, ...(o.population === false ? {} : { population: true }) }) });
+function popFx(o: { population?: boolean; history?: HistoryEntry[]; settings?: Record<string, unknown>; screening?: boolean } = {}) {
+  const f = fakeFx({ config: () => ({ settings: { ...SETTINGS7, ...(o.settings ?? {}) }, revertRequests: [], queuedIdeas: 0, ...(o.population === false ? {} : { population: true }),
+    ...(o.screening ? { screening: true } : {}) }) });
   const calls: string[] = [];
   for (const e of o.history ?? []) f.hist.push(e);
   Object.assign(f.fx.missions, {
@@ -816,6 +817,53 @@ test("population prints each member's mean over its runs (an older row: its firs
   assert.equal(await main(['population'], { ...deps, out: (s: string) => out2.push(s), effects: () => u.fx }), 0);
   assert.ok(out2.join('\n').split('\n').some((l) => l.endsWith(`${p3} passes after run 3); M not set yet (the one-off work is not done), no longer decides`)), out2.join('\n'));
   assert.match(USAGE, /axion-evolve population .*mean.*runs/i);
+});
+
+// ---- step 13 (Task 4, S13-R2): the population line of the screening (synthetic reserve ids t501..t534) ----
+
+const RBASE13 = `5630c7c9dd89${'a'.repeat(28)}`;
+const RESERVE13 = { ...TASKS7, version: 3, benchBase: RBASE13, tasks: Array.from({ length: 34 }, (_, i) => `t${501 + i}`).map((id) => ({ ...TASKS7.tasks[0], id,
+  judgeTests: [`web/scripts/api-${id}.mjs`], judgeFiles: { [`web/scripts/api-${id}.mjs`]: '// judge\n' }, split: 'train' })) };
+/** a v3 set (its old sets beside it), the reserve on RBASE13, an image with screening: true, and bench-task-counts' answer */
+function screenFx(counts: () => unknown, o: { screening?: boolean } = {}) {
+  const f = popFx({ screening: o.screening ?? true });
+  Object.assign(f.fx, {
+    async benchTasks() { return { ...TASKS7, version: 3 }; },
+    async benchTasksOld(k: number) { return k === 1 ? { ...TASKS7, version: undefined } : { ...TASKS7, version: 2 }; },
+    async benchReserve() { return RESERVE13; },
+  });
+  Object.assign(f.fx.missions, { async benchTaskCounts(q: { benchBase: string; purpose: string }) { f.calls.push(`benchTaskCounts:${q.benchBase.slice(0, 12)}:${q.purpose}`); return counts(); } });
+  return f;
+}
+
+test('step 13 (S13-R2): population prints the screening line while screening is open (k of n × 3, m = round(seconds / 60)); none when done, off or unreadable', async () => {
+  const run = async (f: ReturnType<typeof popFx>) => {
+    const out: string[] = [];
+    const err: string[] = [];
+    const code = await main(['population'], { env: { AXION_GUARD_ROOT: '/nonexistent-root' }, out: (s: string) => out.push(s), err: (s: string) => err.push(s), effects: () => f.fx, noSignals: true });
+    return { code, lines: out.join('\n').split('\n'), err };
+  };
+  // t501 has 4 results (counts 3), t502 has 2: k = 5; 1049 seconds → 17 minutes
+  const open = screenFx(() => ({ tasks: [{ taskId: 't501', solved: 1, of: 4 }, { taskId: 't502', solved: 0, of: 2 }], seconds: 1049 }));
+  const r = await run(open);
+  assert.equal(r.code, 0, r.err.join('\n'));
+  const at = r.lines.indexOf('screening: 5 of 102 task results on 5630c7c9dd89 (17 of 200 engineer-minutes)');
+  assert.ok(at > 0, r.lines.join('\n'));
+  assert.match(r.lines[at - 1], /^re-judge: /, 'right after the re-judge line');
+  assert.ok(open.calls.includes('benchTaskCounts:5630c7c9dd89:screen'));
+  assert.ok(!r.lines.join('\n').includes('t50'), 'no reserve id printed');
+  // done (the cap used), off (no flag) and an unreadable count: no screening line, the rest prints as before
+  const done = screenFx(() => ({ tasks: [], seconds: 12_000 }));
+  const off = screenFx(() => ({ tasks: [], seconds: 0 }), { screening: false });
+  const bad = screenFx(() => { throw new Error('bench-task-counts failed: t517'); });
+  for (const [name, f] of [['done', done], ['off', off], ['unreadable', bad]] as const) {
+    const x = await run(f);
+    assert.equal(x.code, 0, name);
+    assert.ok(!x.lines.some((l) => l.startsWith('screening')), `${name}: ${x.lines.join('\n')}`);
+    assert.ok(x.lines.some((l) => l.startsWith('re-judge: ')), name);
+    assert.ok(!JSON.stringify([x.lines, x.err]).includes('t517'), name);
+  }
+  assert.ok(!off.calls.some((c) => c.startsWith('benchTaskCounts')), 'off: no count read');
 });
 
 test('S7-R22: self-improve --clear-courtesy writes one population/courtesy-cleared line (no quota text) and ends the courtesy', async () => {
