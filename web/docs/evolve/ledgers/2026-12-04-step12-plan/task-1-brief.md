@@ -1,0 +1,23 @@
+### Task 1: the builder's pure rules (S12-R1, S12-R3, S12-R4)
+
+**Files:** Modify `evolve/bench/build-tasks.ts`; Test `evolve/bench/build-tasks.test.ts`.
+
+**Interfaces:** Produces (all exported, pure, no git):
+- `checkNamesOf(judgeFiles: Record<string, string>, request: string, inTree: (name: string) => boolean): { names: string[]; dynamic: boolean; unsafe: string | null }`.
+- `nearConstantMissionSets(historyText: string, v2: BenchTaskSet): string[][]` (the mission sets, sorted, of v2 train tasks that are near-constant).
+- `selectV3<T extends { id: string; missions: string[] }>(tasks: T[], o: { trainOnly: ReadonlySet<string>; hard: ReadonlySet<string>; train: number; holdout: number; seed?: number }): { train: T[]; holdout: T[]; left: T[] }`.
+
+Rules:
+- `checkNamesOf` kinds: (a) `data-…` attribute names (`/\bdata-[a-z0-9][a-z0-9-]*[a-z0-9]/`) anywhere in a judge file; when such a name is new (`!inTree(name)`) and the file selects it with a value (`[data-x="v"]` or `[data-x='v']`), the listed item is `data-x="v"` for each value seen, else `data-x`; (b) `#id` inside string arguments of `locator(`, `querySelector(`, `querySelectorAll(`, `waitForSelector(`, `$(`, `$$(` (`/#([A-Za-z][\w-]*)/`); (c) literal string first arguments of `getByText`, `getByLabel`, `getByPlaceholder`, `getByTitle`; the `name:` string in `getByRole(…, { name: '…' })`; `hasText: '…'`; `toHaveText('…')`, `toContainText('…')`; `text=…` inside selector strings; (d) a regex literal used with `.test(`: its literal prefix up to the first unescaped metacharacter (`\ . * + ? ( ) [ ] { } | ^ $`), unescaping `\/`, kept only if it has at least 2 words. A name is listed when `!inTree(name)` (for a `data-x="v"` item: `!inTree('data-x')`) and `!request.includes(name)`. Order: files by path, names by first appearance, no repeats. A template literal with `${` in a kind's argument position, or `data-${`, sets `dynamic: true` and lists nothing for that occurrence. `unsafe`: the first listed name over 120 characters or containing `sk-ant-`, `CLAUDE_CODE_OAUTH` or `-----BEGIN` (with the reason text), else null.
+- `nearConstantMissionSets`: from `bench` history lines: a run's base is the 12 hex after ` on ` in its `outcome: 'start'` line's reason; take runs with `split: 'train'`, `purpose` in `cycle|aa|seed|rejudge|repeat`, base = `v2.benchBase.slice(0, 12)`, and an `outcome: 'done'` end line; per v2 train task (by id inside v2 only), its results in those runs; near-constant when results ≥ 10 and (solved/results ≥ 0.9 or unsolved ≤ 1). Returns their mission sets.
+- `selectV3`: order = hard tasks (any mission in `hard`) then the rest, each group by the seeded shuffle of ids (`prng(seed)` as `splitOf`); train takes the first `train` tasks in that order; holdout takes, in the same order, the first `holdout` of the remaining tasks with no mission in `trainOnly`; `left` = everything else. When fewer than `train + holdout` qualify: train = ceil(2/3 × qualifying) (but at most `train`), holdout the rest that may be holdout, capped at `holdout`.
+
+- [ ] **Step 1: failing tests:**
+  - `checkNamesOf`: (a) a judge with `[data-foo-stale]`, `inTree` false, request without it → `['data-foo-stale']`; with the request naming it → `[]`; with `inTree` true → `[]`; `[data-forecast="open"]` with `data-forecast` new → `['data-forecast="open"']`, with it in the tree → `[]`. (b) `p.locator('#save-btn')` new → `['#save-btn']`; `p.goto(base + '/#/agents')` → nothing. (c) `getByText('[a real UI phrase]')` → listed; `getByRole('button', { name: 'Retry' })` with `Retry` in the request → not. (d) `/Your forecasts may be out of date:\s*\S/.test(t)` → `['Your forecasts may be out of date:']`; `/Retry/.test(t)` (one word) → not listed. Dynamic: `` p.locator(`[data-${k}]`) `` → `dynamic: true`. Order: two files `b.mjs`, `a.mjs` → names of `a.mjs` first. Unsafe: a 121-character text → `unsafe` set.
+  - `nearConstantMissionSets`: a synthetic history with one v2 train task solved 10 of 10, one solved 9 of 10, one solved 5 of 10, one 9 of 9 (under 10 results), runs on another base ignored, a `stopped` run ignored → the first two tasks' mission sets only.
+  - `selectV3`: 30 tasks, 10 train-only, 3 hard → train 16 starting with the hard ones, holdout 8 with no train-only task, left 6; 12 tasks (4 train-only) → train 8, holdout 4 (none train-only), left 0; deterministic for a seed.
+- [ ] **Step 2: run, see them fail.** `cd evolve/bench && node --test --experimental-strip-types build-tasks.test.ts`
+- [ ] **Step 3: implement** the three functions as specified.
+- [ ] **Step 4:** bench suite green.
+- [ ] **Step 5: commit by path.** `evolve(12): S12-R1/R3/R4 the builder's rules (check names, near-constant tasks, the v3 selection)`
+

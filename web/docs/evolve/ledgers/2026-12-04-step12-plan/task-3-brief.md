@@ -1,0 +1,12 @@
+### Task 3: the runner accepts v3 with v1 and v2 as old sets (S12-R1 bench line, S12-R5)
+
+**Files:** Modify `evolve/runner/bench.ts` (parse version 3 and `checkNames`; the mission text), `evolve/runner/selfimprove.ts` (version check, old sets, forbidden), `evolve/runner/effects.ts` and `evolve/runner/loop.ts` (a `benchTasksV2` loader beside `benchTasksV1`), `evolve/runner/cli.ts` (the version line), every fake of `RunnerEffects` in tests; Tests `bench.test.ts`, `selfimprove.test.ts`, the effects/loop test that covers the v1 loader.
+
+**Interfaces:** Produces: `BenchTaskSet.version?: 2 | 3`; `BenchTask.checkNames?: string[]` (parsed: array of non-empty strings, else the set is refused); `CHECK_NAMES_LINE = 'Use these exact names: '` exported from `bench.ts`; `missionText(t: BenchTask): string` (request, then `\n\n` + the line when `checkNames` is non-empty); effects `benchTasksV2(): Promise<unknown | null>` (like `benchTasksV1`, file `evolve/bench/tasks-v2.json`); `Forbidden` gains `names: string[]`; `forbiddenOf(set)` adds the set's `checkNames` that start with `data-` or have at least 2 words or at least 12 characters.
+
+- [ ] **Step 1: failing tests:** parse: a v3 set with `checkNames` → kept on the task; `checkNames: [""]` or a non-array → refused; version 4 → refused. `missionText`: no names → the request unchanged; `['data-a', '[a real UI phrase]']` → request + `\n\nUse these exact names: \`data-a\`, \`[a real UI phrase]\`.`; the bench's mission (title unchanged) carries it. Population tick: `tasks.json` v3 + v1 + v2 loaded → runs; v3 with `tasks-v2.json` missing → the skip reason (updated text: `the task set is not v2 or v3, or an older task set file is missing`), nothing else runs; v2 + v1 (today) → as today. Forbidden: union over the three sets; `Retry` not forbidden, `data-x-y` and `Proposals not refreshed` forbidden; the scrub replaces them with `[task]` in evidence; a guidance naming `data-x-y` is refused by `namesTask`. CLI version line prints `v3` for a v3 set.
+- [ ] **Step 2: run, see them fail.**
+- [ ] **Step 3: implement.** The population tick accepts `version === 2 || version === 3`; for v3 it requires both old files, for v2 only v1 (as today); the evidence `since` stays v1's `built`.
+- [ ] **Step 4:** whole runner suite green; server type check clean (`server/test/evolve2-runner-bodies.test.ts` fakes get `benchTasksV2`).
+- [ ] **Step 5: commit by path.** `evolve(12): S12-R5 the runner accepts task set v3 (v1 and v2 old sets forbidden; the check-names line)`
+

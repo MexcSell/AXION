@@ -1,5 +1,17 @@
 # Improvement loop state (resume from here)
 
+## Evolution step 12 (task set v3): live 2026-12-04 18:03Z (`78c7ca60`, schema 72), report `web/docs/evolve/step12-report.md`, `release_1.9.0`
+- `evolve/bench/tasks.json` = v3 (bench base `363189c6`, 16 train + 8 holdout, `checkNames` per task: the new names the check
+  uses, given in the mission text); v2 unchanged in `tasks-v2.json`, v1 in `tasks-v1.json`; all three forbidden to strategies
+  (a valued data name also forbids its bare attribute). Built only on a trial Guard (`build-tasks.ts --version 3 --old-sets …`).
+- Bars (one source `SEQUENTIAL` in calibrate.ts = contract `EVOLVE_SEQUENTIAL`): go 1, continue2 3/2, pass2 5/2, pass3 5/3.
+  `calibration.json` = v3's 8 complete train runs; every S12-R7 bound met (no second golive). One-off cap 180 min, seeds the
+  old pool's best (≤ 3).
+- Exit checks 1..6 passed. One-off 18:23–23:23Z (141 min, M = 4, pool v1, v14, v18, v23). Measured: same-strategy 37.5% (1 pair)
+  vs cross 20.1% (no separation shown yet); 8 of 16 train tasks constant. Parked: re-judge budget (60, 45 reserved per member) too small for 16 tasks.
+  Ledger `web/docs/evolve/ledgers/2026-12-04-step12-plan/`.
+- Next: make the train set more informative (fewer constant tasks) and re-size the re-judge budget.
+
 ## Evolution step 11 (approvals and go-lives at 20 cycles a day): live 2026-12-04 00:25Z (`394a5f73`, schema 72), report `web/docs/evolve/step11-report.md`, `release_1.8.0`
 - S11-R1: a browser test's own `.request.fetch(` (web/scripts) is not a network flag. S11-R2: `axion-evolve approve <id>
   [--wait <min>]` (default 60) waits for runner.lock via APPROVE-WAITING (tick and bench yield, not a counted stop); stops
@@ -10,7 +22,7 @@
 - Exit checks 1..4 passed. Check 3 (2026-12-04 02:15–02:30Z): approve waited for M-259, replayed M-252 `f851f76b`→`0bc0457f`
   onto live `1d74be01` (patch id equal), proof passed, live and kept. (Two earlier pastes did not run: the owner's terminal sat
   on golive's finished window.) Ledger `web/docs/evolve/ledgers/2026-12-03-step11-plan/`.
-- Next: step 12 = task set v3 (S10-R6), design 2026-12-05 after ~2 days of data at 20 cycles a day.
+- Step 12 followed (see above).
 
 ## Evolution step 10 (make the 20 cycles count): live 2026-12-03 14:45Z (`40a76223`, schema 72), report `web/docs/evolve/step10-report.md`, `release_1.7.0`
 - S10-R1: when every non-active member is under 3 days old, the weakest young one (lowest f + 0.5 novelty) leaves for a child at
