@@ -38,7 +38,7 @@ export function JobRecords() {
       actions={<><Chip hue={err ? 0 : 205} size="sm"><Lock size={11} />read-only</Chip><IconButton size="xs" icon={RefreshCw} label="Refresh now" onClick={() => void load()} className={busy ? 'spin' : undefined} /></>}>
       {/* a failed refresh keeps the counts already shown and says they may be out of date */}
       {err && q && <LiveStatus kind="error" className="dim" style={{ fontSize: 13, marginBottom: 10 }} data-job-records-stale="">Job records not refreshed: {err}. The counts shown may be out of date. {retryBtn}</LiveStatus>}
-      {err && !q ? <LiveStatus kind="error" className="dim" style={{ fontSize: 13 }}>{err} {retryBtn}</LiveStatus> : !q ? <LiveStatus className="dim" style={{ fontSize: 13 }}>Loading…</LiveStatus> : q.total === 0 ? (
+      {err && !q ? <LiveStatus kind="error" className="dim" style={{ fontSize: 13 }}>{err} {retryBtn}</LiveStatus> : !q ? <LiveStatus className="dim" style={{ fontSize: 13 }}>Loading…</LiveStatus> : q.total === 0 && err ? null : q.total === 0 ? (
         <div data-testid="job-records-empty"><EmptyState icon={Database} title="No job records yet" body="Records only: no workers run in this build, so nothing creates or claims a job." /></div>
       ) : (
         <div data-testid="job-records">
