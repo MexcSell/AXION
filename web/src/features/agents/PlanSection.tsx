@@ -78,8 +78,12 @@ export function PlanSection({ plan, error, retry }: { plan: OrgPlanDto | null; e
   if (!plan) return <div className="oa-banner" role="alert" style={{ marginTop: 8 }} data-plan-state="error"><AlertTriangle size={15} /><span>The change plan was not loaded: {error}</span><button className="btn sm" onClick={retry}>Retry</button></div>;
   // a failed refresh keeps the last plan shown (useRead keeps it): say it may be out of date, with Retry
   const stale = error ? <div className="oa-issue warn" role="alert" style={{ marginTop: 6 }} data-plan-stale><AlertTriangle size={13} aria-hidden /><span>The change plan was not refreshed and may be out of date: {error}</span><button className="btn sm" onClick={retry}>Retry</button></div> : null;
+  // after a failed read, do not say no plan exists: the last good read had none, but that could not be confirmed
+  if (!plan.plan && stale) return (
+    <>{stale}<div className="row dim" style={{ gap: 6, fontSize: 11.5, marginTop: 6 }} data-plan-state="unconfirmed"><ClipboardList size={12} aria-hidden />Whether this proposal has a change plan could not be confirmed.<HelpTrigger k="plan.section" /></div></>
+  );
   if (!plan.plan) return (
-    <>{stale}<div className="row dim" style={{ gap: 6, fontSize: 11.5, marginTop: 6 }} data-plan-state="none"><ClipboardList size={12} aria-hidden />No change plan recorded for this proposal.<HelpTrigger k="plan.section" /></div></>
+    <><div className="row dim" style={{ gap: 6, fontSize: 11.5, marginTop: 6 }} data-plan-state="none"><ClipboardList size={12} aria-hidden />No change plan recorded for this proposal.<HelpTrigger k="plan.section" /></div></>
   );
   const applied = plan.change !== null;
   const eff = plan.effectivePlan ?? plan.plan;
