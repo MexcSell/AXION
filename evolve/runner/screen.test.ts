@@ -8,6 +8,7 @@ import { REJUDGE_QUIET_MS } from './rejudge.ts';
 import { MISSION_CLAIMABLE, parseTaskSet } from './bench.ts';
 import type { BenchTask, BenchTaskSet } from './bench.ts';
 import type { HistoryEntry, RunnerEffects } from './loop.ts';
+import { POPULATION } from './population.ts';
 
 const SECRET = ['sk', 'ant', 'oat01', randomBytes(24).toString('base64url')].join('-');
 const BASE = 'b'.repeat(40);
@@ -39,6 +40,8 @@ type Plan = {
   guard?: 'error';
   /** before the n-th claimable check */
   claimable?: (n: number) => boolean;
+  /** bench-end throws (the run's end line is never written; the server row stays running) */
+  benchEndThrows?: boolean;
 };
 
 function world(plan: Plan = {}) {
@@ -63,7 +66,7 @@ function world(plan: Plan = {}) {
     async benchCountToday() { calls.push('benchCountToday'); return 0; },
     async benchStart(b: (typeof starts)[number]) { calls.push('benchStart'); starts.push(b); return { ok: true }; },
     async benchResult() { return { ok: true }; },
-    async benchEnd() { return { ok: true }; },
+    async benchEnd() { calls.push('benchEnd'); if (plan.benchEndThrows) throw new Error('bench-end failed: t503'); return { ok: true }; },
   };
   const fx = {
     missions,
@@ -117,7 +120,8 @@ const screenRuns = (n: number, outcome: 'stopped' | 'error', reason = 'the Guard
 test('S13-R2: the constants and the fixed texts', () => {
   assert.deepEqual(SCREENING, { resultsPerTask: 3, chunkMax: 8, capMin: 200 });
   assert.equal(SCREENING_TEXTS.noFlag, 'screening: the live image has no screening (config screening: true is missing)');
-  assert.equal(SCREENING_TEXTS.wait(2), 'screening: waits for tomorrow: 2 screening runs stopped or failed today (S7-R12)');
+  assert.equal(SCREENING_TEXTS.wait, 'screening: waits for tomorrow: 2 screening runs stopped or failed today (S7-R12)');
+  assert.equal(POPULATION.stoppedPerPurposePerDay, 2, 'the wait text names the limit');
 });
 
 test('S13-R2: a 34-task reserve with no counts → a chunk of the first 8 in file order, run with the active on the reserve base', async () => {
@@ -293,4 +297,62 @@ test('S13-R2: a failing read never throws: none, one fixed log line a day with n
   for (const x of [w, c, n]) noIds(x);
   // the fixed texts name nothing
   for (const t of Object.values(SCREENING_TEXTS)) if (typeof t === 'string') assert.ok(!/t\d{3}/.test(t), t);
+});
+
+// ---- fix round 1 ----
+
+test('fix round 1: started runs with no end line (bench-end throws) count toward the daily limit: the third step starts nothing and logs the wait once', async () => {
+  const w = world({ benchEndThrows: true });
+  assert.equal(await screeningStep(w.fx, SET()), 'error');
+  assert.equal(await screeningStep(w.fx, SET()), 'error');
+  assert.equal(w.starts.length, 2);
+  // no end line: stoppedToday alone sees nothing
+  const { stoppedToday } = await import('./oneoff.ts');
+  assert.equal(stoppedToday(w.history, 'screen', NOW), 0);
+  assert.equal(await screeningStep(w.fx, SET()), 'none');
+  w.advance(REJUDGE_QUIET_MS);
+  assert.equal(await screeningStep(w.fx, SET()), 'none');
+  assert.equal(w.starts.length, 2, 'the third step starts nothing');
+  assert.deepEqual(w.logs.filter((l) => l.startsWith('screening')), [SCREENING_TEXTS.wait]);
+  // the next UTC day it runs again
+  w.advance(DAY);
+  assert.equal(await screeningStep(w.fx, SET()), 'error');
+  assert.equal(w.starts.length, 3);
+  noIds(w);
+  // a run with its end line is stoppedToday's alone (never counted twice): one stopped run in history + one here → the third still runs
+  const g = world({ history: screenRuns(1, 'error'), guard: 'error' });
+  assert.equal(await screeningStep(g.fx, SET()), 'error');
+  assert.equal(stoppedToday(g.history, 'screen', NOW + 600_000), 2);
+  assert.equal(await screeningStep(g.fx, SET()), 'none');
+  assert.equal(g.starts.length, 1);
+  // a claimable stop with its end line is still not counted (S10-R7)
+  // (each run checks before it starts and before each task: a mission claimable before every run's task 2)
+  const c = world({ claimable: (n) => n % 3 === 2 });
+  assert.equal(await screeningStep(c.fx, SET()), 'stopped');
+  assert.equal(await screeningStep(c.fx, SET()), 'stopped');
+  assert.equal(await screeningStep(c.fx, SET()), 'stopped');
+  assert.equal(c.starts.length, 3);
+});
+
+test('fix round 1: a known none asks nothing (no config, no file, no count read) and does not extend the memo; a v4 set reads no config', async () => {
+  const w = world({ counts: counts({}, 12_000) });
+  assert.equal(await screeningStep(w.fx, SET()), 'none');
+  const n = w.calls.length;
+  let files = 0;
+  const fx = w.fx as unknown as Record<string, unknown>;
+  for (const k of ['benchReserve', 'benchTasksOld', 'readHistory']) { const f0 = fx[k] as (...a: unknown[]) => unknown; fx[k] = (...a: unknown[]) => { files++; return f0(...a); }; }
+  w.advance(REJUDGE_QUIET_MS - 1);
+  assert.equal(await screeningStep(w.fx, SET()), 'none');
+  assert.deepEqual([w.calls.length, files], [n, 0]);
+  // the memo was not extended by the hit
+  w.advance(1);
+  assert.equal(screeningKnown(w.fx, BASE), null);
+  assert.equal(await screeningStep(w.fx, SET()), 'none');
+  assert.ok(w.calls.length > n, 'after the window the state is read again');
+  // a v4 set: off with no config call and no file read, remembered
+  const v = world();
+  assert.equal(await screeningStep(v.fx, SET(4)), 'none');
+  assert.deepEqual(await screeningState(v.fx, SET(4)), { kind: 'off' });
+  assert.deepEqual(v.calls, []);
+  assert.equal(screeningKnown(v.fx, BASE), 'none');
 });

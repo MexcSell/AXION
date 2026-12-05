@@ -34,7 +34,8 @@ export type ScreeningState =
 /** the step's log lines: fixed texts (no task id, no check name, no error text) */
 export const SCREENING_TEXTS = {
   noFlag: 'screening: the live image has no screening (config screening: true is missing)',
-  wait: (n: number) => `screening: waits for tomorrow: ${n} screening runs stopped or failed today (S7-R12)`,
+  /** the limit (POPULATION.stoppedPerPurposePerDay, 2), never the count: the text stays fixed */
+  wait: 'screening: waits for tomorrow: 2 screening runs stopped or failed today (S7-R12)',
   unread: 'screening: not started: the settings, the reserve or its counts cannot be read; tried again within the hour',
   noActive: 'screening: not started: the database holds no active strategy',
   notStarted: 'screening: a screening run could not start; screening waits for tomorrow',
@@ -45,8 +46,9 @@ const dayOf = (t: number) => new Date(t).toISOString().slice(0, 10);
 /** the state, and whether it is off because the image has no screening (the step's log line; screeningState writes no log) */
 async function readState(fx: RunnerEffects, set: BenchTaskSet): Promise<{ state: ScreeningState; noFlag: boolean }> {
   const off = (noFlag = false) => ({ state: { kind: 'off' } as const, noFlag });
-  if ((await fx.missions.config()).screening !== true) return off(true);
+  // fix round 1: the version first (no CLI call, no file read: once v4 is live screening is off for good)
   if (set.version !== 3) return off();
+  if ((await fx.missions.config()).screening !== true) return off(true);
   const sets = await loadOldSets(fx, set);
   if (!sets.ok || sets.reserve === null) return off();
   const reserve = sets.reserve;
@@ -78,6 +80,14 @@ export async function screeningState(fx: RunnerEffects, set: BenchTaskSet): Prom
 const noneAt = new WeakMap<RunnerEffects, Map<string, number>>();
 /** per set base: the UTC day screening waits out after a run that failed before its start line (in memory) */
 const holdDay = new WeakMap<RunnerEffects, Map<string, string>>();
+/**
+ * fix round 1: per UTC day, the started screen runs of this process that came back stopped or error with no end line in
+ * runner-history (bench-end or the end line failed: stoppedToday never sees them, and the server row stays running, so neither the
+ * counts nor the cap move). Disjoint from stoppedToday's runs (those have an end line), so the daily limit adds the two; a run with an
+ * end line keeps stoppedToday's rules (S10-R7, S11-R2: a stop for a claimable mission or a waiting approve is not counted).
+ */
+const endless = new WeakMap<RunnerEffects, { day: string; n: number }>();
+const endlessToday = (fx: RunnerEffects, day: string): number => { const e = endless.get(fx); return e && e.day === day ? e.n : 0; };
 const mapOf = <V>(w: WeakMap<RunnerEffects, Map<string, V>>, fx: RunnerEffects): Map<string, V> => {
   const m = w.get(fx) ?? new Map<string, V>();
   w.set(fx, m);
@@ -97,6 +107,11 @@ export function screeningKnown(fx: RunnerEffects, base: string): 'none' | null {
  * read failure or a missing active is `none` with one fixed log line a day. Every `none` is remembered for screeningKnown. Never throws.
  */
 export async function screeningStep(fx: RunnerEffects, set: BenchTaskSet): Promise<ScreeningResult> {
+  // fix round 1: a set that is not version 3 is off for good (no CLI call, no file read): remembered afresh at every call
+  if (set.version !== 3) { mapOf(noneAt, fx).set(set.benchBase, fx.now()); return 'none'; }
+  // fix round 1: a known `none` asks nothing (no CLI call, no file read) and does not extend the memo (a wait or a missing flag is
+  // read again once the window is over)
+  if (screeningKnown(fx, set.benchBase) === 'none') return 'none';
   let r: ScreeningResult;
   try {
     r = await step(fx, set);
@@ -116,9 +131,9 @@ async function step(fx: RunnerEffects, set: BenchTaskSet): Promise<ScreeningResu
   const { state, noFlag } = await readState(fx, set);
   if (noFlag) onceADay(fx, 'screening-no-flag', SCREENING_TEXTS.noFlag);
   if (state.kind !== 'open') return 'none';
-  const stopped = stoppedToday(await fx.readHistory(), 'screen', now);
+  const stopped = stoppedToday(await fx.readHistory(), 'screen', now) + endlessToday(fx, dayOf(now));
   if (stopped >= POPULATION.stoppedPerPurposePerDay) {
-    onceADay(fx, 'screening-wait', SCREENING_TEXTS.wait(stopped));
+    onceADay(fx, 'screening-wait', SCREENING_TEXTS.wait);
     return 'none';
   }
   const active = await fx.missions.strategyActive();
@@ -126,13 +141,24 @@ async function step(fx: RunnerEffects, set: BenchTaskSet): Promise<ScreeningResu
     onceADay(fx, 'screening-no-active', SCREENING_TEXTS.noActive);
     return 'none';
   }
-  let began = false;
+  let began: string | null = null;
   const out = await runBench(fx, { strategy: { version: active.version, engineerGuidance: active.engineerGuidance }, split: 'train', purpose: 'screen', source: 'reserve',
-    tasks: state.chunk, onStart: () => { began = true; } });
+    tasks: state.chunk, onStart: (run) => { began = run; } });
   if (out.kind === 'done' || out.kind === 'raced-out') return 'ran';
-  if (out.kind === 'error' && !began) {
-    mapOf(holdDay, fx).set(set.benchBase, dayOf(fx.now()));
-    onceADay(fx, 'screening-not-started', SCREENING_TEXTS.notStarted);
+  if (began === null) {
+    if (out.kind === 'error') {
+      mapOf(holdDay, fx).set(set.benchBase, dayOf(fx.now()));
+      onceADay(fx, 'screening-not-started', SCREENING_TEXTS.notStarted);
+    }
+    return out.kind;
+  }
+  // fix round 1: a started run that left no end line counts toward the daily limit here (an unreadable history: counted, fail closed)
+  const run: string = began;
+  const ended = await fx.readHistory().then((h) => h.some((e) => e.event === 'bench' && e.run === run && e.task === undefined
+    && (e.outcome === 'stopped' || e.outcome === 'error' || e.outcome === 'done')), () => false);
+  if (!ended) {
+    const day = dayOf(fx.now());
+    endless.set(fx, { day, n: endlessToday(fx, day) + 1 });
   }
   return out.kind;
 }

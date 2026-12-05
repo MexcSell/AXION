@@ -3551,13 +3551,36 @@ test('step 13 (S13-R2): the budget early return waits for screeningKnown too: bu
   const before = f.calls.length;
   assert.equal(await popTick(f, s), null, 'within the budget hold an idle tick returns early');
   assert.equal(f.calls.length, before);
-  // the flag on and one screening step outside the tick: the screening memo is cleared, the re-judge's and the budget's stay
+  // 50 minutes on: the hold is over; screening is still known none (a memo hit is not extended), the re-judge and the budget are read afresh
+  f.advance(50 * 60_000);
+  assert.equal((await popTick(f, s))?.outcome, 'budget');
+  // 11 minutes on: screening's window is over, the re-judge's and the budget's are not; the flag is on → screening runs
+  f.advance(11 * 60_000);
   on = true;
-  assert.equal(await screeningStep(f.fx, parseTaskSet(await f.fx.benchTasks())), 'ran');
   assert.deepEqual([rejudgeKnown(f.fx, BASE), screeningKnown(f.fx, BASE)], ['none', null]);
   assert.deepEqual(await popTick(f, s), { kind: 'self-improve', outcome: 'screening', screening: 'ran' });
-  assert.equal(screenStarts(f).length, 2);
+  assert.equal(screenStarts(f).length, 1);
   noReserveIds(f);
+});
+
+test('fix round 1: with screening known none, a tick that passes the early returns asks the screening nothing (no count read, one config read less)', async () => {
+  // 2 cycle runs stopped today: the tick passes both early returns and ends at the wait (no memo of its own)
+  const stoppedCycle: HistoryEntry[] = [0, 1].flatMap((i) => [
+    { at: new Date(NOW - (3 - i) * 3_600_000).toISOString(), event: 'bench' as const, run: `b2026112907000${i}-ccccc${i}`, outcome: 'start', purpose: 'cycle', split: 'train' },
+    { at: new Date(NOW - (3 - i) * 3_600_000 + 60_000).toISOString(), event: 'bench' as const, run: `b2026112907000${i}-ccccc${i}`, outcome: 'stopped' },
+  ]);
+  const f = rjFake({}, { ...SCR, rejudged: [1, 3], history: stoppedCycle, runs: [...RJ_RUNS(), screenRun(12_000)] });
+  let configs = 0;
+  const m = f.fx.missions as unknown as { config: () => Promise<CliConfig> };
+  const c0 = m.config.bind(m);
+  m.config = async () => { configs++; return c0(); };
+  assert.equal(await popTick(f), null);
+  assert.equal(screeningKnown(f.fx, BASE), 'none');
+  const [n1, k1] = [configs, f.calls.filter((c) => c.startsWith('benchTaskCounts')).length];
+  assert.equal(k1, 1);
+  assert.equal(await popTick(f), null);
+  assert.equal(f.calls.filter((c) => c.startsWith('benchTaskCounts')).length, 1, 'no count read while known none');
+  assert.equal(configs - n1, n1 - 1, 'one config read less (the screening\'s)');
 });
 
 test('step 13 (S13-R2): over the weekly budget screening still runs; the cooling-off and a claimable mission start nothing', async () => {
