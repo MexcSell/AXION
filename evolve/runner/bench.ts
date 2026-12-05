@@ -520,7 +520,7 @@ const unsolved = (failedStep: string, engineerSeconds: number, filesChanged: num
 /**
  * a bench task's engineer cap: min(the engineer minutes, the wall) in force, ≥ 60 s. Step 9 (controller ruling): bench runs stay
  * comparable with the base's recorded runs (all at the host 30 min: the calibration and the judge), and must not overrun the 3 h cycle
- * wall or the re-judge's 60-minute cap: a limit not set (a stored 0) is the host 30 min, and the cap never exceeds it (never the hang
+ * wall or the re-judge's cap per base: a limit not set (a stored 0) is the host 30 min, and the cap never exceeds it (never the hang
  * guard; no noEngineerLimit, so the Workshop's 30-min clamp stays too). A set limit below 30 min still tightens it.
  */
 export function benchCapMs(lim: Limits): number {

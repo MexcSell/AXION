@@ -801,7 +801,7 @@ test("population prints each member's mean over its runs (an older row: its firs
   assert.ok(rj.length <= 120, `the reason is cut to 120 characters (${rj.length})`);
   assert.match(text, /^ {2}v5 {2}mean 1\.0\/3 over 1 run {2}novelty 0\.90 {2}joined 2026-11-26T10:00:00\.000Z$/m);
   assert.ok(!/over 1 runs/.test(text) && !/v5 .*re-judged/.test(text));
-  assert.match(text, /^re-judge: 22\.5 of 60 engineer-minutes used on this base$/m);
+  assert.match(text, /^re-judge: 22\.5 of 320 engineer-minutes used on this base$/m);
   assert.ok(!/v4 .*fitness/.test(text), 'a member that left is not in the pool list');
   assert.match(text, /archive: 4 strategies with a train run on this base/);
   assert.match(text, /last draw: 2026-11-27T09:00:00\.000Z \(cycle s20261127090000, seed s20261127090000\): v5 chosen; weights v2 0\.62, v5 0\.38/);

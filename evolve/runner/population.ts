@@ -45,10 +45,11 @@ export const POPULATION = {
   neighbours: 2,
   /** S8-R13: a cycle starts only when the week's engineer minutes plus this stay within the weekly budget (step 9: only while it is set) */
   cycleReserveMin: 70,
-  /** S8-R13: a re-judge member starts only when the week's engineer minutes plus this stay within the weekly budget (step 9: only while it is set) */
-  rejudgeReserveMin: 45,
-  /** S8-R13: the engineer minutes the re-judge may spend on one base */
-  rejudgeCapMin: 60,
+  /** S8-R13: a re-judge member starts only when the week's engineer minutes plus this stay within the weekly budget (step 9: only while it is set).
+   *  S13-R6: 80 with v4 (two train repeat runs of up to 16 tasks and up to two holdout runs of 8, at about 1.65 a task) */
+  rejudgeReserveMin: 80,
+  /** S8-R13: the engineer minutes the re-judge may spend on one base. S13-R6: 320 (four members); a started member is never cut */
+  rejudgeCapMin: 320,
 } as const;
 
 // ---- behaviour and text descriptors ----

@@ -2697,7 +2697,7 @@ test('step 8: no task id, per-task result or repeat subset in any reason', async
     rjFake({ 1: [T(2, 3, 4), T(2, 3, 4)] }, { runs: [...RJ_RUNS(), run2] }),
     rjFake({ 1: [T(2, 3, 4), T(2, 3, 4)] }, { runs: slowV1 }),
     rjFake({ 1: [T(2, 3, 4), T(2, 3, 4)] }, { rejudge: (b) => (b.outcome === 'active' ? { ok: false as const, refusal: { error: 'idea_changed' } } : undefined) }),
-    rjFake({ 1: [T(2, 3, 4), T(2, 3, 4)] }, { usage: () => ({ weekSeconds: 0, oneOffSeconds: 0, rejudgeSeconds: 15 * 60 + 1 }) }),
+    rjFake({ 1: [T(2, 3, 4), T(2, 3, 4)] }, { usage: () => ({ weekSeconds: 0, oneOffSeconds: 0, rejudgeSeconds: 240 * 60 + 1 }) }),
     // final review F2: the give-up (v1's first rejudge start line 2 UTC days ago, never decided): refused with a counts-only reason
     rjFake({ 1: [T(2, 3, 4), T(2, 3, 4)] }, { history: [
       { at: new Date(NOW - 2 * DAY).toISOString(), event: 'bench', run: 'b20261127100000-rjv1g1', outcome: 'start', split: 'train', purpose: 'rejudge', strategyVersion: 1, reason: `3 tasks on ${BASE.slice(0, 12)}` },
@@ -2889,8 +2889,8 @@ test('step 8: re-judge continues after a restart', async () => {
 });
 
 test('step 8: re-judge cap and reserve', async () => {
-  // the base's rejudge minutes + 45 over 60, nothing started: no run, one rejudge-ended line (no version), the cycle runs
-  const f = rjFake({ 1: [T(2, 3, 4), T(2, 3, 4)] }, { usage: () => ({ weekSeconds: 0, oneOffSeconds: 0, rejudgeSeconds: 15 * 60 + 1 }) });
+  // S13-R6: the base's rejudge minutes + 80 over 320, nothing started: no run, one rejudge-ended line (no version), the cycle runs
+  const f = rjFake({ 1: [T(2, 3, 4), T(2, 3, 4)] }, { usage: () => ({ weekSeconds: 0, oneOffSeconds: 0, rejudgeSeconds: 240 * 60 + 1 }) });
   const r = await popTick(f);
   assert.ok(r && r.outcome !== 'rejudge', JSON.stringify(r));
   assert.ok(!f.benchStarts.some((b) => b.purpose === 'rejudge'));
@@ -2898,19 +2898,19 @@ test('step 8: re-judge cap and reserve', async () => {
   const ended = () => popLines(f.history).filter((e) => e.outcome === 'rejudge-ended');
   assert.equal(ended().length, 1);
   assert.deepEqual([ended()[0].version, ended()[0].base], [undefined, BASE]);
-  assert.match(String(ended()[0].reason), /^the re-judge ended at its cap: the re-judge has used 15 of its 60 engineer-minutes on this base; a member reserves 45/);
+  assert.match(String(ended()[0].reason), /^the re-judge ended at its cap: the re-judge has used 240 of its 320 engineer-minutes on this base; a member reserves 80/);
   // one line per base: the next day's tick writes no second one
   f.advance(DAY);
   await popTick(f);
   assert.equal(ended().length, 1);
-  // the week + 45 over 240: none; the cycle's own reserve records budget
+  // the week + 80 over 240: none; the cycle's own reserve records budget
   const g = rjFake({ 1: [T(2, 3, 4), T(2, 3, 4)] }, { usage: () => ({ weekSeconds: 195 * 60 + 1, oneOffSeconds: 0, rejudgeSeconds: 0 }) });
   const b = await popTick(g);
   assert.equal(b?.outcome, 'budget');
   assert.deepEqual([g.benchStarts, g.rejudges, popLines(g.history).filter((e) => /^rejudge/.test(String(e.outcome)))], [[], [], []]);
   // a started member (a done rejudge run) runs whatever the budget
   const run2 = subsetRun({ id: 'b20261129090000-c0ffe2', v: 1, tasks: T(2, 3, 4), solved: T(2, 4) });
-  const h = rjFake({ 1: [T(2, 3, 4), T(2, 3, 4)] }, { runs: [...RJ_RUNS(), run2], usage: () => ({ weekSeconds: 240 * 60, oneOffSeconds: 0, rejudgeSeconds: 60 * 60 }) });
+  const h = rjFake({ 1: [T(2, 3, 4), T(2, 3, 4)] }, { runs: [...RJ_RUNS(), run2], usage: () => ({ weekSeconds: 240 * 60, oneOffSeconds: 0, rejudgeSeconds: 320 * 60 }) });
   assert.equal((await popTick(h))?.rejudge, 'decided');
   assert.deepEqual(seqStarts(h), [[1, 'train', 'rejudge'], [1, 'holdout', 'rejudge']]);
 });
@@ -3058,7 +3058,7 @@ test('step 8 (final review F1): two stopped rejudge runs past 15 minutes never c
   claim = false;
   const stopped = f.runs.filter((r) => r.purpose === 'rejudge');
   assert.deepEqual(stopped.map((r) => [r.strategyVersion, r.state]), [[1, 'stopped'], [1, 'stopped']]);
-  assert.ok(stopped.reduce((s, r) => s + r.engineerSeconds, 0) > 15 * 60, 'over 15 of the base\'s 60 re-judge minutes: a member that has not started would not start');
+  assert.ok(stopped.reduce((s, r) => s + r.engineerSeconds, 0) > 15 * 60, 'the member\'s stopped runs count in the base\'s re-judge minutes; a started member continues');
   assert.equal((await popTick(f))?.rejudge, 'skipped', 'two stopped today: it waits');
   f.advance(DAY);
   assert.deepEqual(await popTick(f), { kind: 'self-improve', outcome: 'rejudge', rejudge: 'decided' });
@@ -3399,8 +3399,8 @@ test('step 9: the budget line is written once per UTC day; with room for more cy
   assert.equal(cyclesToday(g.history, NOW + 15 * 60_000), 19, 'one slot for the one budget line');
 });
 
-test('step 9 (S9-R5): no weekly budget → a re-judge member starts whatever the week used; its own 60-minute cap per base stays', async () => {
-  // 195 + 45 over 240 with the default: no member starts (the cycle's own reserve then records budget)
+test('step 9 (S9-R5): no weekly budget → a re-judge member starts whatever the week used; its own cap per base (320 minutes, S13-R6) stays', async () => {
+  // 195 + 80 over 240 with the default: no member starts (the cycle's own reserve then records budget)
   const g = rjFake({ 1: [T(2, 3, 4), T(2, 3, 4)] }, { usage: () => ({ weekSeconds: 195 * 60 + 1, oneOffSeconds: 0, rejudgeSeconds: 0 }) });
   assert.equal((await popTick(g))?.outcome, 'budget');
   assert.ok(!g.benchStarts.some((b) => b.purpose === 'rejudge'));
@@ -3410,7 +3410,7 @@ test('step 9 (S9-R5): no weekly budget → a re-judge member starts whatever the
   assert.equal(r?.outcome, 'rejudge');
   assert.ok(f.benchStarts.some((b) => b.purpose === 'rejudge'));
   // weekly 0, the re-judge's own cap reached: no member starts (the cap line), the cycle runs
-  const h = rjFake({ 1: [T(2, 3, 4), T(2, 3, 4)] }, { usage: () => ({ weekSeconds: 100_000 * 60, oneOffSeconds: 0, rejudgeSeconds: 15 * 60 + 1 }) });
+  const h = rjFake({ 1: [T(2, 3, 4), T(2, 3, 4)] }, { usage: () => ({ weekSeconds: 100_000 * 60, oneOffSeconds: 0, rejudgeSeconds: 240 * 60 + 1 }) });
   const q = await popTick(h, settings({ benchWeeklyMinutes: 0 }));
   assert.ok(q && q.outcome !== 'rejudge', JSON.stringify(q));
   assert.ok(!h.benchStarts.some((b) => b.purpose === 'rejudge'));
