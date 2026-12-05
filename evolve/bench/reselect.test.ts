@@ -150,3 +150,23 @@ test('seededOrder is exported and unchanged for an existing input', () => {
 });
 // pinned from the function as it was before it was exported (only `export` was added)
 const PINNED = ['t7', 't8', 't5', 't9', 't2', 't3', 't1'];
+
+test('reselect CLI: the written holdout is v3\'s raw task objects, byte for byte (build-tasks key order with checkNames before split)', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'reselect-'));
+  // the order build-tasks writes: …, hiddenTests, checkNames, split (parseTaskSet rebuilds it as …, hiddenTests, split, checkNames)
+  const real = (n: number, split: 'train' | 'holdout'): Record<string, unknown> => {
+    const { split: _s, ...rest } = task(n, split);
+    return { ...rest, checkNames: [`name-${n}`], split };
+  };
+  const v3raw = { ...v3Set([], []), tasks: [real(101, 'train'), real(102, 'train'), real(901, 'holdout'), real(902, 'holdout')] };
+  writeFileSync(join(dir, 'v3.json'), `${JSON.stringify(v3raw, null, 1)}\n`);
+  writeFileSync(join(dir, 'reserve.json'), JSON.stringify(reserveSet([201])));
+  writeFileSync(join(dir, 'counts.json'), JSON.stringify(counts({ 101: [0, 3], 102: [1, 3], 201: [1, 3] })));
+  const argv = ['--v3', join(dir, 'v3.json'), '--reserve', join(dir, 'reserve.json'), '--counts', join(dir, 'counts.json'), '--base', B13, '--out', join(dir, 'v4.json')];
+  assert.equal(await main(argv, { out: () => {}, err: () => {}, train: 2 }), 0);
+  const written = JSON.parse(readFileSync(join(dir, 'v4.json'), 'utf8')) as { tasks: Record<string, unknown>[] };
+  // the parsed form really differs from the raw one, so this test can fail
+  assert.notEqual(JSON.stringify(parseTaskSet(v3raw).tasks[2]), JSON.stringify(v3raw.tasks[2]));
+  assert.deepEqual(written.tasks.slice(2).map((t) => JSON.stringify(t)), v3raw.tasks.slice(2).map((t) => JSON.stringify(t)));
+  assert.equal(parseTaskSet(written).version, 4);
+});

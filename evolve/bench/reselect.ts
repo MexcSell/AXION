@@ -18,7 +18,8 @@ export const LEFT_OUT = 'left out: less informative';
 const TRAIN = 16;
 
 export type Counts = Record<string, { solved: number; of: number }>;
-export type SelectOptions = { v3: BenchTaskSet; reserve: BenchTaskSet; counts: Counts; benchBase: string; built: string; train?: number; seed?: number };
+/** `rawV3Tasks`: v3's `tasks` array as read from the file (parseTaskSet rebuilds each task's key order); its holdout objects are written as they are */
+export type SelectOptions = { v3: BenchTaskSet; reserve: BenchTaskSet; counts: Counts; benchBase: string; built: string; train?: number; seed?: number; rawV3Tasks?: unknown[] };
 
 export function selectV4(o: SelectOptions): { set: BenchTaskSet; observedVarying: number; v3ObservedVarying: number } {
   const train = o.train ?? TRAIN;
@@ -49,7 +50,10 @@ export function selectV4(o: SelectOptions): { set: BenchTaskSet; observedVarying
   });
   const chosen: BenchTask[] = ranked.slice(0, train).map((t) => ({ ...t, split: 'train' as const }));
   const chosenIds = new Set(chosen.map((t) => t.id));
-  const holdout = o.v3.tasks.filter((t) => t.split === 'holdout');
+  // S13-R3: the holdout is v3's, byte for byte: the raw objects when given (same order and ids as v3.tasks), else v3's parsed tasks
+  const raw = o.rawV3Tasks;
+  if (raw !== undefined && (raw.length !== o.v3.tasks.length || raw.some((r, i) => (r as { id?: unknown } | null)?.id !== o.v3.tasks[i].id))) throw new SelectError('the raw v3 tasks do not match the parsed v3 tasks');
+  const holdout = o.v3.tasks.map((t, i) => (t.split === 'holdout' ? (raw?.[i] as BenchTask | undefined) ?? t : null)).filter((t): t is BenchTask => t !== null);
   const candMissions = new Set(cands.flatMap((t) => t.missions));
   const keep = o.v3.skipped.filter((s) => !candMissions.has(s.mission));
   const chosenMissions = new Set(chosen.flatMap((t) => t.missions));
@@ -61,7 +65,7 @@ export function selectV4(o: SelectOptions): { set: BenchTaskSet; observedVarying
   }
   const draft = { version: 4, benchBase: o.benchBase, built: o.built, tasks: [...chosen, ...holdout], skipped: out, dropTests: o.v3.dropTests };
   let set: BenchTaskSet;
-  try { set = parseTaskSet(draft); } catch { throw new SelectError('the v4 set is not a valid task set'); }
+  try { set = { ...parseTaskSet(draft), tasks: draft.tasks }; } catch { throw new SelectError('the v4 set is not a valid task set'); }
   const varying = (ts: BenchTask[]) => ts.filter((t) => info.get(t.id)!.varying).length;
   return { set, observedVarying: varying(chosen), v3ObservedVarying: varying(v3Train) };
 }
@@ -95,11 +99,13 @@ export async function main(argv: string[], io: Io = {}): Promise<number> {
   try {
     const read = (f: string, what: string): unknown => { try { return JSON.parse(readFileSync(f, 'utf8')); } catch { throw new SelectError(`the ${what} file cannot be read`); } };
     const taskSet = (f: string, what: string): BenchTaskSet => { try { return parseTaskSet(read(f, what)); } catch { throw new SelectError(`the ${what} file is not a valid task set`); } };
+    const v3raw = read(a.v3, 'v3');
     const v3 = taskSet(a.v3, 'v3');
+    const rawV3Tasks = (v3raw as { tasks: unknown[] }).tasks;
     const reserve = taskSet(a.reserve, 'reserve');
     const counts = read(a.counts, 'counts');
     if (typeof counts !== 'object' || counts === null || Array.isArray(counts)) throw new SelectError('the counts file is not an object');
-    const r = selectV4({ v3, reserve, counts: counts as Counts, benchBase: a.base, built: new Date(io.now?.() ?? Date.now()).toISOString(), ...(io.train !== undefined ? { train: io.train } : {}) });
+    const r = selectV4({ v3, reserve, counts: counts as Counts, benchBase: a.base, built: new Date(io.now?.() ?? Date.now()).toISOString(), rawV3Tasks, ...(io.train !== undefined ? { train: io.train } : {}) });
     try { writeFileSync(a.out, `${JSON.stringify(r.set, null, 1)}\n`); } catch { throw new SelectError('the output file cannot be written'); }
     const t = r.set.tasks.filter((x) => x.split === 'train').length;
     out(`v4: ${t} train (${r.observedVarying} observed varying; v3 had ${r.v3ObservedVarying}), ${r.set.tasks.length - t} holdout\n`);
