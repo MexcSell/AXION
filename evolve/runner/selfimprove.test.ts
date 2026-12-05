@@ -29,7 +29,7 @@ import { pruneProposerTree } from './effects.ts';
 import { secretForms } from './gates.ts';
 import { main, parseArgs, UsageError } from './cli.ts';
 import { REJUDGE_QUIET_MS, rejudgeKnown, rejudgeStarts, rejudgeStep } from './rejudge.ts';
-import { screeningKnown } from './screen.ts';
+import { screeningKnown, screeningStep } from './screen.ts';
 import { parseTaskSet } from './bench.ts';
 import { loadPopulation, rewriteStored } from './popcycle.ts';
 import { SEQUENTIAL, barText } from './calibrate.ts';
@@ -3539,6 +3539,24 @@ test('step 13 (S13-R2): the day\'s cycles used and the re-judge known none: scre
   assert.deepEqual(await popTick(f), { kind: 'self-improve', outcome: 'screening', screening: 'ran' });
   assert.equal(screenStarts(f).length, 1);
   assert.ok(!f.calls.includes('propose'));
+  noReserveIds(f);
+});
+
+test('step 13 (S13-R2): the budget early return waits for screeningKnown too: budget held, the re-judge known none, screening not known → screening runs', async () => {
+  let on = false;
+  const s = settings({ benchCyclesPerDay: 0 });
+  const f = rjFake({}, { ...SCR, screening: () => on, rejudged: [1, 3], settings: s, usage: () => ({ weekSeconds: 10_000 * 60, oneOffSeconds: 0 }) });
+  // without the flag: screening none, the re-judge none, no day cap → the weekly budget refuses (held for 15 minutes)
+  assert.equal((await popTick(f, s))?.outcome, 'budget');
+  const before = f.calls.length;
+  assert.equal(await popTick(f, s), null, 'within the budget hold an idle tick returns early');
+  assert.equal(f.calls.length, before);
+  // the flag on and one screening step outside the tick: the screening memo is cleared, the re-judge's and the budget's stay
+  on = true;
+  assert.equal(await screeningStep(f.fx, parseTaskSet(await f.fx.benchTasks())), 'ran');
+  assert.deepEqual([rejudgeKnown(f.fx, BASE), screeningKnown(f.fx, BASE)], ['none', null]);
+  assert.deepEqual(await popTick(f, s), { kind: 'self-improve', outcome: 'screening', screening: 'ran' });
+  assert.equal(screenStarts(f).length, 2);
   noReserveIds(f);
 });
 

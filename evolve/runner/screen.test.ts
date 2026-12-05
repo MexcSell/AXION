@@ -101,9 +101,9 @@ function world(plan: Plan = {}) {
   return { fx, history, logs, calls, prepared, starts, advance: (ms: number) => { now += ms; } };
 }
 
-/** no reserve id, check name or judge path in a screening log line or any history line the step wrote (the bench's own lines are its own) */
+/** no reserve id or judge path in any log line or history line but the bench's own (bench.ts writes those: `bench run …`, event bench) */
 const noIds = (w: ReturnType<typeof world>) => {
-  const out = JSON.stringify([w.logs.filter((l) => l.startsWith('screening')), w.history.filter((e) => e.event !== 'bench')]);
+  const out = JSON.stringify([w.logs.filter((l) => !l.startsWith('bench run ') && !l.startsWith('bench: ')), w.history.filter((e) => e.event !== 'bench')]);
   for (const id of RIDS) assert.ok(!out.includes(id), `${id} in a log or line: ${out}`);
   assert.ok(!out.includes('api-t5'), out);
 };
