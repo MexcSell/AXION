@@ -68,15 +68,16 @@ export function NeedsYou() {
   return (
     <div className="ov-row ny-grid">
       <Panel icon={BellRing} title="Needs you" help="attention.tab" delay={.05} className="ny-list-panel"
-        sub={data ? <span className="ny-sub tnum">{data.totals.items} {data.totals.items === 1 ? 'item' : 'items'} in {data.totals.rows} {data.totals.rows === 1 ? 'row' : 'rows'}</span> : undefined}
+        sub={data && !(error && rows.length === 0) ? <span className="ny-sub tnum">{data.totals.items} {data.totals.items === 1 ? 'item' : 'items'} in {data.totals.rows} {data.totals.rows === 1 ? 'row' : 'rows'}</span> : undefined}
         headExtra={data && data.totals.collapsed > 0 ? <span className="ny-fold"><Chip hue={200} size="sm" icon={Layers} title="Related items are folded into one row. Every folded item is listed when you open its row.">{data.totals.collapsed} folded</Chip><HelpTrigger k="attention.collapsed" /></span> : undefined}
         actions={<>{!isApi() && <DemoTag title="Prototype sample: invented rows, not read from the server" />}<span className="ny-rank"><ListOrdered size={13} aria-hidden /><span className="oa-hide-sm">Tier, expiry, age</span><HelpTrigger k="attention.ranking" /></span></>}>
         {loading ? <div className="ov-fill ny-state" role="status">Reading what needs you…</div>
           : error && !data ? <div className="ov-fill ny-state" role="alert"><span>Could not load the queue. {error}</span><button className="btn sm" onClick={retry}><RefreshCw size={14} />Try again</button></div>
           : <>
           {/* a refresh failed after an earlier load: keep the rows, but say they may be out of date (cleared by the next good load) */}
-          {error && data && <div className="ny-stale" role="alert" data-attention-stale><span>Queue not refreshed: {error}. These rows may be out of date.</span><button type="button" className="btn sm" onClick={retry} data-attention-retry><RefreshCw size={14} />Retry</button></div>}
-          {rows.length === 0 ? <div className="ov-fill"><EmptyState icon={CheckCircle2} title="Nothing needs you" body="Approvals, stale reviews, waiting tasks, failures without a detection channel, proposals about to expire and lessons to review appear here." /></div>
+          {/* with no rows from the earlier load, a failed refresh must not say "Nothing needs you": the queue is simply not known */}
+          {error && data && <div className="ny-stale" role="alert" data-attention-stale><span>Queue not refreshed: {error}. {rows.length ? 'These rows may be out of date.' : 'Queue not known until it loads again.'}</span><button type="button" className="btn sm" onClick={retry} data-attention-retry><RefreshCw size={14} />Retry</button></div>}
+          {rows.length === 0 ? (error ? null : <div className="ov-fill"><EmptyState icon={CheckCircle2} title="Nothing needs you" body="Approvals, stale reviews, waiting tasks, failures without a detection channel, proposals about to expire and lessons to review appear here." /></div>)
           : (
             <ul className="ov-fill ny-scroll ny-rows" role="listbox" aria-label="Needs you, in ranked order. Arrow keys move, Enter shows the evidence">
               <AnimatePresence initial={false}>
