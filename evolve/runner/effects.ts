@@ -564,6 +564,8 @@ export type EffectsOptions = {
   benchTasksV1File?: string | URL;
   /** step 12 (S12-R5): tasks-v2.json (default: evolve/bench/tasks-v2.json next to the runner) */
   benchTasksV2File?: string | URL;
+  /** step 13 (S13-R2): reserve.json (default: evolve/bench/reserve.json next to the runner) */
+  reserveFile?: string | URL;
 };
 
 /** an old task set file (tasks-v1.json, tasks-v2.json), parsed JSON; null when the file is missing (any other failure throws) */
@@ -938,7 +940,20 @@ export function makeEffects(o: EffectsOptions): RunnerEffects {
       // step 7 (C6): population: true says the image has the population commands; anything else is an older image
       return { settings: st as CliConfig['settings'], revertRequests, queuedIdeas: out.queuedIdeas, ...(out.population === true ? { population: true } : {}),
         // step 8: sequential: true says the image takes repeat/rejudge runs, runs/means and strategy-rejudge
-        ...(out.sequential === true ? { sequential: true } : {}) };
+        ...(out.sequential === true ? { sequential: true } : {}),
+        // step 13 (S13-R2): screening: true says the image has bench-task-counts
+        ...(out.screening === true ? { screening: true } : {}) };
+    },
+    async benchTaskCounts(q) {
+      const { code, out } = await cli('bench-task-counts', [], JSON.stringify({ benchBase: q.benchBase, purpose: q.purpose }));
+      const n = (x: unknown): x is number => typeof x === 'number' && Number.isInteger(x) && x >= 0;
+      const bad = () => new Error(`evolve-missions bench-task-counts: exit ${code} ${JSON.stringify(Object.keys(out)).slice(0, 200)}`);
+      if (code !== 0 || !Array.isArray(out.tasks) || !n(out.seconds)) throw bad();
+      const tasks = out.tasks.map((t): { taskId: string; solved: number; of: number } => {
+        if (!isRec(t) || !isStr(t.taskId) || !TASK_ID_RE.test(t.taskId) || !n(t.solved) || !n(t.of) || t.solved > t.of) throw bad();
+        return { taskId: t.taskId, solved: t.solved, of: t.of };
+      });
+      return { tasks, seconds: out.seconds };
     },
     async sync(p) {
       const { code, out } = await cli('sync', [], JSON.stringify(p));
@@ -2030,6 +2045,9 @@ export function makeEffects(o: EffectsOptions): RunnerEffects {
     },
     async benchTasksV2() {
       return readOldTaskSet(o.benchTasksV2File ?? new URL('../bench/tasks-v2.json', import.meta.url));
+    },
+    async benchReserve() {
+      return readOldTaskSet(o.reserveFile ?? new URL('../bench/reserve.json', import.meta.url));
     },
     async benchPrepare({ run, task, base, revertPatch, drop }) {
       if (!RUN_ID_RE.test(run) || !TASK_ID_RE.test(task)) throw new Error(`invalid bench run or task id ${JSON.stringify(`${run}/${task}`).slice(0, 120)}`);

@@ -485,6 +485,7 @@ function fake(s: Partial<Script> = {}) {
     // ---- step 4 (Task 5): the bench (the loop's tests never bench: the cycle tests end at the screen) ----
     async benchTasksV1() { return null; },
     async benchTasksV2() { return null; },
+    async benchReserve() { return null; },
     async benchTasks() {
       return { benchBase: BASE, built: '2026-11-26T00:00:00.000Z', skipped: [], dropTests: [], tasks: [
         { id: 't148', missions: ['M-148'], request: 'Rebuild it.', revertPatch: 'diff --git a/web/src/x.ts b/web/src/x.ts\n', judgeTests: ['web/scripts/api-x.mjs'], judgeFiles: { 'web/scripts/api-x.mjs': '//\n' }, hiddenTests: [], split: 'train' }] };

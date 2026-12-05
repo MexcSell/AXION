@@ -1751,3 +1751,33 @@ test('mission CLI step 8: population-list reads runs, meanSolved, rejudgedAt and
   assert.deepEqual(rows.map((m) => [m.version, m.runs, m.meanSolved, m.rejudgedAt, m.rejudgeReason]), [
     [2, null, null, null, null], [3, 3, 3.5, '2026-12-03T10:00:00.000Z', 'sequential: mean 3.5 vs 3'], [4, null, null, null, null]]);
 });
+
+test('mission CLI step 13 (S13-R2): bench-task-counts sends {benchBase, purpose} on stdin; the answer is checked field by field (solved <= of, a task id, counts, seconds)', async () => {
+  const ok = '{"tasks":[{"taskId":"t7","solved":1,"of":3},{"taskId":"t8-9","solved":0,"of":2}],"seconds":120}\n';
+  const answers: Record<string, { code: number; stdout: string }> = { 'bench-task-counts': { code: 0, stdout: ok } };
+  const { w, last } = cliWorld(answers);
+  assert.deepEqual(await w.fx.missions.benchTaskCounts({ benchBase: B8, purpose: 'screen' }),
+    { tasks: [{ taskId: 't7', solved: 1, of: 3 }, { taskId: 't8-9', solved: 0, of: 2 }], seconds: 120 });
+  assert.deepEqual(last(), { argv: ['bench-task-counts'], body: { benchBase: B8, purpose: 'screen' } });
+  const row = (r: string) => `{"tasks":[${r}],"seconds":5}\n`;
+  for (const bad of [
+    row('{"taskId":"t7","solved":4,"of":3}'), row('{"taskId":"nope","solved":0,"of":1}'), row('{"taskId":"t7","solved":-1,"of":1}'),
+    row('{"taskId":"t7","solved":0,"of":-1}'), row('{"taskId":"t7","solved":0.5,"of":1}'), row('{"taskId":"t7","solved":"1","of":1}'), row('{"taskId":"t7","solved":0}'),
+    row('null'), '{"tasks":{},"seconds":5}\n', '{"tasks":[],"seconds":-1}\n', '{"tasks":[],"seconds":1.5}\n', '{"tasks":[]}\n',
+  ]) {
+    answers['bench-task-counts'] = { code: 0, stdout: bad };
+    await assert.rejects(w.fx.missions.benchTaskCounts({ benchBase: B8, purpose: 'screen' }), /bench-task-counts/, bad);
+  }
+  answers['bench-task-counts'] = { code: 1, stdout: '{"error":"x"}\n' };
+  await assert.rejects(w.fx.missions.benchTaskCounts({ benchBase: B8, purpose: 'screen' }), /bench-task-counts/);
+});
+
+test('mission CLI step 13 (S13-R2): config passes screening: true only when the CLI says so', async () => {
+  const answers: Record<string, { code: number; stdout: string }> = { config: { code: 0, stdout: '{"settings":null,"revertRequests":[],"queuedIdeas":0,"population":true,"screening":true}\n' } };
+  const { w } = cliWorld(answers);
+  assert.equal((await w.fx.missions.config()).screening, true);
+  for (const x of ['', ',"screening":false', ',"screening":"yes"']) {
+    answers.config = { code: 0, stdout: `{"settings":null,"revertRequests":[],"queuedIdeas":0,"population":true${x}}\n` };
+    assert.equal('screening' in (await w.fx.missions.config()), false, x);
+  }
+});

@@ -7,7 +7,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
-import { APPROVE_WAITING, benchStopReason, CHECK_NAMES_LINE, TASK_SET_UNUSABLE, closeLeftoverBenchRuns, judgeArgs, MANUAL_BENCH_PER_DAY, missionText, MISSION_CLAIMABLE, parseTaskSet, runBench } from './bench.ts';
+import { APPROVE_WAITING, benchStopReason, CHECK_NAMES_LINE, RESERVE_UNUSABLE, TASK_SET_UNUSABLE, closeLeftoverBenchRuns, judgeArgs, MANUAL_BENCH_PER_DAY, missionText, MISSION_CLAIMABLE, parseTaskSet, runBench } from './bench.ts';
 import { HANG_GUARD_MS } from './limits.ts';
 import { parseTestEnd } from './proof.ts';
 import type { BenchTask, GuardTestAnswer } from './bench.ts';
@@ -34,6 +34,7 @@ function testEffects(o: EffectsOptions): ReturnType<typeof makeEffects> {
 }
 const SECRET = ['sk', 'ant', 'oat01', randomBytes(24).toString('base64url')].join('-');
 const BASE = 'b'.repeat(40);
+const RBASE = 'd'.repeat(40);
 const NOW = Date.parse('2026-11-29T10:00:00Z');
 
 const task = (id: string, split: 'train' | 'holdout' = 'train', judge = [`web/scripts/api-${id}.mjs`]): BenchTask => ({
@@ -45,6 +46,10 @@ const SETTINGS = { changesPerDay: 12, wallMinutes: 45, engineerMinutes: 30, roll
 
 type Plan = {
   tasks?: BenchTask[];
+  /** step 13 (S13-R2): the reserve file's tasks (benchReserve answers a v3 set on RBASE with them; absent = no file) */
+  reserve?: BenchTask[];
+  /** step 13: what benchReserve answers instead (a torn file: it throws) */
+  reserveRaw?: () => unknown;
   /** before the n-th stop check (0 = before bench-start): claimable? */
   claimable?: (n: number) => boolean;
   claimsToday?: number;
@@ -91,6 +96,10 @@ function fakeBench(plan: Plan = {}) {
     async secrets() { return [SECRET]; },
     async benchTasksV1() { return null; },
     async benchTasksV2() { return null; },
+    async benchReserve() {
+      if (plan.reserveRaw) return plan.reserveRaw();
+      return plan.reserve ? { benchBase: RBASE, built: 'r', tasks: plan.reserve, skipped: [], dropTests: ['web/scripts/api-rskipped.mjs'], version: 3 } : null;
+    },
     async benchTasks() { return { benchBase: BASE, built: 'x', tasks, skipped: [], dropTests: ['web/scripts/api-skipped.mjs'] }; },
     async killWorkers() { calls.push({ cmd: 'kill-workers' }); return []; },
     stopping: () => false,
@@ -134,7 +143,7 @@ function fakeBench(plan: Plan = {}) {
       guardCalls.push({ ref, scripts, serverTests, approve, base });
       assert.ok(refs.has(ref), 'the judge ref exists while the Guard tests it');
       const t = /-(t\d+)$/.exec(ref)![1];
-      return plan.guard?.(t, guardCalls.length) ?? { kind: 'ok', results: new Map(tasks.find((x) => x.id === t)!.judgeTests.map((p) => [p, true])) };
+      return plan.guard?.(t, guardCalls.length) ?? { kind: 'ok', results: new Map([...tasks, ...(plan.reserve ?? [])].find((x) => x.id === t)!.judgeTests.map((p) => [p, true])) };
     },
     async benchRemove(o?: unknown) { removed.push(o ?? 'all'); },
   } as unknown as RunnerEffects;
@@ -536,7 +545,7 @@ test('helpers: judgeArgs maps repo paths to the Guard\'s arguments; parseTestEnd
   assert.throws(() => parseTaskSet({ benchBase: BASE, tasks: [{ ...task('t1'), id: 'x.y' }] }), /id/);
 });
 
-test('step 12 (S12-R5): parseTaskSet accepts version 3 and keeps a task\'s checkNames; a bad checkNames or version 4 refuses the set', () => {
+test('step 12 (S12-R5): parseTaskSet accepts version 3 and keeps a task\'s checkNames; a bad checkNames or version 5 refuses (version 4: step 13) the set', () => {
   const v3 = parseTaskSet({ benchBase: BASE, built: 'x', version: 3, tasks: [{ ...task('t1'), checkNames: ['data-a', 'Feed not synced'] }, task('t2')], skipped: [], dropTests: [] });
   assert.equal(v3.version, 3);
   assert.deepEqual(v3.tasks[0].checkNames, ['data-a', 'Feed not synced']);
@@ -552,7 +561,7 @@ test('step 12 (S12-R5): parseTaskSet accepts version 3 and keeps a task\'s check
   }
   // the error never echoes the names
   assert.throws(() => parseTaskSet({ benchBase: BASE, version: 3, tasks: [{ ...task('t1'), checkNames: ['data-secret-name', ''] }] }), (e: Error) => !e.message.includes('data-secret-name'));
-  assert.throws(() => parseTaskSet({ benchBase: BASE, version: 4, tasks: [task('t1')] }), /version/);
+  assert.throws(() => parseTaskSet({ benchBase: BASE, version: 5, tasks: [task('t1')] }), /version/);
 });
 
 test('step 12 (S12-R5, fix round 1): a torn or unusable tasks.json ends the bench error with a fixed text: no parse error, no planted id or name', async () => {
@@ -963,4 +972,97 @@ test('step 8: repeat and rejudge stop like cycle when self-improvement is off (s
     assert.ok(!g.calls.some((c) => c.cmd === 'bench-start' || c.cmd === 'bench-count-today'));
     assert.match(String(await benchStopReason(g.fx, purpose)), /self-improvement was switched off/);
   }
+});
+
+// ---- step 13 (S13-R2, S13-R4): the reserve, purpose screen, version 4 ----
+
+const RES = [task('t101'), task('t102')];
+const SCREEN = { strategy: STRATEGY, split: 'train', purpose: 'screen', source: 'reserve', tasks: ['t101', 't102'] } as const;
+
+test('step 13 (S13-R2): a screen run takes the reserve and a subset; the reserve is for a screen run only (fixed texts, before bench-start, no run row)', async () => {
+  const cases: [Parameters<typeof runBench>[1], string][] = [
+    [{ strategy: STRATEGY, split: 'train', purpose: 'screen', tasks: ['t101'] }, 'a screening run takes the reserve'],
+    [{ strategy: STRATEGY, split: 'train', purpose: 'repeat', source: 'reserve', tasks: ['t1'] }, 'the reserve is only for a screening run'],
+    [{ strategy: STRATEGY, split: 'train', purpose: 'cycle', source: 'reserve' }, 'the reserve is only for a screening run'],
+    [{ strategy: STRATEGY, split: 'train', purpose: 'screen', source: 'reserve' }, 'a screening run takes a task subset'],
+  ];
+  for (const [o, text] of cases) {
+    const f = fakeBench({ reserve: RES });
+    assert.deepEqual(await runBench(f.fx, o), { kind: 'error', text }, text);
+    assert.ok(!f.calls.some((x) => x.cmd === 'bench-start' || x.cmd === 'engineer'), text);
+    assert.deepEqual(f.history, [], text);
+  }
+  // the subset rules still hold for a screen run (train only, a non-empty subset of the reserve's train tasks, no id in the text)
+  for (const o of [{ split: 'holdout', tasks: ['t101'] }, { split: 'train', tasks: [] }, { split: 'train', tasks: ['t101', 't999'] }] as const) {
+    const f = fakeBench({ reserve: RES });
+    const r = await runBench(f.fx, { strategy: STRATEGY, purpose: 'screen', source: 'reserve', ...o, tasks: [...o.tasks] });
+    assert.equal(r.kind, 'error', JSON.stringify(o));
+    const text = r.kind === 'error' ? r.text : '';
+    for (const id of ['t101', 't999']) assert.ok(!text.includes(id), text);
+    assert.ok(!f.calls.some((x) => x.cmd === 'bench-start'));
+    assert.deepEqual(f.history, []);
+  }
+});
+
+test('step 13 (S13-R2): a screen run on the reserve starts on the reserve base, drops the union of both sets, never reads the manual cap, and judges the reserve tasks', async () => {
+  const f = fakeBench({ reserve: RES, guard: (t) => ({ kind: 'ok', results: new Map([[`web/scripts/api-${t}.mjs`, t === 't101']]) }) });
+  const r = await runBench(f.fx, SCREEN);
+  assert.equal(r.kind, 'done', r.kind === 'error' ? r.text : '');
+  if (r.kind !== 'done') return;
+  assert.deepEqual([r.solved, r.total], [1, 2]);
+  assert.deepEqual([...r.perTask], [['t101', true], ['t102', false]]);
+  assert.equal(f.history[0].reason, `2 tasks on ${RBASE.slice(0, 12)}`);
+  assert.equal(f.history[0].purpose, 'screen');
+  const start = f.calls.find((c) => c.cmd === 'bench-start')!.body as Record<string, unknown>;
+  assert.deepEqual({ ...start, id: 'x' }, { id: 'x', strategyVersion: 3, split: 'train', benchBase: RBASE, purpose: 'screen' });
+  const union = ['web/scripts/api-rskipped.mjs', 'web/scripts/api-skipped.mjs', 'web/scripts/api-t1-hidden.mjs', 'web/scripts/api-t1.mjs', 'web/scripts/api-t101-hidden.mjs',
+    'web/scripts/api-t101.mjs', 'web/scripts/api-t102-hidden.mjs', 'web/scripts/api-t102.mjs', 'web/scripts/api-t2-hidden.mjs', 'web/scripts/api-t2.mjs',
+    'web/scripts/api-t3-hidden.mjs', 'web/scripts/api-t3.mjs'];
+  const prep = f.calls.filter((c) => c.cmd === 'prepare').map((c) => c.body as { base: string; drop: string[] });
+  assert.deepEqual(prep.map((p) => [p.base, p.drop]), [[RBASE, union], [RBASE, union]]);
+  assert.ok(f.guardCalls.every((g) => g.base === RBASE));
+  assert.deepEqual(f.calls.filter((c) => c.cmd === 'engineer').map((c) => (c.body as { id: string }).id), ['B-t101', 'B-t102']);
+  assert.ok(!f.calls.some((c) => c.cmd === 'bench-count-today'));
+  assert.deepEqual(ends(f.calls).map((b) => [b.state, b.solved, b.total]), [['done', 1, 2]]);
+});
+
+test('step 13 (S13-R2): an unusable reserve (missing, torn or malformed) is RESERVE_UNUSABLE, with no run row; the text names nothing', async () => {
+  assert.equal(RESERVE_UNUSABLE, 'the reserve (reserve.json) cannot be read or parsed');
+  const cases: Plan[] = [{}, { reserveRaw: () => { throw new SyntaxError('Unexpected token t101 in JSON'); } }, { reserveRaw: () => ({ benchBase: 'nope', tasks: [] }) }];
+  for (const plan of cases) {
+    const f = fakeBench(plan);
+    assert.deepEqual(await runBench(f.fx, SCREEN), { kind: 'error', text: RESERVE_UNUSABLE });
+    assert.ok(!f.calls.some((x) => x.cmd === 'bench-start'));
+    assert.deepEqual(f.history, []);
+  }
+});
+
+test('step 13 (S13-R2): a screen run stops like cycle when self-improvement is off (stopped, never done; never a manual slot)', async () => {
+  const f = fakeBench({ reserve: RES, settings: (n) => (n >= 2 ? { selfImproveEnabled: false } : {}) });
+  assert.deepEqual(await runBench(f.fx, SCREEN), { kind: 'stopped' });
+  assert.deepEqual(ends(f.calls).map((e) => [e.state, e.total]), [['stopped', 1]]);
+  assert.match(String(f.history.at(-1)!.reason), /before task 2 of 2: self-improvement was switched off/);
+  const g = fakeBench({ reserve: RES, settings: () => ({ selfImproveEnabled: false }) });
+  assert.deepEqual(await runBench(g.fx, SCREEN), { kind: 'stopped' });
+  assert.ok(!g.calls.some((c) => c.cmd === 'bench-start' || c.cmd === 'bench-count-today'));
+  assert.match(String(await benchStopReason(g.fx, 'screen')), /self-improvement was switched off/);
+});
+
+test('step 13 (S13-R4): parseTaskSet accepts version 4 and keeps it; 5 is refused with the fixed text', () => {
+  const t = task('t1');
+  const set = { benchBase: BASE, built: 'x', tasks: [t], skipped: [], dropTests: [] };
+  assert.equal(parseTaskSet({ ...set, version: 4 }).version, 4);
+  assert.equal(parseTaskSet({ ...set, version: 3 }).version, 3);
+  assert.throws(() => parseTaskSet({ ...set, version: 5 }), /version is not 1, 2, 3 or 4/);
+});
+
+test('step 13 (S13-R2): benchReserve reads reserve.json (parsed) and answers null when the file is missing; a torn file throws', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'axion-t13-rv-'));
+  const proc: Proc = async () => ({ code: 0, stdout: '', stderr: '', truncated: false });
+  const mk = (file: string) => testEffects({ paths: runnerPaths({ AXION_GUARD_ROOT: root }), proc, log: () => {}, uidGid: '999:999', workerIds: '64999:64998', reserveFile: file });
+  assert.equal(await mk(join(root, 'missing.json')).benchReserve(), null);
+  writeFileSync(join(root, 'reserve.json'), JSON.stringify({ benchBase: 'a'.repeat(40), version: 3, tasks: [] }));
+  assert.deepEqual(await mk(join(root, 'reserve.json')).benchReserve(), { benchBase: 'a'.repeat(40), version: 3, tasks: [] });
+  writeFileSync(join(root, 'torn.json'), '{"benchBase');
+  await assert.rejects(() => mk(join(root, 'torn.json')).benchReserve());
 });

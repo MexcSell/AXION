@@ -41,15 +41,15 @@ import { isScriptTestPath, isServerTestPath, isTestPath } from '../guard/test-ru
 // ---- the task set (evolve/bench/tasks.json) ----
 
 export type BenchSplit = 'train' | 'holdout';
-/** every purpose a run row may hold: the one list (effects.ts's benchRunOf checks a run row against it); `repeat` and `rejudge` are step 8's */
-export const BENCH_PURPOSES = ['cycle', 'manual', 'aa', 'seed', 'repeat', 'rejudge'] as const;
+/** every purpose a run row may hold: the one list (effects.ts's benchRunOf checks a run row against it); `repeat` and `rejudge` are step 8's, `screen` step 13's (S13-R2) */
+export const BENCH_PURPOSES = ['cycle', 'manual', 'aa', 'seed', 'repeat', 'rejudge', 'screen'] as const;
 export type BenchPurpose = (typeof BENCH_PURPOSES)[number];
 /**
  * the purposes a self-improvement tick starts (the switch stops them; a manual run does not need it on). Step 7: `aa` (the active's
  * two A/A runs at go-live, S7-R13) and `seed` (seeding the pool, §5.5) obey the self-improvement switch and the stop reasons like
- * `cycle`, never the manual cap (S7-R11); step 8: so do `repeat` and `rejudge`
+ * `cycle`, never the manual cap (S7-R11); step 8: so do `repeat` and `rejudge`; step 13: and `screen`
  */
-export const SELF_IMPROVE_PURPOSES: readonly BenchPurpose[] = ['cycle', 'aa', 'seed', 'repeat', 'rejudge'];
+export const SELF_IMPROVE_PURPOSES: readonly BenchPurpose[] = ['cycle', 'aa', 'seed', 'repeat', 'rejudge', 'screen'];
 export type BenchTask = {
   /** t<mission number>[-<mission number>…] (a same-file stack is one task, S4-R13) */
   id: string;
@@ -74,9 +74,9 @@ export type BenchTask = {
 export type BenchTaskSet = { benchBase: string; built: string; tasks: BenchTask[]; skipped: { mission: string; why: string }[];
   /**
    * step 7 (S7-R14): 2 on the rebuilt set (tasks-v2.json from step 12 on); step 12 (S12-R5): 3 on tasks.json; absent = version 1
-   * (tasks-v1.json)
+   * (tasks-v1.json); step 13 (S13-R4): 4 on the next set
    */
-  version?: 2 | 3;
+  version?: 2 | 3 | 4;
   /** S4-R26: every candidate's test files at build time (the build judged trees without them); never in any bench tree */
   dropTests: string[] };
 
@@ -142,7 +142,7 @@ export function parseTaskSet(v: unknown): BenchTaskSet {
   const bad = (why: string): never => { throw new Error(`evolve/bench/tasks.json: ${why}`); };
   if (!isRec(v)) return bad('not an object');
   if (!isStr(v.benchBase) || !/^[0-9a-f]{40}$/.test(v.benchBase)) bad('benchBase is not a 40-hex commit');
-  if (v.version !== undefined && v.version !== 1 && v.version !== 2 && v.version !== 3) bad('version is not 1, 2 or 3');
+  if (v.version !== undefined && v.version !== 1 && v.version !== 2 && v.version !== 3 && v.version !== 4) bad('version is not 1, 2, 3 or 4');
   if (!Array.isArray(v.tasks)) bad('tasks is not a list');
   const ids = new Set<string>();
   const tasks = (v.tasks as unknown[]).map((t, i): BenchTask => {
@@ -172,7 +172,7 @@ export function parseTaskSet(v: unknown): BenchTaskSet {
   const drop = v.dropTests ?? [];
   if (!Array.isArray(drop) || !drop.every((p) => isStr(p) && fileKind(p) === 'test')) bad('dropTests');
   judgeArgs(drop as string[]);
-  return { benchBase: v.benchBase as string, built: isStr(v.built) ? v.built : '', tasks, skipped, dropTests: [...(drop as string[])], ...(v.version === 2 || v.version === 3 ? { version: v.version } : {}) };
+  return { benchBase: v.benchBase as string, built: isStr(v.built) ? v.built : '', tasks, skipped, dropTests: [...(drop as string[])], ...(v.version === 2 || v.version === 3 || v.version === 4 ? { version: v.version } : {}) };
 }
 
 /**
@@ -180,6 +180,9 @@ export function parseTaskSet(v: unknown): BenchTaskSet {
  * the file's content); the bench and the self-improvement cycle share it
  */
 export const TASK_SET_UNUSABLE = 'no usable task set (tasks.json cannot be read or parsed)';
+
+/** S13-R2: the error text when reserve.json cannot be read or parsed: a fixed text (a parse error can quote a task id or the file's content) */
+export const RESERVE_UNUSABLE = 'the reserve (reserve.json) cannot be read or parsed';
 
 /** S12-R1: the one fixed line the engineer gets before the check's names (each in backticks, joined by ", ", ending with ".") */
 export const CHECK_NAMES_LINE = 'Use these exact names: ';
@@ -230,6 +233,8 @@ export type { GuardTestAnswer };
 export interface BenchEffects {
   /** evolve/bench/tasks.json of the runner's own installed copy, parsed JSON (throws when missing or unreadable) */
   benchTasks(): Promise<unknown>;
+  /** step 13 (S13-R2): evolve/bench/reserve.json of the runner's own installed copy, parsed JSON; null when the file is missing */
+  benchReserve(): Promise<unknown | null>;
   /**
    * C8: the prepared commit on `base` (the revert applied, `drop` and evolve/bench/ removed) built with a temporary index in
    * <root>/bench/<run>/<task> (scratch objects), and its tree exported to <that dir>/tree for the Workshop user
@@ -352,11 +357,16 @@ export type BenchRunOptions = { strategy: { version: number; engineerGuidance: s
   /** step 7: only for a child's train run (never aa or seed: those are full scores); ignored unless split train and purpose cycle */
   race?: BenchRace;
   /**
-   * step 8 (S8-R15): only with split train and purpose repeat or rejudge: the run covers exactly these tasks of the split (total
+   * step 8 (S8-R15): only with split train and purpose repeat, rejudge or (step 13) screen: the run covers exactly these tasks of the split (total
    * = the subset size). Any other purpose or split, an empty subset or an id outside the split is an error before bench-start
    * (no run row; the text never names an id). The run's own lines are the bench's own; no reason ever copies them.
    */
   tasks?: string[];
+  /**
+   * step 13 (S13-R2): `reserve` = the run's task set is reserve.json (its benchBase, its tasks); only for purpose screen, which
+   * takes nothing else (and a task subset); the drop list is the union of both sets'. Anything else is an error before bench-start.
+   */
+  source?: 'reserve';
   /**
    * step 7 (4a review M1): called once the run's start line is in runner-history (a run stopped before that never started: no
    * start line, no run row, and it never counts toward the 2 stopped runs a day of S7-R12)
@@ -383,14 +393,29 @@ async function benchRun(fx: RunnerEffects, o: BenchRunOptions): Promise<BenchOut
   const secrets = await fx.secrets().catch(() => [] as string[]);
   if (secrets.length === 0) return { kind: 'error', text: 'the runner could not read its secrets (secrets/*.env); no bench without redaction' };
   const red = (s: string) => capGuidance(s, secrets);
+  // step 13 (S13-R2): which runs may take the reserve (fixed texts, nothing started yet)
+  if (o.purpose === 'screen' && o.source !== 'reserve') return { kind: 'error', text: 'a screening run takes the reserve' };
+  if (o.source === 'reserve' && o.purpose !== 'screen') return { kind: 'error', text: 'the reserve is only for a screening run' };
+  if (o.purpose === 'screen' && o.tasks === undefined) return { kind: 'error', text: 'a screening run takes a task subset' };
   let set: BenchTaskSet;
+  let drop: string[];
   try { set = parseTaskSet(await fx.benchTasks()); } catch { return { kind: 'error', text: TASK_SET_UNUSABLE }; }
+  drop = benchDropList(set);
+  if (o.source === 'reserve') {
+    // the run's set is the reserve (its base, its tasks); no tree holds a test of either set, so the drop list is the union
+    try {
+      const raw = await fx.benchReserve();
+      if (raw === null) return { kind: 'error', text: RESERVE_UNUSABLE };
+      const reserve = parseTaskSet(raw);
+      drop = [...new Set([...benchDropList(reserve), ...drop])].sort();
+      set = reserve;
+    } catch { return { kind: 'error', text: RESERVE_UNUSABLE }; }
+  }
   let tasks = set.tasks.filter((t) => t.split === o.split);
-  const drop = benchDropList(set);
   if (tasks.length === 0) return { kind: 'error', text: `the task set has no ${o.split} task` };
   if (o.tasks !== undefined) {
     // step 8 (S8-R15): the subset is checked before anything starts; the texts name no task id
-    if (o.split !== 'train' || (o.purpose !== 'repeat' && o.purpose !== 'rejudge')) return { kind: 'error', text: 'a task subset is only for a train run of purpose repeat or rejudge' };
+    if (o.split !== 'train' || (o.purpose !== 'repeat' && o.purpose !== 'rejudge' && o.purpose !== 'screen')) return { kind: 'error', text: 'a task subset is only for a train run of purpose repeat, rejudge or screen' };
     if (o.tasks.length === 0) return { kind: 'error', text: 'the task subset is empty' };
     const want = new Set(o.tasks);
     const sub = tasks.filter((t) => want.has(t.id));

@@ -78,7 +78,7 @@ import type { StrategyRead } from './strategy.ts';
 import { needsProof, runProof, vacuousPath } from './proof.ts';
 import type { GuardTestAnswer, ProofFileResult, ProofRun } from './proof.ts';
 import { closeLeftoverBenchRuns } from './bench.ts';
-import type { BenchCli, BenchEffects } from './bench.ts';
+import type { BenchCli, BenchEffects, BenchPurpose } from './bench.ts';
 import { selfImproveTick } from './selfimprove.ts';
 import { recoverRebootDeploy } from './reboot.ts';
 import type { GuardDeploying, GuardLockInfo } from './reboot.ts';
@@ -130,7 +130,9 @@ export type CliConfig = { settings: DbSettings | null; revertRequests: { mission
   /** step 7 (C6): the image has the population commands (bench-results, bench-usage, population-*, selection-record, bench-margin) */
   population?: boolean;
   /** step 8: the image takes repeat/rejudge runs, runs and means, and strategy-rejudge; population alone fails closed */
-  sequential?: boolean };
+  sequential?: boolean;
+  /** step 13 (S13-R2): the image has `bench-task-counts` (the screening step reads the per-task counts of the reserve's runs) */
+  screening?: boolean };
 /** `signals` (Task 2): the newest run halts and improve missions (no mission text, no member data) */
 export type CliSignals = {
   halts: { scope: string; target: string; halted: boolean; reason: string; at: string }[];
@@ -182,6 +184,11 @@ export interface MissionCli extends BenchCli, SelfImproveCli, PopulationCli {
   approved(id: string): Promise<WriteResult>;
   /** step 3: Settings › Evolution and the revert requests; throws on any failure (the runner then stays paused: C2, fail closed) */
   config(): Promise<CliConfig>;
+  /**
+   * step 13 (S13-R2): `bench-task-counts` {benchBase, purpose}: per task the judged runs' count (`of`) and solved count, and the
+   * engineer seconds of those runs; only to an image whose `config` reports screening: true
+   */
+  benchTaskCounts(q: { benchBase: string; purpose: BenchPurpose }): Promise<{ tasks: { taskId: string; solved: number; of: number }[]; seconds: number }>;
   /** step 3: the scorecard rows and the runner status (throws on any failure) */
   sync(p: { changes: ChangeRow[]; runner: EvolveRunnerStatus }): Promise<void>;
   /** step 3: the Settings › Evolution pause from the host (`settings-pause`, the reason ≤ 200 on stdin as {reason}, never argv; no --by) */

@@ -288,6 +288,7 @@ function fake(plan: Plan = {}) {
     async benchTasks() { return { ...SET(tasks), built: plan.built ?? BUILT, ...(plan.v3 ? { version: 3 } : popImage ? { version: 2 } : {}) }; },
     async benchTasksV2() { v2Reads++; if (plan.v2Throws !== undefined) throw new Error(plan.v2Throws); return plan.v2 ?? null; },
     async benchTasksV1() { return 'v1' in plan ? plan.v1 ?? null : popImage ? { ...SET(tasks), built: plan.built ?? BUILT } : null; },
+    async benchReserve() { return null; },
     stopping: () => false,
     async paused() { return plan.paused?.() ?? null; },
     async approveWaiting() { return null; },
