@@ -5,8 +5,8 @@ import assert from 'node:assert/strict';
 import { existsSync, readFileSync } from 'node:fs';
 import {
   BAR_SETS, CALIBRATION_BOUNDS, CALIBRATION_DRAWS, CALIBRATION_FILE, CALIBRATION_HOLDOUT_TASKS, CALIBRATION_SEED, CHILDREN, ONE_TASK_CHILDREN, SEQUENTIAL,
-  barText, boundsMet, calibrationTable, childRates, chooseBars, mulberry32, oneTaskRates, oneTaskView, parseCalibration, pickBars, repeatSubset,
-  sequentialStep, simulate,
+  barText, boundsMet, calibrationTable, childRates, chooseBars, mulberry32, oneTaskRates, oneTaskView, parseCalibration, pickBars, powerMet,
+  chooseIndex, repeatSubset, sequentialStep, simulate,
   type CalibrationRow,
 } from './calibrate.ts';
 import { EVOLVE_SEQUENTIAL, EVOLVE_SEQUENTIAL_PASS3, evolveBarText } from '../../shared/contracts/src/evolve-loop.ts';
@@ -22,19 +22,23 @@ const near = (a: number, b: number, eps = 1e-12) => assert.ok(Math.abs(a - b) <=
 
 test('the constants are the design\'s (S12-R7: the install bars are the first of the fixed list; the contract mirrors them)', () => {
   assert.deepEqual(SEQUENTIAL, { go: 1, pass2: 5 / 2, continue2: 3 / 2, pass3: 5 / 3 });
-  assert.equal(BAR_SETS[0], SEQUENTIAL);
+  // S13-R5: (a) is a literal, so changing SEQUENTIAL never changes the list
+  assert.deepEqual(BAR_SETS[0], SEQUENTIAL);
+  assert.notStrictEqual(BAR_SETS[0], SEQUENTIAL);
+  assert.deepEqual(BAR_SETS[4], { go: 1, continue2: 3 / 2, pass2: 2, pass3: 3 / 2 });
   assert.deepEqual(BAR_SETS, [
     { go: 1, continue2: 3 / 2, pass2: 5 / 2, pass3: 5 / 3 },
     { go: 1, continue2: 3 / 2, pass2: 3, pass3: 2 },
     { go: 1, continue2: 2, pass2: 3, pass3: 7 / 3 },
     { go: 3 / 2, continue2: 2, pass2: 3, pass3: 7 / 3 },
+    { go: 1, continue2: 3 / 2, pass2: 2, pass3: 3 / 2 },
   ]);
   // every bar is a multiple of 1/6 (sequentialStep compares in sixths)
   for (const b of BAR_SETS) for (const x of Object.values(b)) near(6 * x, Math.round(6 * x), 1e-9);
   assert.deepEqual({ ...EVOLVE_SEQUENTIAL }, { ...SEQUENTIAL });
   assert.equal(EVOLVE_SEQUENTIAL_PASS3, SEQUENTIAL.pass3);
   for (const x of [...Object.values(SEQUENTIAL), 1 / 2, 4 / 3, 7 / 3, 3]) assert.equal(evolveBarText(x), barText(x));
-  assert.deepEqual(CALIBRATION_BOUNDS, { worsePass: 0.02, betterPass: 0.6, samePass: 0.15, sameTrainMinutes: 45 });
+  assert.deepEqual(CALIBRATION_BOUNDS, { worsePass: 0.02, betterPass: 0.6, samePass: 0.15, sameTrainMinutes: 45, betterPass15: 0.5 });
 });
 
 test('sequentialStep: run 1 (go 1)', () => {
@@ -229,12 +233,12 @@ test('pickBars (S12-R7): the first set meeting every bound; else the best "+0.30
   ]), 2);
 });
 
-test('chooseBars on calibration.json: a set meeting every bound', () => {
+test('chooseBars on calibration.json: the install bars meet step 12\'s bounds (S13-R5: powerMet is reported, not asserted to pass)', () => {
   const c = chooseBars(cal());
   console.log(`chooseBars on calibration.json: set ${c.index} ${JSON.stringify(c.set)}, failed ${JSON.stringify(c.failed)}`);
-  assert.deepEqual(c.failed, []);
   assert.equal(c.set, BAR_SETS[c.index]);
-  assert.equal(c.index, 0, 'the install bars meet every bound');
+  assert.equal(c.index, 0, 'the install bars meet every step 12 bound and (e) does not meet every bound');
+  assert.deepEqual(c.failed, powerMet(FULL), 'what fails is only the new power bound, reported');
 });
 
 test('chooseBars falls back by the rule and names the failed bounds (a synthetic calibration no set can meet)', () => {
@@ -251,19 +255,86 @@ test('chooseBars falls back by the rule and names the failed bounds (a synthetic
   const picked: number[] = [];
   for (const k of [loose, steep]) {
     const ck = k === loose ? c : chooseBars(k, { draws: 4000 });
-    const tables = BAR_SETS.map((bars) => ({ aa: calibrationTable(k, { draws: 4000, bars, active: 'aa' }), rejudged: calibrationTable(k, { draws: 4000, bars, active: 'rejudged' }) }));
+    const tables = BAR_SETS.slice(0, 4).map((bars) => ({ aa: calibrationTable(k, { draws: 4000, bars, active: 'aa' }), rejudged: calibrationTable(k, { draws: 4000, bars, active: 'rejudged' }) }));
     assert.ok(tables.every((t) => boundsMet(t).length > 0), 'no set meets every bound');
     const pass = (rows: CalibrationRow[], child: string) => rows.find((r) => r.child === child)!.pass;
     const worse = tables.map((t) => Math.max(pass(t.aa, '-0.15 per task'), pass(t.rejudged, '-0.15 per task')));
     const better = tables.map((t) => Math.min(pass(t.aa, '+0.30 per task'), pass(t.rejudged, '+0.30 per task')));
-    const safe = BAR_SETS.map((_, i) => i).filter((i) => worse[i] <= CALIBRATION_BOUNDS.worsePass);
+    const safe = tables.map((_, i) => i).filter((i) => worse[i] <= CALIBRATION_BOUNDS.worsePass);
     const firstBest = (score: number[], among: number[]) => among.reduce((b, i) => (score[i] > score[b] ? i : b));
-    const expected = safe.length > 0 ? firstBest(better, safe) : firstBest(worse.map((w) => -w), BAR_SETS.map((_, i) => i));
+    const expected = safe.length > 0 ? firstBest(better, safe) : firstBest(worse.map((w) => -w), tables.map((_, i) => i));
     assert.equal(ck.index, expected, JSON.stringify({ worse, better, safe }));
-    assert.deepEqual([ck.set, ck.failed], [BAR_SETS[expected], boundsMet(tables[expected])]);
+    assert.deepEqual([ck.set, ck.failed], [BAR_SETS[expected], [...boundsMet(tables[expected]!), ...powerMet(tables[expected]!)]]);
     picked.push(ck.index);
   }
   assert.deepEqual(picked, [0, 2], 'the loose calibration keeps the install set; the steep one falls back to set (c)');
+});
+
+// S13-R5: the power bound, per-task run counts, the chooser's fixed order
+/** a hand-made table where only the "+0.15 per task" row's pass share differs */
+const rows15 = (plus15: number, o: { worse: number; same: number; plus30: number } = OK): CalibrationRow[] =>
+  rowsOf(o).map((r) => (r.child === '+0.15 per task' ? { ...r, pass: plus15 } : r));
+
+test('powerMet names a failing "+0.15 per task" row with its shape and number, and passes the bound exactly', () => {
+  assert.equal(CALIBRATION_BOUNDS.betterPass15, 0.5);
+  assert.deepEqual(powerMet({ aa: rows15(0.5), rejudged: rows15(0.9) }), []);
+  assert.deepEqual(powerMet({ aa: rows15(0.49), rejudged: rows15(0.5) }), ['active A/A: "+0.15 per task" passes 49.0% (bound: at least 50%)']);
+  assert.deepEqual(powerMet({ aa: rows15(0.5), rejudged: rows15(0.3) }), ['active re-judged: "+0.15 per task" passes 30.0% (bound: at least 50%)']);
+  // boundsMet does not look at the new row
+  assert.deepEqual(boundsMet({ aa: rows15(0), rejudged: rows15(0) }), []);
+});
+
+test('parseCalibration: runsPerRate (S13-R5) is optional, as long as rates, integers >= 1', () => {
+  assert.equal(parseCalibration(GOOD).runsPerRate, undefined);
+  const three = { ...GOOD, runs: 3, rates: [0, 1 / 3, 2 / 3, 1], runsPerRate: [3, 3, 3, 2] };
+  assert.deepEqual(parseCalibration(three).runsPerRate, [3, 3, 3, 2]);
+  assert.throws(() => parseCalibration({ ...three, runsPerRate: [3, 3, 3] }), /runsPerRate/);
+  assert.throws(() => parseCalibration({ ...three, runsPerRate: [3, 3, 3, 0] }), /runsPerRate/);
+  assert.throws(() => parseCalibration({ ...three, runsPerRate: [3, 3, 3, 1.5] }), /runsPerRate/);
+  assert.throws(() => parseCalibration({ ...three, runsPerRate: 'x' }), /runsPerRate/);
+  assert.throws(() => parseCalibration({ ...three, runsPerRate: [3, 3, 3, '2'] }), /runsPerRate/);
+  assert.deepEqual(parseCalibration(three).rates, three.rates);
+});
+
+test('simulate: runsPerRate sets what is known per task (a rate of 2/3 with 3 runs varies in the rejudged shape)', () => {
+  // known(0) with the global count of 1 run: round(2/3 * 1) = 1 of 1, a constant solved task (no repeat run unless run 1 failed it);
+  // with 3 runs for that task: 2 of 3, varying, so the repeat runs always cover it
+  const one = { benchBase: 'd'.repeat(40), runs: 1, rates: [2 / 3], minutesPerTask: 1 };
+  const three = { ...one, runsPerRate: [3] };
+  const o = { draws: 4000, active: 'rejudged' } as const;
+  assert.ok(simulate(three, [2 / 3], o).trainMinutes > simulate(one, [2 / 3], o).trainMinutes);
+  // an entry equal to the global count changes nothing
+  assert.deepEqual(simulate({ ...one, runsPerRate: [1] }, [2 / 3], o), simulate(one, [2 / 3], o));
+});
+
+test('chooseIndex (S13-R5): every bound, else boundsMet, else pickBars over (a) to (d) only; never (e) by the 2% rule', () => {
+  const t = (o: { worse: number; same: number; plus30: number; plus15: number }) => ({ aa: rows15(o.plus15, o), rejudged: rows15(o.plus15, o) });
+  const strong = { worse: 0.01, same: 0.1, plus30: 0.9, plus15: 0.8 };
+  const noPower = { ...strong, plus15: 0.3 };
+  const failsSame = { ...strong, same: 0.3 };
+  // (e) alone meets power but fails "the same"; the first set meeting boundsMet wins, never (e)
+  assert.equal(chooseIndex([failsSame, noPower, noPower, noPower, failsSame].map(t)).index, 1);
+  assert.deepEqual(chooseIndex([failsSame, noPower, noPower, noPower, failsSame].map(t)).failed, powerMet(t(noPower)));
+  // the first set meeting every bound wins, even after sets meeting boundsMet only
+  const c = chooseIndex([failsSame, noPower, noPower, noPower, strong].map(t));
+  assert.deepEqual([c.index, c.failed], [4, []]);
+  assert.equal(chooseIndex([strong, strong].map(t)).index, 0);
+  // no set meets boundsMet: pickBars over (a) to (d), even when (e) has the best "+0.30" and passes the 2% bound
+  const sets = [{ ...failsSame, plus30: 0.5 }, { ...failsSame, plus30: 0.7 }, { ...failsSame, plus30: 0.6 }, { ...failsSame, plus30: 0.55 }, { ...failsSame, plus30: 0.99 }].map(t);
+  const f = chooseIndex(sets);
+  assert.equal(f.index, 1);
+  assert.deepEqual(f.failed, [...boundsMet(sets[1]!), ...powerMet(sets[1]!)]);
+  assert.throws(() => chooseIndex([]));
+});
+
+test('chooseBars (S13-R5) is chooseIndex over the simulated tables of the fixed list, and failed names both kinds of bound', () => {
+  const calx = { benchBase: 'e'.repeat(40), runs: 8, rates: [0.25, 0.375, 0.5, 0.5, 0.625, 0.75, 0.75, 0.875], minutesPerTask: 1 };
+  const c = chooseBars(calx, { draws: 4000 });
+  assert.equal(c.set, BAR_SETS[c.index]);
+  const tables = BAR_SETS.map((bars) => ({ aa: calibrationTable(calx, { draws: 4000, bars, active: 'aa' }), rejudged: calibrationTable(calx, { draws: 4000, bars, active: 'rejudged' }) }));
+  const expected = chooseIndex(tables);
+  assert.equal(c.index, expected.index);
+  assert.deepEqual(c.failed, expected.failed);
 });
 
 test('simulate: the bar set changes the outcome; the default is SEQUENTIAL', () => {

@@ -17,14 +17,17 @@ export const SEQUENTIAL: Bars = { go: 1, pass2: 5 / 2, continue2: 3 / 2, pass3: 
 export type SeqStep = 'refuse' | 'continue' | 'pass';
 
 /**
- * S12-R7's fixed list, in order (each stricter on "the same" than the one before): (a) the install's, (b) go 1, continue2 3/2, pass2 3,
- * pass3 2, (c) go 1, continue2 2, pass2 3, pass3 7/3, (d) go 3/2, continue2 2, pass2 3, pass3 7/3.
+ * The fixed list, in order. S12-R7: (a) the install's, (b) go 1, continue2 3/2, pass2 3, pass3 2, (c) go 1, continue2 2, pass2 3,
+ * pass3 7/3, (d) go 3/2, continue2 2, pass2 3, pass3 7/3: (b) to (d) are each stricter on "the same" than (a) and can repair only the
+ * false-pass bounds. S13-R5: (a) is a literal (changing SEQUENTIAL never changes the list) and (e) go 1, continue2 3/2, pass2 2,
+ * pass3 3/2 is looser: only (e) can add power, and the 2% bound still checks it. `chooseBars` never lets `pickBars` see (e).
  */
 export const BAR_SETS: readonly Bars[] = [
-  SEQUENTIAL,
+  { go: 1, continue2: 3 / 2, pass2: 5 / 2, pass3: 5 / 3 },
   { go: 1, continue2: 3 / 2, pass2: 3, pass3: 2 },
   { go: 1, continue2: 2, pass2: 3, pass3: 7 / 3 },
   { go: 3 / 2, continue2: 2, pass2: 3, pass3: 7 / 3 },
+  { go: 1, continue2: 3 / 2, pass2: 2, pass3: 3 / 2 },
 ];
 
 /** A bar as text ("+1", "+1.5", "+2.5", "+1.67"): every text that states a bar is built with this, never typed (S10-R4). */
@@ -55,10 +58,11 @@ export function repeatSubset<K>(ids: readonly K[], known: (id: K) => { solved: n
   });
 }
 
-export type Calibration = { benchBase: string; runs: number; rates: number[]; minutesPerTask: number };
+/** `runsPerRate` (S13-R5, optional): how many results each rate rests on; absent = `runs` for every task. */
+export type Calibration = { benchBase: string; runs: number; rates: number[]; minutesPerTask: number; runsPerRate?: number[] };
 export const CALIBRATION_FILE = new URL('../bench/calibration.json', import.meta.url);
 
-const CALIBRATION_KEYS = ['benchBase', 'runs', 'rates', 'minutesPerTask'];
+const CALIBRATION_KEYS = ['benchBase', 'runs', 'rates', 'minutesPerTask', 'runsPerRate'];
 
 export function parseCalibration(v: unknown): Calibration {
   if (typeof v !== 'object' || v === null || Array.isArray(v)) throw new Error('calibration: not an object');
@@ -70,7 +74,15 @@ export function parseCalibration(v: unknown): Calibration {
   const rates = o.rates as number[];
   if (rates.some((r, i) => i > 0 && r < rates[i - 1]!)) throw new Error('calibration: rates are not sorted ascending');
   if (typeof o.minutesPerTask !== 'number' || !(o.minutesPerTask > 0)) throw new Error('calibration: minutesPerTask is not > 0');
-  return { benchBase: o.benchBase, runs: o.runs, rates: [...rates], minutesPerTask: o.minutesPerTask };
+  const out: Calibration = { benchBase: o.benchBase, runs: o.runs, rates: [...rates], minutesPerTask: o.minutesPerTask };
+  if (o.runsPerRate !== undefined) {
+    const rr = o.runsPerRate;
+    if (!Array.isArray(rr) || rr.length !== rates.length || rr.some((x) => typeof x !== 'number' || !Number.isInteger(x) || x < 1)) {
+      throw new Error('calibration: runsPerRate is not one integer >= 1 per rate');
+    }
+    out.runsPerRate = [...(rr as number[])];
+  }
+  return out;
 }
 
 export const CALIBRATION_SEED = 20261203;
@@ -79,8 +91,9 @@ export const CALIBRATION_DRAWS = 100_000;
 export const CALIBRATION_HOLDOUT_TASKS = 8;
 
 /** S12-R7/R8 (§5.4), each against both shapes of the active: "-0.15 per task" passes at most 2%, "+0.30 per task" at least 60%,
- * "the same" at most 15% and trains at most 45 engineer-minutes per cycle on average. */
-export const CALIBRATION_BOUNDS = { worsePass: 0.02, betterPass: 0.6, samePass: 0.15, sameTrainMinutes: 45 } as const;
+ * "the same" at most 15% and trains at most 45 engineer-minutes per cycle on average. S13-R5: "+0.15 per task" passes at least 50%
+ * (`betterPass15`, checked by `powerMet`, not by `boundsMet`). */
+export const CALIBRATION_BOUNDS = { worsePass: 0.02, betterPass: 0.6, samePass: 0.15, sameTrainMinutes: 45, betterPass15: 0.5 } as const;
 
 export function mulberry32(seed: number): () => number {
   let a = seed >>> 0;
@@ -153,7 +166,10 @@ export function simulate(
   const n = base.length;
   const indexes = Array.from({ length: n }, (_, i) => i);
   // draw-invariant: the recorded rates x runs
-  const known = (i: number): { solved: number; of: number } => ({ solved: Math.round(base[i]! * cal.runs), of: cal.runs });
+  const known = (i: number): { solved: number; of: number } => {
+    const of = cal.runsPerRate?.[i] ?? cal.runs;
+    return { solved: Math.round(base[i]! * of), of };
+  };
   let pass = 0, second = 0, third = 0, tasksRun = 0;
   for (let draw = 0; draw < draws; draw++) {
     let activeMean = 0;
@@ -249,16 +265,42 @@ export function pickBars(tables: readonly ShapeRows[]): number {
   return best((t) => -worse(t), tables.map((_, i) => i));
 }
 
-/** S12-R7: the bar set to install on `cal` (a set of `BAR_SETS`, its index) and the bounds it fails ([] = every bound met). */
+/** S13-R5: the "+0.15 per task" bound of `CALIBRATION_BOUNDS` that fails, in `boundsMet`'s format; [] = met (kept apart so `boundsMet` keeps its meaning). */
+export function powerMet(rows: ShapeRows): string[] {
+  const failed: string[] = [];
+  for (const shape of ['aa', 'rejudged'] as const) {
+    const power = rowOf(rows[shape], '+0.15 per task');
+    if (!(power.pass >= CALIBRATION_BOUNDS.betterPass15)) {
+      failed.push(`${SHAPE_NAME[shape]}: "+0.15 per task" passes ${pctText(power.pass)} (bound: at least ${CALIBRATION_BOUNDS.betterPass15 * 100}%)`);
+    }
+  }
+  return failed;
+}
+
+/**
+ * S13-R5's order over the tables of the fixed list (a prefix is enough): the first set meeting `boundsMet` and `powerMet`; else the
+ * first meeting `boundsMet`; else `pickBars` over the sets of `BAR_SETS[0..3]` only ((e) is looser, so `pickBars` would favor it for
+ * its "+0.30" even when "the same" fails). `failed` = the chosen set's `boundsMet` then `powerMet` texts.
+ */
+export function chooseIndex(tables: readonly ShapeRows[]): { index: number; failed: string[] } {
+  if (tables.length === 0) throw new Error('calibration: no bar set');
+  const unmet = (t: ShapeRows): number => boundsMet(t).length + powerMet(t).length;
+  let index = tables.findIndex((t) => unmet(t) === 0);
+  if (index < 0) index = tables.findIndex((t) => boundsMet(t).length === 0);
+  if (index < 0) index = pickBars(tables.slice(0, 4));
+  return { index, failed: [...boundsMet(tables[index]!), ...powerMet(tables[index]!)] };
+}
+
+/** S12-R7, S13-R5: the bar set to install on `cal` (a set of `BAR_SETS`, its index) and the bounds it fails ([] = every bound met). Only the controller calls it. */
 export function chooseBars(cal: Calibration, o: { draws?: number; seed?: number } = {}): { set: Bars; index: number; failed: string[] } {
   const tables: ShapeRows[] = [];
   for (const bars of BAR_SETS) {
     const t = { aa: calibrationTable(cal, { ...o, bars, active: 'aa' }), rejudged: calibrationTable(cal, { ...o, bars, active: 'rejudged' }) };
     tables.push(t);
-    if (boundsMet(t).length === 0) break; // the first set meeting every bound wins: the later ones need not be simulated
+    if (boundsMet(t).length === 0 && powerMet(t).length === 0) break; // the first set meeting every bound wins: the later ones need not be simulated
   }
-  const index = pickBars(tables);
-  return { set: BAR_SETS[index]!, index, failed: boundsMet(tables[index]!) };
+  const { index, failed } = chooseIndex(tables);
+  return { set: BAR_SETS[index]!, index, failed };
 }
 
 export function tableMarkdown(cal: Calibration, rows: CalibrationRow[], o: { draws: number; seed: number }): string {
@@ -288,5 +330,5 @@ if (process.argv[1] !== undefined && pathToFileURL(process.argv[1]).href === imp
     console.log('');
   }
   const c = chooseBars(cal);
-  console.log(`chooseBars: set ${'abcd'[c.index]} (${bars(c.set)}); ${c.failed.length === 0 ? 'every bound met' : `failed: ${c.failed.join('; ')}`}.`);
+  console.log(`chooseBars: set ${'abcde'[c.index]} (${bars(c.set)}); ${c.failed.length === 0 ? 'every bound met' : `failed: ${c.failed.join('; ')}`}.`);
 }
