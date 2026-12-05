@@ -424,7 +424,7 @@ export type ActivateResult = { kind: 'ok'; retired: number | null; strategy: Str
 /**
  * The rollback (S4-R17), in the caller's transaction: only to a version that was active before (`canActivate`). The current active is
  * retired and the target becomes active; `last_rollback_at` is set (it starts the 24 h cooling-off of promotions; settings' updated_by and
- * updated_at are left alone). `busy` while a self-improvement bench run (a cycle's, step 7's one-off `aa`/`seed`, or step 8's `repeat`/`rejudge`, S8-R15) is
+ * updated_at are left alone). `busy` while a self-improvement bench run (a cycle's, step 7's one-off `aa`/`seed`, step 8's `repeat`/`rejudge`, S8-R15, or step 13's `screen`, S13-R2) is
  * `running` (C9). The caller audits.
  */
 export async function activateStrategy(c: Tx, tenant: string, version: number, by: { name: string }): Promise<ActivateResult> {
@@ -433,7 +433,7 @@ export async function activateStrategy(c: Tx, tenant: string, version: number, b
   if (!t) return { kind: 'unknown' };
   if (t.state === 'active') return { kind: 'already_active' };
   if (!canActivate(t)) return { kind: 'never_active' };
-  const busy = (await c.query(`select 1 from evolve_bench_runs where tenant_id = $1 and purpose in ('cycle', 'aa', 'seed', 'repeat', 'rejudge') and state = 'running' and started_at > now() - make_interval(secs => $2) limit 1`,
+  const busy = (await c.query(`select 1 from evolve_bench_runs where tenant_id = $1 and purpose in ('cycle', 'aa', 'seed', 'repeat', 'rejudge', 'screen') and state = 'running' and started_at > now() - make_interval(secs => $2) limit 1`,
     [tenant, BENCH_RUNNING_MAX_MS / 1000])).rowCount;
   if (busy) return { kind: 'busy' };
   const old = (await c.query(`update evolve_strategies set state = 'retired' where tenant_id = $1 and state = 'active' returning version`, [tenant])).rows[0];
@@ -535,7 +535,8 @@ export async function benchResultRuns(db: Q, tenant: string, q: { strategyVersio
  * Step 7 (S7-R17): the engineer time the budgets count. `weekSeconds`: runs started in the last 7 days (all bases) that are `cycle`, `manual` or
  * (step 8) `repeat`, `rejudge` in any state, or `aa`/`seed` and not `done` (a stopped or failed one-off run counts toward the week). `oneOffSeconds`:
  * `aa` and `seed` runs that are `done` on this base, all time. Step 8 (S8-R11): `rejudgeSeconds`: `rejudge` runs on this base, any state, all time
- * (the re-judge cap; they count toward the week too).
+ * (the re-judge cap; they count toward the week too). Step 13 (S13-R2): a `screen` run counts toward none of the three (screening has its own
+ * idle-tick gate and cap in the runner, never the weekly budget).
  */
 export async function benchUsage(db: Q, tenant: string, q: { benchBase: string; now: number }): Promise<{ weekSeconds: number; oneOffSeconds: number; rejudgeSeconds: number }> {
   const r = (await db.query(`select
@@ -544,6 +545,21 @@ export async function benchUsage(db: Q, tenant: string, q: { benchBase: string; 
       coalesce(sum(engineer_seconds) filter (where purpose = 'rejudge' and bench_base = $3), 0)::int as rejudge
     from evolve_bench_runs where tenant_id = $1`, [tenant, new Date(q.now - 7 * 86_400_000).toISOString(), q.benchBase])).rows[0];
   return { weekSeconds: r.week as number, oneOffSeconds: r.one_off as number, rejudgeSeconds: r.rejudge as number };
+}
+
+/**
+ * Step 13 (S13-R2): per-task counts over the train runs of this base and purpose that ended `done` or `stopped` (an `error` or `running` run
+ * contributes none), ordered by task id: how often each task was solved (`solved`) out of how many runs had a result for it (`of`). `seconds`:
+ * the engineer seconds of every run of this base and purpose in any state (what screening has spent). Aggregates only.
+ */
+export async function benchTaskCounts(db: Q, tenant: string, q: { benchBase: string; purpose: BenchPurpose }): Promise<{ tasks: { taskId: string; solved: number; of: number }[]; seconds: number }> {
+  const tasks = (await db.query(`select r.task_id, count(*) filter (where r.solved)::int as solved, count(*)::int as of
+      from evolve_bench_results r join evolve_bench_runs b on b.tenant_id = r.tenant_id and b.id = r.run_id
+     where b.tenant_id = $1 and b.bench_base = $2 and b.purpose = $3 and b.split = 'train' and b.state in ('done', 'stopped')
+     group by r.task_id order by r.task_id`, [tenant, q.benchBase, q.purpose])).rows;
+  const seconds = (await db.query(`select coalesce(sum(engineer_seconds), 0)::int as s from evolve_bench_runs where tenant_id = $1 and bench_base = $2 and purpose = $3`,
+    [tenant, q.benchBase, q.purpose])).rows[0].s as number;
+  return { tasks: tasks.map((r) => ({ taskId: String(r.task_id), solved: r.solved as number, of: r.of as number })), seconds };
 }
 
 /** Runs of this purpose started since UTC midnight of `now` (whatever their state). */
@@ -694,9 +710,12 @@ export async function raiseMargin(c: Tx, tenant: string, benchBase: string, r: {
   return { margin: row.margin as number, flips: row.flips as number };
 }
 
-/** The newest bench run's base (GET /evolve/population shows that base), or null when no bench run exists. */
+/**
+ * The newest bench run's base (GET /evolve/population shows that base), or null when no bench run exists. Step 13 (S13-R2): a `screen` run is
+ * left out, so screening the reserve never changes the base the population page shows (null when only `screen` runs exist).
+ */
 export async function currentBenchBase(db: Q, tenant: string): Promise<string | null> {
-  const r = (await db.query('select bench_base from evolve_bench_runs where tenant_id = $1 order by started_at desc, id desc limit 1', [tenant])).rows[0];
+  const r = (await db.query(`select bench_base from evolve_bench_runs where tenant_id = $1 and purpose <> 'screen' order by started_at desc, id desc limit 1`, [tenant])).rows[0];
   return r ? String(r.bench_base) : null;
 }
 

@@ -32,7 +32,7 @@ const body = (version: number, o: Record<string, unknown> = {}) => ({ version, b
 
 describe('bench purposes (step 8)', () => {
   it('bench-start takes repeat and rejudge', async () => {
-    expect([...BENCH_PURPOSES]).toEqual(['cycle', 'manual', 'aa', 'seed', 'repeat', 'rejudge']);
+    expect([...BENCH_PURPOSES]).toEqual(['cycle', 'manual', 'aa', 'seed', 'repeat', 'rejudge', 'screen']);
     const start = (id: string, purpose: string) => cli(['bench-start'], { id, strategyVersion: 1, split: 'train', benchBase: BASE, purpose });
     ok(await start('r-repeat', 'repeat'));
     ok(await start('r-rejudge', 'rejudge'));
@@ -130,6 +130,6 @@ describe('the new bench and population fields', () => {
     const c = ok(await cli(['config']));
     expect(c.population).toBe(true);
     expect(c.sequential).toBe(true);
-    expect(Object.keys(c).sort()).toEqual(['population', 'queuedIdeas', 'revertRequests', 'sequential', 'settings']);
+    expect(Object.keys(c).sort()).toEqual(['population', 'queuedIdeas', 'revertRequests', 'screening', 'sequential', 'settings']);
   });
 });

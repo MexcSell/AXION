@@ -172,7 +172,7 @@ function RunsList({ runs }: { runs: BenchRunDto[] }) {
       {last.map((r, i) => {
         const st = RUN[r.state] ?? { label: r.state, hue: 225 };
         return (
-          <motion.li key={r.id} className="evo-run" data-run={r.id} data-split={r.split} data-run-state={r.state} title={`${r.purpose === 'manual' ? 'Manual run' : 'Self-improvement cycle'} · started ${when(r.startedAt)}${r.endedAt ? ` · ended ${when(r.endedAt)}` : ''}`}
+          <motion.li key={r.id} className="evo-run" data-run={r.id} data-split={r.split} data-run-state={r.state} title={`${r.purpose === 'manual' ? 'Manual run' : r.purpose === 'screen' ? 'Screening run' : 'Self-improvement cycle'} · started ${when(r.startedAt)}${r.endedAt ? ` · ended ${when(r.endedAt)}` : ''}`}
             initial={{ opacity: 0, x: 4 }} animate={{ opacity: 1, x: 0 }} transition={{ delay: Math.min(i, 5) * .04 }}>
             <span className="evo-run-id"><b className="tnum">v{r.strategyVersion}</b><span className={cx('evo-split', r.split)}>{r.split}</span></span>
             <Pill hue={st.hue}>{r.state === 'running' ? <Loader2 size={11} className="spin" aria-hidden /> : <span className="dot sm" />}{st.label}</Pill>

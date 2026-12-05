@@ -92,7 +92,7 @@ describe('migration 0071', () => {
 describe('the bench purposes repeat and rejudge', () => {
   it('repeat and rejudge are bench purposes; bench-cached never returns them', async () => {
     await setup();
-    expect([...BENCH_PURPOSES]).toEqual(['cycle', 'manual', 'aa', 'seed', 'repeat', 'rejudge']);
+    expect([...BENCH_PURPOSES]).toEqual(['cycle', 'manual', 'aa', 'seed', 'repeat', 'rejudge', 'screen']);
     expect([...FULL_SET_PURPOSES]).toEqual(['cycle', 'manual', 'aa', 'seed']);
     await tx(t.pool, (c) => seedStrategy(c, TENANT, G));
     const q = { strategyVersion: 1, split: 'train' as const, benchBase: BASE, maxAgeDays: 7, now: Date.now() };

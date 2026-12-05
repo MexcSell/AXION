@@ -108,6 +108,14 @@ try {
   check('Strategy: after Retry v1 is shown and the alert is gone', await until(async () => (await active.getAttribute('data-active-version')) === '1' && (await alert.count()) === 0, 10000));
   await p.unroute(re).catch(() => {});
 
+  // 2b. step 13: a `screen` run (the active's train run on the reserve tasks) is titled "Screening run", a manual one "Manual run"
+  const runsRe = /\/api\/v1\/evolve\/bench-runs(\?|$)/;
+  const stub = (id, purpose) => ({ id, strategyVersion: 1, split: 'train', benchBase: 'b'.repeat(40), state: 'done', purpose, solved: 3, total: 6, engineerSeconds: 600, startedAt: now, endedAt: now, results: null });
+  await p.route(runsRe, (route) => (route.request().method() === 'GET' ? route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify([stub('e2e-run-screen', 'screen'), stub('e2e-run-manual', 'manual')]) }) : route.continue()));
+  await goto('/evolve?tab=scorecard');
+  check('Bench runs: a screen run is titled "Screening run", a manual run "Manual run"', await until(async () => (await sec.locator('li[data-run="e2e-run-screen"]').getAttribute('title', { timeout: 500 }).catch(() => ''))?.startsWith('Screening run') && (await sec.locator('li[data-run="e2e-run-manual"]').getAttribute('title', { timeout: 500 }).catch(() => ''))?.startsWith('Manual run'), 10000));
+  await p.unroute(runsRe).catch(() => {});
+
   // 3. Settings › Evolution: the rollback select and the self-improvement switch
   await goto('/settings?tab=evolution');
   const sel = p.locator('#evo-strategy-select');

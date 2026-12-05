@@ -210,9 +210,10 @@ export const BENCH_RUN_STATES = ['running', 'done', 'stopped', 'error', 'raced-o
 export type BenchRunState = (typeof BENCH_RUN_STATES)[number];
 /**
  * step 7: `aa` (the two A/A runs of the active on a new base) and `seed` (seeding the pool) are the one-off go-live work (S7-R12, S7-R17);
- * step 8: `repeat` (a repeat run on a task subset, S8-R5) and `rejudge` (the runs of a pool member's one re-judge, S8-R11)
+ * step 8: `repeat` (a repeat run on a task subset, S8-R5) and `rejudge` (the runs of a pool member's one re-judge, S8-R11);
+ * step 13: `screen` (the active's train run on the reserve tasks, in an idle tick, S13-R2)
  */
-export const BENCH_PURPOSES = ['cycle', 'manual', 'aa', 'seed', 'repeat', 'rejudge'] as const;
+export const BENCH_PURPOSES = ['cycle', 'manual', 'aa', 'seed', 'repeat', 'rejudge', 'screen'] as const;
 export type BenchPurpose = (typeof BENCH_PURPOSES)[number];
 /** step 8 (S8-R15): the purposes whose runs cover the whole split; only these are `bench-cached` (a repeat or re-judge run covers a subset) */
 export const FULL_SET_PURPOSES = ['cycle', 'manual', 'aa', 'seed'] as const;
