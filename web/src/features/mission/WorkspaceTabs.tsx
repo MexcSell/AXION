@@ -35,13 +35,16 @@ export function OverviewTab({ m, onSelectAgent }: { m: Mission; onSelectAgent: (
   const pend = allApprovals([m], decisions).filter((a) => a.status === 'pending');
   const blockers = mc.nodes.filter((n) => n.state === 'blocked' || n.state === 'waiting');
   const staleError = useData((s) => (s.loaded ? s.loadError : ''));
+  // a later snapshot reload failed: "0 pending / nothing waiting" is not stated as fact then (same rule as the Approvals tab)
+  const pendStale = pend.length === 0 && !!staleError;
+  const retry = () => void loadSnapshot().catch(() => undefined);
   return (
     <div className="col" style={{ gap: 12 }}>
       <div className="ov-grid">
         {[
           { l: 'Verified progress', v: `${m.progress}%`, s: `${m.tasksVerified}/${m.tasksTotal} tasks`, c: '#22d3ee', i: BadgeCheck },
           { l: 'Active blockers', v: String(blockers.length), s: blockers.length ? blockers.map((b) => AGENT_BY_ID[b.agentId]?.name).join(', ') : 'none', c: blockers.length ? '#fbbf24' : '#2ee98a', i: AlertTriangle },
-          { l: 'Pending decisions', v: String(pend.length), s: pend[0]?.title ?? 'nothing waiting', c: '#a78bfa', i: Gavel },
+          { l: 'Pending decisions', v: pendStale ? '?' : String(pend.length), s: pendStale ? 'may be out of date' : pend[0]?.title ?? 'nothing waiting', c: '#a78bfa', i: Gavel },
           { l: 'Artifacts', v: String(mc.artifacts.length), s: `${mc.artifacts.reduce((s, a) => s + a.versions.length, 0)} immutable versions`, c: '#60a5fa', i: Package },
         ].map((k, i) => (
           <motion.div key={k.l} className="kpi" style={{ ['--kc' as string]: k.c }} initial={{ opacity: 0, y: 8 }} animate={{ opacity: 1, y: 0 }} transition={{ delay: i * .05 }}>
@@ -50,6 +53,13 @@ export function OverviewTab({ m, onSelectAgent }: { m: Mission; onSelectAgent: (
           </motion.div>
         ))}
       </div>
+      {pendStale && (
+        <div className="row part-stale" role="status" data-overview-pending-stale="" style={{ gap: 8 }}>
+          <AlertTriangle size={14} className="warn" aria-hidden />
+          <span style={{ flex: 1, minWidth: 0 }}>Pending decisions may be out of date: the last refresh failed.</span>
+          <button type="button" className="btn sm" onClick={retry}>Retry</button>
+        </div>
+      )}
       {m.staffing ? <StaffingCard m={m} /> : <PhaseStepper phases={m.phases} />}
       {pend.length > 0 && (
         <motion.div className="next-action" initial={{ opacity: 0, scale: .98 }} animate={{ opacity: 1, scale: 1 }}>
@@ -77,7 +87,7 @@ export function OverviewTab({ m, onSelectAgent }: { m: Mission; onSelectAgent: (
           <div className="row" style={{ marginBottom: 6 }}><FileText size={15} className="violet" /><b>Mission summary</b><HelpTrigger k="mission.aiSummary" /><span className="spacer" /><span className="dim" style={{ fontSize: 11.5 }}>{ago(m.summaryAgoMin)}</span></div>
           <p style={{ fontSize: 13.5, lineHeight: 1.55 }}>{m.summary || 'No summary has been recorded.'}</p>
           <div className="ov-pnn">
-            {[['Plan', `${m.tasksTotal} tasks · ${m.phases.length} phases · ${m.agentIds.length} agents`], ['Now', m.lastEvent], ['Decisions pending', String(pend.length)]].map(([k, v]) => (
+            {[['Plan', `${m.tasksTotal} tasks · ${m.phases.length} phases · ${m.agentIds.length} agents`], ['Now', m.lastEvent], ['Decisions pending', pendStale ? 'may be out of date' : String(pend.length)]].map(([k, v]) => (
               <div key={k}><span className="section-label">{k}</span><span className="ellipsis" title={v}>{v}</span></div>
             ))}
           </div>
