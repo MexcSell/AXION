@@ -831,6 +831,7 @@ function screenFx(counts: () => unknown, o: { screening?: boolean } = {}) {
     async benchTasks() { return { ...TASKS7, version: 3 }; },
     async benchTasksOld(k: number) { return k === 1 ? { ...TASKS7, version: undefined } : { ...TASKS7, version: 2 }; },
     async benchReserve() { return RESERVE13; },
+    async benchReserveOld() { return null; },
   });
   Object.assign(f.fx.missions, { async benchTaskCounts(q: { benchBase: string; purpose: string }) { f.calls.push(`benchTaskCounts:${q.benchBase.slice(0, 12)}:${q.purpose}`); return counts(); } });
   return f;

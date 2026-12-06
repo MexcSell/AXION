@@ -1,5 +1,6 @@
-// Evolution step 13 (Task 4, design S13-R2): the screening. While the live image reports `screening: true`, the current task set is
-// version 3 and the reserve (reserve.json, S13-R1) is usable on another base, an idle tick runs a chunk of the reserve with the active
+// Evolution step 13 (Task 4, design S13-R2): the screening. While the live image reports `screening: true`, the reserve (reserve.json,
+// S13-R1) is usable and of the current task set's version (step 14, S14-R3: the pairing; step 13's was "the set is version 3") and
+// on another base, an idle tick runs a chunk of the reserve with the active
 // strategy: up to 8 reserve tasks with fewer than 3 results (the fewest first, ties in file order), purpose `screen`, source `reserve`.
 // A task's results are its per-task results in `screen` runs on the reserve's base that ended done or stopped (`bench-task-counts`);
 // the cap is 200 engineer-minutes of `screen` runs on that base in any state (a chunk never starts at the cap; the cap never cuts a
@@ -46,12 +47,13 @@ const dayOf = (t: number) => new Date(t).toISOString().slice(0, 10);
 /** the state, and whether it is off because the image has no screening (the step's log line; screeningState writes no log) */
 async function readState(fx: RunnerEffects, set: BenchTaskSet): Promise<{ state: ScreeningState; noFlag: boolean }> {
   const off = (noFlag = false) => ({ state: { kind: 'off' } as const, noFlag });
-  // fix round 1: the version first (no CLI call, no file read: once v4 is live screening is off for good)
-  if (set.version !== 3) return off();
-  if ((await fx.missions.config()).screening !== true) return off(true);
+  // fix round 1, step 14 (S14-R3): the version first, before any CLI call (file reads only): a reserve that is missing, unusable or not
+  // of the set's version (reserve.version === set.version) is off; so a reserve is screened only while its own set version is current
+  if (set.version === undefined || set.version < 3) return off();
   const sets = await loadOldSets(fx, set);
-  if (!sets.ok || sets.reserve === null) return off();
+  if (!sets.ok || sets.reserve === null || sets.reserve.version !== set.version) return off();
   const reserve = sets.reserve;
+  if ((await fx.missions.config()).screening !== true) return off(true);
   if (reserve.benchBase === set.benchBase) return off();
   const ids = reserve.tasks.filter((t) => t.split === 'train').map((t) => t.id);
   const counts = await fx.missions.benchTaskCounts({ benchBase: reserve.benchBase, purpose: 'screen' });
@@ -68,7 +70,7 @@ async function readState(fx: RunnerEffects, set: BenchTaskSet): Promise<{ state:
 
 /**
  * S13-R2: the screening's state on `set`, shared by the step and `axion-evolve population` (so they never disagree): off (no flag,
- * the set is not version 3, no usable reserve, or the reserve's base is the set's), done (no task under 3 results, or the cap used),
+ * no usable reserve, a reserve not of the set's version (S14-R3), or the reserve's base is the set's), done (no task under 3 results, or the cap used),
  * or open with the next chunk. k = Σ min(results, 3) over the reserve, n = the reserve's size. Writes nothing, logs nothing; a CLI or
  * file read failure throws (the callers catch it).
  */
@@ -107,8 +109,9 @@ export function screeningKnown(fx: RunnerEffects, base: string): 'none' | null {
  * read failure or a missing active is `none` with one fixed log line a day. Every `none` is remembered for screeningKnown. Never throws.
  */
 export async function screeningStep(fx: RunnerEffects, set: BenchTaskSet): Promise<ScreeningResult> {
-  // fix round 1: a set that is not version 3 is off for good (no CLI call, no file read): remembered afresh at every call
-  if (set.version !== 3) { mapOf(noneAt, fx).set(set.benchBase, fx.now()); return 'none'; }
+  // fix round 1: a set below version 3 (no reserve) is off for good (no CLI call, no file read): remembered afresh at every call; from
+  // version 3 the pairing (S14-R3) is read in readState, with file reads only before any CLI call
+  if (set.version === undefined || set.version < 3) { mapOf(noneAt, fx).set(set.benchBase, fx.now()); return 'none'; }
   // fix round 1: a known `none` asks nothing (no CLI call, no file read) and does not extend the memo (a wait or a missing flag is
   // read again once the window is over)
   if (screeningKnown(fx, set.benchBase) === 'none') return 'none';

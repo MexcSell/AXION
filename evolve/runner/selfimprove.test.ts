@@ -88,14 +88,16 @@ type Plan = {
   v2Throws?: string;
   /** step 12 (S12-R5): tasks.json is `version: 3` (on any image) */
   v3?: boolean;
-  /** step 13 (S13-R1): tasks.json is `version: 4` (or 3); wins over v3 */
-  setVersion?: 3 | 4;
+  /** step 13 (S13-R1): tasks.json is `version: 4` (or 3; step 14: or 5); wins over v3 */
+  setVersion?: 3 | 4 | 5;
   /** step 13 (S13-R1): tasks-v<k>.json for k >= 3 (absent or null: the file is missing) */
   old?: Record<number, unknown>;
   /** step 13 (S13-R1): reserve.json's content (null or absent: missing) */
   reserve?: unknown;
   /** step 13 (S13-R1): benchReserve throws this (a torn reserve.json) */
   reserveThrows?: string;
+  /** step 14 (S14-R2): reserve-v<k>.json by k (absent or null: the file is missing) */
+  oldReserves?: Record<number, unknown>;
   /** step 13 (S13-R2): config answers screening: true (a function: read at each config call) */
   screening?: boolean | (() => boolean);
   /** step 7 (final review F4): a population image's files: tasks.json is `version: 2` and tasks-v1.json exists (by default the same
@@ -320,6 +322,7 @@ function fake(plan: Plan = {}) {
       return plan.old?.[k] ?? null;
     },
     async benchReserve() { if (plan.reserveThrows !== undefined) throw new Error(plan.reserveThrows); return plan.reserve ?? null; },
+    async benchReserveOld(k: number) { return plan.oldReserves?.[k] ?? null; },
     stopping: () => false,
     async paused() { return plan.paused?.() ?? null; },
     async approveWaiting() { return null; },
@@ -2368,6 +2371,103 @@ test('S13-R4: loadOldSets reads the old sets by version and the reserve; it neve
   }
 });
 
+// ---- step 14 (S14-R2, S14-R5): versioned reserves (reserve-v<k>.json holds version k + 2), version 5 ----
+
+const V4_OLD = (): BenchTaskSet => ({ ...SET([task('t444', 'train', 'web/scripts/api-v4-old.mjs')]), version: 4, benchBase: 'd'.repeat(40) });
+/** a synthetic reserve of version 4 (step 14's): its own base, task id, mission, judge path and check name */
+const RESERVE14 = (): BenchTaskSet => ({ ...SET([{ ...task('t701', 'train', 'web/scripts/api-reserve-two.mjs'), checkNames: ['Second reserve phrase'] }]), version: 4, benchBase: '9'.repeat(40) });
+
+test('S14-R2, S14-R5: requiredOldReserves (3 -> [], 4 -> [1], 5 -> [1, 2]) and requiredOldVersions(5) = 1..4', () => {
+  assert.deepEqual(SI.requiredOldReserves(2), []);
+  assert.deepEqual(SI.requiredOldReserves(3), []);
+  assert.deepEqual(SI.requiredOldReserves(4), [1]);
+  assert.deepEqual(SI.requiredOldReserves(5), [1, 2]);
+  assert.deepEqual(SI.requiredOldVersions(5), [1, 2, 3, 4]);
+  assert.equal(SI.OLD_SETS_REASON, OLD13, 'the fixed reason is unchanged');
+});
+
+test('S14-R2, S14-R5: loadOldSets pairs the reserve with the set version (3 on v3; n - 1 or n from v4) and reads the old reserves by version', async () => {
+  const v3set: BenchTaskSet = { ...SET(), version: 3 };
+  const v4set: BenchTaskSet = { ...SET(), version: 4 };
+  const v5set: BenchTaskSet = { ...SET(), version: 5 };
+  const OLD4: Plan = { v1: V1_SET(), v2: V2_SET(), old: { 3: V3_OLD() } };
+  const OLD5: Plan = { v1: V1_SET(), v2: V2_SET(), old: { 3: V3_OLD(), 4: V4_OLD() } };
+  const OLD3: Plan = { v1: V1_SET(), v2: V2_SET() };
+  // [name, plan, set, ok and the number of old reserves | not ok]
+  const cases: [string, Plan, BenchTaskSet, number | false][] = [
+    ['v4, reserve v3, no reserve-v1 (today\'s live)', { ...OLD4, reserve: RESERVE13() }, v4set, 0],
+    ['v4, reserve v4, reserve-v1 v3', { ...OLD4, reserve: RESERVE14(), oldReserves: { 1: RESERVE13() } }, v4set, 1],
+    ['v4, reserve v4, no reserve-v1', { ...OLD4, reserve: RESERVE14() }, v4set, false],
+    ['v4, reserve v4, reserve-v1 of version 4', { ...OLD4, reserve: RESERVE14(), oldReserves: { 1: RESERVE14() } }, v4set, false],
+    ['v4, reserve v4, reserve-v1 unusable', { ...OLD4, reserve: RESERVE14(), oldReserves: { 1: { benchBase: 'nope', tasks: [{ id: 't501' }] } } }, v4set, false],
+    ['v5, reserve v4, reserve-v1 v3', { ...OLD5, reserve: RESERVE14(), oldReserves: { 1: RESERVE13() } }, v5set, 1],
+    ['v5, reserve v4, reserve-v1 v3, no tasks-v4', { ...OLD4, reserve: RESERVE14(), oldReserves: { 1: RESERVE13() } }, v5set, false],
+    // reserve v5 needs reserve-v1 and reserve-v2: reserve-v2 is missing here
+    ['v5, reserve v5, reserve-v1 v3, no reserve-v2', { ...OLD5, reserve: { ...RESERVE14(), version: 5 }, oldReserves: { 1: RESERVE13() } }, v5set, false],
+    ['v5, reserve v5, no old reserve', { ...OLD5, reserve: { ...RESERVE14(), version: 5 } }, v5set, false],
+    ['v5, reserve v3, reserve-v1 v3', { ...OLD5, reserve: RESERVE13(), oldReserves: { 1: RESERVE13() } }, v5set, false],
+    ['v5, reserve v3, no reserve-v1', { ...OLD5, reserve: RESERVE13() }, v5set, false],
+    ['v5, no reserve', { ...OLD5, oldReserves: { 1: RESERVE13() } }, v5set, false],
+    ['v3, reserve v3, no reserve-v1 (unchanged)', { ...OLD3, reserve: RESERVE13() }, v3set, 0],
+    ['v3, reserve v4', { ...OLD3, reserve: RESERVE14(), oldReserves: { 1: RESERVE13() } }, v3set, false],
+    ['v3, no reserve (unchanged)', OLD3, v3set, 0],
+  ];
+  for (const [name, plan, set, want] of cases) {
+    const x = await SI.loadOldSets(fake(plan).fx, set);
+    if (want === false) { assert.deepEqual(x, { ok: false }, name); continue; }
+    assert.ok(x.ok, name);
+    if (x.ok) {
+      assert.equal(x.oldReserves.length, want, name);
+      assert.deepEqual(x.old.map((o) => o.version), [undefined, 2, 3, 4].slice(0, (set.version ?? 1) - 1), name);
+      if (want === 1) assert.deepEqual(x.oldReserves[0], parseTaskSet(RESERVE13()), name);
+    }
+  }
+  // a v2 set reads no reserve
+  const v2 = await SI.loadOldSets(fake({ v1: V1_SET(), reserve: RESERVE14() }).fx, { ...SET(), version: 2 });
+  assert.deepEqual(v2, { ok: true, old: [parseTaskSet(V1_SET())], reserve: null, oldReserves: [] });
+  // a torn old reserve: never throws, and the error text goes nowhere
+  const torn = fake({ ...OLD4, reserve: RESERVE14() });
+  (torn.fx as unknown as { benchReserveOld: () => Promise<unknown> }).benchReserveOld = async () => { throw new Error('Unexpected token t501 in JSON'); };
+  assert.deepEqual(await SI.loadOldSets(torn.fx, v4set), { ok: false });
+});
+
+test('S14-R2: a cycle on v4 with a v4 reserve forbids reserve-v1 too: a guidance naming a task found only in reserve-v1 is refused; no reserve-v1 ends it with the fixed reason', async () => {
+  const v1 = { ...V1_SET(), built: '2026-11-20T00:00:00.000Z' };
+  const OLD: Plan = { tasks: V3_TASKS, setVersion: 4, v2: V2_SET(), v1, old: { 3: V3_OLD() }, reserve: RESERVE14() };
+  const all = fake({ ...OLD, oldReserves: { 1: RESERVE13() } });
+  await tick(all);
+  assert.deepEqual(all.treeForbidden, [forbiddenUnion([{ ...SET(V3_TASKS), version: 4 }, v1, V2_SET(), V3_OLD(), RESERVE14(), RESERVE13()])]);
+  const u = all.treeForbidden[0] as { taskIds: string[]; names: string[] };
+  assert.ok(u.taskIds.includes('t501') && u.names.includes('Reserve only phrase'));
+  // the pre-screen: the id only reserve-v1 holds is screened out, no model screen, no bench
+  const g = fake({ ...OLD, oldReserves: { 1: RESERVE13() }, proposal: () => ok(proposalText('Start from t501 when the list is empty, and read the callers first.')) });
+  assert.deepEqual(await tick(g), { kind: 'self-improve', outcome: 'screened_out', version: 2 });
+  assert.ok(!g.calls.includes('judge') && !g.calls.some((c) => c.startsWith('bench')));
+  // reserve-v1 missing: the fixed reason, no proposer tree, no id in any line
+  const none = fake(OLD);
+  await tick(none);
+  assert.deepEqual(none.treeForbidden, []);
+  assert.deepEqual(cycleLines(none.history).filter((e) => e.outcome === 'error').map((e) => e.reason), [OLD13]);
+  assert.ok(!JSON.stringify([none.logs, none.history]).includes('t501'));
+});
+
+test('S14-R5: the population tick on a v5 set runs with every file; tasks-v4, reserve-v1 or a reserve of the right version missing -> skipped with the fixed reason', async () => {
+  const full: Plan = { active: V2, list: LIST, setVersion: 5, v1: V1_SET(), v2: V2_SET(), old: { 3: V3_OLD(), 4: V4_OLD() }, reserve: RESERVE14(), oldReserves: { 1: RESERVE13() } };
+  assert.deepEqual(await popTick(fake(full)), { kind: 'self-improve', outcome: 'one-off', oneOff: 'ran' });
+  for (const [name, o] of [
+    ['tasks-v4 missing', { ...full, old: { 3: V3_OLD() } }],
+    ['reserve-v1 missing', { ...full, oldReserves: {} }],
+    ['reserve of version 3', { ...full, reserve: RESERVE13() }],
+    ['no reserve', { ...full, reserve: null }],
+  ] as [string, Plan][]) {
+    const f = fake(o);
+    assert.deepEqual(await popTick(f), { kind: 'self-improve', outcome: 'skipped', reason: SKIP13 }, name);
+    assert.deepEqual(f.benchStarts, [], name);
+    const out = JSON.stringify([f.logs, f.history]);
+    for (const x of ['t501', 't701', 't444', 'Reserve only phrase', 'Second reserve phrase']) assert.ok(!out.includes(x), `${name}: ${x} in a log or line`);
+  }
+});
+
 test('S13-R4 (committed files): the real tasks.json loads its old sets and the reserve from evolve/bench through loadOldSets', async () => {
   // counts and booleans only in every message: the bench files are never printed (anti-gaming)
   const benchFile = (name: string) => new URL(`../bench/${name}`, import.meta.url);
@@ -2378,13 +2478,19 @@ test('S13-R4 (committed files): the real tasks.json loads its old sets and the r
   const fx = {
     async benchTasksOld(k: number) { asked.push(k); return readJson(`tasks-v${k}.json`); },
     async benchReserve() { return readJson('reserve.json'); },
+    async benchReserveOld(k: number) { askedR.push(k); return readJson(`reserve-v${k}.json`); },
   } as unknown as RunnerEffects;
+  const askedR: number[] = [];
   const r = await SI.loadOldSets(fx, set);
   assert.equal(r.ok, true, 'loadOldSets ok');
   assert.deepEqual(asked, SI.requiredOldVersions(set.version));
   if (r.ok) {
     assert.deepEqual(r.old.map((x) => x.version ?? 1), SI.requiredOldVersions(set.version));
     if (set.version >= 3) assert.equal(r.reserve !== null, true, 'the reserve is present');
+    // step 14 (S14-R2): the old reserves the reserve's version needs, each of version k + 2
+    const need = SI.requiredOldReserves(r.reserve?.version ?? 0);
+    assert.deepEqual(askedR, need);
+    assert.deepEqual(r.oldReserves.map((x) => x.version), need.map((k) => k + 2));
   }
 });
 

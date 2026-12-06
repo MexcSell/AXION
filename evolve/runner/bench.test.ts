@@ -95,6 +95,7 @@ function fakeBench(plan: Plan = {}) {
     missions,
     async secrets() { return [SECRET]; },
     async benchTasksOld() { return null; },
+    async benchReserveOld() { return null; },
     async benchReserve() {
       if (plan.reserveRaw) return plan.reserveRaw();
       return plan.reserve ? { benchBase: RBASE, built: 'r', tasks: plan.reserve, skipped: [], dropTests: ['web/scripts/api-rskipped.mjs'], version: 3 } : null;
@@ -560,7 +561,7 @@ test('step 12 (S12-R5): parseTaskSet accepts version 3 and keeps a task\'s check
   }
   // the error never echoes the names
   assert.throws(() => parseTaskSet({ benchBase: BASE, version: 3, tasks: [{ ...task('t1'), checkNames: ['data-secret-name', ''] }] }), (e: Error) => !e.message.includes('data-secret-name'));
-  assert.throws(() => parseTaskSet({ benchBase: BASE, version: 5, tasks: [task('t1')] }), /version/);
+  assert.throws(() => parseTaskSet({ benchBase: BASE, version: 6, tasks: [task('t1')] }), /version/);
 });
 
 test('step 12 (S12-R5, fix round 1): a torn or unusable tasks.json ends the bench error with a fixed text: no parse error, no planted id or name', async () => {
@@ -1046,12 +1047,15 @@ test('step 13 (S13-R2): a screen run stops like cycle when self-improvement is o
   assert.match(String(await benchStopReason(g.fx, 'screen')), /self-improvement was switched off/);
 });
 
-test('step 13 (S13-R4): parseTaskSet accepts version 4 and keeps it; 5 is refused with the fixed text', () => {
+test('step 13 (S13-R4), step 14 (S14-R5): parseTaskSet accepts versions 4 and 5 and keeps them; 6 is refused with the fixed text', () => {
   const t = task('t1');
   const set = { benchBase: BASE, built: 'x', tasks: [t], skipped: [], dropTests: [] };
+  assert.equal(parseTaskSet({ ...set, version: 5 }).version, 5);
   assert.equal(parseTaskSet({ ...set, version: 4 }).version, 4);
   assert.equal(parseTaskSet({ ...set, version: 3 }).version, 3);
-  assert.throws(() => parseTaskSet({ ...set, version: 5 }), /version is not 1, 2, 3 or 4/);
+  // v5 has v3's schema: the check names are kept
+  assert.deepEqual(parseTaskSet({ ...set, version: 5, tasks: [{ ...t, checkNames: ['data-a'] }] }).tasks[0].checkNames, ['data-a']);
+  assert.throws(() => parseTaskSet({ ...set, version: 6 }), /version is not 1, 2, 3, 4 or 5/);
 });
 
 test('step 13 (S13-R2): benchReserve reads reserve.json (parsed) and answers null when the file is missing; a torn file throws', async () => {
@@ -1063,4 +1067,25 @@ test('step 13 (S13-R2): benchReserve reads reserve.json (parsed) and answers nul
   assert.deepEqual(await mk(join(root, 'reserve.json')).benchReserve(), { benchBase: 'a'.repeat(40), version: 3, tasks: [] });
   writeFileSync(join(root, 'torn.json'), '{"benchBase');
   await assert.rejects(() => mk(join(root, 'torn.json')).benchReserve());
+});
+
+test('step 14 (S14-R2): benchReserveOld(k) reads reserve-v<k>.json (parsed) through reserveOldFile and answers null when the file is missing; a torn file throws; k is 1 to 99', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'axion-t14-rvo-'));
+  const proc: Proc = async () => ({ code: 0, stdout: '', stderr: '', truncated: false });
+  const mk = (file: (k: number) => string) => testEffects({ paths: runnerPaths({ AXION_GUARD_ROOT: root }), proc, log: () => {}, uidGid: '999:999', workerIds: '64999:64998', reserveOldFile: file });
+  assert.equal(await mk((k) => join(root, `missing-${k}.json`)).benchReserveOld(1), null);
+  writeFileSync(join(root, 'r1.json'), JSON.stringify({ benchBase: 'a'.repeat(40), version: 3, tasks: [] }));
+  const seen: number[] = [];
+  assert.deepEqual(await mk((k) => { seen.push(k); return join(root, 'r1.json'); }).benchReserveOld(1), { benchBase: 'a'.repeat(40), version: 3, tasks: [] });
+  assert.deepEqual(seen, [1]);
+  writeFileSync(join(root, 'torn.json'), '{"benchBase');
+  await assert.rejects(() => mk(() => join(root, 'torn.json')).benchReserveOld(2));
+  // only a plain version number names a file (the file name is never asked for)
+  for (const k of [0, -1, 1.5, 100, Number.NaN]) {
+    let asked = false;
+    await assert.rejects(() => mk((x) => { asked = true; return join(root, `r${x}.json`); }).benchReserveOld(k), /^Error: invalid old reserve version$/, String(k));
+    assert.equal(asked, false, String(k));
+  }
+  // the default: reserve-v<k>.json next to the runner (a k with no file answers null)
+  assert.equal(await testEffects({ paths: runnerPaths({ AXION_GUARD_ROOT: root }), proc, log: () => {}, uidGid: '999:999', workerIds: '64999:64998' }).benchReserveOld(99), null);
 });

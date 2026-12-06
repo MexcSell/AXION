@@ -564,9 +564,11 @@ export type EffectsOptions = {
   benchOldFile?: (k: number) => string | URL;
   /** step 13 (S13-R2): reserve.json (default: evolve/bench/reserve.json next to the runner) */
   reserveFile?: string | URL;
+  /** step 14 (S14-R2), tests: reserve-v<k>.json (default: evolve/bench/reserve-v<k>.json next to the runner) */
+  reserveOldFile?: (k: number) => string | URL;
 };
 
-/** an old task set file (tasks-v<k>.json) or the reserve, parsed JSON; null when the file is missing (any other failure throws) */
+/** an old task set file (tasks-v<k>.json), the reserve or an old reserve (reserve-v<k>.json), parsed JSON; null when the file is missing (any other failure throws) */
 async function readOldTaskSet(file: string | URL): Promise<unknown | null> {
   let text: string;
   try { text = await readFile(file, 'utf8'); } catch (e) {
@@ -2048,6 +2050,10 @@ export function makeEffects(o: EffectsOptions): RunnerEffects {
     },
     async benchReserve() {
       return readOldTaskSet(o.reserveFile ?? new URL('../bench/reserve.json', import.meta.url));
+    },
+    async benchReserveOld(k) {
+      if (!Number.isInteger(k) || k < 1 || k > 99) throw new Error('invalid old reserve version');
+      return readOldTaskSet(o.reserveOldFile ? o.reserveOldFile(k) : new URL(`../bench/reserve-v${k}.json`, import.meta.url));
     },
     async benchPrepare({ run, task, base, revertPatch, drop }) {
       if (!RUN_ID_RE.test(run) || !TASK_ID_RE.test(task)) throw new Error(`invalid bench run or task id ${JSON.stringify(`${run}/${task}`).slice(0, 120)}`);

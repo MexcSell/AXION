@@ -5,7 +5,7 @@ import assert from 'node:assert/strict';
 import { existsSync, readFileSync } from 'node:fs';
 import {
   BAR_SETS, CALIBRATION_BOUNDS, CALIBRATION_DRAWS, CALIBRATION_FILE, CALIBRATION_HOLDOUT_TASKS, CALIBRATION_SEED, CHILDREN, ONE_TASK_CHILDREN, SEQUENTIAL,
-  B12_BASE, barSetIndex, barText, boundsMet, calibrationTable, childRates, chooseBars, chosenBars, chosenBarsOnDisk, mulberry32, oneTaskRates, oneTaskView,
+  B12_BASE, B13_BASE, barSetIndex, barText, boundsMet, calibrationTable, childRates, chooseBars, chosenBars, chosenBarsOnDisk, mulberry32, oneTaskRates, oneTaskView,
   parseCalibration, pickBars, powerMet,
   chooseIndex, repeatSubset, sequentialStep, simulate,
   type CalibrationRow,
@@ -161,8 +161,18 @@ test('chosenBars (S13-R5): current base → the install bars; B12 as the previou
   assert.throws(() => chosenBars('e'.repeat(40), cur, 'e'.repeat(40)), /record the bar set the previous file was chosen under/);
   assert.throws(() => chosenBars(B12_BASE, cur, null), /neither/);
   assert.throws(() => chosenBars('e'.repeat(40), cur, B12_BASE), /neither/);
-  // the committed file today
-  assert.equal(calibrationBars().of, cal().benchBase === B12_BASE ? 'previous' : 'current');
+  // the committed file today: the current set's, else the previous set's (B12's or B13's, both recorded)
+  assert.equal(calibrationBars().of, cal().benchBase === readSet('tasks.json').benchBase ? 'current' : 'previous');
+});
+
+test('chosenBars (S14-R5): B13 as the previous base → set (a), index 0; an unrecorded previous base still throws', () => {
+  const cur = 'f'.repeat(40);
+  assert.equal(B13_BASE, '0619ffed3662fd06e4516735f0da1f48d9e2f88c');
+  assert.deepEqual(chosenBars(B13_BASE, cur, B13_BASE), { bars: BAR_SETS[0], index: 0, of: 'previous' });
+  assert.deepEqual(chosenBars(B13_BASE, B13_BASE, B12_BASE), { bars: SEQUENTIAL, index: barSetIndex(SEQUENTIAL), of: 'current' });
+  assert.throws(() => chosenBars('d'.repeat(40), cur, 'd'.repeat(40)), /record the bar set the previous file was chosen under/);
+  assert.throws(() => chosenBars(B13_BASE, cur, B12_BASE), /neither/);
+  assert.throws(() => chosenBars(B13_BASE, cur, null), /neither/);
 });
 
 test('childRates', () => {

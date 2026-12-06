@@ -363,6 +363,11 @@ export type ReplayResult = { ok: true; sha: string; heldPatchId: string; replaye
 export interface RunnerEffects extends BenchEffects, SelfImproveEffects {
   /** step 13 (S13-R4): evolve/bench/tasks-v<k>.json (k >= 1; tasks-v1.json has no version) of the runner's own installed copy, parsed JSON; null when the file is missing */
   benchTasksOld(k: number): Promise<unknown | null>;
+  /**
+   * step 14 (S14-R2): evolve/bench/reserve-v<k>.json (1 <= k <= 99; it holds task set version k + 2) of the runner's own installed
+   * copy, parsed JSON; null when the file is missing
+   */
+  benchReserveOld(k: number): Promise<unknown | null>;
   missions: MissionCli;
   /** the values of secrets/*.env (≥ 12 characters), read now; empty = refuse to work */
   secrets(): Promise<string[]>;

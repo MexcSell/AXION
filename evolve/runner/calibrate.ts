@@ -326,10 +326,14 @@ export function barSetIndex(b: Bars): number {
 /** B12, the base of task set v3: its calibration.json was chosen under set (a) by step 12 (S12-R7). */
 export const B12_BASE = '363189c61e73a15a419d2894d17a58eda0f6cd11';
 
+/** B13, the base of task set v4 (S14-R5): B13's file was chosen under set (a), step 13's 8-run check, go-live 3. */
+export const B13_BASE = '0619ffed3662fd06e4516735f0da1f48d9e2f88c';
+
 /**
  * S13-R5 (the controller's ruling): the bars a committed calibration was chosen under, by its base. The current set's base: the
- * install bars, `SEQUENTIAL`. The previous set's base: a recorded fact, not a rule; only B12's is recorded (set (a), step 12's choice),
- * so any other previous-set base throws until its set is recorded here. Any other base throws.
+ * install bars, `SEQUENTIAL`. The previous set's base: a recorded fact, not a rule; B12's (set (a), step 12's choice) and, step 14
+ * (S14-R5), B13's (set (a), step 13's 8-run check, go-live 3) are recorded, so any other previous-set base throws until its set is
+ * recorded here. Any other base throws.
  */
 export function chosenBars(calBase: string, currentBase: string, previousBase: string | null): { bars: Bars; index: number; of: 'current' | 'previous' } {
   if (calBase === currentBase) {
@@ -339,6 +343,8 @@ export function chosenBars(calBase: string, currentBase: string, previousBase: s
   }
   if (previousBase !== null && calBase === previousBase) {
     if (calBase === B12_BASE) return { bars: BAR_SETS[0]!, index: 0, of: 'previous' };
+    // B13's file was chosen under set (a), step 13's 8-run check, go-live 3
+    if (calBase === B13_BASE) return { bars: BAR_SETS[0]!, index: 0, of: 'previous' };
     throw new Error(`calibration: the previous set's file (${calBase.slice(0, 12)}) has no recorded bar set: record the bar set the previous file was chosen under`);
   }
   throw new Error(`calibration: ${calBase.slice(0, 12)} is the base of neither the current task set nor the previous one`);
@@ -363,7 +369,7 @@ if (process.argv[1] !== undefined && pathToFileURL(process.argv[1]).href === imp
   const chosen = chosenBarsOnDisk(cal);
   console.log(`Install bars: set ${setName(barSetIndex(SEQUENTIAL))} (${bars(SEQUENTIAL)}).`);
   if (chosen.of === 'previous') {
-    console.log(`calibration.json is the previous set's (B12, ${cal.benchBase.slice(0, 12)}): tables at set ${setName(chosen.index)} (${bars(chosen.bars)}), the bars it was chosen under; the install bars are set ${setName(barSetIndex(SEQUENTIAL))}.`);
+    console.log(`calibration.json is the previous set's (${cal.benchBase === B13_BASE ? 'B13' : 'B12'}, ${cal.benchBase.slice(0, 12)}): tables at set ${setName(chosen.index)} (${bars(chosen.bars)}), the bars it was chosen under; the install bars are set ${setName(barSetIndex(SEQUENTIAL))}.`);
   }
   console.log('');
   for (const active of ['aa', 'rejudged'] as const) {

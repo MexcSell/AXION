@@ -74,9 +74,9 @@ export type BenchTask = {
 export type BenchTaskSet = { benchBase: string; built: string; tasks: BenchTask[]; skipped: { mission: string; why: string }[];
   /**
    * step 7 (S7-R14): 2 on the rebuilt set (tasks-v2.json from step 12 on); step 12 (S12-R5): 3 on tasks.json; absent = version 1
-   * (tasks-v1.json); step 13 (S13-R4): 4 on the next set
+   * (tasks-v1.json); step 13 (S13-R4): 4 on the next set; step 14 (S14-R5): 5 on the next (v3's schema)
    */
-  version?: 2 | 3 | 4;
+  version?: 2 | 3 | 4 | 5;
   /** S4-R26: every candidate's test files at build time (the build judged trees without them); never in any bench tree */
   dropTests: string[] };
 
@@ -142,7 +142,7 @@ export function parseTaskSet(v: unknown): BenchTaskSet {
   const bad = (why: string): never => { throw new Error(`evolve/bench/tasks.json: ${why}`); };
   if (!isRec(v)) return bad('not an object');
   if (!isStr(v.benchBase) || !/^[0-9a-f]{40}$/.test(v.benchBase)) bad('benchBase is not a 40-hex commit');
-  if (v.version !== undefined && v.version !== 1 && v.version !== 2 && v.version !== 3 && v.version !== 4) bad('version is not 1, 2, 3 or 4');
+  if (v.version !== undefined && v.version !== 1 && v.version !== 2 && v.version !== 3 && v.version !== 4 && v.version !== 5) bad('version is not 1, 2, 3, 4 or 5');
   if (!Array.isArray(v.tasks)) bad('tasks is not a list');
   const ids = new Set<string>();
   const tasks = (v.tasks as unknown[]).map((t, i): BenchTask => {
@@ -172,7 +172,7 @@ export function parseTaskSet(v: unknown): BenchTaskSet {
   const drop = v.dropTests ?? [];
   if (!Array.isArray(drop) || !drop.every((p) => isStr(p) && fileKind(p) === 'test')) bad('dropTests');
   judgeArgs(drop as string[]);
-  return { benchBase: v.benchBase as string, built: isStr(v.built) ? v.built : '', tasks, skipped, dropTests: [...(drop as string[])], ...(v.version === 2 || v.version === 3 || v.version === 4 ? { version: v.version } : {}) };
+  return { benchBase: v.benchBase as string, built: isStr(v.built) ? v.built : '', tasks, skipped, dropTests: [...(drop as string[])], ...(v.version === 2 || v.version === 3 || v.version === 4 || v.version === 5 ? { version: v.version } : {}) };
 }
 
 /**

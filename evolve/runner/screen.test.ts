@@ -21,8 +21,8 @@ const task = (id: string, split: 'train' | 'holdout' = 'train'): BenchTask => ({
   judgeTests: [`web/scripts/api-${id}.mjs`], judgeFiles: { [`web/scripts/api-${id}.mjs`]: `// judge of ${id}\n` }, hiddenTests: [], split,
 });
 const RIDS = Array.from({ length: 34 }, (_, i) => `t${501 + i}`);
-const SET = (version: 2 | 3 | 4 = 3): BenchTaskSet => ({ benchBase: BASE, built: 'x', tasks: [task('t1'), task('t2', 'holdout')], skipped: [], dropTests: [], ...(version ? { version } : {}) });
-const RESERVE = (base = RBASE) => ({ benchBase: base, built: 'r', version: 3, tasks: RIDS.map((id) => task(id)), skipped: [], dropTests: [] });
+const SET = (version: 2 | 3 | 4 | 5 = 3): BenchTaskSet => ({ benchBase: BASE, built: 'x', tasks: [task('t1'), task('t2', 'holdout')], skipped: [], dropTests: [], ...(version ? { version } : {}) });
+const RESERVE = (base = RBASE, version = 3) => ({ benchBase: base, built: 'r', version, tasks: RIDS.map((id) => task(id)), skipped: [], dropTests: [] });
 const SETTINGS = { changesPerDay: 12, wallMinutes: 45, engineerMinutes: 30, rollbacksToPause: 2, ideasEnabled: false, paused: false, pauseReason: null,
   updatedAt: null, updatedBy: null, selfImproveEnabled: true, benchCyclesPerDay: 1, lastRollbackAt: null };
 const ACTIVE = { version: 2, engineerGuidance: 'Read the callers first.', ideaGuidance: 'i' };
@@ -31,6 +31,8 @@ type Counts = { tasks: { taskId: string; solved: number; of: number }[]; seconds
 type Plan = {
   screening?: boolean;
   reserve?: unknown;
+  /** step 14 (S14-R2): reserve-v<k>.json by k (absent: the file is missing) */
+  oldReserves?: Record<number, unknown>;
   counts?: () => Counts;
   countsThrows?: string;
   history?: HistoryEntry[];
@@ -72,8 +74,9 @@ function world(plan: Plan = {}) {
     missions,
     async secrets() { return plan.secrets ?? [SECRET]; },
     async benchTasks() { return SET(); },
-    async benchTasksOld(k: number) { return k === 1 ? { ...SET(), version: undefined } : { ...SET(k as 2 | 3), benchBase: 'c'.repeat(40) }; },
+    async benchTasksOld(k: number) { return k === 1 ? { ...SET(), version: undefined } : { ...SET(k as 2 | 3 | 4), benchBase: 'c'.repeat(40) }; },
     async benchReserve() { return plan.reserve === undefined ? RESERVE() : plan.reserve; },
+    async benchReserveOld(k: number) { return plan.oldReserves?.[k] ?? null; },
     stopping: () => false,
     async paused() { return null; },
     async approveWaiting() { return null; },
@@ -198,7 +201,7 @@ test('S13-R2: config without screening → off, no CLI count read, one log line 
   assert.deepEqual(w.history, []);
 });
 
-test('S13-R2: off when the set is not version 3, the reserve is missing or unusable, or its base equals the set\'s; no count read, no run', async () => {
+test('S13-R2, S14-R3: off when the reserve is not of the set\'s version, missing or unusable, or its base equals the set\'s; no count read, no run', async () => {
   const cases: [string, Plan, BenchTaskSet][] = [
     ['set version 4', {}, SET(4)],
     ['set version 2', {}, SET(2)],
@@ -334,7 +337,7 @@ test('fix round 1: started runs with no end line (bench-end throws) count toward
   assert.equal(c.starts.length, 3);
 });
 
-test('fix round 1: a known none asks nothing (no config, no file, no count read) and does not extend the memo; a v4 set reads no config', async () => {
+test('fix round 1: a known none asks nothing (no config, no file, no count read) and does not extend the memo; a v4 set with a v3 reserve reads no config', async () => {
   const w = world({ counts: counts({}, 12_000) });
   assert.equal(await screeningStep(w.fx, SET()), 'none');
   const n = w.calls.length;
@@ -349,10 +352,47 @@ test('fix round 1: a known none asks nothing (no config, no file, no count read)
   assert.equal(screeningKnown(w.fx, BASE), null);
   assert.equal(await screeningStep(w.fx, SET()), 'none');
   assert.ok(w.calls.length > n, 'after the window the state is read again');
-  // a v4 set: off with no config call and no file read, remembered
+  // a v4 set with step 13's reserve (version 3): off with no CLI call (step 14, S14-R3: the pairing is read from the files), remembered
   const v = world();
   assert.equal(await screeningStep(v.fx, SET(4)), 'none');
   assert.deepEqual(await screeningState(v.fx, SET(4)), { kind: 'off' });
   assert.deepEqual(v.calls, []);
   assert.equal(screeningKnown(v.fx, BASE), 'none');
+});
+
+// ---- step 14 (S14-R3): screening pairs the reserve with its set version (reserve.version === set.version), read before any CLI call ----
+
+const RESERVE_V3 = () => ({ ...RESERVE('c'.repeat(40)), tasks: [task('t401')] });
+
+test('S14-R3: a v4 set with a version-4 reserve on another base (and reserve-v1 of version 3) → open: a chunk of the reserve runs on its base', async () => {
+  const w = world({ reserve: RESERVE(RBASE, 4), oldReserves: { 1: RESERVE_V3() } });
+  assert.deepEqual(await screeningState(w.fx, SET(4)), { kind: 'open', base: RBASE, chunk: RIDS.slice(0, 8), k: 0, n: 34, seconds: 0 });
+  assert.equal(await screeningStep(w.fx, SET(4)), 'ran');
+  assert.deepEqual(w.starts.map((s) => [s.benchBase, s.purpose, s.split]), [[RBASE, 'screen', 'train']]);
+  assert.deepEqual(w.prepared, RIDS.slice(0, 8));
+  noIds(w);
+  // the version-4 reserve on the set's own base: off (the base check stays)
+  const same = world({ reserve: RESERVE(BASE, 4), oldReserves: { 1: RESERVE_V3() } });
+  assert.deepEqual(await screeningState(same.fx, SET(4)), { kind: 'off' });
+  assert.ok(!same.calls.some((c) => c.startsWith('benchTaskCounts')), same.calls.join(','));
+  // no reserve-v1 beside a version-4 reserve: the files are unusable, off
+  const noOld = world({ reserve: RESERVE(RBASE, 4) });
+  assert.deepEqual(await screeningState(noOld.fx, SET(4)), { kind: 'off' });
+  assert.deepEqual(noOld.calls, []);
+});
+
+test('S14-R3: off by version (a v4 set with a version-3 reserve, a v5 set with a version-4 reserve, a v3 set with a version-4 reserve): no CLI call at all, no count read, no run', async () => {
+  const cases: [string, Plan, BenchTaskSet][] = [
+    ['v4 set, version-3 reserve', { reserve: RESERVE(RBASE, 3) }, SET(4)],
+    ['v5 set, version-4 reserve', { reserve: RESERVE(RBASE, 4), oldReserves: { 1: RESERVE_V3() } }, SET(5)],
+    ['v3 set, version-4 reserve', { reserve: RESERVE(RBASE, 4), oldReserves: { 1: RESERVE_V3() } }, SET(3)],
+  ];
+  for (const [name, plan, set] of cases) {
+    const w = world(plan);
+    assert.deepEqual(await screeningState(w.fx, set), { kind: 'off' }, name);
+    assert.equal(await screeningStep(w.fx, set), 'none', name);
+    assert.deepEqual(w.calls, [], `${name}: ${w.calls.join(',')}`);
+    assert.deepEqual([w.starts, w.history, w.logs], [[], [], []], name);
+    assert.equal(screeningKnown(w.fx, set.benchBase), 'none', name);
+  }
 });
