@@ -18,6 +18,11 @@ const CHECK = 'evolve_settings_bench_weekly_minutes_check';
 
 let t: TestApp | undefined;
 afterEach(async () => { await t?.close(); t = undefined; });
+const helpers = () => {
+  const q = (sql: string, args: unknown[] = []) => t!.pool.query(sql, args);
+  const put = (v: number) => q(`insert into evolve_settings (tenant_id, bench_weekly_minutes) values ($1, $2) on conflict (tenant_id) do update set bench_weekly_minutes = excluded.bench_weekly_minutes`, [TENANT, v]);
+  return { q, put };
+};
 
 describe('the contract and the schema', () => {
   it('the weekly minimum is 120, the maximum and the default are unchanged, and the schema follows the constant', () => {
@@ -44,23 +49,21 @@ describe('migration 0074', () => {
 
   it('the DB: the check keeps the name 0072 gave it; 1..119 are refused, 0 and 120..10080 accepted', async () => {
     t = await makeTestApp({});
-    const q = (sql: string, args: unknown[] = []) => t!.pool.query(sql, args);
-    const put = (v: number) => q(`insert into evolve_settings (tenant_id, bench_weekly_minutes) values ($1, $2) on conflict (tenant_id) do update set bench_weekly_minutes = excluded.bench_weekly_minutes`, [TENANT, v]);
+    const { q, put } = helpers();
     expect((await q(`select conname from pg_constraint where conrelid = 'evolve_settings'::regclass and contype = 'c' and conname = $1`, [CHECK])).rowCount).toBe(1);
     for (const v of [0, 120, 240, 10080]) await put(v);
     for (const v of [1, 59, 60, 90, 119, 10081, -1]) await expect(put(v), String(v)).rejects.toThrow(new RegExp(CHECK));
   });
 
-  it('the up step raises a stored 1..119 to 120 and leaves 0 and 120 or more alone; the down step re-allows 60 and is re-runnable', async () => {
+  it('the up step raises a stored 60..119 (all the down state can hold below 120) to 120 and leaves 0 and 120 or more alone; the down step re-allows 60 and is re-runnable', async () => {
     t = await makeTestApp({});
-    const q = (sql: string, args: unknown[] = []) => t!.pool.query(sql, args);
-    const put = (v: number) => q(`insert into evolve_settings (tenant_id, bench_weekly_minutes) values ($1, $2) on conflict (tenant_id) do update set bench_weekly_minutes = excluded.bench_weekly_minutes`, [TENANT, v]);
+    const { q, put } = helpers();
     const stored = async () => (await q('select bench_weekly_minutes from evolve_settings where tenant_id = $1', [TENANT])).rows[0].bench_weekly_minutes;
     await q(read(DOWN));
     await q(read(DOWN)); // re-runnable
     await put(60); // the old bound holds again
     await expect(put(59), 'below the old minimum').rejects.toThrow(new RegExp(CHECK));
-    for (const [before, after] of [[60, 120], [90, 120], [1, 120], [119, 120], [0, 0], [120, 120], [121, 121], [240, 240], [10080, 10080]]) {
+    for (const [before, after] of [[60, 120], [90, 120], [119, 120], [0, 0], [120, 120], [121, 121], [240, 240], [10080, 10080]]) {
       await put(before);
       await q(read(UP));
       expect(await stored(), `${before}`).toBe(after);

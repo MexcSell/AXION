@@ -2,7 +2,7 @@ import { describe, it, expect, afterEach } from 'vitest';
 import { makeTestApp, withAdmin, type TestApp, type Browser } from './helpers.ts';
 import { tx } from '../src/db.ts';
 import { upsertChanges, revertRequests, recordRevert, hasSettingsRow, type ChangeRow } from '../src/evolve-loop/store.ts';
-import { EVOLVE_LIMITS } from '../../shared/contracts/src/index.ts';
+import { EVOLVE_LIMITS, EVOLVE_BENCH_WEEKLY } from '../../shared/contracts/src/index.ts';
 import { CEILINGS } from '../../evolve/runner/config.ts';
 
 // Evolution step 3, task 1: the admin API /evolve/* (Settings › Evolution, the scorecard, thumbs) over migration 0066.
@@ -47,9 +47,9 @@ describe('/evolve/settings', () => {
 
   it('PUT settings out of range → 400', async () => {
     const { A } = await setup();
-    // step 9 (S9-R1): 0 is now valid (no limit), but a value between 0 and the old minimum is not; benchCyclesPerDay goes to 20, benchWeeklyMinutes is 0 or 60..10080
+    // step 9 (S9-R1): 0 is now valid (no limit), but a value between 0 and the old minimum is not; benchCyclesPerDay goes to 20, benchWeeklyMinutes is 0 or EVOLVE_BENCH_WEEKLY.min..max (120..10080 since step 14, S14-R7)
     for (const body of [{ changesPerDay: 49 }, { changesPerDay: -1 }, { wallMinutes: 46 }, { wallMinutes: 5 }, { wallMinutes: 9 }, { rollbacksToPause: 3 }, { rollbacksToPause: -1 }, { engineerMinutes: 4 }, { engineerMinutes: 31 }, { engineerMinutes: -1 },
-      { benchCyclesPerDay: 21 }, { benchCyclesPerDay: -1 }, { benchCyclesPerDay: 1.5 }, { benchWeeklyMinutes: 59 }, { benchWeeklyMinutes: 1 }, { benchWeeklyMinutes: 10081 }, { benchWeeklyMinutes: -60 }, { benchWeeklyMinutes: 90.5 }, { benchWeeklyMinutes: '240' },
+      { benchCyclesPerDay: 21 }, { benchCyclesPerDay: -1 }, { benchCyclesPerDay: 1.5 }, { benchWeeklyMinutes: 59 }, { benchWeeklyMinutes: 60 }, { benchWeeklyMinutes: EVOLVE_BENCH_WEEKLY.min - 1 }, { benchWeeklyMinutes: 1 }, { benchWeeklyMinutes: 10081 }, { benchWeeklyMinutes: -60 }, { benchWeeklyMinutes: 90.5 }, { benchWeeklyMinutes: '240' },
       { changesPerDay: 2.5 }, { ideasEnabled: 'yes' }, { paused: true }, { nope: 1 }, {}]) { // {} changes nothing: refused, so no settings row and no empty audit row appear
       const r = await A.admin.req('PUT', '/evolve/settings', body);
       expect(r.status, JSON.stringify(body)).toBe(400);
@@ -64,9 +64,9 @@ describe('/evolve/settings', () => {
     expect(zero.status).toBe(200);
     expect(zero.body.settings).toMatchObject({ changesPerDay: 0, wallMinutes: 0, engineerMinutes: 0, rollbacksToPause: 0, benchCyclesPerDay: 0, benchWeeklyMinutes: 0 });
     expect((await A.admin.req('GET', '/evolve/settings')).body.settings).toMatchObject({ changesPerDay: 0, benchWeeklyMinutes: 0 }); // 0 is stored, not read back as a default
-    const edges = await A.admin.req('PUT', '/evolve/settings', { changesPerDay: 1, wallMinutes: 10, engineerMinutes: 5, rollbacksToPause: 1, benchCyclesPerDay: 20, benchWeeklyMinutes: 60 });
+    const edges = await A.admin.req('PUT', '/evolve/settings', { changesPerDay: 1, wallMinutes: 10, engineerMinutes: 5, rollbacksToPause: 1, benchCyclesPerDay: 20, benchWeeklyMinutes: EVOLVE_BENCH_WEEKLY.min });
     expect(edges.status).toBe(200);
-    expect(edges.body.settings).toMatchObject({ changesPerDay: 1, wallMinutes: 10, engineerMinutes: 5, rollbacksToPause: 1, benchCyclesPerDay: 20, benchWeeklyMinutes: 60 });
+    expect(edges.body.settings).toMatchObject({ changesPerDay: 1, wallMinutes: 10, engineerMinutes: 5, rollbacksToPause: 1, benchCyclesPerDay: 20, benchWeeklyMinutes: EVOLVE_BENCH_WEEKLY.min });
     const top = await A.admin.req('PUT', '/evolve/settings', { changesPerDay: 48, wallMinutes: 45, engineerMinutes: 30, rollbacksToPause: 2, benchWeeklyMinutes: 10080 });
     expect(top.status).toBe(200);
     expect(top.body.settings).toMatchObject({ changesPerDay: 48, benchWeeklyMinutes: 10080 });
