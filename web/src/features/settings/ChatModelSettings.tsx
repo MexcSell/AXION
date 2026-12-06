@@ -112,7 +112,7 @@ function ChatUsage({ tick }: { tick: number }) {
       </LiveStatus>}
       {!data ? (error
         ? <LiveStatus kind="error"><EmptyState icon={BarChart3} title="Could not load the chat usage" body={error} action={<button className="btn sm" onClick={refresh}><RefreshCw size={13} />Retry</button>} /></LiveStatus>
-        : <LiveStatus className="dim">Loading…</LiveStatus>) : !data.rows.length ? <EmptyState icon={BarChart3} title="No chat answers in this period" body="Answers from the General Manager and the agents show up here." /> : <>
+        : <LiveStatus className="dim">Loading…</LiveStatus>) : !data.rows.length ? (error ? null : <EmptyState icon={BarChart3} title="No chat answers in this period" body="Answers from the General Manager and the agents show up here." />) : <>
         <div className="row" style={{ gap: 8, flexWrap: 'wrap', marginBottom: 10 }} data-chat-usage-total>
           <Chip hue={210} size="sm">{total.calls} calls</Chip>
           <Chip hue={total.errors ? 0 : 150} size="sm">{total.errors} failed</Chip>

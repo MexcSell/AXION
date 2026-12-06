@@ -2,7 +2,8 @@ import { motion } from 'motion/react';
 import { Link, useParams } from 'react-router-dom';
 import { ArrowLeft, ArrowRight, Bot, Boxes, CheckCircle2, Dna, Gauge, GitBranchPlus, GraduationCap, MessageCircle, MessagesSquare, PencilLine, RotateCcw, ShieldCheck, UserRound, Wrench } from 'lucide-react';
 import { useAgentsCatalog, useAgentsVersion, useAgentVersions } from '@/api/agents';
-import { useMissionControls } from '@/api/missionControl';
+import { partState, retryPart, useMissionControls } from '@/api/missionControl';
+import { isApi } from '@/api/mode';
 import { ReliabilityStat } from '@/components/agents/Reliability';
 import { RobotAvatar } from '@/components/art/RobotAvatar';
 import { Chip, RoleChip } from '@/components/ui/Chips';
@@ -78,7 +79,11 @@ function Profile({ agent }: { agent: Agent }) {
 
 function ConversationsTab({ a }: { a: Agent }) {
   const ms = useVisibleMissions().filter(m => !m.demo && m.agentIds.includes(a.id));
-  useMissionControls(ms.map((m) => m.id), ['hierarchy', 'threads']);
+  const mcs = useMissionControls(ms.map((m) => m.id), ['hierarchy', 'threads']);
+  // api mode: a mission whose threads are still loading, or whose load failed, is never shown as "No threads"
+  const api = isApi();
+  const threadsLoading = api && ms.some((m) => partState(mcs[m.id], 'threads') === 'loading');
+  const threadsFailed = api ? ms.filter((m) => !!mcs[m.id]?.errors?.threads) : [];
   const threads = ms.flatMap((m) => Object.entries(getMissionControl(m).threads).filter(([k, messages]) => messages.length > 0 && k.split('|').includes(a.id)).map(([k, msgs]) => {
     const other = k.split('|').find((x) => x !== a.id) ?? '';
     return { m, k, other, msgs, last: msgs[msgs.length - 1] };
@@ -90,7 +95,13 @@ function ConversationsTab({ a }: { a: Agent }) {
       {me && <ChannelChat channel={channelId.agent(a.id, me.id)} compact title={<><b>{a.name}</b><span className="dim" style={{ fontSize: 11.5 }}>direct · {ROLES[a.role].label}</span></>} />}
     </Panel>
     <Panel icon={MessagesSquare} titleSize="lg" title="Mission threads" help="agent.conversations" sub="Immutable mission threads this agent takes part in." delay={.05}>
-      {threads.length === 0 ? <EmptyState icon={MessagesSquare} title="No threads" body="Conversations appear once the agent works on a mission." /> : (
+      {threadsFailed.length > 0 && <div className="oa-banner" role="alert" data-part="threads" data-state="error" style={{ marginBottom: 8 }}>
+        <span>The threads of {threadsFailed.map((m) => m.id).join(', ')} could not be loaded: {mcs[threadsFailed[0].id]?.errors?.threads}</span>
+        <button className="btn sm" onClick={() => { for (const m of threadsFailed) retryPart(m.id, 'threads'); }}><RotateCcw size={13} />Retry</button>
+      </div>}
+      {threadsLoading && <LiveStatus className="dim" style={{ fontSize: 13 }} data-state="loading">Loading threads…</LiveStatus>}
+      {threads.length === 0 && (threadsLoading || threadsFailed.length > 0) ? null
+        : threads.length === 0 ? <EmptyState icon={MessagesSquare} title="No threads" body="Conversations appear once the agent works on a mission." /> : (
         <div className="col" style={{ gap: 6 }}>
           {threads.slice(0, 14).map((t, i) => {
             const o = AGENT_BY_ID[t.other];
