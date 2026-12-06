@@ -2443,6 +2443,13 @@ test('S14-R2: a cycle on v4 with a v4 reserve forbids reserve-v1 too: a guidance
   const g = fake({ ...OLD, oldReserves: { 1: RESERVE13() }, proposal: () => ok(proposalText('Start from t501 when the list is empty, and read the callers first.')) });
   assert.deepEqual(await tick(g), { kind: 'self-improve', outcome: 'screened_out', version: 2 });
   assert.ok(!g.calls.includes('judge') && !g.calls.some((c) => c.startsWith('bench')));
+  // and a guidance using the check name only reserve-v1 holds
+  const n = fake({ ...OLD, oldReserves: { 1: RESERVE13() }, proposal: () => ok(proposalText('When the page says Reserve only phrase, read the callers first and keep the change small.')) });
+  assert.deepEqual(await tick(n), { kind: 'self-improve', outcome: 'screened_out', version: 2 });
+  assert.ok(!n.calls.includes('judge') && !n.calls.some((c) => c.startsWith('bench')));
+  // the control: a check name of a reserve that is not read (a v4 set with step 13's reserve only) is no task name
+  const plain = fake({ ...OLD, reserve: RESERVE13(), proposal: () => ok(proposalText('When the page says Second reserve phrase, read the callers first and keep the change small.')) });
+  assert.notEqual((await tick(plain))?.outcome, 'screened_out');
   // reserve-v1 missing: the fixed reason, no proposer tree, no id in any line
   const none = fake(OLD);
   await tick(none);
