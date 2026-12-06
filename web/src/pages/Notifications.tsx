@@ -109,6 +109,17 @@ function NoticeRow({ n, i, onOpen, children }: { n: Notice; i: number; onOpen: (
   );
 }
 
+/** Shown when the last re-read of the notifications failed: the list may be out of date, with a Retry. */
+function NoticesStale() {
+  return (
+    <div role="alert" data-notices-stale className="row warn" style={{ gap: 8, marginBottom: 8, fontSize: 12.5 }}>
+      <AlertTriangle size={14} aria-hidden />
+      <span>Notifications not re-read; the list shown may be out of date</span>
+      <button type="button" className="btn sm" data-notices-retry style={{ marginLeft: 'auto' }} onClick={() => { void refreshNotices().catch(() => undefined); }}>Retry</button>
+    </div>
+  );
+}
+
 function useOpen() {
   const nav = useNavigate();
   const markRead = useData((s) => s.markRead);
@@ -154,13 +165,7 @@ function InboxTab() {
           <div className="row wrap" style={{ gap: 6, marginBottom: 8 }}>
             <Tabs size="sm" ariaLabel="Filter notifications" value={f} onChange={setF} tabs={[{ key: 'all', label: 'All', count: ALL_NOTICES.length }, { key: 'alerts', label: 'Alerts', count: c('alerts') }, { key: 'system', label: 'System' }, { key: 'agent', label: 'Agent' }, { key: 'mission', label: 'Mission' }]} />
           </div>
-          {noticesError && (
-            <div role="alert" data-notices-stale className="row warn" style={{ gap: 8, marginBottom: 8, fontSize: 12.5 }}>
-              <AlertTriangle size={14} aria-hidden />
-              <span>Notifications not re-read; the list shown may be out of date</span>
-              <button type="button" className="btn sm" data-notices-retry style={{ marginLeft: 'auto' }} onClick={() => { void refreshNotices().catch(() => undefined); }}>Retry</button>
-            </div>
-          )}
+          {noticesError && <NoticesStale />}
           <div className="col nt-list" style={{ gap: 7 }}>
             <AnimatePresence mode="popLayout" initial={false}>{list.map((n, i) => <NoticeRow key={n.id} n={n} i={i} onOpen={open} />)}</AnimatePresence>
             {list.length === 0 && !noticesError && <EmptyState icon={Bell} title="Nothing here" body="No notifications match this filter." action={<button className="btn" onClick={() => setF('all')}>Show all</button>} />}
@@ -200,6 +205,7 @@ function PendingTab() {
   const missions = useVisibleMissions();
   const decisions = useData((s) => s.approvalDecisions);
   const decide = useData((s) => s.decideApproval);
+  const noticesError = useData((s) => s.noticesError);
   const appr = allApprovals(missions, decisions).filter((a) => a.status === 'pending').sort((a, b) => RISK_TIER[a.risk].order - RISK_TIER[b.risk].order || a.expiresMin - b.expiresMin);
   const notices = ALL_NOTICES.filter((n) => n.actionable && !resolved[n.id]);
   const groups: [string, Notice[]][] = [['Critical', notices.filter((n) => n.severity === 'critical')], ['Needs attention', notices.filter((n) => n.severity !== 'critical')]];
@@ -208,13 +214,14 @@ function PendingTab() {
       <UserRequests />
       <Panel icon={Hourglass} title="Unhandled" help="nt.pending" delay={.05} sub="Grouped by urgency. Resolving moves an item to Resolved.">
         <div className="col" style={{ gap: 12 }}>
+          {noticesError && <NoticesStale />}
           {groups.map(([g, ns]) => ns.length > 0 && (
             <div key={g}><div className="section-label" style={{ marginBottom: 6 }}>{g} ({ns.length})</div>
               <div className="col" style={{ gap: 7 }}><AnimatePresence mode="popLayout">{ns.map((n, i) => (
                 <NoticeRow key={n.id} n={n} i={i} onOpen={open}>
                   <button className="btn sm" onClick={() => { acknowledge(n.id); }}><CheckCircle2 size={14} />Resolve</button>
                 </NoticeRow>))}</AnimatePresence></div></div>))}
-          {notices.length === 0 && <EmptyState icon={CheckCircle2} title="All caught up" body="No unhandled alerts or mentions." />}
+          {notices.length === 0 && !noticesError && <EmptyState icon={CheckCircle2} title="All caught up" body="No unhandled alerts or mentions." />}
         </div>
       </Panel>
       <Panel icon={ShieldCheck} title={<>Approvals waiting <span className="dim" style={{ fontSize: 13, fontWeight: 500 }}>({appr.length})</span></>} help="nt.pendingApprovals" delay={.1}
@@ -243,13 +250,15 @@ function ResolvedTab() {
   const decisions = useData((s) => s.approvalDecisions);
   const done = allApprovals(missions, decisions).filter((a) => a.status !== 'pending');
   const open = useOpen();
-  const arch = ALL_NOTICES.filter((n) => n.severity === 'success' || (n.actionable && resolved[n.id]));
+  const noticesError = useData((s) => s.noticesError);
+  const arch =ALL_NOTICES.filter((n) => n.severity === 'success' || (n.actionable && resolved[n.id]));
   return (
     <div className="nt-two">
       <Panel icon={Archive} title="Resolved and archived" help="nt.resolved" delay={.05} sub="Acknowledged notifications and completed events.">
         <div className="col" style={{ gap: 7 }}>
+          {noticesError && <NoticesStale />}
           {arch.map((n, i) => <NoticeRow key={n.id} n={n} i={i} onOpen={open}><Chip hue={150} size="sm">{resolved[n.id] ? 'Acknowledged' : 'Completed'}</Chip></NoticeRow>)}
-          {arch.length === 0 && <EmptyState icon={Archive} title="Nothing archived yet" />}
+          {arch.length === 0 && !noticesError && <EmptyState icon={Archive} title="Nothing archived yet" />}
         </div>
       </Panel>
       <Panel icon={ShieldCheck} title="Decisions" help="nt.decisions" delay={.1}>
