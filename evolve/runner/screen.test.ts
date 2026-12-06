@@ -362,7 +362,7 @@ test('fix round 1: a known none asks nothing (no config, no file, no count read)
 
 // ---- step 14 (S14-R3): screening pairs the reserve with its set version (reserve.version === set.version), read before any CLI call ----
 
-const RESERVE_V3 = () => ({ ...RESERVE('c'.repeat(40)), tasks: [task('t401')] });
+const RESERVE_V3 = () => ({ ...RESERVE('c'.repeat(40)), tasks: [task('t941')] });
 
 test('S14-R3: a v4 set with a version-4 reserve on another base (and reserve-v1 of version 3) → open: a chunk of the reserve runs on its base', async () => {
   const w = world({ reserve: RESERVE(RBASE, 4), oldReserves: { 1: RESERVE_V3() } });

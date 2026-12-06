@@ -100,9 +100,39 @@ export function selectV4(o: SelectOptions): { set: BenchTaskSet; observedVarying
 // then the shortfall from the reserve tasks not chosen for train, in seededOrder of those tasks, skipping any task that holds a
 // train mission of prev, of a set in `old` or of the new train. Fewer than `holdout` → throws. The set is version n, on
 // `benchBase`, with the qualified file's dropTests; `skipped` keeps prev's entries of no candidate and no chosen task, and adds
-// LEFT_OUT once per mission of each candidate left out. Every error text is fixed: no task id, task text, check name or rate.
+// LEFT_OUT once per mission of each candidate left out. `old` must be complete (checkOldComplete), no mission may be in two tasks of the
+// output, and the CLI writes --out only when nextShips (the too-few rule) says the set ships. Every error text is fixed: no task id, task text, check name or rate.
 
 const HOLDOUT = 8;
+/** S14-R4 "if too few vary": a new set of 16 train tasks ships with at least this many observed-varying train tasks (or more than its predecessor has) */
+export const NEXT_MIN_VARYING = 14;
+/**
+ * The too-few rule, fixed before any screening result exists: the new set ships when at least NEXT_MIN_VARYING of its train tasks
+ * are observed varying (never more than `train`), or when it has more than the previous set has. 13 vs 13 does not ship.
+ */
+export function nextShips(observedVarying: number, prevObservedVarying: number, train = TRAIN): boolean {
+  return observedVarying >= Math.min(NEXT_MIN_VARYING, train) || observedVarying > prevObservedVarying;
+}
+
+/**
+ * `old` must hold exactly one set per version 1..prev-1 (v1 has no version field) and, because reserve-v<k>.json holds task set
+ * version k + 2, one more set (the old reserve) for each version 3..prev-1: for the v4 -> v5 step, tasks-v1..v3 and reserve-v1.
+ * A missing or extra set would silently weaken the id-collision check and the holdout fill's exclusion, so it throws.
+ */
+function checkOldComplete(prevVersion: number, old: readonly BenchTaskSet[]): void {
+  const count = new Map<number, number>();
+  for (const s of old) {
+    const v = s.version === undefined ? 1 : s.version;
+    count.set(v, (count.get(v) ?? 0) + 1);
+  }
+  let total = 0;
+  for (let v = 1; v < prevVersion; v++) {
+    const want = v >= 3 ? 2 : 1;
+    if ((count.get(v) ?? 0) !== want) throw new SelectError('the older sets are not the sets and old reserves of every earlier version');
+    total += want;
+  }
+  if (total !== old.length) throw new SelectError('the older sets are not the sets and old reserves of every earlier version');
+}
 const isRec = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v);
 const sameSet = (a: readonly string[], b: readonly string[]) => new Set(a).size === new Set(b).size && a.every((x) => new Set(b).has(x));
 
@@ -117,6 +147,7 @@ export function selectNext(o: NextOptions): NextResult {
   if (!Number.isInteger(train) || train < 1) throw new SelectError('the train size is not a positive integer');
   if (!Number.isInteger(holdoutSize) || holdoutSize < 1) throw new SelectError('the holdout size is not a positive integer');
   if (!Number.isInteger(o.prev.version)) throw new SelectError('the previous set has no version');
+  checkOldComplete(o.prev.version as number, o.old);
   if (!/^[0-9a-f]{40}$/.test(o.benchBase)) throw new SelectError('the bench base is not a 40-hex commit id');
   const q = o.qualified;
   if (!isRec(q) || q.version !== 3 || !Array.isArray(q.qualifying) || !Array.isArray(q.dropTests)) throw new SelectError('the qualified file is not a version 3 qualifying-tasks file');
@@ -169,6 +200,12 @@ export function selectNext(o: NextOptions): NextResult {
   if (fillable.length < need) throw new SelectError('too few reserve tasks can fill the holdout');
   const fills: BenchTask[] = fillable.slice(0, need).map((t) => ({ ...t, split: 'holdout' as const }));
   const tasks = [...chosen, ...keptHoldout, ...fills];
+  // one task per mission over the whole output (train and holdout together): a mismatched reserve must not put a mission in both splits
+  const seenMissions = new Set<string>();
+  for (const m of tasks.flatMap((t) => t.missions)) {
+    if (seenMissions.has(m)) throw new SelectError('a mission is in more than one task of the new set');
+    seenMissions.add(m);
+  }
   const taken = new Set(tasks.map((t) => t.id));
   const takenMissions = new Set(tasks.flatMap((t) => t.missions));
   const candMissions = new Set(cands.flatMap((t) => t.missions));
@@ -224,9 +261,12 @@ async function mainNext(argv: string[], out: (s: string) => void, err: (s: strin
     if (!isRec(counts)) throw new SelectError('the counts file is not an object');
     const r = selectNext({ prev, qualified, reserve, old, counts: counts as Counts, benchBase: a.base, built: new Date(io.now?.() ?? Date.now()).toISOString(),
       ...(io.train !== undefined ? { train: io.train } : {}), ...(io.holdout !== undefined ? { holdout: io.holdout } : {}) });
-    try { writeFileSync(a.out, `${JSON.stringify(r.set, null, 1)}\n`); } catch { throw new SelectError('the output file cannot be written'); }
     const t = r.set.tasks.filter((x) => x.split === 'train').length;
     out(`v${r.set.version}: ${t} train (${r.observedVarying} observed varying; v${prev.version} had ${r.prevObservedVarying}; ${r.replaced} replaced), ${r.set.tasks.length - t} holdout (${r.holdoutFilled} filled); ${r.prevDropped} of v${prev.version} did not requalify\n`);
+    const ships = nextShips(r.observedVarying, r.prevObservedVarying, io.train ?? TRAIN);
+    out(`ships: ${ships}\n`);
+    if (!ships) throw new SelectError('the new set does not ship: too few train tasks vary and not more than the previous set has; nothing written');
+    try { writeFileSync(a.out, `${JSON.stringify(r.set, null, 1)}\n`); } catch { throw new SelectError('the output file cannot be written'); }
     return 0;
   } catch (e) {
     err(`reselect: ${e instanceof SelectError ? e.message : 'failed'}\n`);

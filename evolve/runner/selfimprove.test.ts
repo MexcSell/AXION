@@ -2373,9 +2373,9 @@ test('S13-R4: loadOldSets reads the old sets by version and the reserve; it neve
 
 // ---- step 14 (S14-R2, S14-R5): versioned reserves (reserve-v<k>.json holds version k + 2), version 5 ----
 
-const V4_OLD = (): BenchTaskSet => ({ ...SET([task('t444', 'train', 'web/scripts/api-v4-old.mjs')]), version: 4, benchBase: 'd'.repeat(40) });
+const V4_OLD = (): BenchTaskSet => ({ ...SET([task('t944', 'train', 'web/scripts/api-v4-old.mjs')]), version: 4, benchBase: 'd'.repeat(40) });
 /** a synthetic reserve of version 4 (step 14's): its own base, task id, mission, judge path and check name */
-const RESERVE14 = (): BenchTaskSet => ({ ...SET([{ ...task('t701', 'train', 'web/scripts/api-reserve-two.mjs'), checkNames: ['Second reserve phrase'] }]), version: 4, benchBase: '9'.repeat(40) });
+const RESERVE14 = (): BenchTaskSet => ({ ...SET([{ ...task('t947', 'train', 'web/scripts/api-reserve-two.mjs'), checkNames: ['Second reserve phrase'] }]), version: 4, benchBase: '9'.repeat(40) });
 
 test('S14-R2, S14-R5: requiredOldReserves (3 -> [], 4 -> [1], 5 -> [1, 2]) and requiredOldVersions(5) = 1..4', () => {
   assert.deepEqual(SI.requiredOldReserves(2), []);
@@ -2399,7 +2399,7 @@ test('S14-R2, S14-R5: loadOldSets pairs the reserve with the set version (3 on v
     ['v4, reserve v4, reserve-v1 v3', { ...OLD4, reserve: RESERVE14(), oldReserves: { 1: RESERVE13() } }, v4set, 1],
     ['v4, reserve v4, no reserve-v1', { ...OLD4, reserve: RESERVE14() }, v4set, false],
     ['v4, reserve v4, reserve-v1 of version 4', { ...OLD4, reserve: RESERVE14(), oldReserves: { 1: RESERVE14() } }, v4set, false],
-    ['v4, reserve v4, reserve-v1 unusable', { ...OLD4, reserve: RESERVE14(), oldReserves: { 1: { benchBase: 'nope', tasks: [{ id: 't501' }] } } }, v4set, false],
+    ['v4, reserve v4, reserve-v1 unusable', { ...OLD4, reserve: RESERVE14(), oldReserves: { 1: { benchBase: 'nope', tasks: [{ id: 't951' }] } } }, v4set, false],
     ['v5, reserve v4, reserve-v1 v3', { ...OLD5, reserve: RESERVE14(), oldReserves: { 1: RESERVE13() } }, v5set, 1],
     ['v5, reserve v4, reserve-v1 v3, no tasks-v4', { ...OLD4, reserve: RESERVE14(), oldReserves: { 1: RESERVE13() } }, v5set, false],
     // reserve v5 needs reserve-v1 and reserve-v2: reserve-v2 is missing here
@@ -2427,7 +2427,7 @@ test('S14-R2, S14-R5: loadOldSets pairs the reserve with the set version (3 on v
   assert.deepEqual(v2, { ok: true, old: [parseTaskSet(V1_SET())], reserve: null, oldReserves: [] });
   // a torn old reserve: never throws, and the error text goes nowhere
   const torn = fake({ ...OLD4, reserve: RESERVE14() });
-  (torn.fx as unknown as { benchReserveOld: () => Promise<unknown> }).benchReserveOld = async () => { throw new Error('Unexpected token t501 in JSON'); };
+  (torn.fx as unknown as { benchReserveOld: () => Promise<unknown> }).benchReserveOld = async () => { throw new Error('Unexpected token t951 in JSON'); };
   assert.deepEqual(await SI.loadOldSets(torn.fx, v4set), { ok: false });
 });
 
@@ -2471,7 +2471,7 @@ test('S14-R5: the population tick on a v5 set runs with every file; tasks-v4, re
     assert.deepEqual(await popTick(f), { kind: 'self-improve', outcome: 'skipped', reason: SKIP13 }, name);
     assert.deepEqual(f.benchStarts, [], name);
     const out = JSON.stringify([f.logs, f.history]);
-    for (const x of ['t501', 't701', 't444', 'Reserve only phrase', 'Second reserve phrase']) assert.ok(!out.includes(x), `${name}: ${x} in a log or line`);
+    for (const x of ['t501', 't947', 't944', 'Reserve only phrase', 'Second reserve phrase']) assert.ok(!out.includes(x), `${name}: ${x} in a log or line`);
   }
 });
 

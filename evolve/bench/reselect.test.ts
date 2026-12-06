@@ -177,7 +177,7 @@ import { selectNext } from './reselect.ts';
 
 const B14 = 'c'.repeat(40);
 const LEFT = 'left out: less informative';
-type V = 3 | 4;
+type V = 2 | 3 | 4;
 const prevSet = (train: number[], holdout: number[], version: V = 3, skipped: { mission: string; why: string }[] = []): BenchTaskSet => ({
   benchBase: B12, built: 'prev', tasks: [...train.map((n) => task(n)), ...holdout.map((n) => task(n, 'holdout'))], skipped, dropTests: DROP, version,
 });
@@ -189,6 +189,15 @@ const rebuiltOf = (n: number, missions = [`M-${n}`]) => ({
 });
 const qualifiedOf = (ns: number[], extra: Record<string, unknown>[] = []) => ({ version: 3, benchBase: 'd'.repeat(40), dropTests: DROP, qualifying: [...ns.map((n) => rebuiltOf(n)), ...extra] });
 const nx = { benchBase: B14, built: '2026-12-06T00:00:00.000Z' };
+/** the older sets selectNext needs for a prev of version v (v1 has no version field; one old reserve per version 3..v-1): synthetic ids 970 and up */
+const oldFor = (v: number): BenchTaskSet[] => {
+  let n = 970;
+  const mk = (ver: V | undefined): BenchTaskSet => { const x = prevSet([n], [n + 1]); n += 2; return { ...x, version: ver }; };
+  const out: BenchTaskSet[] = [mk(undefined)];
+  for (let k = 2; k < v; k++) { out.push(mk(k as V)); if (k >= 3) out.push(mk(k as V)); }
+  return out;
+};
+const OLD3 = oldFor(3);
 const trainIds = (s: BenchTaskSet) => s.tasks.filter((t) => t.split === 'train').map((t) => t.id);
 const holdIds = (s: BenchTaskSet) => s.tasks.filter((t) => t.split === 'holdout').map((t) => t.id);
 const msg = (f: () => unknown) => { try { f(); } catch (e) { return (e as Error).message; } return assert.fail('did not throw'); };
@@ -196,7 +205,7 @@ const noId = (m: string) => assert.ok(!/t\d\d\d|M-\d\d\d/.test(m), m);
 
 test('selectNext: train candidates are prev\'s rebuilt train tasks (qualified content, prev id) and the reserve, with their counts', () => {
   const prev = prevSet([901, 902, 903], [951]);
-  const r = selectNext({ ...nx, prev, qualified: qualifiedOf([901, 902, 951]), reserve: reserveOf([921]), old: [], train: 3, holdout: 1,
+  const r = selectNext({ ...nx, prev, qualified: qualifiedOf([901, 902, 951]), reserve: reserveOf([921]), old: OLD3, train: 3, holdout: 1,
     counts: counts({ 901: [1, 3], 902: [2, 3], 903: [1, 2], 921: [1, 2] }) });
   // 903 did not requalify: never a candidate, whatever its counts
   assert.deepEqual(new Set(trainIds(r.set)), new Set(['t901', 't902', 't921']));
@@ -208,7 +217,7 @@ test('selectNext: train candidates are prev\'s rebuilt train tasks (qualified co
 test('selectNext: step 13\'s order; a prev task at 14 of 14 is replaced by a reserve task at 1 of 3', () => {
   const prev = prevSet([901, 902], [951]);
   const q = qualifiedOf([901, 902, 951]);
-  const r = selectNext({ ...nx, prev, qualified: q, reserve: reserveOf([921, 922]), old: [], train: 2, holdout: 1,
+  const r = selectNext({ ...nx, prev, qualified: q, reserve: reserveOf([921, 922]), old: OLD3, train: 2, holdout: 1,
     counts: counts({ 901: [14, 14], 902: [9, 10], 921: [1, 3], 922: [0, 3] }) });
   // varying 921 (2/5: 6/25) beats varying 902 (10/12: 20/144); 901 (15/16) and 922 (1/5) do not vary
   assert.deepEqual(trainIds(r.set), ['t921', 't902']);
@@ -225,15 +234,15 @@ test('selectNext: ties follow the seeded order of the sorted candidate ids only 
   const pos = new Map(seededOrder([...cand].sort().map((id) => ({ id })), SPLIT_SEED).map((x, i) => [x.id, i]));
   const expected = [...cand].sort((a, b) => pos.get(a)! - pos.get(b)!).slice(0, 5);
   const q = qualifiedOf([901, 902, 903, 904, 951]);
-  const a = selectNext({ ...nx, prev, qualified: q, reserve, old: [], counts: c, train: 5, holdout: 1 });
+  const a = selectNext({ ...nx, prev, qualified: q, reserve, old: OLD3, counts: c, train: 5, holdout: 1 });
   assert.deepEqual(trainIds(a.set), expected);
-  const b = selectNext({ ...nx, prev: { ...prev, tasks: [...prev.tasks].reverse() }, qualified: { ...q, qualifying: [...q.qualifying].reverse() }, reserve: { ...reserve, tasks: [...reserve.tasks].reverse() }, old: [], counts: c, train: 5, holdout: 1 });
+  const b = selectNext({ ...nx, prev: { ...prev, tasks: [...prev.tasks].reverse() }, qualified: { ...q, qualifying: [...q.qualifying].reverse() }, reserve: { ...reserve, tasks: [...reserve.tasks].reverse() }, old: OLD3, counts: c, train: 5, holdout: 1 });
   assert.deepEqual(trainIds(b.set), expected);
 });
 
 test('selectNext: holdout is prev\'s holdout rebuilt, in prev\'s order, then the fill', () => {
   const prev = prevSet([901, 902], [953, 951, 952]);
-  const r = selectNext({ ...nx, prev, qualified: qualifiedOf([901, 902, 951, 952, 953]), reserve: reserveOf([921]), old: [], train: 2, holdout: 3,
+  const r = selectNext({ ...nx, prev, qualified: qualifiedOf([901, 902, 951, 952, 953]), reserve: reserveOf([921]), old: OLD3, train: 2, holdout: 3,
     counts: counts({ 901: [1, 3], 902: [2, 3], 921: [3, 3] }) });
   assert.deepEqual(holdIds(r.set), ['t953', 't951', 't952']);
   assert.deepEqual(r.set.tasks.find((t) => t.id === 't951'), { ...rebuiltOf(951), split: 'holdout' });
@@ -244,7 +253,7 @@ test('selectNext: holdout is prev\'s holdout rebuilt, in prev\'s order, then the
 
 test('selectNext: a missing holdout task is filled in seeded order, skipping a train mission of prev, of an older set and of the new train (Review Focus 5)', () => {
   // prev: train 901 (did not requalify), 902; holdout 951 (did not requalify), 952
-  const prev = prevSet([901, 902], [951, 952]);
+  const prev = prevSet([901, 902], [951, 952], 4);
   const unchosen = [931, 932, 933, 934, 935];
   const order = seededOrder(unchosen.map((n) => ({ id: `t${n}` })), SPLIT_SEED).map((x) => Number(x.id.slice(1)));
   // the first three in seeded order each hold one kind of train mission; the fourth fills the slot
@@ -253,19 +262,20 @@ test('selectNext: a missing holdout task is filled in seeded order, skipping a t
     [order[1]]: [`M-${order[1]}`, 'M-941'], // a train mission of an older set
     [order[2]]: [`M-${order[2]}`, 'M-921'], // a mission of the new train
   };
-  const reserve = reserveOf([921, ...unchosen.map((n) => task(n, 'train', holds[n] ?? [`M-${n}`]))]);
-  const old: BenchTaskSet[] = [{ ...prevSet([941], [942]), version: undefined }, reserveOf([943])];
+  const reserve = reserveOf([921, ...unchosen.map((n) => task(n, 'train', holds[n] ?? [`M-${n}`]))], 4);
+  // prev v4: tasks-v1..v3 and the old reserve (reserve-v1, version 3)
+  const old: BenchTaskSet[] = [{ ...prevSet([941], [942]), version: undefined }, { ...prevSet([961], [962]), version: 2 }, { ...prevSet([963], [964]), version: 3 }, reserveOf([943])];
   const c = counts({ 901: [1, 2], 902: [1, 3], 921: [1, 2], 931: [0, 3], 932: [0, 3], 933: [0, 3], 934: [0, 3], 935: [0, 3] });
   const r = selectNext({ ...nx, prev, qualified: qualifiedOf([902, 952]), reserve, old, counts: c, train: 2, holdout: 2 });
   assert.deepEqual(trainIds(r.set).sort(), ['t902', 't921']);
   assert.deepEqual(holdIds(r.set), ['t952', `t${order[3]}`]);
   assert.equal(r.holdoutFilled, 1);
   // a holdout mission of an older set does not block the fill
-  const holdOld = reserveOf([921, task(order[0], 'train', [`M-${order[0]}`, 'M-942']), ...unchosen.filter((n) => n !== order[0])]);
+  const holdOld = reserveOf([921, task(order[0], 'train', [`M-${order[0]}`, 'M-942']), ...unchosen.filter((n) => n !== order[0])], 4);
   const r2 = selectNext({ ...nx, prev, qualified: qualifiedOf([902, 952]), reserve: holdOld, old, counts: c, train: 2, holdout: 2 });
   assert.deepEqual(holdIds(r2.set), ['t952', `t${order[0]}`]);
   // an older reserve's tasks are train tasks: their missions block the fill too
-  const holdRes = reserveOf([921, task(order[0], 'train', [`M-${order[0]}`, 'M-943']), ...unchosen.filter((n) => n !== order[0])]);
+  const holdRes = reserveOf([921, task(order[0], 'train', [`M-${order[0]}`, 'M-943']), ...unchosen.filter((n) => n !== order[0])], 4);
   const r3 = selectNext({ ...nx, prev, qualified: qualifiedOf([902, 952]), reserve: holdRes, old, counts: c, train: 2, holdout: 2 });
   assert.notEqual(holdIds(r3.set)[1], `t${order[0]}`);
 });
@@ -273,7 +283,7 @@ test('selectNext: a missing holdout task is filled in seeded order, skipping a t
 test('selectNext: fewer fillable reserve tasks than the holdout needs throws a fixed text', () => {
   const prev = prevSet([901], [951, 952]);
   const reserve = reserveOf([921, task(922, 'train', ['M-922', 'M-901'])]);
-  const m = msg(() => selectNext({ ...nx, prev, qualified: qualifiedOf([901]), reserve, old: [], train: 1, holdout: 2, counts: counts({ 901: [1, 2], 921: [0, 3], 922: [0, 3] }) }));
+  const m = msg(() => selectNext({ ...nx, prev, qualified: qualifiedOf([901]), reserve, old: OLD3, train: 1, holdout: 2, counts: counts({ 901: [1, 2], 921: [0, 3], 922: [0, 3] }) }));
   assert.equal(m, 'too few reserve tasks can fill the holdout');
 });
 
@@ -281,7 +291,7 @@ test('selectNext: counts errors and repeated ids throw fixed texts with no id', 
   const prev = prevSet([901, 902], [951]);
   const q = qualifiedOf([901, 902, 951]);
   const full = counts({ 901: [1, 2], 902: [1, 2], 921: [1, 2] });
-  const run = (over: Partial<Parameters<typeof selectNext>[0]>) => msg(() => selectNext({ ...nx, prev, qualified: q, reserve: reserveOf([921]), old: [], counts: full, train: 2, holdout: 1, ...over }));
+  const run = (over: Partial<Parameters<typeof selectNext>[0]>) => msg(() => selectNext({ ...nx, prev, qualified: q, reserve: reserveOf([921]), old: OLD3, counts: full, train: 2, holdout: 1, ...over }));
   const noCounts = run({ counts: counts({ 901: [1, 2], 902: [1, 2] }) });
   assert.equal(noCounts, 'a candidate has no counts');
   const dup = run({ reserve: reserveOf([902]) });
@@ -290,7 +300,7 @@ test('selectNext: counts errors and repeated ids throw fixed texts with no id', 
   assert.equal(run({ qualified: qualifiedOf([901, 951]), reserve: reserveOf([902]) }), 'a task id is repeated among the previous set and the reserve');
   assert.equal(run({ reserve: reserveOf([951]) }), 'a task id is repeated among the previous set and the reserve');
   assert.equal(run({ benchBase: 'abc' }), 'the bench base is not a 40-hex commit id');
-  const prevNoCounts = msg(() => selectNext({ ...nx, prev: prevSet([901, 902, 903], [951]), qualified: q, reserve: reserveOf([921]), old: [], counts: full, train: 2, holdout: 1 }));
+  const prevNoCounts = msg(() => selectNext({ ...nx, prev: prevSet([901, 902, 903], [951]), qualified: q, reserve: reserveOf([921]), old: OLD3, counts: full, train: 2, holdout: 1 }));
   assert.equal(prevNoCounts, 'a train task of the previous set has no counts');
   const others = [
     run({ counts: { ...full, t921: { solved: 3, of: 2 } } }),
@@ -313,7 +323,7 @@ test('selectNext: skipped keeps prev entries of no candidate, adds the fixed rea
   const q = qualifiedOf([901, 951], [rebuiltOf(902, ['M-902', 'M-912'])]);
   // 951 did not requalify? no: it did; 923 fills nothing. 922 shares M-921 with the chosen 921
   const reserve = reserveOf([921, task(922, 'train', ['M-922', 'M-921']), 923]);
-  const r = selectNext({ ...nx, prev, qualified: q, reserve, old: [], train: 1, holdout: 1, counts: counts({ 901: [0, 3], 902: [0, 3], 921: [1, 3], 922: [0, 3], 923: [0, 3] }) });
+  const r = selectNext({ ...nx, prev, qualified: q, reserve, old: OLD3, train: 1, holdout: 1, counts: counts({ 901: [0, 3], 902: [0, 3], 921: [1, 3], 922: [0, 3], 923: [0, 3] }) });
   assert.deepEqual(trainIds(r.set), ['t921']);
   assert.deepEqual(r.set.skipped[0], { mission: 'M-960', why: 'old reason' });
   assert.deepEqual(r.set.skipped.slice(1).map((s) => s.mission).sort(), ['M-901', 'M-902', 'M-912', 'M-922', 'M-923']);
@@ -324,7 +334,7 @@ test('selectNext: skipped keeps prev entries of no candidate, adds the fixed rea
 test('selectNext: the output\'s drop list is the qualified file\'s (the build\'s), not the previous set\'s', () => {
   const NEW_DROP = ['server/test/x-drop-new.test.ts', 'web/scripts/api-drop-new.mjs'];
   const prev = prevSet([901, 902], [951]);
-  const r = selectNext({ ...nx, prev, qualified: { ...qualifiedOf([901, 902, 951]), dropTests: NEW_DROP }, reserve: { ...reserveOf([921]), dropTests: NEW_DROP }, old: [],
+  const r = selectNext({ ...nx, prev, qualified: { ...qualifiedOf([901, 902, 951]), dropTests: NEW_DROP }, reserve: { ...reserveOf([921]), dropTests: NEW_DROP }, old: OLD3,
     train: 2, holdout: 1, counts: counts({ 901: [1, 2], 902: [1, 2], 921: [1, 2] }) });
   assert.notDeepEqual(prev.dropTests, NEW_DROP);
   assert.deepEqual(r.set.dropTests, NEW_DROP);
@@ -332,7 +342,7 @@ test('selectNext: the output\'s drop list is the qualified file\'s (the build\'s
 
 test('selectNext: a filled holdout task is chosen: its missions are never in skipped', () => {
   const prev = prevSet([901], [951]);
-  const r = selectNext({ ...nx, prev, qualified: qualifiedOf([901]), reserve: reserveOf([921]), old: [], train: 1, holdout: 1, counts: counts({ 901: [1, 2], 921: [0, 3] }) });
+  const r = selectNext({ ...nx, prev, qualified: qualifiedOf([901]), reserve: reserveOf([921]), old: OLD3, train: 1, holdout: 1, counts: counts({ 901: [1, 2], 921: [0, 3] }) });
   assert.deepEqual(holdIds(r.set), ['t921']);
   assert.equal(r.set.tasks.find((t) => t.id === 't921')!.split, 'holdout');
   assert.deepEqual(r.set.skipped, []);
@@ -343,7 +353,7 @@ test('selectNext: the results are exact on a fixture', () => {
   const prev = prevSet([901, 902, 903, 904], [951, 952]);
   const reserve = reserveOf([921, 922, 923, 924]);
   const c = counts({ 901: [16, 16], 902: [3, 16], 903: [0, 16], 904: [8, 16], 921: [1, 3], 922: [2, 3], 923: [3, 3], 924: [0, 3] });
-  const r = selectNext({ ...nx, prev, qualified: qualifiedOf([901, 902, 903, 951]), reserve, old: [], counts: c, train: 4, holdout: 2 });
+  const r = selectNext({ ...nx, prev, qualified: qualifiedOf([901, 902, 903, 951]), reserve, old: OLD3, counts: c, train: 4, holdout: 2 });
   // varying: 921 (2/5 → 6/25), 922 (3/5 → 6/25), 902 (4/18 → 56/324); the rest: 923, 924 (4/25) beat 901, 903 (17/324)
   assert.equal(r.observedVarying, 3);
   assert.equal(r.prevObservedVarying, 2);
@@ -370,7 +380,7 @@ test('selectNext: v4 to v5 with the default sizes (16 train, 8 holdout); the out
   // 921, 922 (1 of 2) rank first, then prev's train (1 of 3); 923..206 (0 of 3) are left for the holdout fill
   const c = counts(Object.fromEntries([...tr.map((n) => [n, [1, 3]]), ...res.map((n) => [n, n <= 922 ? [1, 2] : [0, 3]])]));
   // one train and one holdout task did not requalify
-  const r = selectNext({ ...nx, prev, qualified: qualifiedOf([...tr.slice(1), ...ho.slice(1)]), reserve: reserveOf(res, 4), old: [], counts: c });
+  const r = selectNext({ ...nx, prev, qualified: qualifiedOf([...tr.slice(1), ...ho.slice(1)]), reserve: reserveOf(res, 4), old: oldFor(4), counts: c });
   assert.equal(r.set.version, 5);
   assert.equal(trainIds(r.set).length, 16);
   assert.equal(holdIds(r.set).length, 8);
@@ -390,14 +400,15 @@ test('reselect --next CLI: prints only the count line; writes like build-tasks; 
   const prev = w('prev.json', prevSet([901, 902], [951, 952]));
   const qual = w('qualified.json', qualifiedOf([901, 902, 951]));
   const reserve = w('reserve.json', reserveOf([921, 922]));
-  const old = [w('o1.json', { ...prevSet([941], [942]), version: undefined }), w('o2.json', reserveOf([943]))].join(',');
+  const oldFiles = OLD3.map((x, i) => w(`o${i}.json`, x));
+  const old = oldFiles.join(',');
   const cnt = w('counts.json', counts({ 901: [0, 3], 902: [1, 3], 921: [1, 3], 922: [3, 3] }));
   const outFile = join(dir, 'next.json');
   const argv = ['--next', '--prev', prev, '--qualified', qual, '--reserve', reserve, '--old', old, '--counts', cnt, '--base', B14, '--out', outFile];
   const run = async (a: string[]) => { const out: string[] = []; const err: string[] = []; const code = await main(a, { out: (s) => out.push(s), err: (s) => err.push(s), now: () => 0, train: 2, holdout: 2 }); return { code, out, err }; };
   const ok = await run(argv);
   assert.equal(ok.code, 0, ok.err.join(''));
-  assert.deepEqual(ok.out, ['v4: 2 train (2 observed varying; v3 had 1; 1 replaced), 2 holdout (1 filled); 1 of v3 did not requalify\n']);
+  assert.deepEqual(ok.out, ['v4: 2 train (2 observed varying; v3 had 1; 1 replaced), 2 holdout (1 filled); 1 of v3 did not requalify\n', 'ships: true\n']);
   const text = readFileSync(outFile, 'utf8');
   assert.equal(text, `${JSON.stringify(JSON.parse(text), null, 1)}\n`);
   assert.equal(parseTaskSet(JSON.parse(text)).version, 4);
@@ -412,4 +423,84 @@ test('reselect --next CLI: prints only the count line; writes like build-tasks; 
   assert.deepEqual(bad.err, ['reselect: a candidate has no counts\n']);
   // the step 13 form is unchanged
   assert.equal((await run(['--v3', prev, '--reserve', reserve, '--counts', cnt, '--base', B14])).code, 2);
+});
+
+// ---- Step 14 final fix wave: the too-few rule in code (S14-R4), one task per mission, the older sets complete ----
+import { nextShips, NEXT_MIN_VARYING } from './reselect.ts';
+
+test('nextShips (S14-R4 "if too few vary"): ships with at least 14 observed-varying train tasks, or more than the previous set has', () => {
+  assert.equal(NEXT_MIN_VARYING, 14);
+  assert.equal(nextShips(14, 15), true);
+  assert.equal(nextShips(15, 15), true);
+  assert.equal(nextShips(13, 12), true);
+  assert.equal(nextShips(13, 13), false);
+  assert.equal(nextShips(13, 14), false);
+  assert.equal(nextShips(0, 0), false);
+  // the default is the 16-task train; a smaller train cannot ask for more varying tasks than it has
+  assert.equal(nextShips(13, 13, 16), false);
+  assert.equal(nextShips(2, 2, 2), true);
+  assert.equal(nextShips(1, 1, 2), false);
+});
+
+test('reselect --next CLI: a set that does not ship prints its counts and ships: false, exits 1 with a fixed text and writes nothing', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'reselect-noship-'));
+  const w = (f: string, v: unknown) => { writeFileSync(join(dir, f), JSON.stringify(v)); return join(dir, f); };
+  const prev = w('prev.json', prevSet([901, 902], [951, 952]));
+  const qual = w('qualified.json', qualifiedOf([901, 902, 951]));
+  const reserve = w('reserve.json', reserveOf([921, 922]));
+  const old = OLD3.map((x, i) => w(`o${i}.json`, x)).join(',');
+  // 2 train tasks of 2 can vary at most 2; here only one chosen task varies and prev had one too: 1 vs 1 does not ship
+  const cnt = w('counts.json', counts({ 901: [0, 3], 902: [1, 3], 921: [0, 3], 922: [3, 3] }));
+  const outFile = join(dir, 'next.json');
+  const out: string[] = []; const err: string[] = [];
+  const code = await main(['--next', '--prev', prev, '--qualified', qual, '--reserve', reserve, '--old', old, '--counts', cnt, '--base', B14, '--out', outFile],
+    { out: (s) => out.push(s), err: (s) => err.push(s), now: () => 0, train: 2, holdout: 2 });
+  assert.equal(code, 1);
+  assert.equal(out.length, 2);
+  assert.ok(out[0].startsWith('v4: 2 train (1 observed varying; v3 had 1;'), out[0]);
+  assert.equal(out[1], 'ships: false\n');
+  assert.deepEqual(err, ['reselect: the new set does not ship: too few train tasks vary and not more than the previous set has; nothing written\n']);
+  assert.throws(() => readFileSync(outFile, 'utf8'), /ENOENT/);
+});
+
+test('selectNext: a mission in two tasks of the output (train and holdout together) throws a fixed text with no id', () => {
+  // the reserve's task 921 holds a mission of prev's kept holdout task 951
+  const prev = prevSet([901], [951]);
+  const reserve = reserveOf([task(921, 'train', ['M-921', 'M-951'])]);
+  const m = msg(() => selectNext({ ...nx, prev, qualified: qualifiedOf([901, 951]), reserve, old: OLD3, train: 1, holdout: 1, counts: counts({ 901: [0, 3], 921: [1, 2] }) }));
+  assert.equal(m, 'a mission is in more than one task of the new set');
+  noId(m);
+  // no shared mission: no throw
+  assert.equal(selectNext({ ...nx, prev, qualified: qualifiedOf([901, 951]), reserve: reserveOf([921]), old: OLD3, train: 1, holdout: 1, counts: counts({ 901: [0, 3], 921: [1, 2] }) }).set.version, 4);
+});
+
+test('selectNext and the --next CLI: the older sets must be exactly one per version 1..prev-1 plus one old reserve per version 3..prev-1', async () => {
+  const prev = prevSet([901], [951], 4);
+  const base = { ...nx, prev, qualified: qualifiedOf([901, 951]), reserve: reserveOf([921], 4), train: 1, holdout: 1, counts: counts({ 901: [0, 3], 921: [1, 2] }) };
+  const full = oldFor(4);
+  assert.equal(full.length, 4);
+  assert.equal(selectNext({ ...base, old: full }).set.version, 5);
+  const FIXED = 'the older sets are not the sets and old reserves of every earlier version';
+  // each one missing (v1, v2, v3, the old reserve: an old reserve is the second version-3 set) throws
+  for (let i = 0; i < full.length; i++) assert.equal(msg(() => selectNext({ ...base, old: full.filter((_, j) => j !== i) })), FIXED, `without set ${i}`);
+  assert.equal(msg(() => selectNext({ ...base, old: [] })), FIXED);
+  assert.equal(msg(() => selectNext({ ...base, old: [...full, full[0]] })), FIXED);
+  noId(FIXED);
+  // the CLI refuses the same way: exit 1, the fixed text, nothing written
+  const dir = mkdtempSync(join(tmpdir(), 'reselect-old-'));
+  const w = (f: string, v: unknown) => { writeFileSync(join(dir, f), JSON.stringify(v)); return join(dir, f); };
+  const files = full.map((x, i) => w(`o${i}.json`, x));
+  const outFile = join(dir, 'next.json');
+  const run = async (list: string[]) => {
+    const out: string[] = []; const err: string[] = [];
+    const code = await main(['--next', '--prev', w('prev.json', prev), '--qualified', w('q.json', qualifiedOf([901, 951])), '--reserve', w('r.json', reserveOf([921], 4)), '--old', list.join(','),
+      '--counts', w('c.json', counts({ 901: [0, 3], 921: [1, 2] })), '--base', B14, '--out', outFile], { out: (s) => out.push(s), err: (s) => err.push(s), now: () => 0, train: 1, holdout: 1 });
+    return { code, out, err };
+  };
+  const short = await run(files.slice(1));
+  assert.equal(short.code, 1);
+  assert.deepEqual(short.out, []);
+  assert.deepEqual(short.err, [`reselect: ${FIXED}\n`]);
+  assert.throws(() => readFileSync(outFile, 'utf8'), /ENOENT/);
+  assert.equal((await run(files)).code, 0);
 });
