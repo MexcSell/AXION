@@ -117,6 +117,7 @@ export function selectNext(o: NextOptions): NextResult {
   if (!Number.isInteger(train) || train < 1) throw new SelectError('the train size is not a positive integer');
   if (!Number.isInteger(holdoutSize) || holdoutSize < 1) throw new SelectError('the holdout size is not a positive integer');
   if (!Number.isInteger(o.prev.version)) throw new SelectError('the previous set has no version');
+  if (!/^[0-9a-f]{40}$/.test(o.benchBase)) throw new SelectError('the bench base is not a 40-hex commit id');
   const q = o.qualified;
   if (!isRec(q) || q.version !== 3 || !Array.isArray(q.qualifying) || !Array.isArray(q.dropTests)) throw new SelectError('the qualified file is not a version 3 qualifying-tasks file');
   const drop = q.dropTests as unknown[];
@@ -145,7 +146,7 @@ export function selectNext(o: NextOptions): NextResult {
   // every prev id (either split, requalified or not) and every reserve id once: a reserve task never takes a prev task's counts
   const seen = new Set<string>();
   for (const t of [...o.prev.tasks, ...o.reserve.tasks]) {
-    if (seen.has(t.id)) throw new SelectError('a task id is repeated among the candidates and the holdout');
+    if (seen.has(t.id)) throw new SelectError('a task id is repeated among the previous set and the reserve');
     seen.add(t.id);
   }
   if (cands.length < train) throw new SelectError('there are fewer candidates than the train size');

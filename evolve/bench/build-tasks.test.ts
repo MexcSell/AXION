@@ -392,7 +392,7 @@ test('parseTaskSet accepts version 2 and a v1 file', () => {
   assert.equal(v1.tasks.length, 8);
   assert.equal(parseTaskSet({ ...v1raw, version: 2 }).version, 2);
   assert.equal(parseTaskSet({ ...v1raw, version: 1 }).version, undefined);
-  assert.throws(() => parseTaskSet({ ...v1raw, version: 5 }), /version/);
+  assert.throws(() => parseTaskSet({ ...v1raw, version: 6 }), /version/);
   assert.throws(() => parseTaskSet({ ...v1raw, version: '2' }), /version/);
 });
 
