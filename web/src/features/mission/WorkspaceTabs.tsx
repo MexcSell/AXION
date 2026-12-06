@@ -34,6 +34,7 @@ export function OverviewTab({ m, onSelectAgent }: { m: Mission; onSelectAgent: (
   const decisions = useData((s) => s.approvalDecisions);
   const pend = allApprovals([m], decisions).filter((a) => a.status === 'pending');
   const blockers = mc.nodes.filter((n) => n.state === 'blocked' || n.state === 'waiting');
+  const staleError = useData((s) => (s.loaded ? s.loadError : ''));
   return (
     <div className="col" style={{ gap: 12 }}>
       <div className="ov-grid">
@@ -103,7 +104,7 @@ export function OverviewTab({ m, onSelectAgent }: { m: Mission; onSelectAgent: (
         </div>
         <div className="subpanel">
           <div className="row" style={{ marginBottom: 8 }}><History size={15} className="info" /><b>Recent staffing activity</b><span className="spacer" /><button className="btn sm ghost" onClick={() => setTab('Timeline')}>Open timeline</button></div>
-          {m.staffing?.log.length ? m.staffing.log.slice(-3).reverse().map(event => <div key={event.at + event.text} className="event-row">{event.text}</div>) : <span className="dim">No staffing events yet.</span>}
+          {m.staffing?.log.length ? m.staffing.log.slice(-3).reverse().map(event => <div key={event.at + event.text} className="event-row">{event.text}</div>) : staleError ? <StaffingStale attr="data-staffing-stale" /> : <span className="dim">No staffing events yet.</span>}
         </div>
       </div>
     </div>
@@ -145,8 +146,22 @@ export function ReportsTab({ m }: { m: Mission }) {
   return <EmptyState icon={FileText} title="No report yet" body={`No report has been recorded for ${m.id}.`} />;
 }
 
+/** A later snapshot reload failed: "no staffing events" is not stated as fact then (same rule as the Approvals tab). */
+function StaffingStale({ attr }: { attr: 'data-timeline-stale' | 'data-staffing-stale' }) {
+  const retry = () => void loadSnapshot().catch(() => undefined);
+  return (
+    <div className="row part-stale" role="status" {...{ [attr]: '' }} style={{ gap: 8 }}>
+      <AlertTriangle size={14} className="warn" aria-hidden />
+      <span style={{ flex: 1, minWidth: 0 }}>Staffing events may be out of date: the last refresh failed.</span>
+      <button type="button" className="btn sm" onClick={retry}>Retry</button>
+    </div>
+  );
+}
+
 export function TimelineTab({ m }: { m: Mission }) {
   const events = [...(m.staffing?.log ?? [])].reverse();
+  const staleError = useData((s) => (s.loaded ? s.loadError : ''));
+  if (!events.length && staleError) return <StaffingStale attr="data-timeline-stale" />;
   if (!events.length) return <EmptyState icon={History} title="No staffing events yet" body="Recorded staffing events appear here." />;
   return (
     <div className="col" style={{ gap: 10 }}>
