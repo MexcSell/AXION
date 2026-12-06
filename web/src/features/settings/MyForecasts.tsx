@@ -115,8 +115,9 @@ export function ForecastLedgerView({ read, who }: { read: LedgerRead; who?: stri
           </Panel>
         </div>
         <Panel icon={ListChecks} title={who ? `Forecasts of ${who}` : 'Your forecasts'} help="forecasts.list" delay={.08} actions={<Chip hue={225} size="sm">{l.counts.total}</Chip>}>
+          {/* a list that failed to refresh is not known to be empty: the stale alert above speaks for it, not "No forecasts yet" */}
           {l.forecasts.length === 0
-            ? <EmptyState icon={Crosshair} title="No forecasts yet" body="Open a task that has no review yet and record how likely you think it is to be accepted. It is final and scored after the first review." />
+            ? read.error ? null : <EmptyState icon={Crosshair} title="No forecasts yet" body="Open a task that has no review yet and record how likely you think it is to be accepted. It is final and scored after the first review." />
             : <div className="fc-list" data-fc-list>{l.forecasts.map((f, i) => <Item key={f.id} f={f} i={i} />)}</div>}
         </Panel>
       </div>

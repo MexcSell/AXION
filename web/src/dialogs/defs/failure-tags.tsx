@@ -162,7 +162,7 @@ function TagFailure({ close, props }: DialogComponentProps<{ missionId?: string;
             <div className="col" style={{ gap: 6 }} data-tag-list data-count={api_ ? tags.length : SAMPLES.length}>
               {api_ ? (!data && !error ? <LiveStatus className="dim" style={{ fontSize: 12 }}>Reading the tags…</LiveStatus>
                 : !data ? <LiveStatus kind="error" className="dim" style={{ fontSize: 12 }} data-tags-error>Tags not loaded.</LiveStatus>
-                : tags.length === 0 ? <span className="dim" style={{ fontSize: 12 }}>No tags yet.</span>
+                : tags.length === 0 ? (stale ? <span className="dim" style={{ fontSize: 12 }} data-tags-unrefreshed>Tags not refreshed.</span> : <span className="dim" style={{ fontSize: 12 }} data-tags-empty>No tags yet.</span>)
                 : tags.map((t) => (
                   <motion.div key={t.id} className="oa-move" layout initial={{ opacity: 0, y: 4 }} animate={{ opacity: 1, y: 0 }} data-tag={t.id} data-status={t.status} data-mode-id={t.modeId}>
                     <Chip hue={STATUS[t.status].hue} size="sm">{STATUS[t.status].label}</Chip>{t.selfConfirmed && <Chip hue={45} size="sm" title="Confirmed by the person who made the tag">self-confirmed</Chip>}
