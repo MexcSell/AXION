@@ -3,16 +3,24 @@ import { Boxes } from 'lucide-react';
 import { useAgentInstances } from '@/api/agents';
 import { EmptyState } from '@/components/ui/EmptyState';
 import { InstanceStateChip } from '@/components/ui/Chips';
-import { useVisibleMissions } from '@/store/data';
+import { useData, useVisibleMissions, loadSnapshot } from '@/store/data';
+import { isApi } from '@/api/mode';
 import { AGENT_BY_ID } from '@/data/agents';
 import type { InstanceState } from '@/data/types';
 
 export function AgentInstances({ agentId }: { agentId?: string }) {
   const records = useAgentInstances(agentId);
   const missions = useVisibleMissions();
+  // api mode: rows are kept only when their mission is in the snapshot; until it has loaded, no rows does not mean "no instances"
+  const loaded = useData((s) => s.loaded);
+  const loadError = useData((s) => s.loadError);
+  const missionsState: 'ready' | 'loading' | 'error' = !isApi() || loaded ? 'ready' : loadError ? 'error' : 'loading';
+  const retryMissions = () => void loadSnapshot().catch(() => undefined);
   // a first load that fails has nothing to show; a failed refresh keeps the earlier rows (useRead keeps them) under an alert
   if (records.error && !records.data) return <div role="alert">{records.error} <button className="btn sm" onClick={records.retry}>Retry</button></div>;
   if (!records.data) return <span role="status">Loading instances…</span>;
+  if (missionsState === 'loading') return <span role="status" data-instances-missions-loading>Loading missions…</span>;
+  if (missionsState === 'error') return <div role="alert" data-instances-missions-error>Missions not loaded: {loadError} <button type="button" className="btn sm" onClick={retryMissions}>Retry</button></div>;
   const stale = records.error
     ? <div role="alert" data-stale="instances">Refresh failed, the instances shown may be out of date. <button className="btn sm" onClick={records.retry}>Retry</button></div>
     : null;
