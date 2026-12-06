@@ -163,7 +163,7 @@ function InboxTab() {
           )}
           <div className="col nt-list" style={{ gap: 7 }}>
             <AnimatePresence mode="popLayout" initial={false}>{list.map((n, i) => <NoticeRow key={n.id} n={n} i={i} onOpen={open} />)}</AnimatePresence>
-            {list.length === 0 && <EmptyState icon={Bell} title="Nothing here" body="No notifications match this filter." action={<button className="btn" onClick={() => setF('all')}>Show all</button>} />}
+            {list.length === 0 && !noticesError && <EmptyState icon={Bell} title="Nothing here" body="No notifications match this filter." action={<button className="btn" onClick={() => setF('all')}>Show all</button>} />}
           </div>
           <button className="nt-more" onClick={() => nav('/notifications?tab=resolved')}>View all notifications <ArrowRight size={15} /></button>
         </Panel>
