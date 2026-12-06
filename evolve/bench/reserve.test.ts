@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { reserveOf, main } from './reserve.ts';
+import { reserveOf, reserveNext, main } from './reserve.ts';
 import { parseTaskSet } from '../runner/bench.ts';
 import type { BenchTask, BenchTaskSet } from '../runner/bench.ts';
 
@@ -92,4 +92,96 @@ test('reserve CLI: usage and failures print fixed texts only', async () => {
   const missing = await run(['--qualified', join(dir, 'none.json'), ...ok.slice(2)]);
   assert.equal(missing.code, 1);
   for (const r of [mismatch, bad, missing]) assert.ok(!/t10\d|M-10\d|nope/.test(r.err.join('')), r.err.join(''));
+});
+
+// ---- Step 14: reserveNext (synthetic ids t2xx, missions M-9xx; the cut is 940) ----
+const CUT = 940;
+const R14 = 'd'.repeat(40);
+const mtask = (id: string, missions: string[], judge = `web/scripts/api-j${id}.mjs`): BenchTask => ({
+  id, missions, request: `request ${id}`, revertPatch: `diff --git a/x b/x\n${id}\n`,
+  judgeTests: [judge], judgeFiles: { [judge]: `// ${id}\n` }, hiddenTests: [], split: 'train',
+});
+const qset = (ts: BenchTask[], o: { version?: number } = {}) => ({ version: o.version ?? 3, benchBase: 'e'.repeat(40), dropTests: DROP, qualifying: ts.map(noSplit) });
+const setOf = (ts: BenchTask[], version: number): BenchTaskSet => ({ benchBase: B12, built: 'x', tasks: ts, skipped: [], dropTests: DROP, version });
+const nextO = { benchBase: R14, built: '2026-12-06T00:00:00.000Z', cut: CUT };
+const throwsText = (f: () => unknown) => { try { f(); } catch (e) { return (e as Error).message; } return assert.fail('did not throw'); };
+
+test('reserveNext: a rebuilt task (id in prev) is counted, even with other judge tests; a stack with a new mission is kept', () => {
+  const prev = setOf([mtask('t201', ['M-900']), mtask('t202', ['M-901'])], 4);
+  const rebuiltDiff = mtask('t201', ['M-900'], 'web/scripts/api-other.mjs');
+  const stack = mtask('t203-950', ['M-900', 'M-950']);
+  const fresh = mtask('t204', ['M-951']);
+  const r = reserveNext(qset([rebuiltDiff, stack, fresh, mtask('t202', ['M-901'])]), prev, [setOf([mtask('t205', ['M-800'])], 3)], nextO);
+  assert.equal(r.rebuilt, 2);
+  assert.equal(r.leftOutOld, 0);
+  assert.deepEqual(r.reserve.tasks.map((t) => t.id), ['t203-950', 't204']);
+  assert.ok(r.reserve.tasks.every((t) => t.split === 'train'));
+});
+
+test('reserveNext: tasks of missions all at or below the cut and not in prev are left out and counted', () => {
+  const prev = setOf([mtask('t201', ['M-900'])], 4);
+  const r = reserveNext(qset([mtask('t210', ['M-939']), mtask('t211', ['M-940']), mtask('t212', ['M-941']), mtask('t201', ['M-900'])]), prev, [], nextO);
+  assert.equal(r.leftOutOld, 2);
+  assert.equal(r.rebuilt, 1);
+  assert.deepEqual(r.reserve.tasks.map((t) => t.id), ['t212']);
+});
+
+test('reserveNext: a kept id found in an older set throws a fixed text with no id; the output parses, is version 4 and keeps file order', () => {
+  const prev = setOf([mtask('t201', ['M-900'])], 4);
+  const o1 = setOf([mtask('t230', ['M-800'])], 1);
+  const o2 = setOf([mtask('t231', ['M-801'])], 3);
+  const msg = throwsText(() => reserveNext(qset([mtask('t231', ['M-960'])]), prev, [o1, o2], nextO));
+  assert.ok(!/t2\d\d|M-9\d\d|M-8\d\d|api-j/.test(msg), msg);
+  // an old id whose missions are all at or below the cut is left out, not a collision
+  assert.equal(reserveNext(qset([mtask('t231', ['M-801'])]), prev, [o1, o2], nextO).leftOutOld, 1);
+  const r = reserveNext(qset([mtask('t243', ['M-943']), mtask('t241', ['M-941']), mtask('t242', ['M-942'])]), prev, [o1, o2], nextO);
+  assert.deepEqual(r.reserve.tasks.map((t) => t.id), ['t243', 't241', 't242']);
+  assert.equal(r.reserve.version, 4);
+  assert.equal(r.reserve.benchBase, R14);
+  assert.deepEqual(r.reserve.skipped, []);
+  assert.deepEqual(r.reserve.dropTests, DROP);
+  assert.deepEqual(parseTaskSet(JSON.parse(JSON.stringify(r.reserve))), r.reserve);
+});
+
+test('reserveNext: a wrong version or shape throws fixed texts', () => {
+  const prev = setOf([mtask('t201', ['M-900'])], 4);
+  const msgs = [
+    throwsText(() => reserveNext(qset([mtask('t250', ['M-950'])], { version: 4 }), prev, [], nextO)),
+    throwsText(() => reserveNext({ version: 3, dropTests: DROP }, prev, [], nextO)),
+    throwsText(() => reserveNext(null, prev, [], nextO)),
+    throwsText(() => reserveNext({ ...qset([]), qualifying: [{ id: 't250' }] }, prev, [], nextO)),
+    throwsText(() => reserveNext(qset([mtask('t250', ['M-950'])]), prev, [], { ...nextO, cut: -1 })),
+    throwsText(() => reserveNext(qset([mtask('t250', ['M-950']), mtask('t250', ['M-950'])]), prev, [], nextO)),
+  ];
+  for (const m of msgs) assert.ok(!/t2\d\d|M-9\d\d|api-j/.test(m), m);
+  assert.ok(new Set(msgs).size >= 3);
+});
+
+test('reserve CLI --next: prints counts and the out path only; usage errors are fixed', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'reserve-'));
+  const wr = (n: string, v: unknown) => { writeFileSync(join(dir, n), JSON.stringify(v)); return join(dir, n); };
+  const q = wr('q.json', qset([mtask('t201', ['M-900']), mtask('t260', ['M-930']), mtask('t261', ['M-961']), mtask('t262', ['M-962'])]));
+  const tasks = wr('tasks.json', setOf([mtask('t201', ['M-900'])], 4));
+  const o1 = wr('o1.json', setOf([mtask('t270', ['M-800'])], 3));
+  const o2 = wr('o2.json', setOf([mtask('t271', ['M-801'])], 2));
+  const outFile = join(dir, 'reserve.json');
+  const run = async (argv: string[]) => { const out: string[] = []; const err: string[] = []; const code = await main(argv, { out: (s) => out.push(s), err: (s) => err.push(s), now: () => 0 }); return { code, out, err }; };
+  const ok = ['--next', '--qualified', q, '--tasks', tasks, '--old', `${o1},${o2}`, '--cut', String(CUT), '--base', R14, '--out', outFile];
+  const good = await run(ok);
+  assert.equal(good.code, 0);
+  assert.deepEqual(JSON.parse(good.out.join('')), { out: outFile, tasks: 2, rebuilt: 1, leftOutOld: 1 });
+  assert.ok(!/t2\d\d|M-9\d\d|request/.test(good.out.join('')));
+  const set = parseTaskSet(JSON.parse(readFileSync(outFile, 'utf8')));
+  assert.equal(set.version, 4);
+  assert.deepEqual(set.tasks.map((t) => t.id), ['t261', 't262']);
+  assert.equal(set.built, '1970-01-01T00:00:00.000Z');
+  assert.equal((await run(ok.slice(0, 11))).code, 2);
+  assert.equal((await run([...ok.slice(0, 9), '--cut', 'x', ...ok.slice(11)])).code, 2);
+  assert.equal((await run([...ok, '--out', 'y'])).code, 2);
+  assert.equal((await run(['--next', ...ok.slice(1, 5), '--old', '', ...ok.slice(7)])).code, 2);
+  const missing = await run([...ok.slice(0, 5), '--old', join(dir, 'none.json'), ...ok.slice(7)]);
+  assert.equal(missing.code, 1);
+  const coll = await run([...ok.slice(0, 5), '--old', wr('o3.json', setOf([mtask('t261', ['M-799'])], 1)), ...ok.slice(7)]);
+  assert.equal(coll.code, 1);
+  for (const r of [missing, coll]) assert.ok(!/t2\d\d|M-\d\d\d|none/.test(r.err.join('')), r.err.join(''));
 });
