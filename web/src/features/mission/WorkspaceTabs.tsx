@@ -10,7 +10,7 @@ import { EmptyState } from '@/components/ui/EmptyState';
 import { Tip } from '@/components/ui/Tip';
 import { RobotAvatar } from '@/components/art/RobotAvatar';
 import { useTab } from '@/hooks/useTab';
-import { useData, allApprovals } from '@/store/data';
+import { useData, allApprovals, loadSnapshot } from '@/store/data';
 import { openDialog } from '@/store/ui';
 import { AGENT_BY_ID } from '@/data/agents';
 import { getMissionControl } from '@/data/missionControl';
@@ -34,6 +34,7 @@ export function OverviewTab({ m, onSelectAgent }: { m: Mission; onSelectAgent: (
   const decisions = useData((s) => s.approvalDecisions);
   const pend = allApprovals([m], decisions).filter((a) => a.status === 'pending');
   const blockers = mc.nodes.filter((n) => n.state === 'blocked' || n.state === 'waiting');
+  const staleError = useData((s) => (s.loaded ? s.loadError : ''));
   return (
     <div className="col" style={{ gap: 12 }}>
       <div className="ov-grid">
@@ -103,7 +104,7 @@ export function OverviewTab({ m, onSelectAgent }: { m: Mission; onSelectAgent: (
         </div>
         <div className="subpanel">
           <div className="row" style={{ marginBottom: 8 }}><History size={15} className="info" /><b>Recent staffing activity</b><span className="spacer" /><button className="btn sm ghost" onClick={() => setTab('Timeline')}>Open timeline</button></div>
-          {m.staffing?.log.length ? m.staffing.log.slice(-3).reverse().map(event => <div key={event.at + event.text} className="event-row">{event.text}</div>) : <span className="dim">No staffing events yet.</span>}
+          {m.staffing?.log.length ? m.staffing.log.slice(-3).reverse().map(event => <div key={event.at + event.text} className="event-row">{event.text}</div>) : staleError ? <StaffingStale attr="data-staffing-stale" /> : <span className="dim">No staffing events yet.</span>}
         </div>
       </div>
     </div>
@@ -120,10 +121,20 @@ export function ApprovalsTab({ m }: { m: Mission }) {
   const list = allApprovals([m], decisions);
   const pend = list.filter((a) => a.status === 'pending');
   const done = list.filter((a) => a.status !== 'pending');
+  // a later snapshot reload failed (the Missions list says it may be out of date): "nothing waiting" is not stated as fact then
+  const staleError = useData((s) => (s.loaded ? s.loadError : ''));
+  const retry = () => void loadSnapshot().catch(() => undefined);
   return (
     <div className="col" style={{ gap: 10 }}>
       <div className="row" style={{ gap: 8 }}><Gavel size={16} className="warn" /><b>Pending ({pend.length})</b><span className="dim" style={{ fontSize: 12 }}>Sorted by risk and deadline. Each decision is bound to one exact action.</span></div>
-      {pend.length === 0 && <EmptyState icon={ShieldCheck} title="Nothing waiting for you" body="Agents ask here before consequential actions such as publishing, submitting forms or new website origins." />}
+      {pend.length === 0 && staleError && (
+        <div className="row part-stale" role="status" data-approvals-stale="" style={{ gap: 8 }}>
+          <AlertTriangle size={14} className="warn" aria-hidden />
+          <span style={{ flex: 1, minWidth: 0 }}>Approvals may be out of date: the last refresh failed.</span>
+          <button type="button" className="btn sm" onClick={retry}>Retry</button>
+        </div>
+      )}
+      {pend.length === 0 && !staleError && <EmptyState icon={ShieldCheck} title="Nothing waiting for you" body="Agents ask here before consequential actions such as publishing, submitting forms or new website origins." />}
       <AnimatePresence>{pend.map((a) => <motion.div key={a.id} layout exit={{ opacity: 0, x: 40 }}><ApprovalMini id={a.id} /></motion.div>)}</AnimatePresence>
       {done.length > 0 && <><div className="section-label" style={{ marginTop: 6 }}>Resolved</div>{done.map((a) => <ApprovalMini key={a.id} id={a.id} />)}</>}
     </div>
@@ -135,8 +146,22 @@ export function ReportsTab({ m }: { m: Mission }) {
   return <EmptyState icon={FileText} title="No report yet" body={`No report has been recorded for ${m.id}.`} />;
 }
 
+/** A later snapshot reload failed: "no staffing events" is not stated as fact then (same rule as the Approvals tab). */
+function StaffingStale({ attr }: { attr: 'data-timeline-stale' | 'data-staffing-stale' }) {
+  const retry = () => void loadSnapshot().catch(() => undefined);
+  return (
+    <div className="row part-stale" role="status" {...{ [attr]: '' }} style={{ gap: 8 }}>
+      <AlertTriangle size={14} className="warn" aria-hidden />
+      <span style={{ flex: 1, minWidth: 0 }}>Staffing events may be out of date: the last refresh failed.</span>
+      <button type="button" className="btn sm" onClick={retry}>Retry</button>
+    </div>
+  );
+}
+
 export function TimelineTab({ m }: { m: Mission }) {
   const events = [...(m.staffing?.log ?? [])].reverse();
+  const staleError = useData((s) => (s.loaded ? s.loadError : ''));
+  if (!events.length && staleError) return <StaffingStale attr="data-timeline-stale" />;
   if (!events.length) return <EmptyState icon={History} title="No staffing events yet" body="Recorded staffing events appear here." />;
   return (
     <div className="col" style={{ gap: 10 }}>

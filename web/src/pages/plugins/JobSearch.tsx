@@ -97,7 +97,7 @@ function Investigate() {
   );
 }
 
-function SitesPane({ sel, onSel }: { sel?: JobSite; onSel: (id: string) => void }) {
+export function SitesPane({ sel, onSel }: { sel?: JobSite; onSel: (id: string) => void }) {
   const sites = useJobs((s) => s.sites);
   const jobs = useJobs((s) => s.jobs);
   const { addSite, setSiteState, removeSite } = useJobs();
@@ -150,7 +150,7 @@ function SitesPane({ sel, onSel }: { sel?: JobSite; onSel: (id: string) => void 
 }
 
 /** A live preview of the site the agent is working on: browser chrome, a job board, a moving cursor and the current step. */
-function Preview({ site }: { site: JobSite }) {
+export function Preview({ site }: { site: JobSite }) {
   const jobs = useJobs((s) => s.jobs).filter((j) => j.siteId === site.id).slice(0, 6);
   const steps = useJobs((s) => s.steps).filter((x) => x.siteId === site.id).slice(-14).reverse();
   const last = steps[0];
@@ -171,7 +171,9 @@ function Preview({ site }: { site: JobSite }) {
         <div className="js-page-mock">
           <div className="js-site-head"><span className="js-fav lg" style={{ ['--h' as string]: (site.domain.charCodeAt(0) * 37) % 360 }}>{site.name[0]}</span><b>{site.name}</b><span className="dim">Jobs · page {site.page}</span><span className="spacer" /><span className="js-fake-search"><Search size={12} />react, typescript</span></div>
           <div className="js-job-list">
-            {jobs.length === 0 && <LiveStatus className="dim" style={{ padding: 20, fontSize: 13 }}>Loading results…</LiveStatus>}
+            {jobs.length === 0 && (site.state === 'scanning'
+              ? <LiveStatus className="dim" style={{ padding: 20, fontSize: 13 }}>Loading results…</LiveStatus>
+              : <div className="dim" style={{ padding: 20, fontSize: 13 }} data-js-preview-empty>No jobs found on this site yet. Start it to investigate.</div>)}
             {jobs.map((j, i) => (
               <div key={j.id} className={cx('js-mock-job', i === focus && site.state === 'scanning' && 'reading')}>
                 <b className="ellipsis">{j.title}</b><span className="dim ellipsis">{j.company} · {j.remote} · {j.rate}</span>

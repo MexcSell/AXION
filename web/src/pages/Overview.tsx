@@ -85,6 +85,7 @@ function Pulse() {
   const [stripRef, nStrip] = useFitCount(strip.length);
   const [needRef, nNeed] = useFitCount(needs.length);
   const [apprRef, nAppr] = useFitCount(approvals.length);
+  const apprLoad = useMissionsLoadState();
 
   return (
     <>
@@ -139,9 +140,12 @@ function Pulse() {
       </div>
 
       <div className="oa-grid-2 ov-row">
-        <Panel icon={ClipboardCheck} title="Approval Queue" help="overview.approvals" delay={.16} sub={`${approvals.length} pending${approvals.length > nAppr ? ` · ${nAppr} shown` : ''}`}
+        <Panel icon={ClipboardCheck} title="Approval Queue" help="overview.approvals" delay={.16} sub={apprLoad.state === 'loading' || apprLoad.state === 'error' ? undefined : `${approvals.length} pending${approvals.length > nAppr ? ` · ${nAppr} shown` : ''}`}
           actions={<button className="btn ghost sm" onClick={() => nav('/notifications?tab=pending')}>Open<ArrowRight size={14} /></button>}>
-          {approvals.length === 0 ? <div className="ov-fill"><EmptyState icon={CheckCircle2} title="Nothing waiting" body="Approvals appear here when an agent needs your decision." /></div> : (
+          {apprLoad.state === 'loading' && <p role="status" data-approvals-loading>Loading approvals…</p>}
+          {apprLoad.state === 'error' && <div className="oa-banner" role="alert" data-approvals-error><AlertTriangle size={15} /><span>Approvals not loaded: {apprLoad.loadError}</span><button type="button" className="btn sm" onClick={apprLoad.retry}>Retry</button></div>}
+          {apprLoad.state === 'stale' && <div className="oa-banner" role="alert" data-approvals-stale><AlertTriangle size={15} /><span>Missions refresh failed: {apprLoad.loadError.replace(/[.\s]*$/, '.')} The approvals may be out of date.</span><button type="button" className="btn sm" onClick={apprLoad.retry}>Retry</button></div>}
+          {apprLoad.state === 'loading' || apprLoad.state === 'error' ? null : approvals.length === 0 ? <div className="ov-fill"><EmptyState icon={CheckCircle2} title="Nothing waiting" body="Approvals appear here when an agent needs your decision." /></div> : (
             <div className="col ov-fill" style={{ gap: 8 }} ref={apprRef}>
               <AnimatePresence initial={false}>
                 {approvals.slice(0, nAppr).map((a) => (
@@ -277,16 +281,21 @@ function Portfolio() {
 /* ================================================================== */
 /* ACTIVITY                                                            */
 /* ================================================================== */
-function ActivityStream() {
-  const missions = useVisibleMissions();
-  const nav = useNavigate();
-  const rows = [...missions].filter(m => m.lastEvent).sort((a, b) => a.lastEventAgoMin - b.lastEventAgoMin);
-  // api mode: the missions come from the snapshot; until it has loaded, no rows does not mean "no activity"
+/** api mode: the missions come from the snapshot; until it has loaded, no rows does not mean "nothing there". */
+function useMissionsLoadState() {
   const api_ = isApi();
   const loaded = useData((s) => s.loaded);
   const loadError = useData((s) => s.loadError);
   const state: 'ready' | 'loading' | 'error' | 'stale' = !api_ ? 'ready' : !loaded ? (loadError ? 'error' : 'loading') : loadError ? 'stale' : 'ready';
   const retry = () => void loadSnapshot().catch(() => undefined);
+  return { state, loadError, retry };
+}
+
+function ActivityStream() {
+  const missions = useVisibleMissions();
+  const nav = useNavigate();
+  const rows = [...missions].filter(m => m.lastEvent).sort((a, b) => a.lastEventAgoMin - b.lastEventAgoMin);
+  const { state, loadError, retry } = useMissionsLoadState();
   return <Panel icon={Activity} title="Latest mission activity" help="overview.activity">
     {state === 'loading' && <p role="status" data-activity-loading>Loading missions…</p>}
     {state === 'error' && <div className="oa-banner" role="alert" data-activity-error><AlertTriangle size={15} /><span>Mission activity not loaded: {loadError}</span><button type="button" className="btn sm" onClick={retry}>Retry</button></div>}
