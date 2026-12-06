@@ -242,7 +242,7 @@ function AgentsPane({ site }: { site: JobSite }) {
 }
 
 /* ================================================================== Jobs */
-function JobsTab() {
+export function JobsTab() {
   const jobs = useJobs((s) => s.jobs);
   const sites = useJobs((s) => s.sites);
   const [f, setF] = useState<'all' | JobStatus>('all');
@@ -274,7 +274,9 @@ function JobsTab() {
               </motion.div>
             ); })}
           </AnimatePresence>
-          {list.length === 0 && <EmptyState icon={Briefcase} title="No jobs here yet" body="Agents add jobs as they investigate your sites." />}
+          {list.length === 0 && (jobs.length > 0
+            ? <EmptyState icon={Search} title="No matching jobs" action={<button className="btn" onClick={() => { setF('all'); setSite('all'); setQ(''); }}>Clear filters</button>} />
+            : <EmptyState icon={Briefcase} title="No jobs here yet" body="Agents add jobs as they investigate your sites." />)}
         </div>
       </div>
       <AnimatePresence mode="wait">{cur && <JobDetail key={cur.id} j={cur} />}</AnimatePresence>
