@@ -16,7 +16,7 @@ import { CountUp } from '@/components/ui/CountUp';
 import { Donut } from '@/components/viz/Charts';
 import { CoreCube } from '@/components/art/CoreArt';
 import { useTab } from '@/hooks/useTab';
-import { useData, allApprovals, useVisibleMissions, refreshNotices } from '@/store/data';
+import { useData, allApprovals, useVisibleMissions, refreshNotices, loadSnapshot } from '@/store/data';
 import { fmtDuration } from '@/features/approvals/quality';
 import '@/theme/pages/c58-approval-quality.css';
 import type { Notice } from '@/data/notifications';
@@ -120,6 +120,32 @@ function NoticesStale() {
   );
 }
 
+/** Whether the missions snapshot (the source of approvals) is loading, failed, stale after a failed refresh, or ready. */
+function useMissionsLoadState() {
+  const api_ = isApi();
+  const loaded = useData((s) => s.loaded);
+  const loadError = useData((s) => s.loadError);
+  const state: 'ready' | 'loading' | 'error' | 'stale' = !api_ ? 'ready' : !loaded ? (loadError ? 'error' : 'loading') : loadError ? 'stale' : 'ready';
+  const retry = () => void loadSnapshot().catch(() => undefined);
+  return { state, loadError, retry };
+}
+
+/** Loading / not loaded / may be out of date notes for a panel built from the missions data. */
+function MissionsLoadNote({ load, what }: { load: ReturnType<typeof useMissionsLoadState>; what: string }) {
+  if (load.state === 'loading') return <p role="status" data-approvals-loading className="dim" style={{ fontSize: 12.5 }}>Loading {what.toLowerCase()}…</p>;
+  if (load.state === 'error') return (
+    <div role="alert" data-approvals-error className="row warn" style={{ gap: 8, fontSize: 12.5 }}>
+      <AlertTriangle size={14} aria-hidden /><span>{what} not loaded: {load.loadError}</span>
+      <button type="button" className="btn sm" style={{ marginLeft: 'auto' }} onClick={load.retry}>Retry</button>
+    </div>);
+  if (load.state === 'stale') return (
+    <div role="alert" data-approvals-stale className="row warn" style={{ gap: 8, fontSize: 12.5 }}>
+      <AlertTriangle size={14} aria-hidden /><span>Missions refresh failed: {load.loadError.replace(/[.\s]*$/, '.')} The {what.toLowerCase()} may be out of date.</span>
+      <button type="button" className="btn sm" style={{ marginLeft: 'auto' }} onClick={load.retry}>Retry</button>
+    </div>);
+  return null;
+}
+
 function useOpen() {
   const nav = useNavigate();
   const markRead = useData((s) => s.markRead);
@@ -207,6 +233,8 @@ function PendingTab() {
   const decide = useData((s) => s.decideApproval);
   const noticesError = useData((s) => s.noticesError);
   const appr = allApprovals(missions, decisions).filter((a) => a.status === 'pending').sort((a, b) => RISK_TIER[a.risk].order - RISK_TIER[b.risk].order || a.expiresMin - b.expiresMin);
+  const apprLoad = useMissionsLoadState();
+  const apprUnknown = apprLoad.state === 'loading' || apprLoad.state === 'error';
   const notices = ALL_NOTICES.filter((n) => n.actionable && !resolved[n.id]);
   const groups: [string, Notice[]][] = [['Critical', notices.filter((n) => n.severity === 'critical')], ['Needs attention', notices.filter((n) => n.severity !== 'critical')]];
   return (
@@ -224,9 +252,10 @@ function PendingTab() {
           {notices.length === 0 && !noticesError && <EmptyState icon={CheckCircle2} title="All caught up" body="No unhandled alerts or mentions." />}
         </div>
       </Panel>
-      <Panel icon={ShieldCheck} title={<>Approvals waiting <span className="dim" style={{ fontSize: 13, fontWeight: 500 }}>({appr.length})</span></>} help="nt.pendingApprovals" delay={.1}
+      <Panel icon={ShieldCheck} title={<>Approvals waiting {!apprUnknown && <span className="dim" style={{ fontSize: 13, fontWeight: 500 }}>({appr.length})</span>}</>} help="nt.pendingApprovals" delay={.1}
         actions={<button type="button" className="btn sm aq-open" data-open-approval-quality onClick={() => openDialog('approval-quality', {})}><Gauge size={14} />Approval quality</button>}>
         <div className="col" style={{ gap: 8 }}>
+          <MissionsLoadNote load={apprLoad} what="Approvals" />
           <AnimatePresence mode="popLayout">
             {appr.map((a) => (
               <motion.div key={a.id} layout className="nt-appr" style={{ ['--h' as string]: RISK_TIER[a.risk].hue }} initial={{ opacity: 0, y: 8 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, x: 80 }}>
@@ -236,7 +265,7 @@ function PendingTab() {
                 <PendingDecide a={a} decide={decide} />
               </motion.div>))}
           </AnimatePresence>
-          {appr.length === 0 && <EmptyState icon={ShieldCheck} title="No approvals waiting" />}
+          {appr.length === 0 && apprLoad.state === 'ready' && <EmptyState icon={ShieldCheck} title="No approvals waiting" />}
         </div>
       </Panel>
     </div>
@@ -249,6 +278,7 @@ function ResolvedTab() {
   const missions = useVisibleMissions();
   const decisions = useData((s) => s.approvalDecisions);
   const done = allApprovals(missions, decisions).filter((a) => a.status !== 'pending');
+  const decLoad = useMissionsLoadState();
   const open = useOpen();
   const noticesError = useData((s) => s.noticesError);
   const arch =ALL_NOTICES.filter((n) => n.severity === 'success' || (n.actionable && resolved[n.id]));
@@ -263,13 +293,14 @@ function ResolvedTab() {
       </Panel>
       <Panel icon={ShieldCheck} title="Decisions" help="nt.decisions" delay={.1}>
         <div className="col" style={{ gap: 8 }}>
+          <MissionsLoadNote load={decLoad} what="Decisions" />
           <AnimatePresence>{done.map((a) => (
             <motion.div key={a.id} className="nt-appr" style={{ ['--h' as string]: a.status === 'approved' ? 150 : 0 }} initial={{ opacity: 0, x: -40 }} animate={{ opacity: 1, x: 0 }}>
               <div className="row" style={{ gap: 6 }}>{a.status === 'approved' ? <CheckCircle2 size={16} className="good" /> : <XCircle size={16} className="bad" />}<b className="ellipsis" style={{ fontSize: 13 }}>{a.title}</b></div>
               <div className="dim" style={{ fontSize: 12, marginTop: 3 }}>{a.status} by {isApi() ? a.decidedByName ?? 'someone' : 'Luca (Owner)'}{isApi() ? '' : ' just now'} · {a.missionId} · {RISK_TIER[a.risk].tier}</div>
               {a.decisionRecord && <div className={cx('appr-rec', a.decisionRecord.fastBulk && 'is-fast')} data-decision-record={a.decisionRecord.fastBulk ? 'fast' : 'normal'}><Timer size={11} aria-hidden />decided {fmtDuration(a.decisionRecord.latencyMs)} after it was asked · {a.decisionRecord.queueSize} waiting{a.decisionRecord.fastBulk && <> · <Zap size={11} aria-hidden />quick run (advisory only)</>}</div>}
             </motion.div>))}</AnimatePresence>
-          {done.length === 0 && <div className="dim" style={{ fontSize: 12.5 }}>Decisions made in Pending appear here, with comment and hash.</div>}
+          {done.length === 0 && decLoad.state === 'ready' && <div className="dim" style={{ fontSize: 12.5 }}>Decisions made in Pending appear here, with comment and hash.</div>}
         </div>
       </Panel>
     </div>
