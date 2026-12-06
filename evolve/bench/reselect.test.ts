@@ -286,6 +286,9 @@ test('selectNext: counts errors and repeated ids throw fixed texts with no id', 
   assert.equal(noCounts, 'a candidate has no counts');
   const dup = run({ reserve: reserveOf([102]) });
   assert.equal(dup, 'a task id is repeated among the candidates and the holdout');
+  // a prev train task that did not requalify, and a prev holdout task, are checked too
+  assert.equal(run({ qualified: qualifiedOf([101, 901]), reserve: reserveOf([102]) }), 'a task id is repeated among the candidates and the holdout');
+  assert.equal(run({ reserve: reserveOf([901]) }), 'a task id is repeated among the candidates and the holdout');
   const prevNoCounts = msg(() => selectNext({ ...nx, prev: prevSet([101, 102, 103], [901]), qualified: q, reserve: reserveOf([201]), old: [], counts: full, train: 2, holdout: 1 }));
   assert.equal(prevNoCounts, 'a train task of the previous set has no counts');
   const others = [

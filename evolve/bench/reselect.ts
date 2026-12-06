@@ -142,8 +142,9 @@ export function selectNext(o: NextOptions): NextResult {
   const prevHoldout = o.prev.tasks.filter((t) => t.split !== 'train');
   const cands = [...prevTrain.map(rebuild).filter((t): t is BenchTask => t !== null), ...o.reserve.tasks];
   const keptHoldout = prevHoldout.map(rebuild).filter((t): t is BenchTask => t !== null);
+  // every prev id (either split, requalified or not) and every reserve id once: a reserve task never takes a prev task's counts
   const seen = new Set<string>();
-  for (const t of [...cands, ...keptHoldout]) {
+  for (const t of [...o.prev.tasks, ...o.reserve.tasks]) {
     if (seen.has(t.id)) throw new SelectError('a task id is repeated among the candidates and the holdout');
     seen.add(t.id);
   }
