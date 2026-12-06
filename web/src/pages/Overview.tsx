@@ -145,7 +145,7 @@ function Pulse() {
           {apprLoad.state === 'loading' && <p role="status" data-approvals-loading>Loading approvals…</p>}
           {apprLoad.state === 'error' && <div className="oa-banner" role="alert" data-approvals-error><AlertTriangle size={15} /><span>Approvals not loaded: {apprLoad.loadError}</span><button type="button" className="btn sm" onClick={apprLoad.retry}>Retry</button></div>}
           {apprLoad.state === 'stale' && <div className="oa-banner" role="alert" data-approvals-stale><AlertTriangle size={15} /><span>Missions refresh failed: {apprLoad.loadError.replace(/[.\s]*$/, '.')} The approvals may be out of date.</span><button type="button" className="btn sm" onClick={apprLoad.retry}>Retry</button></div>}
-          {apprLoad.state === 'loading' || apprLoad.state === 'error' ? null : approvals.length === 0 ? <div className="ov-fill"><EmptyState icon={CheckCircle2} title="Nothing waiting" body="Approvals appear here when an agent needs your decision." /></div> : (
+          {apprLoad.state === 'loading' || apprLoad.state === 'error' || (apprLoad.state === 'stale' && approvals.length === 0) ? null : approvals.length === 0 ? <div className="ov-fill"><EmptyState icon={CheckCircle2} title="Nothing waiting" body="Approvals appear here when an agent needs your decision." /></div> : (
             <div className="col ov-fill" style={{ gap: 8 }} ref={apprRef}>
               <AnimatePresence initial={false}>
                 {approvals.slice(0, nAppr).map((a) => (
@@ -300,7 +300,7 @@ function ActivityStream() {
     {state === 'loading' && <p role="status" data-activity-loading>Loading missions…</p>}
     {state === 'error' && <div className="oa-banner" role="alert" data-activity-error><AlertTriangle size={15} /><span>Mission activity not loaded: {loadError}</span><button type="button" className="btn sm" onClick={retry}>Retry</button></div>}
     {state === 'stale' && <div className="oa-banner" role="alert" data-activity-stale><AlertTriangle size={15} /><span>Missions refresh failed: {loadError.replace(/[.\s]*$/, '.')} The activity may be out of date.</span><button type="button" className="btn sm" onClick={retry}>Retry</button></div>}
-    {state === 'loading' || state === 'error' ? null : rows.length === 0 ? <p>No mission activity has been recorded.</p> : rows.map(m => (
+    {state === 'loading' || state === 'error' || (state === 'stale' && rows.length === 0) ? null : rows.length === 0 ? <p>No mission activity has been recorded.</p> : rows.map(m => (
       <button className="list-row" key={m.id} onClick={() => nav('/missions/' + m.id + '?tab=timeline')}>
         <b>{m.title}</b><span>{m.lastEvent}</span><small>{ago(m.lastEventAgoMin)}</small>
       </button>
