@@ -1,5 +1,22 @@
 # Improvement loop state (resume from here)
 
+## Evolution step 13 (an informative train set): live 2026-12-06 15:23Z (`32c80e9d`, schema 73), report `web/docs/evolve/step13-report.md`, `release_1.10.0`
+- Screening (S13-R1/R2, go-live 1 `455bba4a`): purpose `screen` (migration 0073) ran each of the 34 reserve tasks
+  (`evolve/bench/reserve.json`, base R `5630c7c9`) 3 times in idle ticks: 102 of 102 results in 168 of 200 min.
+- `evolve/bench/tasks.json` = v4 (go-live 2 `faa3f88e`; base B13 `0619ffed`, B12's tree merged `-s ours`): 16 train, all observed
+  varying (11 from the reserve, 5 from v3), chosen by `reselect.ts` (p~ = (s+1)/(n+2), varying first); v3's 8 holdout unchanged;
+  v3 in `tasks-v3.json`; v1..v3 and the reserve forbidden to strategies.
+- Re-judge budget (S13-R6): 80 min reserved per member, 320 per base; a started member is never cut.
+- Bars (one source `SEQUENTIAL` = contract `EVOLVE_SEQUENTIAL`): go 1, continue2 3/2, pass2 5/2, pass3 5/3 = set (a), chosen by
+  `chooseBars` on v4's first 8 complete train runs (`calibration.json`, base B13); go-live 2 had shipped (b) from the provisional
+  calibration, go-live 3 put (a) back (S13-R5). `powerMet` (+0.15 per task ≥ 50%) is reported, not asserted.
+- Exit checks: 1–4, 6, 7 pass; **5 fails on power** (+0.15 passes 46.8% / 45.5%; no set meets it on both shapes; (e) 50.8 / 47.2).
+  Measured: 5 of 16 train tasks constant; disagreement same 37.5% (1 pair), cross 34.5%, luck-only 30.3%.
+- Parked: power; weekly minimum 60 < the 80 reserve (M2); cycle reserve 70 < a ~105-min v4 cycle (M6); fixture ids' shape (M8).
+  Ledger `web/docs/evolve/ledgers/2026-12-05-step13-plan/`.
+- Next (step 14): power — replace the constant train tasks with new varying ones (trial Guard build), fix M2/M6, and a bar rule
+  that may consider (e) under the 2% bound, fixed before data.
+
 ## Evolution step 12 (task set v3): live 2026-12-04 18:03Z (`78c7ca60`, schema 72), report `web/docs/evolve/step12-report.md`, `release_1.9.0`
 - `evolve/bench/tasks.json` = v3 (bench base `363189c6`, 16 train + 8 holdout, `checkNames` per task: the new names the check
   uses, given in the mission text); v2 unchanged in `tasks-v2.json`, v1 in `tasks-v1.json`; all three forbidden to strategies
@@ -10,7 +27,7 @@
 - Exit checks 1..6 passed. One-off 18:23–23:23Z (141 min, M = 4, pool v1, v14, v18, v23). Measured: same-strategy 37.5% (1 pair)
   vs cross 20.1% (no separation shown yet); 8 of 16 train tasks constant. Parked: re-judge budget (60, 45 reserved per member) too small for 16 tasks.
   Ledger `web/docs/evolve/ledgers/2026-12-04-step12-plan/`.
-- Next: make the train set more informative (fewer constant tasks) and re-size the re-judge budget.
+- Step 13 followed (see above).
 
 ## Evolution step 11 (approvals and go-lives at 20 cycles a day): live 2026-12-04 00:25Z (`394a5f73`, schema 72), report `web/docs/evolve/step11-report.md`, `release_1.8.0`
 - S11-R1: a browser test's own `.request.fetch(` (web/scripts) is not a network flag. S11-R2: `axion-evolve approve <id>
