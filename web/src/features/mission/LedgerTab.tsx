@@ -27,7 +27,11 @@ function Flag({ on, label, icon: Icon, bad, help }: { on: boolean; label: string
   );
 }
 
-function TaskPanel({ l }: { l: LedgerDto<TaskBody> | null }) {
+/** Beside the "Ledgers not refreshed" alert an empty ledger is not stated as fact. */
+const StaleNone = ({ what }: { what: string }) => <p className="dim ld-none" data-ledger-stale-empty={what}>None in the last successful load.</p>;
+
+function TaskPanel({ l, stale }: { l: LedgerDto<TaskBody> | null; stale: boolean }) {
+  if (!l && stale) return <StaleNone what="task" />;
   if (!l) return <EmptyState icon={ListChecks} title="No task ledger yet" body="Facts and a plan appear here once someone writes the first version." />;
   const b = l.body;
   return (
@@ -56,7 +60,8 @@ function TaskPanel({ l }: { l: LedgerDto<TaskBody> | null }) {
   );
 }
 
-function ProgressPanel({ l, stall, policy }: { l: LedgerDto<ProgressBody> | null; stall: LedgersDto['stall']; policy: LedgersDto['policy'] }) {
+function ProgressPanel({ l, stall, policy, stale }: { l: LedgerDto<ProgressBody> | null; stall: LedgersDto['stall']; policy: LedgersDto['policy']; stale: boolean }) {
+  if (!l && stale) return <StaleNone what="progress" />;
   if (!l) return <EmptyState icon={TrendingUp} title="No progress ledger yet" body="Whether the work is moving is recorded here once the first check-in is saved." />;
   const b = l.body;
   return (
@@ -90,7 +95,7 @@ function Verb({ c }: { c: LedgerChange }) {
   );
 }
 
-function History({ m, data }: { m: Mission; data: LedgersDto }) {
+function History({ m, data, stale }: { m: Mission; data: LedgersDto; stale: boolean }) {
   const [kind, setKind] = useState<LedgerKind>('task');
   // older pages are fetched on request (keyset, 100 at a time) and merged under the newest page
   const [older, setOlder] = useState<{ key: string; list: LedgerVersionDto[]; cursor: number | null | undefined }>({ key: '', list: [], cursor: undefined });
@@ -151,7 +156,7 @@ function History({ m, data }: { m: Mission; data: LedgersDto }) {
           ))}
           {cursor && <li><button type="button" onClick={loadMore} disabled={loadingMore} data-load-older>{loadingMore ? <Loader2 size={12} className="spin" aria-hidden /> : <RefreshCw size={12} aria-hidden />}<span>Load older versions</span></button></li>}
           {cursor && moreError && <li><LiveStatus kind="error" className="dim ld-none" data-load-older-error="">Could not load older versions: {moreError} <button type="button" onClick={loadMore} disabled={loadingMore} data-load-older-retry><RefreshCw size={12} aria-hidden /><span>Retry</span></button></LiveStatus></li>}
-          {list.length === 0 && <li className="dim ld-none">no versions yet</li>}
+          {list.length === 0 && (stale ? <li className="dim ld-none" data-ledger-stale-empty="history">None in the last successful load.</li> : <li className="dim ld-none">no versions yet</li>)}
         </ul>
         <div className="ld-diff" data-ledger-diff aria-live="polite">
           <div className="ld-fhead"><span><GitCompare size={12} aria-hidden /> v{from || '–'} to v{to || '–'}</span></div>
@@ -197,7 +202,7 @@ export function LedgerTab({ m }: { m: Mission }) {
               <button className="btn sm" disabled={!data.canEdit} onClick={() => edit('task')} aria-label="Edit task ledger"><Pencil size={13} />Edit</button>
             </Tip>
           </div>
-          <TaskPanel l={t} />
+          <TaskPanel l={t} stale={!!error} />
         </section>
         <div className="ld-side">
           <section className="subpanel ld-card" aria-label="Progress ledger">
@@ -207,11 +212,11 @@ export function LedgerTab({ m }: { m: Mission }) {
                 <button className="btn sm" disabled={!data.canEdit} onClick={() => edit('progress')} aria-label="Edit progress ledger"><Pencil size={13} />Check in</button>
               </Tip>
             </div>
-            <ProgressPanel l={p} stall={data.stall} policy={data.policy} />
+            <ProgressPanel l={p} stall={data.stall} policy={data.policy} stale={!!error} />
           </section>
           <section className="subpanel ld-card ld-histcard" aria-label="Version history">
             <div className="ld-chead"><GitCompare size={15} className="info" aria-hidden /><b>History</b><HelpTrigger k="ledger.history" /></div>
-            <History m={m} data={data} />
+            <History m={m} data={data} stale={!!error} />
           </section>
         </div>
       </div>
