@@ -26,7 +26,7 @@ describe('the contract constants', () => {
     expect(EVOLVE_LIMITS).toEqual({ changesPerDay: { min: 0, max: 48, default: 48 }, wallMinutes: { min: 0, max: 45, default: 45 }, engineerMinutes: { min: 0, max: 30, default: 30 }, rollbacksToPause: { min: 0, max: 2, default: 2 } });
     expect(EVOLVE_LIMIT_MINS).toEqual({ changesPerDay: 1, wallMinutes: 10, engineerMinutes: 5, rollbacksToPause: 1 });
     expect(EVOLVE_BENCH_CYCLES).toEqual({ min: 0, max: 20, default: 1 });
-    expect(EVOLVE_BENCH_WEEKLY).toEqual({ min: 60, max: 10080, default: 240 });
+    expect(EVOLVE_BENCH_WEEKLY).toEqual({ min: 120, max: 10080, default: 240 }); // min 60 before step 14 (S14-R7)
   });
 
   it('SettingsIn: exactly 0 or [min..max] for every limit', () => {
@@ -42,8 +42,8 @@ describe('the contract constants', () => {
     }
     expect([0, 1, 20].every((n) => ok({ benchCyclesPerDay: n }))).toBe(true);
     expect([21, -1, 1.5].some((n) => ok({ benchCyclesPerDay: n }))).toBe(false);
-    expect([0, 60, 240, 10080].every((n) => ok({ benchWeeklyMinutes: n }))).toBe(true);
-    expect([1, 59, 10081, -1, 90.5, '240', null].some((n) => ok({ benchWeeklyMinutes: n }))).toBe(false);
+    expect([0, 120, 240, 10080].every((n) => ok({ benchWeeklyMinutes: n }))).toBe(true);
+    expect([1, 59, 60, 119, 10081, -1, 120.5, '240', null].some((n) => ok({ benchWeeklyMinutes: n }))).toBe(false);
   });
 });
 
@@ -56,7 +56,7 @@ describe('migration 0072', () => {
     expect(lintMigration({ name: '0072_evolve_no_limit', up: read(UP), down: read(DOWN) }, new Set(['audit_events', 'events', 'messages', 'task_reviews', 'approval_requests', 'mission_ledgers']))).toEqual([]);
   });
 
-  it('the DB: the cycles CHECK is 0..20 (under the name Postgres gave 0067\'s), the weekly CHECK is 0 or 60..10080, the changes default is 48; the down file reverses all three', async () => {
+  it('the DB: the cycles CHECK is 0..20 (under the name Postgres gave 0067\'s), the weekly CHECK is 0 or 120..10080 (since 0074), the changes default is 48; the down file reverses all three', async () => {
     t = await makeTestApp({});
     const q = (sql: string, args: unknown[] = []) => t.pool.query(sql, args);
     const insert = (col: string, v: number) => q(`insert into evolve_settings (tenant_id, ${col}) values ($1, $2) on conflict (tenant_id) do update set ${col} = excluded.${col}`, [TENANT, v]);
@@ -66,8 +66,8 @@ describe('migration 0072', () => {
     await insert('bench_cycles_per_day', 20);
     await expect(insert('bench_cycles_per_day', 21)).rejects.toThrow(new RegExp(CHECK));
     await expect(insert('bench_cycles_per_day', -1)).rejects.toThrow(/check/);
-    for (const ok of [0, 60, 240, 10080]) await insert('bench_weekly_minutes', ok);
-    for (const bad of [30, 59, 10081, -1]) await expect(insert('bench_weekly_minutes', bad), String(bad)).rejects.toThrow(/bench_weekly_minutes_check/);
+    for (const ok of [0, 120, 240, 10080]) await insert('bench_weekly_minutes', ok);
+    for (const bad of [30, 59, 60, 119, 10081, -1]) await expect(insert('bench_weekly_minutes', bad), String(bad)).rejects.toThrow(/bench_weekly_minutes_check/);
     await q('delete from evolve_settings');
     // defaults: a row first written by a patch without them (S9-R4c: changes_per_day was 12)
     await tx(t.pool, (c) => writeSettings(c, TENANT, { ideasEnabled: true }, 'u-1'));

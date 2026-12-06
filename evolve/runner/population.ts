@@ -43,8 +43,11 @@ export const POPULATION = {
   stoppedPerPurposePerDay: 2,
   /** how many neighbour texts the proposer gets */
   neighbours: 2,
-  /** S8-R13: a cycle starts only when the week's engineer minutes plus this stay within the weekly budget (step 9: only while it is set) */
-  cycleReserveMin: 70,
+  /** S8-R13: a cycle starts only when the week's engineer minutes plus this stay within the weekly budget (step 9: only while it is set).
+   *  S14-R7 (M6): 110, up from 70: a run-1 full set, up to two repeat runs of up to the full 16, and up to two holdout runs of 8 are
+   *  16 + 16 + 16 + 8 + 8 tasks at about 1.66 minutes (about 106) plus a small margin; a started cycle is never cut. The weekly
+   *  minimum (EVOLVE_BENCH_WEEKLY.min) is at least this */
+  cycleReserveMin: 110,
   /** S8-R13: a re-judge member starts only when the week's engineer minutes plus this stay within the weekly budget (step 9: only while it is set).
    *  S13-R6: 80 with v4 (two train repeat runs of up to 16 tasks and up to two holdout runs of 8, at about 1.65 a task) */
   rejudgeReserveMin: 80,

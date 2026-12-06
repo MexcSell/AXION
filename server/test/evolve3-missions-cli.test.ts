@@ -281,19 +281,19 @@ describe('settings-pause, settings-resume, settings-set', () => {
     expect(a2).toEqual([{ actor: A.adminId, detail: { note: NOTE } }]);
   });
 
-  it('settings-set (step 9, S9-R1): 0 = no limit for each of the six numbers, 20 cycles, benchWeeklyMinutes 60..10080; config carries them', async () => {
+  it('settings-set (step 9, S9-R1): 0 = no limit for each of the six numbers, 20 cycles, benchWeeklyMinutes 0 or 120..10080 (S14-R7); config carries them', async () => {
     const z = ok(await cli(['settings-set'], { changesPerDay: 0, wallMinutes: 0, engineerMinutes: 0, rollbacksToPause: 0, benchCyclesPerDay: 0, benchWeeklyMinutes: 0 }));
     expect(z.settings).toMatchObject({ changesPerDay: 0, wallMinutes: 0, engineerMinutes: 0, rollbacksToPause: 0, benchCyclesPerDay: 0, benchWeeklyMinutes: 0 });
     expect(ok(await cli(['config'])).settings).toMatchObject({ changesPerDay: 0, wallMinutes: 0, engineerMinutes: 0, rollbacksToPause: 0, benchCyclesPerDay: 0, benchWeeklyMinutes: 0 });
     ok(await cli(['settings-set'], { benchCyclesPerDay: 20, benchWeeklyMinutes: 10080, wallMinutes: 10 }));
     expect(ok(await cli(['config'])).settings).toMatchObject({ benchCyclesPerDay: 20, benchWeeklyMinutes: 10080, wallMinutes: 10 });
-    ok(await cli(['settings-set'], { benchWeeklyMinutes: 60 }));
-    expect(await readSettings(t.pool, TENANT)).toMatchObject({ benchWeeklyMinutes: 60 });
+    ok(await cli(['settings-set'], { benchWeeklyMinutes: 120 }));
+    expect(await readSettings(t.pool, TENANT)).toMatchObject({ benchWeeklyMinutes: 120 });
   });
 
   it('settings-set: ideasEnabled true is stored and audited "set from the host by Claude Code"; changesPerDay 13 or a paused key → exit 2', async () => {
     for (const b of [{ changesPerDay: 49 }, { paused: true }, { pauseReason: 'x' }, {}, { ideasEnabled: 'yes' }, { wallMinutes: 9 }, { wallMinutes: 5 }, { engineerMinutes: 31 }, { engineerMinutes: 4 }, { rollbacksToPause: 3 }, { changesPerDay: 1.5 }, { changesPerDay: -1 },
-      { benchCyclesPerDay: 21 }, { benchWeeklyMinutes: 59 }, { benchWeeklyMinutes: 10081 }, { benchWeeklyMinutes: -1 }, { benchWeeklyMinutes: 60.5 }, 'not json']) {
+      { benchCyclesPerDay: 21 }, { benchWeeklyMinutes: 59 }, { benchWeeklyMinutes: 60 }, { benchWeeklyMinutes: 119 }, { benchWeeklyMinutes: 10081 }, { benchWeeklyMinutes: -1 }, { benchWeeklyMinutes: 120.5 }, 'not json']) {
       expect((await cli(['settings-set'], b)).code, JSON.stringify(b)).toBe(2);
     }
     expect((await cli(['settings-set', '--by', 'Mina'], { ideasEnabled: true })).code).toBe(2);

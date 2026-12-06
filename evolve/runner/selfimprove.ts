@@ -777,8 +777,8 @@ async function failClosed(fx: RunnerEffects, h: HistoryEntry[], now: number, rea
  * chunk of the reserve (screen.ts; its own cap, never the day's slot nor the weekly budget; anything but `none` ends the tick) → step 8 (§5.4, S8-R11): the
  * re-judge (rejudge.ts; one pool member per tick, before any cycle, whatever the day's cycle count: never a `self-improve` line, never
  * the day's slot; anything but `none` ends the tick, so cycles wait while a member qualifies) → the day cap → 2 stopped or failed
- * cycle runs today wait for tomorrow → the weekly budget (step 8, S8-R13: the week's minutes plus the cycle's 70-minute
- * reserve within the budget; `bench-usage`, recorded as a `budget` cycle line: it uses one day's cycle slot; step 9: the budget is
+ * cycle runs today wait for tomorrow → the weekly budget (step 8, S8-R13: the week's minutes plus the cycle's reserve
+ * (POPULATION.cycleReserveMin) within the budget; `bench-usage`, recorded as a `budget` cycle line: it uses one day's cycle slot; step 9: the budget is
  * `benchWeeklyMinutes` (240 when absent; 0 = none: no check, no reserve), and the `budget` line is written once per UTC day, later refusals
  * that day write nothing and take no slot) → the cycle. An idle tick asks the CLI nothing when the one-off is known done, the day's
  * cycles are used and the re-judge and screening answered `none` within the hour. `perDay` null: no day cap (a stored 0). Never throws.

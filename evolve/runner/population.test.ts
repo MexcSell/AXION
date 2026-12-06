@@ -8,6 +8,7 @@ import {
   sequentialStep, FULL_PURPOSES, SUBSET_PURPOSES,
 } from './population.ts';
 import * as population from './population.ts';
+import { EVOLVE_BENCH_WEEKLY } from '../../shared/contracts/src/evolve-loop.ts';
 import * as calibrate from './calibrate.ts';
 import { barText } from './calibrate.ts';
 import type { Member, MeanScore, TaskOutcome } from './population.ts';
@@ -27,7 +28,7 @@ test('the constants are the design\'s', () => {
   assert.deepEqual(POPULATION, {
     poolMax: 5, k: 3, lambda: 0.5, activeMinWeight: 0.10, nearDuplicate: 0.15, admitBehind: 2, admitNovelFitness: 0.5,
     evictProtectMs: 3 * DAY, marginMin: 2, marginMax: 4, weeklyEngineerMin: 240, oneOffEngineerMin: 180, quotaCourtesyMs: DAY,
-    stoppedPerPurposePerDay: 2, neighbours: 2, cycleReserveMin: 70, rejudgeReserveMin: 80, rejudgeCapMin: 320,
+    stoppedPerPurposePerDay: 2, neighbours: 2, cycleReserveMin: 110, rejudgeReserveMin: 80, rejudgeCapMin: 320,
   });
 });
 
@@ -548,13 +549,19 @@ test('rejudgeQueue (S8-R11)', () => {
   assert.deepEqual(out, [{ version: 7, d1: 2.5 }, { version: 1, d1: 1.5 }, { version: 11, d1: 1.5 }, { version: 12, d1: 1.5 }, { version: 3, d1: 1 }]);
 });
 
-test('cycleBudget: the 70-minute reserve within the weekly budget in force (240 by default)', () => {
-  assert.equal(cycleBudget(170 * 60, 240), null);
-  assert.equal(cycleBudget(170 * 60 + 1, 240), 'this week\'s engineer time is 170 minutes; a cycle reserves 70 more (cap 240)');
+test('cycleBudget: the cycle reserve (110 minutes, S14-R7) within the weekly budget in force (240 by default)', () => {
+  assert.equal(POPULATION.cycleReserveMin, 110);
+  const R = POPULATION.cycleReserveMin;
+  // the edge of the default week: nothing over (240 - reserve) minutes; one second over gives the reason
+  assert.equal(cycleBudget((240 - R) * 60, 240), null);
+  assert.equal(cycleBudget((240 - R) * 60 + 1, 240), `this week's engineer time is ${240 - R} minutes; a cycle reserves ${R} more (cap 240)`);
   assert.equal(cycleBudget(0, 240), null);
+  // the smallest budget the contract allows holds one cycle on an empty week (S14-R7: the weekly minimum is at least the reserve)
+  assert.equal(cycleBudget(0, EVOLVE_BENCH_WEEKLY.min), null);
+  assert.ok(EVOLVE_BENCH_WEEKLY.min >= R);
   // step 9 (S9-R6): the budget from Settings › Evolution
-  assert.equal(cycleBudget(530 * 60, 600), null);
-  assert.equal(cycleBudget(530 * 60 + 1, 600), 'this week\'s engineer time is 530 minutes; a cycle reserves 70 more (cap 600)');
+  assert.equal(cycleBudget((600 - R) * 60, 600), null);
+  assert.equal(cycleBudget((600 - R) * 60 + 1, 600), `this week's engineer time is ${600 - R} minutes; a cycle reserves ${R} more (cap 600)`);
 });
 
 test('step 9 (S9-R2, S9-R5): no weekly budget (null) → no week check and no cycle reserve', () => {

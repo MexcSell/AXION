@@ -91,7 +91,7 @@ export function LimitsForm({ value, limits, onSave, busy, help }: { value: Evolv
   return <NumberFieldsForm fields={fields} value={value} errorsOf={(d) => limitErrors(d, limits)} onSave={onSave} busy={busy} help={help} ariaLabel="Evolution limits" />;
 }
 
-/** Step 9: the two bench numbers of Self-improvement: cycles per UTC day (0..20) and engineer minutes per week (0 or 60..10080); 0 = no limit for both. */
+/** Step 9: the two bench numbers of Self-improvement: cycles per UTC day (0..20) and engineer minutes per week (0 or EVOLVE_BENCH_WEEKLY.min..max); 0 = no limit for both. */
 export type BenchKey = 'benchCyclesPerDay' | 'benchWeeklyMinutes';
 export const BENCH_KEYS: BenchKey[] = ['benchCyclesPerDay', 'benchWeeklyMinutes'];
 export type BenchDraft = Record<BenchKey, string>;
@@ -100,7 +100,7 @@ const BENCH_TEXT: Record<BenchKey, { label: string; unit: string; hint: string; 
   benchWeeklyMinutes: { label: 'Bench minutes per week', unit: 'engineer minutes', hint: '0 = no limit', max: EVOLVE_BENCH_WEEKLY.max },
 };
 
-/** One message per bench number that is not a whole number: cycles 0..20, minutes 0 (no limit) or 60..10080. */
+/** One message per bench number that is not a whole number: cycles 0..20, minutes 0 (no limit) or EVOLVE_BENCH_WEEKLY.min..max (the message builds the range from the constant). */
 export function benchErrors(draft: BenchDraft): Partial<Record<BenchKey, string>> {
   const out: Partial<Record<BenchKey, string>> = {};
   const c = draft.benchCyclesPerDay.trim(); const cn = Number(c);

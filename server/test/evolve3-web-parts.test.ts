@@ -95,9 +95,9 @@ describe('step 9: the bench form (cycles 0..20, minutes per week)', () => {
     expect(benchErrors(bd({ benchCyclesPerDay: '2.5' })).benchCyclesPerDay).toBeTruthy();
     expect(benchErrors(bd({ benchCyclesPerDay: '' })).benchCyclesPerDay).toBeTruthy();
   });
-  it('minutes per week: 0 or 60..10080; 1..59 and 10081 are refused', () => {
-    for (const n of ['0', '60', '240', '10080']) expect(benchErrors(bd({ benchWeeklyMinutes: n })), n).toEqual({});
-    for (const n of ['1', '59', '10081', '-5', '']) expect(benchErrors(bd({ benchWeeklyMinutes: n })).benchWeeklyMinutes, n).toBeTruthy();
+  it('minutes per week: 0 or min..max of the contract (120..10080 since step 14); below the minimum and above the maximum are refused', () => {
+    for (const n of ['0', String(EVOLVE_BENCH_WEEKLY.min), '240', '10080']) expect(benchErrors(bd({ benchWeeklyMinutes: n })), n).toEqual({});
+    for (const n of ['1', '59', '60', String(EVOLVE_BENCH_WEEKLY.min - 1), '10081', '-5', '']) expect(benchErrors(bd({ benchWeeklyMinutes: n })).benchWeeklyMinutes, n).toBeTruthy();
     expect(benchErrors(bd({ benchWeeklyMinutes: '30' })).benchWeeklyMinutes).toBe(`Bench minutes per week must be a whole number: 0 (no limit) or ${EVOLVE_BENCH_WEEKLY.min} to ${EVOLVE_BENCH_WEEKLY.max}.`);
   });
   it('the form shows both numbers as number fields (not 21 buttons), the hints and a disabled Save', () => {
@@ -113,7 +113,7 @@ describe('step 9: the bench form (cycles 0..20, minutes per week)', () => {
     expect(out).toMatch(/<button[^>]*disabled=""[^>]*>[^<]*(<svg.*?<\/svg>)?\s*Save/);
   });
   it('an invalid draft shows its error (stored 30 minutes), and a stored 0 shows 0', () => {
-    expect(html(createElement(BenchForm, { value: { benchCyclesPerDay: 1, benchWeeklyMinutes: 30 }, onSave: noop }))).toMatch(/role="alert"[^>]*>[^<]*0 \(no limit\) or 60 to 10080/);
+    expect(html(createElement(BenchForm, { value: { benchCyclesPerDay: 1, benchWeeklyMinutes: 30 }, onSave: noop }))).toMatch(new RegExp(`role="alert"[^>]*>[^<]*0 \\(no limit\\) or ${EVOLVE_BENCH_WEEKLY.min} to ${EVOLVE_BENCH_WEEKLY.max}`));
     const zero = html(createElement(BenchForm, { value: { benchCyclesPerDay: 0, benchWeeklyMinutes: 0 }, onSave: noop }));
     expect((zero.match(/value="0"/g) ?? []).length).toBe(2);
     expect(zero).not.toContain('role="alert"');

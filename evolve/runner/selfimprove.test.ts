@@ -1303,10 +1303,10 @@ test('step 7: a stopped aa run does not count toward 180 but toward 240', async 
 });
 
 test('step 7: the weekly budget skips the cycle as budget (recorded once: it is the day\'s cycle)', async () => {
-  // step 8 (S8-R13): a cycle reserves 70 minutes: 171 + 70 > 240
+  // step 8 (S8-R13): a cycle reserves POPULATION.cycleReserveMin (110 since S14-R7) minutes: 171 + 110 > 240
   const f = fake({ active: V2, list: LIST, margin: { margin: 2, flips: 0 }, members: [MEMBER(2)], usage: () => ({ weekSeconds: 171 * 60, oneOffSeconds: 100 * 60 }), runs: AA2() });
   const r = await popTick(f);
-  const why = 'this week\'s engineer time is 171 minutes; a cycle reserves 70 more (cap 240)';
+  const why = `this week's engineer time is 171 minutes; a cycle reserves ${POPULATION.cycleReserveMin} more (cap 240)`;
   assert.deepEqual(r, { kind: 'self-improve', outcome: 'budget', reason: why });
   assert.deepEqual(cycleLines(f.history).map((e) => [e.outcome, e.reason]), [['budget', why]]);
   assert.match(String(cycleLines(f.history)[0].cycle), /^s20261129100000$/);
@@ -2888,10 +2888,10 @@ test('step 8: no task id, per-task result or repeat subset in any reason', async
 
 test('step 8: the weekly reserve', async () => {
   const f = seqFake(SEQ_CASES[0], { usage: () => ({ weekSeconds: 171 * 60, oneOffSeconds: 0 }) });
-  assert.deepEqual(await popTick(f), { kind: 'self-improve', outcome: 'budget', reason: 'this week\'s engineer time is 171 minutes; a cycle reserves 70 more (cap 240)' });
+  assert.deepEqual(await popTick(f), { kind: 'self-improve', outcome: 'budget', reason: `this week's engineer time is 171 minutes; a cycle reserves ${POPULATION.cycleReserveMin} more (cap 240)` });
   assert.deepEqual(cycleLines(f.history).map((e) => e.outcome), ['budget']);
   assert.ok(!f.calls.includes('propose') && f.benchStarts.length === 0);
-  const g = seqFake(SEQ_CASES[0], { usage: () => ({ weekSeconds: 170 * 60, oneOffSeconds: 0 }) });
+  const g = seqFake(SEQ_CASES[0], { usage: () => ({ weekSeconds: CYCLE_WEEK_EDGE, oneOffSeconds: 0 }) }); // exactly (240 - reserve) minutes: the cycle fits
   assert.equal((await popTick(g))?.outcome, 'refused');
   assert.ok(g.calls.includes('propose') && g.benchStarts.length === 1);
 });
@@ -2923,7 +2923,9 @@ test('step 8: population true without sequential fails closed', async () => {
 // per base, a member reserving POPULATION.rejudgeReserveMin; S13-R6) ----
 
 /** the default weekly budget (settings() has none: EVOLVE_BENCH_WEEKLY.default) less a reserve: over the first a member that has not
- * started waits (S13-R6); over the second the cycle's own reserve records `budget` */
+ * started waits (S13-R6); over the second the cycle's own reserve records `budget`. Since S14-R7 the cycle's reserve (110) is the larger,
+ * so the cycle's edge is the lower one: a week over it and at most the re-judge's edge starts a member, and a week over the re-judge's
+ * edge starts neither (the cycle records `budget`) */
 const RJ_WEEK_EDGE = (EVOLVE_BENCH_WEEKLY.default - POPULATION.rejudgeReserveMin) * 60;
 const CYCLE_WEEK_EDGE = (EVOLVE_BENCH_WEEKLY.default - POPULATION.cycleReserveMin) * 60;
 
@@ -3051,32 +3053,30 @@ test('step 8: re-judge cap and reserve', async () => {
   f.advance(DAY);
   await popTick(f);
   assert.equal(ended().length, 1);
-  // the week + the re-judge's reserve just over the default week: no member starts, no re-judge line; the cycle's own (smaller) reserve
-  // still fits, so the cycle starts in the same tick (its child refused after run 1)
-  assert.ok(RJ_WEEK_EDGE + 1 + POPULATION.cycleReserveMin * 60 <= EVOLVE_BENCH_WEEKLY.default * 60, 'the cycle fits at the re-judge edge');
+  // S14-R7: the cycle's reserve is the larger, so the cycle's edge is below the re-judge's. Over the re-judge's edge: no member starts, no
+  // re-judge line, and the cycle's own reserve records budget (it is over its edge too)
+  assert.ok(CYCLE_WEEK_EDGE < RJ_WEEK_EDGE, 'the cycle edge is the lower one');
   const g = rjFake({ 1: [T(2, 3, 4), T(2, 3, 4)] }, { usage: () => ({ weekSeconds: RJ_WEEK_EDGE + 1, oneOffSeconds: 0, rejudgeSeconds: 0 }) });
-  const b = await popTick(g);
-  assert.equal(b?.outcome, 'refused', JSON.stringify(b));
-  assert.ok(!g.benchStarts.some((x) => x.purpose === 'rejudge') && g.calls.includes('propose'), 'no member starts; the cycle runs');
+  assert.equal((await popTick(g))?.outcome, 'budget');
+  assert.ok(!g.benchStarts.some((x) => x.purpose === 'rejudge') && !g.calls.includes('propose'), 'no member starts; the cycle does not');
   assert.deepEqual([g.rejudges, popLines(g.history).filter((e) => /^rejudge/.test(String(e.outcome)))], [[], []]);
-  // over the cycle's own edge too: no member starts and the cycle's reserve records budget
-  const gb = rjFake({ 1: [T(2, 3, 4), T(2, 3, 4)] }, { usage: () => ({ weekSeconds: CYCLE_WEEK_EDGE + 1, oneOffSeconds: 0, rejudgeSeconds: 0 }) });
-  assert.equal((await popTick(gb))?.outcome, 'budget');
-  assert.deepEqual([gb.benchStarts, gb.rejudges, popLines(gb.history).filter((e) => /^rejudge/.test(String(e.outcome)))], [[], [], []]);
+  // at the re-judge's edge exactly: a member starts and the tick ends with it
+  const gb = rjFake({ 1: [T(2, 3, 4), T(2, 3, 4)] }, { usage: () => ({ weekSeconds: RJ_WEEK_EDGE, oneOffSeconds: 0, rejudgeSeconds: 0 }) });
+  assert.equal((await popTick(gb))?.outcome, 'rejudge');
+  assert.ok(gb.benchStarts.some((x) => x.purpose === 'rejudge'));
   // a started member (a done rejudge run: the restart fixture) runs whatever the budget
   const h = rjRestart({ usage: () => ({ weekSeconds: 240 * 60, oneOffSeconds: 0, rejudgeSeconds: 320 * 60 }) });
   assert.equal((await popTick(h))?.rejudge, 'decided');
   assert.deepEqual(seqStarts(h), [[1, 'train', 'rejudge'], [1, 'holdout', 'rejudge']]);
 });
 
-test(`step 13 (S13-R6): a week of 165 minutes of the default ${EVOLVE_BENCH_WEEKLY.default} holds a re-judge member back (reserve ${POPULATION.rejudgeReserveMin}) while the cycle (reserve ${POPULATION.cycleReserveMin}) starts in the same tick`, async () => {
-  assert.ok(RJ_WEEK_EDGE < 165 * 60 && 165 * 60 <= CYCLE_WEEK_EDGE, 'between the two edges');
-  const f = rjFake({ 1: [T(2, 3, 4), T(2, 3, 4)] }, { usage: () => ({ weekSeconds: 165 * 60, oneOffSeconds: 0, rejudgeSeconds: 0 }) });
+test(`step 13 (S13-R6, S14-R7): a week of 135 minutes of the default ${EVOLVE_BENCH_WEEKLY.default} is over the cycle's edge (reserve ${POPULATION.cycleReserveMin}) and within the re-judge's (reserve ${POPULATION.rejudgeReserveMin}): a member starts and no cycle does`, async () => {
+  assert.ok(CYCLE_WEEK_EDGE < 135 * 60 && 135 * 60 <= RJ_WEEK_EDGE, 'between the two edges');
+  const f = rjFake({ 1: [T(2, 3, 4), T(2, 3, 4)] }, { usage: () => ({ weekSeconds: 135 * 60, oneOffSeconds: 0, rejudgeSeconds: 0 }) });
   const r = await popTick(f);
-  assert.equal(r?.outcome, 'refused', JSON.stringify(r));
-  assert.ok(!f.benchStarts.some((b) => b.purpose === 'rejudge'), 'no re-judge member starts');
-  assert.deepEqual(f.rejudges, []);
-  assert.ok(f.calls.includes('propose') && f.benchStarts.some((b) => b.purpose === 'cycle'), 'the cycle runs');
+  assert.equal(r?.outcome, 'rejudge', JSON.stringify(r));
+  assert.ok(f.benchStarts.some((b) => b.purpose === 'rejudge'), 'a re-judge member starts');
+  assert.ok(!f.calls.includes('propose') && !f.benchStarts.some((b) => b.purpose === 'cycle'), 'no cycle');
   assert.equal(cycleLines(f.history).filter((e) => e.outcome === 'budget').length, 0);
 });
 
@@ -3518,15 +3518,15 @@ test('step 9 (S9-R2): benchCyclesPerDay 0 → no day cap (cycles back to back wh
 });
 
 test('step 9 (S9-R6): the weekly budget from benchWeeklyMinutes; absent → 240 (a step 8 config answer); 0 → no budget line and no reserve', async () => {
-  // absent: 171 + 70 > 240 → budget (the step 8 answer, Review Focus 1)
+  // absent: 171 + the reserve (110) > 240 → budget (the step 8 answer, Review Focus 1)
   const a = seqFake(SEQ_CASES[0], { usage: () => ({ weekSeconds: 171 * 60, oneOffSeconds: 0 }) });
   assert.equal((await popTick(a))?.outcome, 'budget');
-  // 600 set: 171 + 70 fits; 531 + 70 does not
+  // 600 set: 171 + the reserve fits; 531 + the reserve does not
   const b = seqFake(SEQ_CASES[0], { usage: () => ({ weekSeconds: 171 * 60, oneOffSeconds: 0 }) });
   assert.equal((await popTick(b, settings({ benchWeeklyMinutes: 600 })))?.outcome, 'refused');
   const c = seqFake(SEQ_CASES[0], { usage: () => ({ weekSeconds: 531 * 60, oneOffSeconds: 0 }) });
   assert.deepEqual(await popTick(c, settings({ benchWeeklyMinutes: 600 })),
-    { kind: 'self-improve', outcome: 'budget', reason: 'this week\'s engineer time is 531 minutes; a cycle reserves 70 more (cap 600)' });
+    { kind: 'self-improve', outcome: 'budget', reason: `this week's engineer time is 531 minutes; a cycle reserves ${POPULATION.cycleReserveMin} more (cap 600)` });
   // 0: no weekly budget, whatever the week used
   const d = seqFake(SEQ_CASES[0], { usage: () => ({ weekSeconds: 100_000 * 60, oneOffSeconds: 0 }) });
   assert.equal((await popTick(d, settings({ benchWeeklyMinutes: 0 })))?.outcome, 'refused');
@@ -3573,11 +3573,11 @@ test('step 9: the budget line is written once per UTC day; with room for more cy
 });
 
 test('step 9 (S9-R5): no weekly budget → a re-judge member starts whatever the week used; its own cap per base (320 minutes, S13-R6) stays', async () => {
-  // just over the default week less the re-judge's reserve (S13-R6): no member starts; the cycle's own smaller reserve still fits, so the
-  // cycle runs in the same tick (its child refused after run 1)
+  // just over the default week less the re-judge's reserve (S13-R6): no member starts; the cycle's own (larger since S14-R7) reserve does
+  // not fit either, so it records budget
   const g = rjFake({ 1: [T(2, 3, 4), T(2, 3, 4)] }, { usage: () => ({ weekSeconds: RJ_WEEK_EDGE + 1, oneOffSeconds: 0, rejudgeSeconds: 0 }) });
-  assert.equal((await popTick(g))?.outcome, 'refused');
-  assert.ok(!g.benchStarts.some((b) => b.purpose === 'rejudge') && g.calls.includes('propose'));
+  assert.equal((await popTick(g))?.outcome, 'budget');
+  assert.ok(!g.benchStarts.some((b) => b.purpose === 'rejudge') && !g.calls.includes('propose'));
   // weekly 0: the member starts
   const f = rjFake({ 1: [T(2, 3, 4), T(2, 3, 4)] }, { usage: () => ({ weekSeconds: 100_000 * 60, oneOffSeconds: 0, rejudgeSeconds: 0 }) });
   const r = await popTick(f, settings({ benchWeeklyMinutes: 0 }));

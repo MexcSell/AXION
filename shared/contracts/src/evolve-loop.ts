@@ -20,8 +20,8 @@ export type EvolveLimitKey = keyof typeof EVOLVE_LIMITS;
  * whose defaults are the ceilings. The host copy is BENCH_CYCLES_CEILING in evolve/runner/limits.ts (pinned equal by evolve4-strategy-store.test.ts).
  */
 export const EVOLVE_BENCH_CYCLES = { min: 0, max: 20, default: 1 } as const;
-/** Step 9 (S9-R6): the weekly bench budget in engineer minutes: 0 (no limit) or min..max (a week); the default is the host's old 240. */
-export const EVOLVE_BENCH_WEEKLY = { min: 60, max: 10080, default: 240 } as const;
+/** Step 9 (S9-R6): the weekly bench budget in engineer minutes: 0 (no limit) or min..max (a week); the default is the host's old 240. Step 14 (S14-R7, M2): the minimum is 120 (60 before), at least the runner's cycle reserve (110). */
+export const EVOLVE_BENCH_WEEKLY = { min: 120, max: 10080, default: 240 } as const;
 /** One pause-reason cap everywhere: the API, the DB check, the CLI and the runner. */
 export const EVOLVE_PAUSE_REASON_MAX = 200;
 /** The outcomes a scorecard row can record (the evolve_changes check). */

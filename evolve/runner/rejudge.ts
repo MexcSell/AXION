@@ -300,9 +300,9 @@ async function step(fx: RunnerEffects, set: BenchTaskSet, o: RejudgeOpts, io: Io
           await line({ outcome: 'rejudge-ended', reason: red(`the re-judge ended at its cap: ${over.reason}; members not yet re-judged keep their one run`).slice(0, 300) });
         }
       }
-      // the week: the re-judge's reserve (POPULATION.rejudgeReserveMin, 80) is larger than a cycle's (cycleReserveMin, 70), so with a
-      // 240-minute week a week of more than 160 and at most 170 minutes holds the member back and the cycle starts in the same tick;
-      // over 170 the cycle's own reserve records `budget`
+      // the week: since S14-R7 the re-judge's reserve (POPULATION.rejudgeReserveMin, 80) is smaller than a cycle's (cycleReserveMin,
+      // 110), so with a 240-minute week a member starts while the week is at 160 minutes or less, and over 160 the cycle's own reserve
+      // (it needs 130 or less) records `budget` in the same tick
       onceADay(fx, `rejudge-${over.stop}`, `rejudge ${base.slice(0, 12)}: no member starts: ${over.reason}`);
       return 'none';
     }
