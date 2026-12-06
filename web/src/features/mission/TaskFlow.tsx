@@ -22,8 +22,11 @@ export function TaskFlow({ mission }: { mission: Mission }) {
   const stale = usePartStale(mission.id, 'tasks', 'the tasks');
   const mc = getMissionControl(mission);
   if (status) return status;
+  // stale with nothing in the last good load: the list is unknown, so it is not stated as empty beside the alert
   const body = !mc.tasks.length
-    ? <EmptyState icon={Network} title="No tasks yet" body="The executor breaks the mission into tasks. Tasks appear here as they are created; agents do not execute them yet." />
+    ? stale
+      ? <p className="dim" data-task-flow-stale-empty style={{ margin: 0 }}>None in the last successful load.</p>
+      : <EmptyState icon={Network} title="No tasks yet" body="The executor breaks the mission into tasks. Tasks appear here as they are created; agents do not execute them yet." />
     : <TaskDag mission={mission} tasks={mc.tasks} />;
   // one stable wrapper (no layout box of its own), so the task view keeps its state when the note comes and goes
   return <div style={{ display: 'contents' }}>{stale}{body}</div>;
