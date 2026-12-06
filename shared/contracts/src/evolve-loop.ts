@@ -346,7 +346,7 @@ export interface PopulationDto {
  * or more passes, under `continue2` refused; run 3: `pass3` or more passes). Display only: the rule's one source is `SEQUENTIAL`
  * (evolve/runner/calibrate.ts), pinned equal by its test.
  */
-export const EVOLVE_SEQUENTIAL = { go: 1, continue2: 3 / 2, pass2: 3, pass3: 2 } as const;
+export const EVOLVE_SEQUENTIAL = { go: 1, continue2: 3 / 2, pass2: 5 / 2, pass3: 5 / 3 } as const;
 
 /** A bar as text ("+1", "+1.5", "+2.5", "+1.67"), as the runner's `barText`: every displayed bar is built with this, never typed. */
 export function evolveBarText(x: number): string {

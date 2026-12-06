@@ -474,16 +474,16 @@ test('sequentialDecision reasons hold counts and means only', () => {
   const three = d({ k: 3, childMean: 23 / 3, activeMean: 5.5, activeRuns: 2 });
   assert.equal(three.step, 'pass');
   assert.equal(three.reason, `train passed: mean 7.7 over 3 runs vs 5.5 (${p3} needed)`);
-  // each step at its bar exactly (run 1: 6.5 - 5.5 = 1; run 2: 7 - 5.5 = 1.5 continues, 8.5 - 5.5 = 3 passes; run 3: 7.5 - 5.5 = 2
-  // passes) and under it (run 3: 22/3 - 5.5 = 11/6, a sixth under its bar)
+  // each step at its bar exactly (run 1: 6.5 - 5.5 = 1; run 2: 7 - 5.5 = 1.5 continues, 8 - 5.5 = 5/2 passes; run 3: 43/6 - 5.5 = 5/3
+  // passes) and under it (run 3: 7 - 5.5 = 3/2, a sixth under its bar)
   const all = [
     d({ k: 1, childMean: 5, activeMean: 5.5, activeRuns: 2 }),
     d({ k: 1, childMean: 6.5, activeMean: 5.5, activeRuns: 2 }),
     d({ k: 2, childMean: 6, activeMean: 5.5, activeRuns: 1 }),
     d({ k: 2, childMean: 7, activeMean: 5.5, activeRuns: 2 }),
-    d({ k: 2, childMean: 8.5, activeMean: 5.5, activeRuns: 2 }),
-    d({ k: 3, childMean: 22 / 3, activeMean: 5.5, activeRuns: 2 }),
-    d({ k: 3, childMean: 15 / 2, activeMean: 5.5, activeRuns: 2 }),
+    d({ k: 2, childMean: 8, activeMean: 5.5, activeRuns: 2 }),
+    d({ k: 3, childMean: 7, activeMean: 5.5, activeRuns: 2 }),
+    d({ k: 3, childMean: 43 / 6, activeMean: 5.5, activeRuns: 2 }),
   ];
   // the cases sit where the comment says, in sixths (sequentialStep's unit)
   const sixths = (x: number) => Math.round(6 * x);
@@ -495,9 +495,9 @@ test('sequentialDecision reasons hold counts and means only', () => {
     `continue: mean 6.5 over 1 run vs the active's 5.5 over 2 (${go} reached; a repeat run follows)`,
     `refused: mean 6.0 over 2 runs vs the active's 5.5 over 1 (${p2} needed to pass, ${c2} to continue)`,
     `continue: mean 7.0 over 2 runs vs the active's 5.5 over 2 (${c2} reached, ${p2} needed to pass; a third run follows)`,
-    `train passed: mean 8.5 over 2 runs vs 5.5 (${p2} needed)`,
-    `refused: mean 7.3 over 3 runs vs the active's 5.5 over 2 (${p3} needed to pass)`,
-    `train passed: mean 7.5 over 3 runs vs 5.5 (${p3} needed)`,
+    `train passed: mean 8.0 over 2 runs vs 5.5 (${p2} needed)`,
+    `refused: mean 7.0 over 3 runs vs the active's 5.5 over 2 (${p3} needed to pass)`,
+    `train passed: mean 7.2 over 3 runs vs 5.5 (${p3} needed)`,
   ]);
   for (const x of all) assert.doesNotMatch(x.reason, /\bt\d/);
 });

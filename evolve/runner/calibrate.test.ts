@@ -12,28 +12,30 @@ import {
 } from './calibrate.ts';
 import { EVOLVE_SEQUENTIAL, EVOLVE_SEQUENTIAL_PASS3, evolveBarText } from '../../shared/contracts/src/evolve-loop.ts';
 
-const GOOD = {
-  benchBase: '363189c61e73a15a419d2894d17a58eda0f6cd11',
-  runs: 8,
-  rates: [0, 0.125, 0.25, 0.375, 0.5, 0.75, 0.75, 0.75, 0.875, 1, 1, 1, 1, 1, 1, 1],
-  minutesPerTask: 1.6390625,
-};
-const cal = () => parseCalibration(JSON.parse(readFileSync(CALIBRATION_FILE, 'utf8')));
+// S13-R5: the committed file is B13's (the current set's base, read from tasks.json, never typed); its rates are the 8-run calibration.
 type TaskSet = { version: number; benchBase: string; tasks: { split: string }[] };
 const readSet = (name: string): TaskSet => JSON.parse(readFileSync(new URL(`../bench/${name}`, import.meta.url), 'utf8')) as TaskSet;
+const GOOD = {
+  benchBase: readSet('tasks.json').benchBase,
+  runs: 8,
+  rates: [0.375, 0.375, 0.375, 0.375, 0.375, 0.5, 0.625, 0.625, 0.625, 0.75, 0.875, 1, 1, 1, 1, 1],
+  minutesPerTask: 1.644140625,
+};
+const cal = () => parseCalibration(JSON.parse(readFileSync(CALIBRATION_FILE, 'utf8')));
 /**
  * S13-R5 (controller ruling): the committed calibration is checked at the bars it was chosen under (`chosenBarsOnDisk`, shared with the
- * calibrate.ts CLI): the install bars once it is the current set's; B12's file (the previous set's until the 8-run rewrite on B13) at
- * set (a), the recorded fact of step 12's choice; any other previous-set file throws until its set is recorded.
+ * calibrate.ts CLI): the install bars once it is the current set's (B13's 8-run file: set (a), the third go-live); B12's file (the
+ * previous set's, before that rewrite) at set (a), the recorded fact of step 12's choice; any other previous-set file throws until
+ * its set is recorded.
  */
 const calibrationBars = () => chosenBarsOnDisk(cal());
 const near = (a: number, b: number, eps = 1e-12) => assert.ok(Math.abs(a - b) <= eps, `${a} is not ${b}`);
 
-test('the constants are the design\'s (S13-R5: the install bars are set (b) of the fixed list; the contract mirrors them)', () => {
-  assert.deepEqual(SEQUENTIAL, { go: 1, pass2: 3, continue2: 3 / 2, pass3: 2 });
-  // S13-R5: (a) is a literal, so changing SEQUENTIAL never changes the list; v4's provisional calibration chose (b)
-  assert.deepEqual(BAR_SETS[1], SEQUENTIAL);
-  assert.notStrictEqual(BAR_SETS[1], SEQUENTIAL);
+test('the constants are the design\'s (S13-R5: the install bars are set (a) of the fixed list; the contract mirrors them)', () => {
+  assert.deepEqual(SEQUENTIAL, { go: 1, pass2: 5 / 2, continue2: 3 / 2, pass3: 5 / 3 });
+  // S13-R5: (a) is a literal, so changing SEQUENTIAL never changes the list; the 8-run calibration on B13 chose (a) (go-live 2 had (b))
+  assert.deepEqual(BAR_SETS[0], SEQUENTIAL);
+  assert.notStrictEqual(BAR_SETS[0], SEQUENTIAL);
   assert.deepEqual(BAR_SETS[4], { go: 1, continue2: 3 / 2, pass2: 2, pass3: 3 / 2 });
   assert.deepEqual(BAR_SETS, [
     { go: 1, continue2: 3 / 2, pass2: 5 / 2, pass3: 5 / 3 },
@@ -73,9 +75,9 @@ test(`sequentialStep: run 3 (pass ${barText(SEQUENTIAL.pass3)}; the float sums t
   const { pass3 } = SEQUENTIAL;
   assert.equal(sequentialStep(3, pass3 - 1 / 6), 'refuse');
   assert.equal(sequentialStep(3, pass3), 'pass');
-  // two differences that are the bar exactly (in sixths) but fall under it as floats; the second is a mean of 1 + 1 + 3 × 2/3 over
-  // 3 runs against an active's 2.0
-  for (const d of [26 / 3 - 20 / 3, 1 + 1 + 2 / 3 + 2 / 3 + 2 / 3 - 2]) {
+  // two differences that are the bar exactly (in sixths) but fall under it as floats; the second is a 3-run mean of 9.5 / 3 over
+  // an active's 1.5
+  for (const d of [26 / 3 - 7, 9.5 / 3 - 1.5]) {
     assert.equal(Math.round(6 * d), 6 * pass3, `${d} is the bar in sixths`);
     assert.ok(d < pass3, `the float ${d} really is under the bar`);
     assert.equal(sequentialStep(3, d), 'pass');
@@ -152,7 +154,7 @@ test('the calibration is for the current task set or the previous one (S8-R8, S1
 
 test('chosenBars (S13-R5): current base → the install bars; B12 as the previous base → set (a); any other previous base or none → throws', () => {
   const cur = 'f'.repeat(40);
-  assert.equal(barSetIndex(SEQUENTIAL), 1);
+  assert.equal(barSetIndex(SEQUENTIAL), 0);
   assert.equal(barSetIndex({ go: 9, continue2: 9, pass2: 9, pass3: 9 }), -1);
   assert.deepEqual(chosenBars(cur, cur, B12_BASE), { bars: SEQUENTIAL, index: barSetIndex(SEQUENTIAL), of: 'current' });
   assert.deepEqual(chosenBars(B12_BASE, cur, B12_BASE), { bars: BAR_SETS[0], index: 0, of: 'previous' });
@@ -189,12 +191,12 @@ test('the table is deterministic', () => {
 });
 
 // S10-R2b, S12-R7/R8: both shapes of the active meet the bounds at the bars the committed calibration was chosen under
-// (`calibrationBars`, S13-R5: set (a) while the file is the previous set's, B12's; the install bars once it is the current set's);
+// (`calibrationBars`, S13-R5: the install bars, set (a), now that the file is the current set's, B13's; set (a) too while it was B12's);
 // the numbers are this module's output at one decimal at those bars (100 000 draws, seed 20261203).
 const CAL_BARS = calibrationBars();
 const FULL = { aa: calibrationTable(cal(), { active: 'aa', bars: CAL_BARS.bars }), rejudged: calibrationTable(cal(), { active: 'rejudged', bars: CAL_BARS.bars }) };
 const pct1 = (x: number): string => (x * 100).toFixed(1);
-for (const [active, worse, same, sameTrain, plus30] of [['aa', '0.6', '6.8', '31.6', '66.0'], ['rejudged', '0.2', '4.7', '30.8', '67.7']] as const) {
+for (const [active, worse, same, sameTrain, plus30] of [['aa', '1.0', '11.5', '34.6', '84.3'], ['rejudged', '0.5', '9.1', '33.9', '86.1']] as const) {
   test(`the exit bounds hold at the bars calibration.json was chosen under (S13-R5), active ${active} (100 000 draws, the fixed seed)`, () => {
     assert.equal(CALIBRATION_DRAWS, 100_000);
     const rows = FULL[active];

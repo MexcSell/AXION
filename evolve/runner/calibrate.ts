@@ -12,14 +12,15 @@ export type Bars = { readonly go: number; readonly continue2: number; readonly p
 /**
  * The install bars (S12-R7): the one source in the runner, mirrored by `EVOLVE_SEQUENTIAL` in the contract (pinned equal by a test).
  * Run 1: under `go` refused; run 2: `pass2` or more passes, under `continue2` refused; run 3: `pass3` or more passes.
- * S13-R5: set (b) of the fixed list, chosen by `chooseBars` on v4's provisional calibration (the first set meeting every bound;
- * (a) missed "the same" on the A/A shape). The 8-run calibration on B13 runs the chooser again.
+ * S13-R5: set (a) of the fixed list, chosen by `chooseBars` on the 8-run calibration on B13 (`calibration.json`): no set meets
+ * the power bound on both shapes, and (a) is the first that meets every error bound. Go-live 2 shipped (b), chosen on the
+ * provisional calibration; this is the third go-live S13-R5 provides for.
  */
-export const SEQUENTIAL: Bars = { go: 1, pass2: 3, continue2: 3 / 2, pass3: 2 };
+export const SEQUENTIAL: Bars = { go: 1, pass2: 5 / 2, continue2: 3 / 2, pass3: 5 / 3 };
 export type SeqStep = 'refuse' | 'continue' | 'pass';
 
 /**
- * The fixed list, in order. S12-R7: (a) step 12's install bars, (b) go 1, continue2 3/2, pass2 3, pass3 2, (c) go 1, continue2 2, pass2 3,
+ * The fixed list, in order. S12-R7: (a) step 12's install bars and the third go-live's (S13-R5), (b) go 1, continue2 3/2, pass2 3, pass3 2, (c) go 1, continue2 2, pass2 3,
  * pass3 7/3, (d) go 3/2, continue2 2, pass2 3, pass3 7/3: (b) to (d) are each stricter on "the same" than (a) and can repair only the
  * false-pass bounds. S13-R5: (a) is a literal (changing SEQUENTIAL never changes the list) and (e) go 1, continue2 3/2, pass2 2,
  * pass3 3/2 is looser: only (e) can add power, and the 2% bound still checks it. `chooseBars` never lets `pickBars` see (e).
@@ -37,7 +38,7 @@ export function barText(x: number): string {
   return `+${Number(x.toFixed(2))}`;
 }
 
-/** Every d is a multiple of 1/6 and float sums miss the bars (26/3 - 20/3 < 2), so compare in sixths. */
+/** Every d is a multiple of 1/6 and float sums miss the bars (26/3 - 7 < 5/3), so compare in sixths. */
 const sixths = (x: number): number => Math.round(6 * x);
 
 export function sequentialStep(k: 1 | 2 | 3, d: number, bars: Bars = SEQUENTIAL): SeqStep {
