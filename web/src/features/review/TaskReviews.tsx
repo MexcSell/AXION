@@ -41,17 +41,20 @@ export function ReviewList({ rv }: { rv: ReviewsRead }) {
   const headingRef = useRef<HTMLDivElement>(null);
   const [focusOnLoad, setFocusOnLoad] = useState(false);
   // after a Retry click the button disappears with the error; land keyboard/screen-reader users on the loaded list
+  // a failed re-read after a good load keeps the earlier reviews (useTaskReviews): they may be out of date
+  const stale = !!d && !!rv.error;
   useEffect(() => {
-    if (focusOnLoad && d) { headingRef.current?.focus(); setFocusOnLoad(false); }
-  }, [focusOnLoad, d]);
+    if (focusOnLoad && d && !rv.error) { headingRef.current?.focus(); setFocusOnLoad(false); }
+  }, [focusOnLoad, d, rv.error]);
   const retry = () => { setFocusOnLoad(true); rv.retry(); };
   return (
-    <div data-review-list={d ? 'ready' : rv.error ? 'error' : 'loading'}>
+    <div data-review-list={stale ? 'stale' : d ? 'ready' : rv.error ? 'error' : 'loading'}>
       <div className="row" style={{ gap: 6 }}><div className="section-label" style={{ margin: 0 }} ref={headingRef} tabIndex={-1} data-review-list-heading="">Independent review ({d?.reviews.length ?? '…'})</div><HelpTrigger k="review.list" /></div>
+      {stale && <span className="dim" style={{ fontSize: 12.5, display: 'block' }} role="alert" data-review-list-stale="">Reviews not refreshed, may be out of date: {rv.error} <button type="button" className="btn sm ghost" onClick={retry} data-review-list-retry="">Retry</button></span>}
       {!d ? (rv.error
         ? <span className="dim" style={{ fontSize: 12.5 }} role="alert">{rv.error} <button type="button" className="btn sm ghost" onClick={retry} data-review-list-retry="">Retry</button></span>
         : <span className="dim" style={{ fontSize: 12.5 }} role="status">Reading the reviews…</span>)
-        : d.reviews.length === 0 ? <span className="dim" style={{ fontSize: 12.5 }}>No review yet. A task counts as verified only after someone other than its producer accepts it with evidence.</span>
+        : d.reviews.length === 0 ? (stale ? null : <span className="dim" style={{ fontSize: 12.5 }}>No review yet. A task counts as verified only after someone other than its producer accepts it with evidence.</span>)
         : <ul className="rv-list" aria-label="Reviews">{d.reviews.map((r) => (
           <li key={r.id} className="rv-item" data-verdict={r.verdict}>
             <div className="row" style={{ gap: 6 }}>
