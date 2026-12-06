@@ -10,7 +10,7 @@ import { EmptyState } from '@/components/ui/EmptyState';
 import { Tip } from '@/components/ui/Tip';
 import { RobotAvatar } from '@/components/art/RobotAvatar';
 import { useTab } from '@/hooks/useTab';
-import { useData, allApprovals } from '@/store/data';
+import { useData, allApprovals, loadSnapshot } from '@/store/data';
 import { openDialog } from '@/store/ui';
 import { AGENT_BY_ID } from '@/data/agents';
 import { getMissionControl } from '@/data/missionControl';
@@ -120,10 +120,20 @@ export function ApprovalsTab({ m }: { m: Mission }) {
   const list = allApprovals([m], decisions);
   const pend = list.filter((a) => a.status === 'pending');
   const done = list.filter((a) => a.status !== 'pending');
+  // a later snapshot reload failed (the Missions list says it may be out of date): "nothing waiting" is not stated as fact then
+  const staleError = useData((s) => (s.loaded ? s.loadError : ''));
+  const retry = () => void loadSnapshot().catch(() => undefined);
   return (
     <div className="col" style={{ gap: 10 }}>
       <div className="row" style={{ gap: 8 }}><Gavel size={16} className="warn" /><b>Pending ({pend.length})</b><span className="dim" style={{ fontSize: 12 }}>Sorted by risk and deadline. Each decision is bound to one exact action.</span></div>
-      {pend.length === 0 && <EmptyState icon={ShieldCheck} title="Nothing waiting for you" body="Agents ask here before consequential actions such as publishing, submitting forms or new website origins." />}
+      {pend.length === 0 && staleError && (
+        <div className="row part-stale" role="status" data-approvals-stale="" style={{ gap: 8 }}>
+          <AlertTriangle size={14} className="warn" aria-hidden />
+          <span style={{ flex: 1, minWidth: 0 }}>Approvals may be out of date: the last refresh failed.</span>
+          <button type="button" className="btn sm" onClick={retry}>Retry</button>
+        </div>
+      )}
+      {pend.length === 0 && !staleError && <EmptyState icon={ShieldCheck} title="Nothing waiting for you" body="Agents ask here before consequential actions such as publishing, submitting forms or new website origins." />}
       <AnimatePresence>{pend.map((a) => <motion.div key={a.id} layout exit={{ opacity: 0, x: 40 }}><ApprovalMini id={a.id} /></motion.div>)}</AnimatePresence>
       {done.length > 0 && <><div className="section-label" style={{ marginTop: 6 }}>Resolved</div>{done.map((a) => <ApprovalMini key={a.id} id={a.id} />)}</>}
     </div>
