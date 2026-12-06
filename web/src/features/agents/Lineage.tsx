@@ -38,6 +38,8 @@ export function Lineage() {
   }
   const roots = AGENTS.filter(a => !a.parentId && AGENTS.some(child => child.parentId === a.id));
   const staleAlert = isApi() && stale && <div role="alert" data-lineage-stale="">The lineage shown may be out of date: the agent catalog could not be reloaded. <button className="btn sm" onClick={retry}>Retry</button></div>;
+  // after a failed reload, the plain empty state would state as fact what the alert says may be out of date
+  if (!roots.length && staleAlert) return <>{staleAlert}<p className="muted" data-lineage-stale-empty="">None in the last successful load.</p></>;
   if (!roots.length) return <>{staleAlert}<EmptyState icon={GitBranch} title="No derived agents" /></>;
   return <>{staleAlert}<div className="lin-trees">{roots.map((root, i) => <Tree key={root.id} root={root} delay={i * .05} />)}</div></>;
 }
