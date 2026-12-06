@@ -45,6 +45,8 @@ function ModelView({ cloud, playground, openProviders }: { cloud: CloudModelsRea
     Models not reloaded: {cloud.error.replace(/\.\s*$/, '')}. The models shown may be out of date.{' '}
     <button type="button" className="btn sm" data-cloud-models-retry onClick={cloud.refresh}>Retry</button>
   </div> : null;
+  // A failed reload of an empty list cannot confirm the list is still empty: show only the stale alert, not the empty state.
+  if (!data.models.length && stale) return <>{stale}<p className="dim" data-cloud-models-stale-empty>Could not confirm whether any models are configured.</p></>;
   if (!data.models.length) return <>{stale}<div data-testid="live-cloud-none"><EmptyState icon={Cloud} title="No configured models" body="Configure a Claude token slot on the server and restart the API to add a model." /></div></>;
   if (playground) return <>{stale}<Playground data={data} refresh={cloud.refresh} openProviders={openProviders} /></>;
   return <>{stale}<div className="grid g-2" data-testid="live-cloud-models">
