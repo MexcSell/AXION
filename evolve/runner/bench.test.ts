@@ -835,6 +835,16 @@ test('step 7 (S13-R4): the shipped copies next to the runner: benchTasksOld(1) i
   assert.equal(await fx.benchTasksOld(9), null);
 });
 
+test('step 14 (S14-R2): the shipped copies next to the runner: benchReserveOld(1) is the step 13 reserve (version 3), benchReserve() the step 14 reserve (version 4)', async () => {
+  // the default paths, not an option: a typo in reserve-v<k>.json would fail closed after go-live 1 (final review, T2 Minor 1)
+  const root = mkdtempSync(join(tmpdir(), 'axion-t14t-rv-'));
+  const proc: Proc = async () => ({ code: 0, stdout: '', stderr: '', truncated: false });
+  const fx = testEffects({ paths: runnerPaths({ AXION_GUARD_ROOT: root }), proc, log: () => {}, uidGid: '999:999', workerIds: '64999:64998' });
+  assert.equal(parseTaskSet(await fx.benchReserveOld(1)).version, 3);
+  assert.equal(parseTaskSet(await fx.benchReserve()).version, 4);
+  assert.equal(await fx.benchReserveOld(2), null);
+});
+
 // ---- step 7 (Task 4a): purposes aa and seed, racing ----
 
 test('step 7: racing ends raced-out and records it (bench-end raced-out with the judged count, outcome total = train total)', async () => {
