@@ -114,6 +114,10 @@ export default function MissionsPage() {
   const wantedId = params.id ?? sp.get('m');
   const m = wantedId ? missions.find((x) => x.id === wantedId) : list[0];
   const hiddenFromMe = useData((s) => !!wantedId && !m && s.missions.some((x) => x.id === wantedId));
+  // a linked mission missing from the list is only "not found" once missions loaded fine
+  const loaded = useData((s) => s.loaded);
+  const loadError = useData((s) => s.loadError);
+  const retryLoad = () => void loadSnapshot().catch(() => undefined);
   const select = (id: string) => {
     const n = new URLSearchParams(sp); n.delete('agent'); n.delete('m');
     if (MISSION_FILTERS.some((x) => slug(x) === n.get('tab'))) n.delete('tab');
@@ -204,6 +208,9 @@ export default function MissionsPage() {
             <Panel className="mw-empty">
               {wantedId
                 ? hiddenFromMe ? <EmptyState icon={EyeOff} title={`Mission ${wantedId} is not shared with you`} body="Missions are visible to the user who added them and to administrators. Ask the owner to share it." action={<button className="btn primary" onClick={() => nav('/missions')}>Show my missions</button>} />
+                : !loaded && loadError ? <div className="oa-banner" role="alert" data-mission-link-error><AlertTriangle size={15} /><span>Missions not loaded: {loadError}</span><button className="btn sm" onClick={retryLoad}>Retry</button></div>
+                : !loaded ? <LiveStatus kind="loading" className="dim" data-mission-link-loading="1">Loading mission {wantedId}…</LiveStatus>
+                : loadError ? <EmptyState icon={AlertTriangle} title={`Mission ${wantedId} is not in the list`} body={`Missions refresh failed: ${loadError.replace(/[.\s]*$/, '.')} The list may be out of date.`} action={<button className="btn primary" data-mission-link-retry onClick={retryLoad}>Retry</button>} />
                 : <EmptyState icon={Target} title={`Mission ${wantedId} not found`} body="It may have been purged, or the link is wrong." action={<button className="btn primary" onClick={() => nav('/missions')}>Show all missions</button>} />
                 : <EmptyState icon={Target} title="No mission selected" body="Add a mission: write what you want and attach files. The General Manager staffs it." action={<button className="btn primary" onClick={() => openDialog('mission-create')}><Plus size={15} />Add Mission</button>} />}
             </Panel>
