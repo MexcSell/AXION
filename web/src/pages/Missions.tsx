@@ -17,6 +17,7 @@ import { EmptyState } from '@/components/ui/EmptyState';
 import { CountUp } from '@/components/ui/CountUp';
 import { useData, allApprovals, useVisibleMissions, loadSnapshot } from '@/store/data';
 import { useAuth, useMe, isAdmin } from '@/store/auth';
+import { isApi } from '@/api/mode';
 import { UserAvatar } from '@/components/ui/UserAvatar';
 import { executorOf } from '@/features/mission/staffing';
 import { ActivityTab } from '@/features/mission/ActivityTab';
@@ -262,6 +263,9 @@ function MissionList({ missions, list, selected, onSelect, filter, setFilter, q,
   const loadError = useData((s) => (s.loaded ? '' : s.loadError));
   // a later reload (e.g. after a reconnect) failed: the rows from the last good load stay, and this says they may be out of date
   const staleError = useData((s) => (s.loaded ? s.loadError : ''));
+  // api mode, first snapshot still loading: no rows does not mean "no missions"
+  const loadedOnce = useData((s) => s.loaded);
+  const loading = isApi() && !loadedOnce && !loadError;
   const retryLoad = () => void loadSnapshot().catch(() => undefined);
 
   // keep the selected mission (and its unfolded team) in view
@@ -367,6 +371,8 @@ function MissionList({ missions, list, selected, onSelect, filter, setFilter, q,
         </LayoutGroup>
         {loadError ? (
           <div className="oa-banner" role="alert" data-missions-error><AlertTriangle size={15} /><span>Missions not loaded: {loadError}</span><button className="btn sm" onClick={retryLoad}>Retry</button></div>
+        ) : loading ? (
+          <div className="muted" role="status" data-missions-loading style={{ padding: '12px 8px', fontSize: 13 }}>Loading missions…</div>
         ) : list.length === 0 && !staleError && (
           <EmptyState icon={Inbox} title={q ? 'No missions match' : `No ${filter.toLowerCase()} missions`}
             body={<span id="missions-empty-body">{filter === 'Archived' ? 'Archived missions appear here with their retention date.' : scope === 'shared' ? 'Nobody has shared a mission in this filter yet.' : 'Write what you want done and attach files. The General Manager staffs it.'}</span>}
