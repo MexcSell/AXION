@@ -156,7 +156,10 @@ export function ServerMentoring({ agentId, agentName, canStart }: { agentId: str
           : <EmptyState icon={GraduationCap} title="No active mentoring plan" body={admin ? 'Start a plan: choose a mentor agent, a target skill, up to five milestones and a re-evaluation date.' : 'Administrators record mentoring plans here.'} />}
       </Panel>
       <Panel icon={History} title="History" help="mentoring.history" delay={.1} sub="Closed plans are kept: completed or cancelled, never deleted.">
-        {!data && error ? null : history.length === 0 ? <div className="dim" style={{ fontSize: 12.5 }} data-history="empty">No closed plans yet.</div>
+        {!data ? null /* loading (the plan panel says so) or a failed first read: not "none" */
+          : history.length === 0 ? (error
+            ? <div className="dim" style={{ fontSize: 12.5 }} data-history="unconfirmed">Could not confirm closed plans.</div>
+            : <div className="dim" style={{ fontSize: 12.5 }} data-history="empty">No closed plans yet.</div>)
           : <div className="col" style={{ gap: 10 }} data-history="list"><AnimatePresence>{history.map((p, i) => <MentoringPlanCard key={p.id} p={p} admin={admin} index={i} err={errs[p.id]} setErr={setErr(p.id)} stale={!!error} />)}</AnimatePresence></div>}
       </Panel>
     </div>
