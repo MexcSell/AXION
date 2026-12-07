@@ -16,7 +16,8 @@ import { EVOLVE_SEQUENTIAL, EVOLVE_SEQUENTIAL_PASS3, evolveBarText } from '../..
 type TaskSet = { version: number; benchBase: string; tasks: { split: string }[] };
 const readSet = (name: string): TaskSet => JSON.parse(readFileSync(new URL(`../bench/${name}`, import.meta.url), 'utf8')) as TaskSet;
 const GOOD = {
-  benchBase: readSet('tasks.json').benchBase,
+  // S14-R6: calibration.json stays B13's (v4's first 8 runs) until the binding rewrite on v5's 16 runs: the previous set's base
+  benchBase: readSet('tasks-v4.json').benchBase,
   runs: 8,
   rates: [0.375, 0.375, 0.375, 0.375, 0.375, 0.5, 0.625, 0.625, 0.625, 0.75, 0.875, 1, 1, 1, 1, 1],
   minutesPerTask: 1.644140625,
