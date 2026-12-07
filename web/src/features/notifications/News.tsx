@@ -55,7 +55,9 @@ export function NewsTab() {
           )}
           {list.map((n, i) => <NewsCard key={n.id} n={n} i={i} />)}
         </AnimatePresence>
-        {list.length === 0 && !scanning && <EmptyState icon={Newspaper} title="No news" body="Add news yourself, or ask the agents to search." />}
+        {list.length === 0 && !scanning && (items.length > 0
+          ? <EmptyState icon={Search} title="No news matches" body="No news matches this search or source. Clear the filters to see all news." action={<button type="button" className="btn" onClick={() => { setQ(''); setSrc('all'); }}>Clear filters</button>} />
+          : <EmptyState icon={Newspaper} title="No news" body="Add news yourself, or ask the agents to search." />)}
       </div>
       {adding && <AddNews close={() => setAdding(false)} />}
     </div>
