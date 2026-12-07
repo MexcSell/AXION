@@ -152,7 +152,19 @@ export function ApprovalsTab({ m }: { m: Mission }) {
 }
 
 export function ReportsTab({ m }: { m: Mission }) {
+  // the report comes from the same missions data: after a failed refresh "No report yet" is not stated as fact
+  const staleError = useData((s) => (s.loaded ? s.loadError : ''));
   if (m.evolve) return <EvolveReport evolve={m.evolve} view="reports" origin={m.origin} idea={m.idea} revertOf={m.revertOf} owner={m.owner} />;
+  if (staleError) {
+    const retry = () => void loadSnapshot().catch(() => undefined);
+    return (
+      <div className="row part-stale" role="status" data-reports-stale="" style={{ gap: 8 }}>
+        <AlertTriangle size={14} className="warn" aria-hidden />
+        <span style={{ flex: 1, minWidth: 0 }}>The report may be out of date: the last refresh failed.</span>
+        <button type="button" className="btn sm" onClick={retry}>Retry</button>
+      </div>
+    );
+  }
   return <EmptyState icon={FileText} title="No report yet" body={`No report has been recorded for ${m.id}.`} />;
 }
 
