@@ -322,7 +322,7 @@ function JobDetail({ j }: { j: Job }) {
 
 /* ================================================================== Profile */
 const DOC_ICON: Record<ProfileDoc['kind'], typeof FileText> = { pdf: FileText, doc: FileText, txt: FileText, image: ImageIcon, file: FileIcon };
-function ProfileTab() {
+export function ProfileTab() {
   const profile = useJobs((s) => s.profile);
   const { setProfile, addDocs, removeDoc } = useJobs();
   const [headline, setHeadline] = useState(profile.headline);
@@ -351,7 +351,8 @@ function ProfileTab() {
       </Panel>
       <Panel icon={FileText} title="Documents" help="jobs.docs" actions={<button className="btn sm" onClick={() => pick.current?.click()}><Upload size={13} />Add documents</button>}>
         <div className={cx('js-drop', over && 'over')} onDragOver={(e) => { e.preventDefault(); setOver(true); }} onDragLeave={() => setOver(false)}
-          onDrop={(e) => { e.preventDefault(); setOver(false); if (e.dataTransfer.files.length) add(e.dataTransfer.files); }} onClick={() => pick.current?.click()} role="button" tabIndex={0} aria-label="Add documents">
+          onDrop={(e) => { e.preventDefault(); setOver(false); if (e.dataTransfer.files.length) add(e.dataTransfer.files); }} onClick={() => pick.current?.click()}
+          onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); pick.current?.click(); } }} role="button" tabIndex={0} aria-label="Add documents">
           <Upload size={20} className="info" /><span>Drop a resume, portfolio, certificates or images</span>
         </div>
         <input ref={pick} type="file" multiple hidden accept=".pdf,.doc,.docx,.odt,.rtf,.txt,.md,image/*" onChange={(e) => { if (e.target.files) add(e.target.files); e.target.value = ''; }} />
