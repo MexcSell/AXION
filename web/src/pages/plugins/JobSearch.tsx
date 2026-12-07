@@ -257,7 +257,7 @@ export function JobsTab() {
     <div className="js-jobs">
       <div className="js-jobs-l">
         <div className="row wrap" style={{ gap: 8, marginBottom: 10 }}>
-          <Segmented ariaLabel="Bid status" size="sm" value={f} onChange={setF} options={[{ key: 'all', label: `All ${jobs.length}` }, ...(['bid', 'won', 'lost', 'drafting', 'found'] as JobStatus[]).map((s) => ({ key: s, label: `${STATUS[s].label} ${count(s)}` }))]} />
+          <Segmented ariaLabel="Bid status" size="sm" value={f} onChange={setF} options={[{ key: 'all', label: `All ${jobs.length}` }, ...(['bid', 'won', 'lost', 'drafting', 'found', 'skipped'] as JobStatus[]).map((s) => ({ key: s, label: `${STATUS[s].label} ${count(s)}` }))]} />
           <select className="select" style={{ width: 150 }} value={site} onChange={(e) => setSite(e.target.value)} aria-label="Filter by site"><option value="all">All sites</option>{sites.map((s) => <option key={s.id} value={s.id}>{s.domain}</option>)}</select>
           <div className="input-wrap" style={{ width: 200 }}><Search size={14} /><input className="input" placeholder="Search jobs…" value={q} onChange={(e) => setQ(e.target.value)} aria-label="Search jobs" /></div>
         </div>
