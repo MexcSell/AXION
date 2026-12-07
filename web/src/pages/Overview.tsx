@@ -219,6 +219,8 @@ function Portfolio() {
   const pages = Math.max(1, Math.ceil(rows.length / per));
   const pg = Math.min(page, pages - 1);
   useEffect(() => { setPage(0); }, [q, status, prio, sort]);
+  const load = useMissionsLoadState();
+  const filtered = !!q || status !== 'all' || prio !== 'all';
   const th = (k: SortKey, label: string) => (
     <th><button className="oa-th" onClick={() => setSort((s) => ({ k, dir: s.k === k ? (s.dir === 1 ? -1 : 1) : 1 }))} aria-label={`Sort by ${label}`}>{label}<ArrowUpDown size={11} className={sort.k === k ? 'accent-on' : 'dim'} /></button></th>
   );
@@ -237,7 +239,16 @@ function Portfolio() {
           <button className="btn primary" onClick={() => openDialog('mission-create')}><Plus size={16} />Start new</button>
         </div>
       }>
-      {rows.length === 0 ? <EmptyState icon={Briefcase} title="No missions match" body="Clear a filter or start a new mission." action={<button className="btn" onClick={() => { setQ(''); setStatus('all'); setPrio('all'); }}>Clear filters</button>} /> : (
+      {load.state === 'loading' && <p role="status" data-portfolio-loading>Loading missions…</p>}
+      {load.state === 'error' && <div className="oa-banner" role="alert" data-portfolio-error><AlertTriangle size={15} /><span>Missions not loaded: {load.loadError}</span><button type="button" className="btn sm" onClick={load.retry}>Retry</button></div>}
+      {load.state === 'stale' && <div className="oa-banner" role="alert" data-portfolio-stale><AlertTriangle size={15} /><span>Missions refresh failed: {load.loadError.replace(/[.\s]*$/, '.')} The portfolio may be out of date.</span><button type="button" className="btn sm" onClick={load.retry}>Retry</button></div>}
+      {load.state === 'loading' || load.state === 'error' || (load.state === 'stale' && rows.length === 0) ? null : rows.length === 0 ? (
+        filtered
+          ? <EmptyState icon={Briefcase} title="No missions match" body="Clear a filter or start a new mission." action={<button className="btn" onClick={() => { setQ(''); setStatus('all'); setPrio('all'); }}>Clear filters</button>} />
+          : missions.length === 0
+            ? <EmptyState icon={Briefcase} title="No missions yet" body="Start a mission to see it here with its owner, priority and next decision." action={<button className="btn" onClick={() => openDialog('mission-create')}><Plus size={16} />Start new</button>} />
+            : <EmptyState icon={Briefcase} title="No active missions" body="Every mission is archived; the portfolio lists only the ones that are not." />
+      ) : (
         <div className="table-wrap ov-fill ov-table-wrap" ref={tableRef}>
           <table className="table oa-table">
             <thead><tr>{th('id', 'ID')}{th('title', 'Mission')}{th('status', 'Status')}{th('owner', 'Owner')}{th('priority', 'Priority')}<th>Lead &amp; agents</th><th>Next decision</th>{th('progress', 'Verified progress')}{th('due', 'Due')}<th /></tr></thead>
@@ -266,7 +277,7 @@ function Portfolio() {
         </div>
       )}
       <div className="ov-pager dim">
-        <span>{rows.length} missions</span>
+        {load.state !== 'loading' && load.state !== 'error' && <span>{rows.length} missions</span>}
         <span className="spacer" />
         {pages > 1 && <>
           <span className="tnum">{pg * per + 1}–{Math.min(rows.length, pg * per + per)} of {rows.length}</span>
