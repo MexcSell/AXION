@@ -323,6 +323,10 @@ function JobDetail({ j }: { j: Job }) {
 
 /* ================================================================== Profile */
 const DOC_ICON: Record<ProfileDoc['kind'], typeof FileText> = { pdf: FileText, doc: FileText, txt: FileText, image: ImageIcon, file: FileIcon };
+/** the file types the picker accepts; drops are filtered by the same list */
+const DOC_ACCEPT = '.pdf,.doc,.docx,.odt,.rtf,.txt,.md,image/*';
+const accepts = (f: File) => DOC_ACCEPT.split(',').some((a) => a.startsWith('.') ? f.name.toLowerCase().endsWith(a)
+  : a.endsWith('/*') ? f.type.startsWith(a.slice(0, -1)) : f.type === a);
 export function ProfileTab() {
   const profile = useJobs((s) => s.profile);
   const { setProfile, addDocs, removeDoc } = useJobs();
@@ -332,7 +336,12 @@ export function ProfileTab() {
   const pick = useRef<HTMLInputElement>(null);
   const dirty = headline !== profile.headline || text !== profile.text;
   const add = (list: FileList | File[]) => {
-    const docs = Array.from(list).map((f): ProfileDoc => ({ id: 'd' + newKey(), name: f.name, size: f.size, addedAt: Date.now(),
+    const all = Array.from(list);
+    const ok = all.filter(accepts);
+    const skipped = all.filter((f) => !accepts(f));
+    if (skipped.length) toast({ tone: 'info', title: `${skipped.length} file${skipped.length > 1 ? 's' : ''} skipped`, body: `Not a supported document type: ${skipped.map((f) => f.name).join(', ')}.` });
+    if (!ok.length) return;
+    const docs = ok.map((f): ProfileDoc => ({ id: 'd' + newKey(), name: f.name, size: f.size, addedAt: Date.now(),
       kind: f.type === 'application/pdf' || /\.pdf$/i.test(f.name) ? 'pdf' : f.type.startsWith('image/') ? 'image' : /\.(docx?|odt|rtf)$/i.test(f.name) ? 'doc' : f.type.startsWith('text/') ? 'txt' : 'file' }));
     addDocs(docs);
     toast({ tone: 'success', title: `${docs.length} document${docs.length > 1 ? 's' : ''} added`, body: 'Agents attach the most relevant one to each bid.' });
@@ -356,7 +365,7 @@ export function ProfileTab() {
           onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); pick.current?.click(); } }} role="button" tabIndex={0} aria-label="Add documents">
           <Upload size={20} className="info" /><span>Drop a resume, portfolio, certificates or images</span>
         </div>
-        <input ref={pick} type="file" multiple hidden accept=".pdf,.doc,.docx,.odt,.rtf,.txt,.md,image/*" onChange={(e) => { if (e.target.files) add(e.target.files); e.target.value = ''; }} />
+        <input ref={pick} type="file" multiple hidden accept={DOC_ACCEPT} onChange={(e) => { if (e.target.files) add(e.target.files); e.target.value = ''; }} />
         <div className="col" style={{ gap: 6, marginTop: 10 }}>
           <AnimatePresence initial={false}>
             {profile.docs.map((d) => { const I = DOC_ICON[d.kind]; return (
