@@ -122,7 +122,19 @@ export function OverviewTab({ m, onSelectAgent }: { m: Mission; onSelectAgent: (
 }
 
 export function ResultsTab({ m }: { m: Mission }) {
+  // the results come from the same missions data: after a failed refresh "No output recorded" is not stated as fact
+  const staleError = useData((s) => (s.loaded ? s.loadError : ''));
   if (m.evolve) return <EvolveReport evolve={m.evolve} view="results" origin={m.origin} idea={m.idea} revertOf={m.revertOf} owner={m.owner} />;
+  if (staleError) {
+    const retry = () => void loadSnapshot().catch(() => undefined);
+    return (
+      <div className="row part-stale" role="status" data-results-stale="" style={{ gap: 8 }}>
+        <AlertTriangle size={14} className="warn" aria-hidden />
+        <span style={{ flex: 1, minWidth: 0 }}>Results may be out of date: the last refresh failed.</span>
+        <button type="button" className="btn sm" onClick={retry}>Retry</button>
+      </div>
+    );
+  }
   return <EmptyState icon={Package} title="No mission results" body={`No output has been recorded for ${m.id}.`} />;
 }
 
