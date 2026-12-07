@@ -24,6 +24,7 @@ import { useMe } from '@/store/auth';
 import { toast, openDialog } from '@/store/ui';
 import { ChannelChat } from '@/features/chat/ChannelChat';
 import { agoFromTs, cx } from '@/lib/format';
+import { newKey } from '@/api/client';
 import '@/theme/pages/job-search.css';
 
 /*
@@ -331,7 +332,7 @@ export function ProfileTab() {
   const pick = useRef<HTMLInputElement>(null);
   const dirty = headline !== profile.headline || text !== profile.text;
   const add = (list: FileList | File[]) => {
-    const docs = Array.from(list).map((f): ProfileDoc => ({ id: 'd' + Date.now().toString(36) + f.name.length, name: f.name, size: f.size, addedAt: Date.now(),
+    const docs = Array.from(list).map((f): ProfileDoc => ({ id: 'd' + newKey(), name: f.name, size: f.size, addedAt: Date.now(),
       kind: f.type === 'application/pdf' || /\.pdf$/i.test(f.name) ? 'pdf' : f.type.startsWith('image/') ? 'image' : /\.(docx?|odt|rtf)$/i.test(f.name) ? 'doc' : f.type.startsWith('text/') ? 'txt' : 'file' }));
     addDocs(docs);
     toast({ tone: 'success', title: `${docs.length} document${docs.length > 1 ? 's' : ''} added`, body: 'Agents attach the most relevant one to each bid.' });
