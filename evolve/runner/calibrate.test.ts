@@ -12,7 +12,7 @@ import {
 } from './calibrate.ts';
 import { EVOLVE_SEQUENTIAL, EVOLVE_SEQUENTIAL_PASS3, evolveBarText } from '../../shared/contracts/src/evolve-loop.ts';
 
-// S13-R5: the committed file is B13's (the current set's base, read from tasks.json, never typed); its rates are the 8-run calibration.
+// S13-R5, S14-R6: the committed file is B13's (v4's base, read from tasks-v4.json, never typed); its rates are v4's 8-run calibration.
 type TaskSet = { version: number; benchBase: string; tasks: { split: string }[] };
 const readSet = (name: string): TaskSet => JSON.parse(readFileSync(new URL(`../bench/${name}`, import.meta.url), 'utf8')) as TaskSet;
 const GOOD = {
