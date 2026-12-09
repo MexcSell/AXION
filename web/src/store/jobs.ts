@@ -122,7 +122,12 @@ export const useJobs = create<JobsState>()(persist((set, get) => ({
     try { domain = new URL(url).hostname.replace(/^www\./, ''); } catch { return { ok: false, error: 'Enter a valid site address, e.g. https://remoteok.com' }; }
     if (!/\.[a-z]{2,}$/i.test(domain)) return { ok: false, error: 'Enter a valid site address, e.g. https://remoteok.com' };
     if (get().sites.some((s) => s.domain === domain)) return { ok: false, error: `${domain} is already being searched` };
-    const site: JobSite = { id: 's-' + domain.replace(/[^a-z0-9]+/gi, '-'), url, domain, name: domain.split('.')[0].replace(/^\w/, (c) => c.toUpperCase()), agentId: agentForDomain(domain), state: 'scanning', addedAt: Date.now(), found: 0, lastRunAt: Date.now(), page: 1 };
+    // domains that differ only in punctuation (my-jobs.com, my.jobs.com) map to the same base: suffix it until no listed site has it
+    const base = 's-' + domain.replace(/[^a-z0-9]+/gi, '-');
+    const taken = new Set(get().sites.map((s) => s.id));
+    let id = base;
+    for (let n = 2; taken.has(id); n++) id = `${base}-${n}`;
+    const site: JobSite = { id, url, domain, name: domain.split('.')[0].replace(/^\w/, (c) => c.toUpperCase()), agentId: agentForDomain(domain), state: 'scanning', addedAt: Date.now(), found: 0, lastRunAt: Date.now(), page: 1 };
     set((s) => ({ sites: [...s.sites, site], steps: [...s.steps, { at: Date.now(), siteId: site.id, kind: 'open' as const, text: `Opened ${domain} in a managed browser (read-only grant)` }].slice(-120) }));
     return { ok: true, site };
   },
