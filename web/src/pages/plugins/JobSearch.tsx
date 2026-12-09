@@ -373,7 +373,9 @@ export function ProfileTab() {
     if (!r) return;
     const target = (next && removeBtns.current.get(next.id)) || drop.current;
     target?.focus();
-    toast({ tone: 'info', title: `Removed ${r.doc.name}`, action: { label: 'Undo', run: () => restoreDoc(r.doc, r.index) } });
+    toast({ tone: 'info', title: `Removed ${r.doc.name}`, action: { label: 'Undo', run: () => {
+      if (!restoreDoc(r.doc, r.index)) toast({ tone: 'info', title: `${r.doc.name} is already listed`, body: 'It is already in your documents.' });
+    } } });
   };
   const [headline, setHeadline] = useState(profile.headline);
   const [text, setText] = useState(profile.text);
