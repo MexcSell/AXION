@@ -265,9 +265,11 @@ export function JobsTab() {
   const [site, setSite] = useState('all');
   const [q, setQ] = useState('');
   const [sel, setSel] = useState<string | null>(null);
-  // match the query inside one field (title, company or a single skill), never across their joined text
-  const list = useMemo(() => jobs.filter((j) => (f === 'all' || j.status === f) && (site === 'all' || j.siteId === site) && (!q || [j.title, j.company, ...j.skills].some((t) => t.toLowerCase().includes(q.toLowerCase()))))
-    .sort((a, b) => (b.bidAt ?? b.foundAt) - (a.bidAt ?? a.foundAt)), [jobs, f, site, q]);
+  // match the query inside one field (title, company or a single skill), never across their joined text;
+  // the trimmed query is used, so outer spaces don't hide matches and a spaces-only query filters nothing
+  const query = q.trim().toLowerCase();
+  const list = useMemo(() => jobs.filter((j) => (f === 'all' || j.status === f) && (site === 'all' || j.siteId === site) && (!query || [j.title, j.company, ...j.skills].some((t) => t.toLowerCase().includes(query))))
+    .sort((a, b) => (b.bidAt ?? b.foundAt) - (a.bidAt ?? a.foundAt)), [jobs, f, site, query]);
   const cur = list.find((j) => j.id === sel) ?? list[0];
   // counts follow the chosen site, so each button's count matches the rows it would show
   const siteJobs = useMemo(() => site === 'all' ? jobs : jobs.filter((j) => j.siteId === site), [jobs, site]);
