@@ -330,9 +330,17 @@ const accepts = (f: File) => DOC_ACCEPT.split(',').some((a) => a.startsWith('.')
 export function ProfileTab() {
   const profile = useJobs((s) => s.profile);
   const { setProfile, addDocs, removeDoc, restoreDoc } = useJobs();
+  const removeBtns = useRef(new Map<string, HTMLButtonElement>());
+  const drop = useRef<HTMLDivElement>(null);
   const remove = (id: string) => {
+    // the clicked button unmounts: keep focus on the list (next Remove, else previous, else the drop zone)
+    const docs = useJobs.getState().profile.docs;
+    const i = docs.findIndex((d) => d.id === id);
+    const next = i < 0 ? undefined : (docs[i + 1] ?? docs[i - 1]);
     const r = removeDoc(id);
     if (!r) return;
+    const target = (next && removeBtns.current.get(next.id)) || drop.current;
+    target?.focus();
     toast({ tone: 'info', title: `Removed ${r.doc.name}`, action: { label: 'Undo', run: () => restoreDoc(r.doc, r.index) } });
   };
   const [headline, setHeadline] = useState(profile.headline);
@@ -365,7 +373,7 @@ export function ProfileTab() {
         </div>
       </Panel>
       <Panel icon={FileText} title="Documents" help="jobs.docs" actions={<button className="btn sm" onClick={() => pick.current?.click()}><Upload size={13} />Add documents</button>}>
-        <div className={cx('js-drop', over && 'over')} onDragOver={(e) => { e.preventDefault(); setOver(true); }} onDragLeave={() => setOver(false)}
+        <div ref={drop} className={cx('js-drop', over && 'over')} onDragOver={(e) => { e.preventDefault(); setOver(true); }} onDragLeave={() => setOver(false)}
           onDrop={(e) => { e.preventDefault(); setOver(false); if (e.dataTransfer.files.length) add(e.dataTransfer.files); }} onClick={() => pick.current?.click()}
           onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); pick.current?.click(); } }} role="button" tabIndex={0} aria-label="Add documents">
           <Upload size={20} className="info" /><span>Drop a resume, portfolio, certificates or images</span>
@@ -376,7 +384,8 @@ export function ProfileTab() {
             {profile.docs.map((d) => { const I = DOC_ICON[d.kind]; return (
               <motion.div key={d.id} layout className="js-doc" initial={{ opacity: 0, x: -8 }} animate={{ opacity: 1, x: 0 }} exit={{ opacity: 0, x: 10 }}>
                 <span className="js-doc-ico"><I size={16} /></span><div className="grow" style={{ minWidth: 0 }}><b className="ellipsis">{d.name}</b><div className="dim" style={{ fontSize: 11.5 }}>{d.kind.toUpperCase()} · {Math.max(1, Math.round(d.size / 1024))} KB · added {agoFromTs(d.addedAt)}</div></div>
-                <IconButton size="xs" icon={Trash2} label={`Remove ${d.name}`} onClick={() => remove(d.id)} />
+                <IconButton size="xs" icon={Trash2} label={`Remove ${d.name}`} onClick={() => remove(d.id)}
+                  ref={(el) => { if (el) removeBtns.current.set(d.id, el); else removeBtns.current.delete(d.id); }} />
               </motion.div>
             ); })}
           </AnimatePresence>
