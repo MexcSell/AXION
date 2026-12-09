@@ -193,7 +193,11 @@ export const useJobs = create<JobsState>()(persist((set, get) => ({
     }
     const r = seeded(siteId + mine.length + ':' + Math.floor(now / 4000))();
     if (r < .55) {
-      const job = makeJob(site, mine.length + 100, now);
+      // only the newest 200 jobs are saved, so a site's job count can drop after a reload: add 1 until no listed job has the id (M-345)
+      const taken = new Set(st.jobs.map((j) => j.id));
+      let n = mine.length + 100;
+      while (taken.has(`${siteId}-j${n}`)) n++;
+      const job = makeJob(site, n, now);
       const good = job.match >= 75;
       set((s) => ({
         jobs: [{ ...job, status: good ? 'drafting' : 'found' }, ...s.jobs],
