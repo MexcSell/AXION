@@ -40,6 +40,9 @@ const STATUS: Record<JobStatus, { label: string; hue: number; icon: typeof Send 
 };
 const STEP_ICON: Record<InvestigationStep['kind'], typeof Eye> = { open: Globe, read: Eye, match: Target, draft: PenLine, bid: Send, result: Trophy, learn: BookOpen };
 const ICONS = [Radar, Briefcase, UserRound];
+/** the statuses a sent bid can have: the "Bids sent" tile counts them, and ?status=sent lists them */
+const SENT: JobStatus[] = ['bid', 'won', 'lost'];
+type JobFilter = 'all' | 'sent' | JobStatus;
 
 /** Simulation driver: every scanning site advances while the plug-in is open. */
 function useInvestigation() {
@@ -56,13 +59,13 @@ export default function JobSearchPage() {
   const jobs = useJobs((s) => s.jobs);
   const sites = useJobs((s) => s.sites);
   useInvestigation();
-  const bids = jobs.filter((j) => ['bid', 'won', 'lost'].includes(j.status));
+  const bids = jobs.filter((j) => SENT.includes(j.status));
   const won = jobs.filter((j) => j.status === 'won').length;
   const decided = jobs.filter((j) => j.status === 'won' || j.status === 'lost').length;
   // a tile opens Jobs filtered to its status (one URL update, so ?tab and ?status don't overwrite each other);
   // the tiles count over every job, so a leftover site filter (?jobsite=) or search (?jobq=) is cleared in the same update
   const [, setSp] = useSearchParams();
-  const openJobs = (status: 'all' | JobStatus) => setSp((p) => {
+  const openJobs = (status: JobFilter) => setSp((p) => {
     const n = new URLSearchParams(p); n.set('tab', slug('Jobs'));
     if (status === 'all') n.delete('status'); else n.set('status', status);
     n.delete('jobsite'); n.delete('jobq');
@@ -75,7 +78,7 @@ export default function JobSearchPage() {
         kpis={[
           { key: 'sites', icon: Globe, value: sites.length, label: 'Job sites', hint: `${sites.filter((s) => s.state === 'scanning').length} being investigated`, color: '#22d3ee', help: 'jobs.sites', onClick: () => setTab('Investigate') },
           { key: 'found', icon: Eye, value: jobs.length, label: 'Jobs researched', hint: `${jobs.filter((j) => j.status === 'found').length} waiting for a decision`, color: '#3b82f6', help: 'jobs.jobs', onClick: () => openJobs('all') },
-          { key: 'bids', icon: Send, value: bids.length, label: 'Bids sent', hint: `${jobs.filter((j) => j.status === 'drafting').length} drafting now`, color: '#a78bfa', help: 'jobs.bid', onClick: () => openJobs('bid') },
+          { key: 'bids', icon: Send, value: bids.length, label: 'Bids sent', hint: `${jobs.filter((j) => j.status === 'drafting').length} drafting now`, color: '#a78bfa', help: 'jobs.bid', onClick: () => openJobs('sent') },
           { key: 'won', icon: Trophy, value: won, label: 'Won', hint: decided ? `${Math.round((won / decided) * 100)}% of decided bids` : 'no answers yet', color: '#2ee98a', help: 'jobs.jobs', onClick: () => openJobs('won') },
         ]}
         tabs={{ tabs, value: tab, onChange: setTab, icons: ICONS, ariaLabel: 'Job Search views', counts: { Jobs: jobs.length } }}
@@ -291,11 +294,12 @@ function AgentsPane({ site }: { site: JobSite }) {
 export function JobsTab() {
   const jobs = useJobs((s) => s.jobs);
   const sites = useJobs((s) => s.sites);
-  // the status filter lives in ?status= (like Investigate's ?site=): it survives a reload and can be shared; an unknown value is All
+  // the status filter lives in ?status= (like Investigate's ?site=): it survives a reload and can be shared; an unknown value is All.
+  // 'sent' matches every sent bid (bid, won, lost), the same jobs the "Bids sent" tile counts
   const [sp, setSp] = useSearchParams();
   const rawStatus = sp.get('status');
-  const f: 'all' | JobStatus = (Object.keys(STATUS) as JobStatus[]).find((s) => s === rawStatus) ?? 'all';
-  const setF = (v: 'all' | JobStatus) => setSp((p) => { const n = new URLSearchParams(p); if (v === 'all') n.delete('status'); else n.set('status', v); return n; }, { replace: true });
+  const f: JobFilter = rawStatus === 'sent' ? 'sent' : (Object.keys(STATUS) as JobStatus[]).find((s) => s === rawStatus) ?? 'all';
+  const setF = (v: JobFilter) => setSp((p) => { const n = new URLSearchParams(p); if (v === 'all') n.delete('status'); else n.set('status', v); return n; }, { replace: true });
   // the site filter lives in ?jobsite= (not ?site=, which is Investigate's selection); an unknown or removed site is All sites
   const rawSite = sp.get('jobsite');
   const site = (rawSite && sites.some((s) => s.id === rawSite)) ? rawSite : 'all';
@@ -316,7 +320,7 @@ export function JobsTab() {
   // match the query inside one field (title, company or a single skill), never across their joined text;
   // the trimmed query is used, so outer spaces don't hide matches and a spaces-only query filters nothing
   const query = q.trim().toLowerCase();
-  const list = useMemo(() => jobs.filter((j) => (f === 'all' || j.status === f) && (site === 'all' || j.siteId === site) && (!query || [j.title, j.company, ...j.skills].some((t) => t.toLowerCase().includes(query))))
+  const list = useMemo(() => jobs.filter((j) => (f === 'all' || (f === 'sent' ? SENT.includes(j.status) : j.status === f)) && (site === 'all' || j.siteId === site) && (!query || [j.title, j.company, ...j.skills].some((t) => t.toLowerCase().includes(query))))
     .sort((a, b) => (b.bidAt ?? b.foundAt) - (a.bidAt ?? a.foundAt)), [jobs, f, site, query]);
   const cur = list.find((j) => j.id === sel) ?? list[0];
   // counts follow the chosen site and the search text, so each button's count matches the rows it would show
@@ -345,7 +349,7 @@ export function JobsTab() {
     <div className="js-jobs">
       <div className="js-jobs-l">
         <div className="row wrap" style={{ gap: 8, marginBottom: 10 }}>
-          <Segmented ariaLabel="Bid status" size="sm" value={f} onChange={setF} options={[{ key: 'all', label: `All ${siteJobs.length}` }, ...(['bid', 'won', 'lost', 'drafting', 'found', 'skipped'] as JobStatus[]).map((s) => ({ key: s, label: `${STATUS[s].label} ${count(s)}` }))]} />
+          <Segmented ariaLabel="Bid status" size="sm" value={f} onChange={setF} options={[{ key: 'all', label: `All ${siteJobs.length}` }, { key: 'sent', label: `Sent ${siteJobs.filter((j) => SENT.includes(j.status)).length}`, title: 'Every sent bid: Bid sent, Won and Not selected' }, ...(['bid', 'won', 'lost', 'drafting', 'found', 'skipped'] as JobStatus[]).map((s) => ({ key: s, label: `${STATUS[s].label} ${count(s)}` }))]} />
           <select className="select" style={{ width: 150 }} value={site} onChange={(e) => setSite(e.target.value)} aria-label="Filter by site"><option value="all">All sites</option>{sites.map((s) => <option key={s.id} value={s.id}>{s.domain}</option>)}</select>
           <div className="input-wrap" style={{ width: 200 }}><Search size={14} /><input className="input" placeholder="Search jobs…" value={q} onChange={(e) => changeQ(e.target.value)} aria-label="Search jobs" /></div>
         </div>
