@@ -265,7 +265,8 @@ export function JobsTab() {
   const [site, setSite] = useState('all');
   const [q, setQ] = useState('');
   const [sel, setSel] = useState<string | null>(null);
-  const list = useMemo(() => jobs.filter((j) => (f === 'all' || j.status === f) && (site === 'all' || j.siteId === site) && (!q || (j.title + j.company + j.skills.join(' ')).toLowerCase().includes(q.toLowerCase())))
+  // match the query inside one field (title, company or a single skill), never across their joined text
+  const list = useMemo(() => jobs.filter((j) => (f === 'all' || j.status === f) && (site === 'all' || j.siteId === site) && (!q || [j.title, j.company, ...j.skills].some((t) => t.toLowerCase().includes(q.toLowerCase()))))
     .sort((a, b) => (b.bidAt ?? b.foundAt) - (a.bidAt ?? a.foundAt)), [jobs, f, site, q]);
   const cur = list.find((j) => j.id === sel) ?? list[0];
   const count = (s: JobStatus) => jobs.filter((j) => j.status === s).length;
