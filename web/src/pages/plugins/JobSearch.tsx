@@ -413,7 +413,7 @@ export function ProfileTab() {
         <div className="row" style={{ justifyContent: 'space-between', marginTop: 10 }}>
           <span className="dim" style={{ fontSize: 12 }}>{text.trim().split(/\s+/).filter(Boolean).length} words</span>
           <span className="row" style={{ gap: 6 }}><button className="btn ghost sm" disabled={!dirty} onClick={() => { setHeadline(profile.headline); setText(profile.text); }}>Undo</button>
-            <button className="btn primary sm" disabled={!dirty || !headline.trim()} onClick={() => { setProfile({ headline: headline.trim(), text }); toast({ tone: 'success', title: 'Profile saved', body: 'New bids use it from now on.' }); }}>Save profile</button></span>
+            <button className="btn primary sm" disabled={!dirty || !headline.trim()} onClick={() => { const h = headline.trim(); setProfile({ headline: h, text }); setHeadline(h); toast({ tone: 'success', title: 'Profile saved', body: 'New bids use it from now on.' }); }}>Save profile</button></span>
         </div>
       </Panel>
       <Panel icon={FileText} title="Documents" help="jobs.docs" actions={<button className="btn sm" onClick={() => pick.current?.click()}><Upload size={13} />Add documents</button>}>
