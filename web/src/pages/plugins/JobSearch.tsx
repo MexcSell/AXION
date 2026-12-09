@@ -59,11 +59,13 @@ export default function JobSearchPage() {
   const bids = jobs.filter((j) => ['bid', 'won', 'lost'].includes(j.status));
   const won = jobs.filter((j) => j.status === 'won').length;
   const decided = jobs.filter((j) => j.status === 'won' || j.status === 'lost').length;
-  // a tile opens Jobs filtered to its status (one URL update, so ?tab and ?status don't overwrite each other)
+  // a tile opens Jobs filtered to its status (one URL update, so ?tab and ?status don't overwrite each other);
+  // the tiles count over every job, so a leftover site filter (?jobsite=) or search (?jobq=) is cleared in the same update
   const [, setSp] = useSearchParams();
   const openJobs = (status: 'all' | JobStatus) => setSp((p) => {
     const n = new URLSearchParams(p); n.set('tab', slug('Jobs'));
     if (status === 'all') n.delete('status'); else n.set('status', status);
+    n.delete('jobsite'); n.delete('jobq');
     return n;
   });
   return (
@@ -93,8 +95,9 @@ function Investigate() {
   const [sp, setSp] = useSearchParams();
   const sel = sites.find((s) => s.id === sp.get('site')) ?? sites[0];
   const setSel = (id: string) => setSp((p) => { const n = new URLSearchParams(p); n.set('site', id); return n; }, { replace: true });
-  // "View N jobs" opens the Jobs tab filtered to this site (?jobsite=, apart from Investigate's ?site=), in one URL update
-  const viewJobs = (id: string) => setSp((p) => { const n = new URLSearchParams(p); n.set('tab', slug('Jobs')); n.set('jobsite', id); n.delete('status'); return n; });
+  // "View N jobs" opens the Jobs tab filtered to this site (?jobsite=, apart from Investigate's ?site=), in one URL update;
+  // N counts every job of the site, so a leftover status (?status=) or search (?jobq=) is cleared too
+  const viewJobs = (id: string) => setSp((p) => { const n = new URLSearchParams(p); n.set('tab', slug('Jobs')); n.set('jobsite', id); n.delete('status'); n.delete('jobq'); return n; });
   const [leftW, setLeftW, resetLeft] = usePaneWidth('jobs.sites', 270);
   const [rightW, setRightW, resetRight] = usePaneWidth('jobs.agents', 380);
   return (
