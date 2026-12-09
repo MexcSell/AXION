@@ -316,8 +316,8 @@ export function JobsTab() {
   const list = useMemo(() => jobs.filter((j) => (f === 'all' || j.status === f) && (site === 'all' || j.siteId === site) && (!query || [j.title, j.company, ...j.skills].some((t) => t.toLowerCase().includes(query))))
     .sort((a, b) => (b.bidAt ?? b.foundAt) - (a.bidAt ?? a.foundAt)), [jobs, f, site, query]);
   const cur = list.find((j) => j.id === sel) ?? list[0];
-  // counts follow the chosen site, so each button's count matches the rows it would show
-  const siteJobs = useMemo(() => site === 'all' ? jobs : jobs.filter((j) => j.siteId === site), [jobs, site]);
+  // counts follow the chosen site and the search text, so each button's count matches the rows it would show
+  const siteJobs = useMemo(() => jobs.filter((j) => (site === 'all' || j.siteId === site) && (!query || [j.title, j.company, ...j.skills].some((t) => t.toLowerCase().includes(query)))), [jobs, site, query]);
   const count = (s: JobStatus) => siteJobs.filter((j) => j.status === s).length;
   const rowEls = useRef(new Map<string, HTMLDivElement>());
   const listEl = useRef<HTMLDivElement>(null);
