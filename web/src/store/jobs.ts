@@ -87,11 +87,17 @@ interface JobsState {
   profile: JobProfile;
   steps: InvestigationStep[];
   addSite: (url: string) => { ok: true; site: JobSite } | { ok: false; error: string };
-  removeSite: (id: string) => void;
+  /** removes a site and its jobs; returns them and the site's old index so they can be restored (Undo), or null if it was not there */
+  removeSite: (id: string) => { site: JobSite; index: number; jobs: Job[] } | null;
+  /** puts a removed site back at its old index with its jobs; no-op (returns false) if that site or domain is already listed */
+  restoreSite: (site: JobSite, index: number, jobs: Job[]) => boolean;
   setSiteState: (id: string, state: SiteState) => void;
   setProfile: (p: Partial<JobProfile>) => void;
   addDocs: (docs: ProfileDoc[]) => void;
-  removeDoc: (id: string) => void;
+  /** removes a document; returns it and its old index so it can be restored (Undo), or null if it was not there */
+  removeDoc: (id: string) => { doc: ProfileDoc; index: number } | null;
+  /** puts a removed document back at its old index; no-op (returns false) if a doc with that id, or the same name and size, is already listed */
+  restoreDoc: (doc: ProfileDoc, index: number) => boolean;
   setJobStatus: (id: string, status: JobStatus) => void;
   /** one simulation tick for a scanning site: read a page, find a job, draft or bid */
   tick: (siteId: string) => void;
@@ -116,15 +122,58 @@ export const useJobs = create<JobsState>()(persist((set, get) => ({
     try { domain = new URL(url).hostname.replace(/^www\./, ''); } catch { return { ok: false, error: 'Enter a valid site address, e.g. https://remoteok.com' }; }
     if (!/\.[a-z]{2,}$/i.test(domain)) return { ok: false, error: 'Enter a valid site address, e.g. https://remoteok.com' };
     if (get().sites.some((s) => s.domain === domain)) return { ok: false, error: `${domain} is already being searched` };
-    const site: JobSite = { id: 's-' + domain.replace(/[^a-z0-9]+/gi, '-'), url, domain, name: domain.split('.')[0].replace(/^\w/, (c) => c.toUpperCase()), agentId: agentForDomain(domain), state: 'scanning', addedAt: Date.now(), found: 0, lastRunAt: Date.now(), page: 1 };
+    // domains that differ only in punctuation (my-jobs.com, my.jobs.com) map to the same base: suffix it until no listed site has it
+    const base = 's-' + domain.replace(/[^a-z0-9]+/gi, '-');
+    const taken = new Set(get().sites.map((s) => s.id));
+    let id = base;
+    for (let n = 2; taken.has(id); n++) id = `${base}-${n}`;
+    const site: JobSite = { id, url, domain, name: domain.split('.')[0].replace(/^\w/, (c) => c.toUpperCase()), agentId: agentForDomain(domain), state: 'scanning', addedAt: Date.now(), found: 0, lastRunAt: Date.now(), page: 1 };
     set((s) => ({ sites: [...s.sites, site], steps: [...s.steps, { at: Date.now(), siteId: site.id, kind: 'open' as const, text: `Opened ${domain} in a managed browser (read-only grant)` }].slice(-120) }));
     return { ok: true, site };
   },
-  removeSite: (id) => set((s) => ({ sites: s.sites.filter((x) => x.id !== id), jobs: s.jobs.filter((j) => j.siteId !== id) })),
+  removeSite: (id) => {
+    const index = get().sites.findIndex((x) => x.id === id);
+    if (index < 0) return null;
+    const site = get().sites[index];
+    const jobs = get().jobs.filter((j) => j.siteId === id);
+    set((s) => ({ sites: s.sites.filter((x) => x.id !== id), jobs: s.jobs.filter((j) => j.siteId !== id) }));
+    return { site, index, jobs };
+  },
+  restoreSite: (site, index, jobs) => {
+    let restored = false;
+    set((s) => {
+      // the same site may have been added again since it was removed: don't list it twice
+      if (s.sites.some((x) => x.id === site.id || x.domain === site.domain)) return {};
+      const sites = [...s.sites];
+      sites.splice(Math.max(0, Math.min(index, sites.length)), 0, site);
+      const have = new Set(s.jobs.map((j) => j.id));
+      restored = true;
+      return { sites, jobs: [...s.jobs, ...jobs.filter((j) => j.siteId === site.id && !have.has(j.id))] };
+    });
+    return restored;
+  },
   setSiteState: (id, state) => set((s) => ({ sites: s.sites.map((x) => (x.id === id ? { ...x, state, lastRunAt: Date.now() } : x)) })),
   setProfile: (p) => set((s) => ({ profile: { ...s.profile, ...p, updatedAt: Date.now() } })),
   addDocs: (docs) => set((s) => ({ profile: { ...s.profile, docs: [...s.profile.docs, ...docs], updatedAt: Date.now() } })),
-  removeDoc: (id) => set((s) => ({ profile: { ...s.profile, docs: s.profile.docs.filter((d) => d.id !== id), updatedAt: Date.now() } })),
+  removeDoc: (id) => {
+    const index = get().profile.docs.findIndex((d) => d.id === id);
+    if (index < 0) return null;
+    const doc = get().profile.docs[index];
+    set((s) => ({ profile: { ...s.profile, docs: s.profile.docs.filter((d) => d.id !== id), updatedAt: Date.now() } }));
+    return { doc, index };
+  },
+  restoreDoc: (doc, index) => {
+    let restored = false;
+    set((s) => {
+      // the same file may have been added again since it was removed (new id): don't list it twice (M-342)
+      if (s.profile.docs.some((d) => d.id === doc.id || (d.name === doc.name && d.size === doc.size))) return {};
+      const docs = [...s.profile.docs];
+      docs.splice(Math.max(0, Math.min(index, docs.length)), 0, doc);
+      restored = true;
+      return { profile: { ...s.profile, docs, updatedAt: Date.now() } };
+    });
+    return restored;
+  },
   setJobStatus: (id, status) => set((s) => ({ jobs: s.jobs.map((j) => (j.id === id ? { ...j, status, ...(status === 'bid' ? { bidAt: Date.now(), tailored: j.tailored ?? tailor(j, s.profile) } : {}), ...(status === 'won' || status === 'lost' ? { decidedAt: Date.now() } : {}) } : j)) })),
   tick: (siteId) => {
     const st = get();
@@ -144,7 +193,11 @@ export const useJobs = create<JobsState>()(persist((set, get) => ({
     }
     const r = seeded(siteId + mine.length + ':' + Math.floor(now / 4000))();
     if (r < .55) {
-      const job = makeJob(site, mine.length + 100, now);
+      // only the newest 200 jobs are saved, so a site's job count can drop after a reload: add 1 until no listed job has the id (M-345)
+      const taken = new Set(st.jobs.map((j) => j.id));
+      let n = mine.length + 100;
+      while (taken.has(`${siteId}-j${n}`)) n++;
+      const job = makeJob(site, n, now);
       const good = job.match >= 75;
       set((s) => ({
         jobs: [{ ...job, status: good ? 'drafting' : 'found' }, ...s.jobs],

@@ -51,7 +51,9 @@ export function useAgentsSection() {
   const body = <>
     {directory && loaded && !failed && stale && <div role="alert" data-agents-stale="">The agent list may be out of date: it could not be reloaded. <button className="btn sm" onClick={() => void loadAgents().catch(() => {})}>Retry</button></div>}
     {directory && (failed ? <span role="alert">The agent catalog could not be loaded. <button className="btn sm" onClick={() => void loadAgents().catch(() => {})}>Retry</button></span>
-      : !loaded ? <span role="status">Loading agents…</span> : !list.length ? (stale ? null : <EmptyState icon={Bot} title="No matching agents" />)
+      : !loaded ? <span role="status">Loading agents…</span> : !list.length ? (stale ? null : query || dept
+        ? <EmptyState icon={Search} title="No matching agents" body="No agent matches this search or department." action={<button type="button" className="btn" onClick={() => { setQuery(''); setDept(''); }}>Clear filters</button>} />
+        : <EmptyState icon={Bot} title="No agents yet" />)
       : view === 'hierarchy' ? <AgentHierarchy highlight={a => list.includes(a)} /> : view === 'list' ? <div className="table-wrap"><table className="table ag-table">
         <thead><tr><th>Agent</th><th>Department</th><th>Duty</th><th>Version</th><th>Reliability</th></tr></thead>
         <tbody>{list.map(a => <tr key={a.id}><td><Link to={`/agents/${a.id}`}>{a.name}</Link></td><td>{a.dept}</td><td>{a.duty}</td><td>{a.version}</td><td><ReliabilityChip agent={a} /></td></tr>)}</tbody>

@@ -1,6 +1,6 @@
 import { AnimatePresence, motion } from 'motion/react';
 import { LiveStatus } from '@/components/ui/LiveStatus';
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useId, useMemo, useRef, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import {
   Briefcase, Globe, Plus, Pause, Play, Trash2, Search, FileText, Image as ImageIcon, File as FileIcon, Upload, Send, Trophy, XCircle, Clock3, PenLine,
@@ -24,6 +24,7 @@ import { useMe } from '@/store/auth';
 import { toast, openDialog } from '@/store/ui';
 import { ChannelChat } from '@/features/chat/ChannelChat';
 import { agoFromTs, cx } from '@/lib/format';
+import { newKey } from '@/api/client';
 import '@/theme/pages/job-search.css';
 
 /*
@@ -100,9 +101,24 @@ function Investigate() {
 export function SitesPane({ sel, onSel }: { sel?: JobSite; onSel: (id: string) => void }) {
   const sites = useJobs((s) => s.sites);
   const jobs = useJobs((s) => s.jobs);
-  const { addSite, setSiteState, removeSite } = useJobs();
+  const { addSite, setSiteState, removeSite, restoreSite } = useJobs();
   const [url, setUrl] = useState('');
   const [err, setErr] = useState('');
+  const rowEls = useRef(new Map<string, HTMLDivElement>());
+  const urlInput = useRef<HTMLInputElement>(null);
+  const remove = (id: string) => {
+    // the clicked button unmounts with its row: keep focus in the pane (next row, else previous, else the URL input)
+    const list = useJobs.getState().sites;
+    const i = list.findIndex((x) => x.id === id);
+    const next = i < 0 ? undefined : (list[i + 1] ?? list[i - 1]);
+    const r = removeSite(id);
+    if (!r) return;
+    const target = (next && rowEls.current.get(next.id)) || urlInput.current;
+    target?.focus();
+    toast({ tone: 'info', title: `${r.site.domain} removed`, body: `Its ${r.jobs.length} job${r.jobs.length === 1 ? ' was' : 's were'} removed too.`, action: { label: 'Undo', run: () => {
+      if (!restoreSite(r.site, r.index, r.jobs)) toast({ tone: 'info', title: `${r.site.domain} is already listed`, body: 'It was added again since it was removed.' });
+    } } });
+  };
   const add = (e: React.FormEvent) => {
     e.preventDefault();
     const r = addSite(url);
@@ -114,7 +130,7 @@ export function SitesPane({ sel, onSel }: { sel?: JobSite; onSel: (id: string) =
     <div className="js-sites-in">
       <div className="js-pane-h"><Globe size={15} className="info" /><b>Job sites</b><HelpTrigger k="jobs.sites" /><span className="spacer" /><span className="dim tnum" style={{ fontSize: 12 }}>{sites.length}</span></div>
       <form className="js-add" onSubmit={add}>
-        <div className="input-wrap grow"><Plus size={14} /><input className="input" value={url} onChange={(e) => { setUrl(e.target.value); setErr(''); }} placeholder="Add a site URL…" aria-label="Job site URL" /></div>
+        <div className="input-wrap grow"><Plus size={14} /><input ref={urlInput} className="input" value={url} onChange={(e) => { setUrl(e.target.value); setErr(''); }} placeholder="Add a site URL…" aria-label="Job site URL" /></div>
         <IconButton size="sm" variant="active" icon={Search} label="Add site and start searching" type="submit" disabled={!url.trim()} />
       </form>
       <AnimatePresence>{err && <motion.div className="field-error" style={{ fontSize: 12 }} initial={{ opacity: 0, height: 0 }} animate={{ opacity: 1, height: 'auto' }} exit={{ opacity: 0, height: 0 }} role="alert">{err}</motion.div>}</AnimatePresence>
@@ -125,9 +141,9 @@ export function SitesPane({ sel, onSel }: { sel?: JobSite; onSel: (id: string) =
             const ag = AGENT_BY_ID[s.agentId];
             const on = s.id === sel?.id;
             return (
-              <motion.div key={s.id} layout role="option" aria-selected={on} tabIndex={0} className={cx('js-site', on && 'on', s.state)}
+              <motion.div key={s.id} ref={(el: HTMLDivElement | null) => { if (el) rowEls.current.set(s.id, el); else rowEls.current.delete(s.id); }} layout role="option" aria-selected={on} tabIndex={0} className={cx('js-site', on && 'on', s.state)}
                 initial={{ opacity: 0, x: -10 }} animate={{ opacity: 1, x: 0 }} exit={{ opacity: 0, x: -20 }} transition={{ delay: i * .03 }}
-                onClick={() => onSel(s.id)} onKeyDown={(e) => { if (e.key === 'Enter') onSel(s.id); }}>
+                onClick={() => onSel(s.id)} onKeyDown={(e) => { if (e.target !== e.currentTarget) return; if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); onSel(s.id); } }}>
                 {on && <motion.span layoutId="js-site-sel" className="js-site-sel" />}
                 <span className="js-fav" style={{ ['--h' as string]: (s.domain.charCodeAt(0) * 37) % 360 }}>{s.name[0]}</span>
                 <div className="grow" style={{ minWidth: 0 }}>
@@ -137,7 +153,7 @@ export function SitesPane({ sel, onSel }: { sel?: JobSite; onSel: (id: string) =
                 <span className={cx('js-state', s.state)} title={s.state}>{s.state === 'scanning' ? <Radar size={13} /> : s.state === 'paused' ? <Pause size={12} /> : <CircleDot size={12} />}</span>
                 <span className="js-site-act">
                   <IconButton size="xs" icon={s.state === 'scanning' ? Pause : Play} label={s.state === 'scanning' ? `Pause ${s.domain}` : `Start ${s.domain}`} onClick={(e) => { e.stopPropagation(); setSiteState(s.id, s.state === 'scanning' ? 'paused' : 'scanning'); }} />
-                  <IconButton size="xs" icon={Trash2} label={`Remove ${s.domain}`} onClick={(e) => { e.stopPropagation(); removeSite(s.id); toast({ tone: 'info', title: `${s.domain} removed`, body: 'Its jobs were removed too.' }); }} />
+                  <IconButton size="xs" icon={Trash2} label={`Remove ${s.domain}`} onClick={(e) => { e.stopPropagation(); remove(s.id); }} />
                 </span>
               </motion.div>
             );
@@ -249,23 +265,47 @@ export function JobsTab() {
   const [site, setSite] = useState('all');
   const [q, setQ] = useState('');
   const [sel, setSel] = useState<string | null>(null);
-  const list = useMemo(() => jobs.filter((j) => (f === 'all' || j.status === f) && (site === 'all' || j.siteId === site) && (!q || (j.title + j.company + j.skills.join(' ')).toLowerCase().includes(q.toLowerCase())))
-    .sort((a, b) => (b.bidAt ?? b.foundAt) - (a.bidAt ?? a.foundAt)), [jobs, f, site, q]);
+  // match the query inside one field (title, company or a single skill), never across their joined text;
+  // the trimmed query is used, so outer spaces don't hide matches and a spaces-only query filters nothing
+  const query = q.trim().toLowerCase();
+  const list = useMemo(() => jobs.filter((j) => (f === 'all' || j.status === f) && (site === 'all' || j.siteId === site) && (!query || [j.title, j.company, ...j.skills].some((t) => t.toLowerCase().includes(query))))
+    .sort((a, b) => (b.bidAt ?? b.foundAt) - (a.bidAt ?? a.foundAt)), [jobs, f, site, query]);
   const cur = list.find((j) => j.id === sel) ?? list[0];
-  const count = (s: JobStatus) => jobs.filter((j) => j.status === s).length;
+  // counts follow the chosen site, so each button's count matches the rows it would show
+  const siteJobs = useMemo(() => site === 'all' ? jobs : jobs.filter((j) => j.siteId === site), [jobs, site]);
+  const count = (s: JobStatus) => siteJobs.filter((j) => j.status === s).length;
+  const rowEls = useRef(new Map<string, HTMLDivElement>());
+  const listEl = useRef<HTMLDivElement>(null);
+  const skip = (j: Job) => {
+    // under a filter that hides skipped jobs the row (and the detail with the clicked button) goes away:
+    // select and focus the next row (else the previous, else the list); otherwise keep focus on this job's row
+    const i = list.findIndex((x) => x.id === j.id);
+    const stays = f === 'all' || f === 'skipped';
+    const next = stays ? j : i < 0 ? undefined : (list[i + 1] ?? list[i - 1]);
+    useJobs.getState().setJobStatus(j.id, 'skipped');
+    if (next) setSel(next.id);
+    const target = (next && rowEls.current.get(next.id)) || listEl.current;
+    target?.focus();
+    toast({ tone: 'info', title: `Skipped ${j.title}`, action: { label: 'Undo', run: () => {
+      // a stale toast must not reverse a later action (e.g. Bid now on the skipped job): restore only while still skipped
+      const now = useJobs.getState().jobs.find((x) => x.id === j.id);
+      if (now?.status === 'skipped') useJobs.getState().setJobStatus(j.id, 'found');
+      else toast({ tone: 'info', title: `${j.title} has changed`, body: 'It is no longer skipped, so Undo left it as it is.' });
+    } } });
+  };
   return (
     <div className="js-jobs">
       <div className="js-jobs-l">
         <div className="row wrap" style={{ gap: 8, marginBottom: 10 }}>
-          <Segmented ariaLabel="Bid status" size="sm" value={f} onChange={setF} options={[{ key: 'all', label: `All ${jobs.length}` }, ...(['bid', 'won', 'lost', 'drafting', 'found', 'skipped'] as JobStatus[]).map((s) => ({ key: s, label: `${STATUS[s].label} ${count(s)}` }))]} />
+          <Segmented ariaLabel="Bid status" size="sm" value={f} onChange={setF} options={[{ key: 'all', label: `All ${siteJobs.length}` }, ...(['bid', 'won', 'lost', 'drafting', 'found', 'skipped'] as JobStatus[]).map((s) => ({ key: s, label: `${STATUS[s].label} ${count(s)}` }))]} />
           <select className="select" style={{ width: 150 }} value={site} onChange={(e) => setSite(e.target.value)} aria-label="Filter by site"><option value="all">All sites</option>{sites.map((s) => <option key={s.id} value={s.id}>{s.domain}</option>)}</select>
           <div className="input-wrap" style={{ width: 200 }}><Search size={14} /><input className="input" placeholder="Search jobs…" value={q} onChange={(e) => setQ(e.target.value)} aria-label="Search jobs" /></div>
         </div>
-        <div className="js-job-rows" role="listbox" aria-label="Researched jobs">
+        <div ref={listEl} tabIndex={-1} className="js-job-rows" role="listbox" aria-label="Researched jobs">
           <AnimatePresence initial={false}>
             {list.map((j, i) => { const S = STATUS[j.status]; const s = sites.find((x) => x.id === j.siteId); return (
-              <motion.div key={j.id} layout role="option" aria-selected={cur?.id === j.id} tabIndex={0} className={cx('js-job-row', cur?.id === j.id && 'on')}
-                onClick={() => setSel(j.id)} onKeyDown={(e) => { if (e.key === 'Enter') setSel(j.id); }}
+              <motion.div key={j.id} ref={(el: HTMLDivElement | null) => { if (el) rowEls.current.set(j.id, el); else rowEls.current.delete(j.id); }} layout role="option" aria-selected={cur?.id === j.id} tabIndex={0} className={cx('js-job-row', cur?.id === j.id && 'on')}
+                onClick={() => setSel(j.id)} onKeyDown={(e) => { if (e.target !== e.currentTarget) return; if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); setSel(j.id); } }}
                 initial={{ opacity: 0, y: 6 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0 }} transition={{ delay: Math.min(i, 12) * .02 }}>
                 <span className="js-status" style={{ ['--h' as string]: S.hue }}><S.icon size={14} /></span>
                 <div className="grow" style={{ minWidth: 0 }}><b className="ellipsis">{j.title}</b><div className="dim ellipsis" style={{ fontSize: 11.5 }}>{j.company} · {s?.domain} · {j.rate}</div></div>
@@ -279,12 +319,12 @@ export function JobsTab() {
             : <EmptyState icon={Briefcase} title="No jobs here yet" body="Agents add jobs as they investigate your sites." />)}
         </div>
       </div>
-      <AnimatePresence mode="wait">{cur && <JobDetail key={cur.id} j={cur} />}</AnimatePresence>
+      <AnimatePresence mode="wait">{cur && <JobDetail key={cur.id} j={cur} onSkip={skip} />}</AnimatePresence>
     </div>
   );
 }
 
-function JobDetail({ j }: { j: Job }) {
+function JobDetail({ j, onSkip }: { j: Job; onSkip: (j: Job) => void }) {
   const S = STATUS[j.status];
   const site = useJobs((s) => s.sites.find((x) => x.id === j.siteId));
   const profile = useJobs((s) => s.profile);
@@ -313,7 +353,7 @@ function JobDetail({ j }: { j: Job }) {
       </div>
       <div className="row wrap" style={{ gap: 6, marginTop: 'auto', paddingTop: 10 }}>
         {(j.status === 'found' || j.status === 'skipped') && <button className="btn primary sm" onClick={() => { setStatus(j.id, 'bid'); toast({ tone: 'success', title: 'Bid sent (demo)', body: `${ag?.name} tailored your profile to “${j.title}”.` }); }}><Send size={13} />Bid now</button>}
-        {j.status === 'found' && <button className="btn sm" onClick={() => setStatus(j.id, 'skipped')}><SkipForward size={13} />Skip</button>}
+        {j.status === 'found' && <button className="btn sm" onClick={() => onSkip(j)}><SkipForward size={13} />Skip</button>}
         <button className="btn ghost sm" onClick={() => openDialog('mission-create', { text: `Prepare a stronger application for “${j.title}” at ${j.company} (${j.url}).` })}><Target size={13} />Make a mission</button>
       </div>
     </motion.aside>
@@ -322,16 +362,48 @@ function JobDetail({ j }: { j: Job }) {
 
 /* ================================================================== Profile */
 const DOC_ICON: Record<ProfileDoc['kind'], typeof FileText> = { pdf: FileText, doc: FileText, txt: FileText, image: ImageIcon, file: FileIcon };
-function ProfileTab() {
+/** the file types the picker accepts; drops are filtered by the same list */
+const DOC_ACCEPT = '.pdf,.doc,.docx,.odt,.rtf,.txt,.md,image/*';
+const accepts = (f: File) => DOC_ACCEPT.split(',').some((a) => a.startsWith('.') ? f.name.toLowerCase().endsWith(a)
+  : a.endsWith('/*') ? f.type.startsWith(a.slice(0, -1)) : f.type === a);
+export function ProfileTab() {
   const profile = useJobs((s) => s.profile);
-  const { setProfile, addDocs, removeDoc } = useJobs();
+  const { setProfile, addDocs, removeDoc, restoreDoc } = useJobs();
+  const removeBtns = useRef(new Map<string, HTMLButtonElement>());
+  const drop = useRef<HTMLDivElement>(null);
+  const remove = (id: string) => {
+    // the clicked button unmounts: keep focus on the list (next Remove, else previous, else the drop zone)
+    const docs = useJobs.getState().profile.docs;
+    const i = docs.findIndex((d) => d.id === id);
+    const next = i < 0 ? undefined : (docs[i + 1] ?? docs[i - 1]);
+    const r = removeDoc(id);
+    if (!r) return;
+    const target = (next && removeBtns.current.get(next.id)) || drop.current;
+    target?.focus();
+    toast({ tone: 'info', title: `Removed ${r.doc.name}`, action: { label: 'Undo', run: () => {
+      if (!restoreDoc(r.doc, r.index)) toast({ tone: 'info', title: `${r.doc.name} is already listed`, body: 'It is already in your documents.' });
+    } } });
+  };
   const [headline, setHeadline] = useState(profile.headline);
   const [text, setText] = useState(profile.text);
   const [over, setOver] = useState(false);
   const pick = useRef<HTMLInputElement>(null);
   const dirty = headline !== profile.headline || text !== profile.text;
-  const add = (list: FileList | File[]) => {
-    const docs = Array.from(list).map((f): ProfileDoc => ({ id: 'd' + Date.now().toString(36) + f.name.length, name: f.name, size: f.size, addedAt: Date.now(),
+  // with unsaved changes and a blank headline, say why Save profile is off
+  const headlineMissing = dirty && !headline.trim();
+  const headlineHintId = useId();
+  const add =(list: FileList | File[]) => {
+    const all = Array.from(list);
+    const accepted = all.filter(accepts);
+    const skipped = all.filter((f) => !accepts(f));
+    if (skipped.length) toast({ tone: 'info', title: `${skipped.length} file${skipped.length > 1 ? 's' : ''} skipped`, body: `Not a supported document type: ${skipped.map((f) => f.name).join(', ')}.` });
+    // a file whose name and size match a listed document (or an earlier file in this batch) is already added
+    const seen = new Set(useJobs.getState().profile.docs.map((d) => `${d.size}:${d.name}`));
+    const ok: File[] = [], dupes: File[] = [];
+    for (const f of accepted) { const k = `${f.size}:${f.name}`; if (seen.has(k)) dupes.push(f); else { seen.add(k); ok.push(f); } }
+    if (dupes.length) toast({ tone: 'info', title: `${dupes.length} file${dupes.length > 1 ? 's' : ''} already added`, body: `Already in your documents: ${dupes.map((f) => f.name).join(', ')}.` });
+    if (!ok.length) return;
+    const docs = ok.map((f): ProfileDoc => ({ id: 'd' + newKey(), name: f.name, size: f.size, addedAt: Date.now(),
       kind: f.type === 'application/pdf' || /\.pdf$/i.test(f.name) ? 'pdf' : f.type.startsWith('image/') ? 'image' : /\.(docx?|odt|rtf)$/i.test(f.name) ? 'doc' : f.type.startsWith('text/') ? 'txt' : 'file' }));
     addDocs(docs);
     toast({ tone: 'success', title: `${docs.length} document${docs.length > 1 ? 's' : ''} added`, body: 'Agents attach the most relevant one to each bid.' });
@@ -339,28 +411,32 @@ function ProfileTab() {
   return (
     <div className="js-profile">
       <Panel icon={UserRound} title="Profile used for bidding" help="jobs.profile" actions={<span className="dim" style={{ fontSize: 12 }}>updated {agoFromTs(profile.updatedAt)}</span>}>
-        <label className="field"><span className="field-label">Headline</span><input className="input" value={headline} onChange={(e) => setHeadline(e.target.value)} aria-label="Headline" /></label>
+        <label className="field"><span className="field-label">Headline</span><input className="input" value={headline} onChange={(e) => setHeadline(e.target.value)} aria-label="Headline"
+          aria-invalid={headlineMissing || undefined} aria-describedby={headlineMissing ? headlineHintId : undefined} />
+          {headlineMissing && <span id={headlineHintId} className="field-hint">Enter a headline to save</span>}</label>
         <label className="field" style={{ marginTop: 10 }}><span className="field-label">Other information</span>
           <textarea className="textarea" rows={9} value={text} onChange={(e) => setText(e.target.value)} placeholder="Experience, skills, availability, rates you accept, languages, anything the agents should know." aria-label="Other information" />
         </label>
         <div className="row" style={{ justifyContent: 'space-between', marginTop: 10 }}>
           <span className="dim" style={{ fontSize: 12 }}>{text.trim().split(/\s+/).filter(Boolean).length} words</span>
           <span className="row" style={{ gap: 6 }}><button className="btn ghost sm" disabled={!dirty} onClick={() => { setHeadline(profile.headline); setText(profile.text); }}>Undo</button>
-            <button className="btn primary sm" disabled={!dirty || !headline.trim()} onClick={() => { setProfile({ headline: headline.trim(), text }); toast({ tone: 'success', title: 'Profile saved', body: 'New bids use it from now on.' }); }}>Save profile</button></span>
+            <button className="btn primary sm" disabled={!dirty || !headline.trim()} onClick={() => { const h = headline.trim(); setProfile({ headline: h, text }); setHeadline(h); toast({ tone: 'success', title: 'Profile saved', body: 'New bids use it from now on.' }); }}>Save profile</button></span>
         </div>
       </Panel>
       <Panel icon={FileText} title="Documents" help="jobs.docs" actions={<button className="btn sm" onClick={() => pick.current?.click()}><Upload size={13} />Add documents</button>}>
-        <div className={cx('js-drop', over && 'over')} onDragOver={(e) => { e.preventDefault(); setOver(true); }} onDragLeave={() => setOver(false)}
-          onDrop={(e) => { e.preventDefault(); setOver(false); if (e.dataTransfer.files.length) add(e.dataTransfer.files); }} onClick={() => pick.current?.click()} role="button" tabIndex={0} aria-label="Add documents">
+        <div ref={drop} className={cx('js-drop', over && 'over')} onDragOver={(e) => { e.preventDefault(); setOver(true); }} onDragLeave={() => setOver(false)}
+          onDrop={(e) => { e.preventDefault(); setOver(false); if (e.dataTransfer.files.length) add(e.dataTransfer.files); }} onClick={() => pick.current?.click()}
+          onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); pick.current?.click(); } }} role="button" tabIndex={0} aria-label="Add documents">
           <Upload size={20} className="info" /><span>Drop a resume, portfolio, certificates or images</span>
         </div>
-        <input ref={pick} type="file" multiple hidden accept=".pdf,.doc,.docx,.odt,.rtf,.txt,.md,image/*" onChange={(e) => { if (e.target.files) add(e.target.files); e.target.value = ''; }} />
+        <input ref={pick} type="file" multiple hidden accept={DOC_ACCEPT} onChange={(e) => { if (e.target.files) add(e.target.files); e.target.value = ''; }} />
         <div className="col" style={{ gap: 6, marginTop: 10 }}>
           <AnimatePresence initial={false}>
             {profile.docs.map((d) => { const I = DOC_ICON[d.kind]; return (
               <motion.div key={d.id} layout className="js-doc" initial={{ opacity: 0, x: -8 }} animate={{ opacity: 1, x: 0 }} exit={{ opacity: 0, x: 10 }}>
                 <span className="js-doc-ico"><I size={16} /></span><div className="grow" style={{ minWidth: 0 }}><b className="ellipsis">{d.name}</b><div className="dim" style={{ fontSize: 11.5 }}>{d.kind.toUpperCase()} · {Math.max(1, Math.round(d.size / 1024))} KB · added {agoFromTs(d.addedAt)}</div></div>
-                <IconButton size="xs" icon={Trash2} label={`Remove ${d.name}`} onClick={() => removeDoc(d.id)} />
+                <IconButton size="xs" icon={Trash2} label={`Remove ${d.name}`} onClick={() => remove(d.id)}
+                  ref={(el) => { if (el) removeBtns.current.set(d.id, el); else removeBtns.current.delete(d.id); }} />
               </motion.div>
             ); })}
           </AnimatePresence>
