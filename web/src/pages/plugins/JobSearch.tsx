@@ -1,6 +1,6 @@
 import { AnimatePresence, motion } from 'motion/react';
 import { LiveStatus } from '@/components/ui/LiveStatus';
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useId, useMemo, useRef, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import {
   Briefcase, Globe, Plus, Pause, Play, Trash2, Search, FileText, Image as ImageIcon, File as FileIcon, Upload, Send, Trophy, XCircle, Clock3, PenLine,
@@ -389,7 +389,10 @@ export function ProfileTab() {
   const [over, setOver] = useState(false);
   const pick = useRef<HTMLInputElement>(null);
   const dirty = headline !== profile.headline || text !== profile.text;
-  const add = (list: FileList | File[]) => {
+  // with unsaved changes and a blank headline, say why Save profile is off
+  const headlineMissing = dirty && !headline.trim();
+  const headlineHintId = useId();
+  const add =(list: FileList | File[]) => {
     const all = Array.from(list);
     const accepted = all.filter(accepts);
     const skipped = all.filter((f) => !accepts(f));
@@ -408,7 +411,9 @@ export function ProfileTab() {
   return (
     <div className="js-profile">
       <Panel icon={UserRound} title="Profile used for bidding" help="jobs.profile" actions={<span className="dim" style={{ fontSize: 12 }}>updated {agoFromTs(profile.updatedAt)}</span>}>
-        <label className="field"><span className="field-label">Headline</span><input className="input" value={headline} onChange={(e) => setHeadline(e.target.value)} aria-label="Headline" /></label>
+        <label className="field"><span className="field-label">Headline</span><input className="input" value={headline} onChange={(e) => setHeadline(e.target.value)} aria-label="Headline"
+          aria-invalid={headlineMissing || undefined} aria-describedby={headlineMissing ? headlineHintId : undefined} />
+          {headlineMissing && <span id={headlineHintId} className="field-hint">Enter a headline to save</span>}</label>
         <label className="field" style={{ marginTop: 10 }}><span className="field-label">Other information</span>
           <textarea className="textarea" rows={9} value={text} onChange={(e) => setText(e.target.value)} placeholder="Experience, skills, availability, rates you accept, languages, anything the agents should know." aria-label="Other information" />
         </label>
