@@ -106,6 +106,7 @@ export function SitesPane({ sel, onSel }: { sel?: JobSite; onSel: (id: string) =
   const [err, setErr] = useState('');
   const rowEls = useRef(new Map<string, HTMLDivElement>());
   const urlInput = useRef<HTMLInputElement>(null);
+  const errId = useId();
   const remove = (id: string) => {
     // the clicked button unmounts with its row: keep focus in the pane (next row, else previous, else the URL input)
     const list = useJobs.getState().sites;
@@ -122,7 +123,8 @@ export function SitesPane({ sel, onSel }: { sel?: JobSite; onSel: (id: string) =
   const add = (e: React.FormEvent) => {
     e.preventDefault();
     const r = addSite(url);
-    if (!r.ok) { setErr(r.error); return; }
+    // a rejected address: show the error, linked to the input, and put focus back in the input to fix it
+    if (!r.ok) { setErr(r.error); urlInput.current?.focus(); return; }
     setUrl(''); setErr(''); onSel(r.site.id);
     toast({ tone: 'success', title: `${r.site.domain} added`, body: `${AGENT_BY_ID[r.site.agentId]?.name} started investigating it.` });
   };
@@ -130,10 +132,11 @@ export function SitesPane({ sel, onSel }: { sel?: JobSite; onSel: (id: string) =
     <div className="js-sites-in">
       <div className="js-pane-h"><Globe size={15} className="info" /><b>Job sites</b><HelpTrigger k="jobs.sites" /><span className="spacer" /><span className="dim tnum" style={{ fontSize: 12 }}>{sites.length}</span></div>
       <form className="js-add" onSubmit={add}>
-        <div className="input-wrap grow"><Plus size={14} /><input ref={urlInput} className="input" value={url} onChange={(e) => { setUrl(e.target.value); setErr(''); }} placeholder="Add a site URL…" aria-label="Job site URL" /></div>
+        <div className="input-wrap grow"><Plus size={14} /><input ref={urlInput} className="input" value={url} onChange={(e) => { setUrl(e.target.value); setErr(''); }} placeholder="Add a site URL…" aria-label="Job site URL"
+          aria-invalid={err ? true : undefined} aria-describedby={err ? errId : undefined} /></div>
         <IconButton size="sm" variant="active" icon={Search} label="Add site and start searching" type="submit" disabled={!url.trim()} />
       </form>
-      <AnimatePresence>{err && <motion.div className="field-error" style={{ fontSize: 12 }} initial={{ opacity: 0, height: 0 }} animate={{ opacity: 1, height: 'auto' }} exit={{ opacity: 0, height: 0 }} role="alert">{err}</motion.div>}</AnimatePresence>
+      <AnimatePresence>{err && <motion.div className="field-error" style={{ fontSize: 12 }} initial={{ opacity: 0, height: 0 }} animate={{ opacity: 1, height: 'auto' }} exit={{ opacity: 0, height: 0 }} role="alert" id={errId}>{err}</motion.div>}</AnimatePresence>
       <div className="js-site-list fit-scroll" role="listbox" aria-label="Job sites">
         <AnimatePresence initial={false}>
           {sites.map((s, i) => {
