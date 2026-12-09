@@ -297,9 +297,18 @@ export function JobsTab() {
   const rawSite = sp.get('jobsite');
   const site = (rawSite && sites.some((s) => s.id === rawSite)) ? rawSite : 'all';
   const setSite = (v: string) => setSp((p) => { const n = new URLSearchParams(p); if (v === 'all') n.delete('jobsite'); else n.set('jobsite', v); return n; }, { replace: true });
-  // one URL update for both filters, so the second write doesn't undo the first
-  const clearUrlFilters = () => setSp((p) => { const n = new URLSearchParams(p); n.delete('status'); n.delete('jobsite'); return n; }, { replace: true });
-  const [q, setQ] = useState('');
+  // one URL update for all three filters, so a later write doesn't undo an earlier one
+  const clearUrlFilters = () => setSp((p) => { const n = new URLSearchParams(p); n.delete('status'); n.delete('jobsite'); n.delete('jobq'); return n; }, { replace: true });
+  // the search text: the input keeps what is typed (so inner/trailing spaces can be typed), the trimmed query lives in ?jobq=
+  const urlQ = (sp.get('jobq') ?? '').trim();
+  const [q, setQ] = useState(urlQ);
+  const changeQ = (v: string) => {
+    setQ(v);
+    const t = v.trim();
+    setSp((p) => { const n = new URLSearchParams(p); if (t) n.set('jobq', t); else n.delete('jobq'); return n; }, { replace: true });
+  };
+  // the URL changed elsewhere (back/forward, a shared link, Clear filters): follow it unless the input already matches
+  useEffect(() => { setQ((cur) => (cur.trim() === urlQ ? cur : urlQ)); }, [urlQ]);
   const [sel, setSel] = useState<string | null>(null);
   // match the query inside one field (title, company or a single skill), never across their joined text;
   // the trimmed query is used, so outer spaces don't hide matches and a spaces-only query filters nothing
@@ -335,7 +344,7 @@ export function JobsTab() {
         <div className="row wrap" style={{ gap: 8, marginBottom: 10 }}>
           <Segmented ariaLabel="Bid status" size="sm" value={f} onChange={setF} options={[{ key: 'all', label: `All ${siteJobs.length}` }, ...(['bid', 'won', 'lost', 'drafting', 'found', 'skipped'] as JobStatus[]).map((s) => ({ key: s, label: `${STATUS[s].label} ${count(s)}` }))]} />
           <select className="select" style={{ width: 150 }} value={site} onChange={(e) => setSite(e.target.value)} aria-label="Filter by site"><option value="all">All sites</option>{sites.map((s) => <option key={s.id} value={s.id}>{s.domain}</option>)}</select>
-          <div className="input-wrap" style={{ width: 200 }}><Search size={14} /><input className="input" placeholder="Search jobs…" value={q} onChange={(e) => setQ(e.target.value)} aria-label="Search jobs" /></div>
+          <div className="input-wrap" style={{ width: 200 }}><Search size={14} /><input className="input" placeholder="Search jobs…" value={q} onChange={(e) => changeQ(e.target.value)} aria-label="Search jobs" /></div>
         </div>
         <div ref={listEl} tabIndex={-1} className="js-job-rows" role="listbox" aria-label="Researched jobs">
           <AnimatePresence initial={false}>
