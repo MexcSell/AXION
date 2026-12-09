@@ -89,8 +89,8 @@ interface JobsState {
   addSite: (url: string) => { ok: true; site: JobSite } | { ok: false; error: string };
   /** removes a site and its jobs; returns them and the site's old index so they can be restored (Undo), or null if it was not there */
   removeSite: (id: string) => { site: JobSite; index: number; jobs: Job[] } | null;
-  /** puts a removed site back at its old index with its jobs (no-op if that site or domain is already listed) */
-  restoreSite: (site: JobSite, index: number, jobs: Job[]) => void;
+  /** puts a removed site back at its old index with its jobs; no-op (returns false) if that site or domain is already listed */
+  restoreSite: (site: JobSite, index: number, jobs: Job[]) => boolean;
   setSiteState: (id: string, state: SiteState) => void;
   setProfile: (p: Partial<JobProfile>) => void;
   addDocs: (docs: ProfileDoc[]) => void;
@@ -139,13 +139,19 @@ export const useJobs = create<JobsState>()(persist((set, get) => ({
     set((s) => ({ sites: s.sites.filter((x) => x.id !== id), jobs: s.jobs.filter((j) => j.siteId !== id) }));
     return { site, index, jobs };
   },
-  restoreSite: (site, index, jobs) => set((s) => {
-    if (s.sites.some((x) => x.id === site.id || x.domain === site.domain)) return {};
-    const sites = [...s.sites];
-    sites.splice(Math.max(0, Math.min(index, sites.length)), 0, site);
-    const have = new Set(s.jobs.map((j) => j.id));
-    return { sites, jobs: [...s.jobs, ...jobs.filter((j) => j.siteId === site.id && !have.has(j.id))] };
-  }),
+  restoreSite: (site, index, jobs) => {
+    let restored = false;
+    set((s) => {
+      // the same site may have been added again since it was removed: don't list it twice
+      if (s.sites.some((x) => x.id === site.id || x.domain === site.domain)) return {};
+      const sites = [...s.sites];
+      sites.splice(Math.max(0, Math.min(index, sites.length)), 0, site);
+      const have = new Set(s.jobs.map((j) => j.id));
+      restored = true;
+      return { sites, jobs: [...s.jobs, ...jobs.filter((j) => j.siteId === site.id && !have.has(j.id))] };
+    });
+    return restored;
+  },
   setSiteState: (id, state) => set((s) => ({ sites: s.sites.map((x) => (x.id === id ? { ...x, state, lastRunAt: Date.now() } : x)) })),
   setProfile: (p) => set((s) => ({ profile: { ...s.profile, ...p, updatedAt: Date.now() } })),
   addDocs: (docs) => set((s) => ({ profile: { ...s.profile, docs: [...s.profile.docs, ...docs], updatedAt: Date.now() } })),

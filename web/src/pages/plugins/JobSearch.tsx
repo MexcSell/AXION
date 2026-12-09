@@ -115,7 +115,9 @@ export function SitesPane({ sel, onSel }: { sel?: JobSite; onSel: (id: string) =
     if (!r) return;
     const target = (next && rowEls.current.get(next.id)) || urlInput.current;
     target?.focus();
-    toast({ tone: 'info', title: `${r.site.domain} removed`, body: `Its ${r.jobs.length} job${r.jobs.length === 1 ? ' was' : 's were'} removed too.`, action: { label: 'Undo', run: () => restoreSite(r.site, r.index, r.jobs) } });
+    toast({ tone: 'info', title: `${r.site.domain} removed`, body: `Its ${r.jobs.length} job${r.jobs.length === 1 ? ' was' : 's were'} removed too.`, action: { label: 'Undo', run: () => {
+      if (!restoreSite(r.site, r.index, r.jobs)) toast({ tone: 'info', title: `${r.site.domain} is already listed`, body: 'It was added again since it was removed.' });
+    } } });
   };
   const add = (e: React.FormEvent) => {
     e.preventDefault();
