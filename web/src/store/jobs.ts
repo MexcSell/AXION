@@ -181,7 +181,14 @@ export const useJobs = create<JobsState>()(persist((set, get) => ({
     });
     return restored;
   },
-  setJobStatus: (id, status) => set((s) => ({ jobs: s.jobs.map((j) => (j.id === id ? { ...j, status, ...(status === 'bid' ? { bidAt: Date.now(), tailored: j.tailored ?? tailor(j, s.profile) } : {}), ...(status === 'won' || status === 'lost' ? { decidedAt: Date.now() } : {}) } : j)) })),
+  setJobStatus: (id, status) => set((s) => {
+    const jobs = s.jobs.map((j) => (j.id === id ? { ...j, status, ...(status === 'bid' ? { bidAt: Date.now(), tailored: j.tailored ?? tailor(j, s.profile) } : {}), ...(status === 'won' || status === 'lost' ? { decidedAt: Date.now() } : {}) } : j));
+    // a manual Bid now is logged in the site's investigation process, like an agent's own bid
+    const was = s.jobs.find((j) => j.id === id);
+    if (status !== 'bid' || !was || was.status === 'bid') return { jobs };
+    const step: InvestigationStep = { at: Date.now(), siteId: was.siteId, kind: 'bid', text: `You sent a bid for “${was.title}” with the profile tailored to it` };
+    return { jobs, steps: [...s.steps, step].slice(-120) };
+  }),
   tick: (siteId) => {
     const st = get();
     const site = st.sites.find((x) => x.id === siteId);
