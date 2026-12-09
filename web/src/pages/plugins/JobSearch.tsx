@@ -141,7 +141,7 @@ export function SitesPane({ sel, onSel }: { sel?: JobSite; onSel: (id: string) =
             return (
               <motion.div key={s.id} ref={(el: HTMLDivElement | null) => { if (el) rowEls.current.set(s.id, el); else rowEls.current.delete(s.id); }} layout role="option" aria-selected={on} tabIndex={0} className={cx('js-site', on && 'on', s.state)}
                 initial={{ opacity: 0, x: -10 }} animate={{ opacity: 1, x: 0 }} exit={{ opacity: 0, x: -20 }} transition={{ delay: i * .03 }}
-                onClick={() => onSel(s.id)} onKeyDown={(e) => { if (e.key === 'Enter') onSel(s.id); }}>
+                onClick={() => onSel(s.id)} onKeyDown={(e) => { if (e.target !== e.currentTarget) return; if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); onSel(s.id); } }}>
                 {on && <motion.span layoutId="js-site-sel" className="js-site-sel" />}
                 <span className="js-fav" style={{ ['--h' as string]: (s.domain.charCodeAt(0) * 37) % 360 }}>{s.name[0]}</span>
                 <div className="grow" style={{ minWidth: 0 }}>
@@ -279,7 +279,7 @@ export function JobsTab() {
           <AnimatePresence initial={false}>
             {list.map((j, i) => { const S = STATUS[j.status]; const s = sites.find((x) => x.id === j.siteId); return (
               <motion.div key={j.id} layout role="option" aria-selected={cur?.id === j.id} tabIndex={0} className={cx('js-job-row', cur?.id === j.id && 'on')}
-                onClick={() => setSel(j.id)} onKeyDown={(e) => { if (e.key === 'Enter') setSel(j.id); }}
+                onClick={() => setSel(j.id)} onKeyDown={(e) => { if (e.target !== e.currentTarget) return; if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); setSel(j.id); } }}
                 initial={{ opacity: 0, y: 6 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0 }} transition={{ delay: Math.min(i, 12) * .02 }}>
                 <span className="js-status" style={{ ['--h' as string]: S.hue }}><S.icon size={14} /></span>
                 <div className="grow" style={{ minWidth: 0 }}><b className="ellipsis">{j.title}</b><div className="dim ellipsis" style={{ fontSize: 11.5 }}>{j.company} · {s?.domain} · {j.rate}</div></div>
