@@ -279,7 +279,12 @@ export function JobsTab() {
     if (next) setSel(next.id);
     const target = (next && rowEls.current.get(next.id)) || listEl.current;
     target?.focus();
-    toast({ tone: 'info', title: `Skipped ${j.title}`, action: { label: 'Undo', run: () => useJobs.getState().setJobStatus(j.id, 'found') } });
+    toast({ tone: 'info', title: `Skipped ${j.title}`, action: { label: 'Undo', run: () => {
+      // a stale toast must not reverse a later action (e.g. Bid now on the skipped job): restore only while still skipped
+      const now = useJobs.getState().jobs.find((x) => x.id === j.id);
+      if (now?.status === 'skipped') useJobs.getState().setJobStatus(j.id, 'found');
+      else toast({ tone: 'info', title: `${j.title} has changed`, body: 'It is no longer skipped, so Undo left it as it is.' });
+    } } });
   };
   return (
     <div className="js-jobs">
