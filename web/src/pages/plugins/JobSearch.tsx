@@ -101,7 +101,7 @@ function Investigate() {
 export function SitesPane({ sel, onSel }: { sel?: JobSite; onSel: (id: string) => void }) {
   const sites = useJobs((s) => s.sites);
   const jobs = useJobs((s) => s.jobs);
-  const { addSite, setSiteState, removeSite } = useJobs();
+  const { addSite, setSiteState, removeSite, restoreSite } = useJobs();
   const [url, setUrl] = useState('');
   const [err, setErr] = useState('');
   const add = (e: React.FormEvent) => {
@@ -138,7 +138,8 @@ export function SitesPane({ sel, onSel }: { sel?: JobSite; onSel: (id: string) =
                 <span className={cx('js-state', s.state)} title={s.state}>{s.state === 'scanning' ? <Radar size={13} /> : s.state === 'paused' ? <Pause size={12} /> : <CircleDot size={12} />}</span>
                 <span className="js-site-act">
                   <IconButton size="xs" icon={s.state === 'scanning' ? Pause : Play} label={s.state === 'scanning' ? `Pause ${s.domain}` : `Start ${s.domain}`} onClick={(e) => { e.stopPropagation(); setSiteState(s.id, s.state === 'scanning' ? 'paused' : 'scanning'); }} />
-                  <IconButton size="xs" icon={Trash2} label={`Remove ${s.domain}`} onClick={(e) => { e.stopPropagation(); removeSite(s.id); toast({ tone: 'info', title: `${s.domain} removed`, body: 'Its jobs were removed too.' }); }} />
+                  <IconButton size="xs" icon={Trash2} label={`Remove ${s.domain}`} onClick={(e) => { e.stopPropagation(); const r = removeSite(s.id); if (!r) return;
+                    toast({ tone: 'info', title: `${r.site.domain} removed`, body: `Its ${r.jobs.length} job${r.jobs.length === 1 ? ' was' : 's were'} removed too.`, action: { label: 'Undo', run: () => restoreSite(r.site, r.index, r.jobs) } }); }} />
                 </span>
               </motion.div>
             );
