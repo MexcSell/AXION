@@ -93,13 +93,15 @@ function Investigate() {
   const [sp, setSp] = useSearchParams();
   const sel = sites.find((s) => s.id === sp.get('site')) ?? sites[0];
   const setSel = (id: string) => setSp((p) => { const n = new URLSearchParams(p); n.set('site', id); return n; }, { replace: true });
+  // "View N jobs" opens the Jobs tab filtered to this site (?jobsite=, apart from Investigate's ?site=), in one URL update
+  const viewJobs = (id: string) => setSp((p) => { const n = new URLSearchParams(p); n.set('tab', slug('Jobs')); n.set('jobsite', id); n.delete('status'); return n; });
   const [leftW, setLeftW, resetLeft] = usePaneWidth('jobs.sites', 270);
   const [rightW, setRightW, resetRight] = usePaneWidth('jobs.agents', 380);
   return (
     <div className="js-split">
       <aside className="panel js-sites" style={{ ['--pane-w' as string]: `${leftW}px` }} aria-label="Job sites"><SitesPane sel={sel} onSel={setSel} /></aside>
       <Splitter pane="prev" width={leftW} onChange={setLeftW} onReset={resetLeft} min={220} maxFrac={.3} label="Resize job sites" />
-      <section className="panel js-preview" aria-label="Site preview">{sel ? <Preview site={sel} /> : <EmptyState icon={Globe} title="Add a job site" body="Paste a job site address on the left. Its agent starts investigating right away." />}</section>
+      <section className="panel js-preview" aria-label="Site preview">{sel ? <Preview site={sel} onViewJobs={viewJobs} /> : <EmptyState icon={Globe} title="Add a job site" body="Paste a job site address on the left. Its agent starts investigating right away." />}</section>
       <Splitter pane="next" width={rightW} onChange={setRightW} onReset={resetRight} min={300} maxFrac={.38} label="Resize agents and chat" />
       <aside className="panel js-agents" style={{ ['--pane-w' as string]: `${rightW}px` }} aria-label="Mobilized agents">{sel && <AgentsPane site={sel} />}</aside>
     </div>
@@ -189,8 +191,9 @@ export function SitesPane({ sel, onSel }: { sel?: JobSite; onSel: (id: string) =
 }
 
 /** A live preview of the site the agent is working on: browser chrome, a job board, a moving cursor and the current step. */
-export function Preview({ site }: { site: JobSite }) {
-  const jobs = useJobs((s) => s.jobs).filter((j) => j.siteId === site.id).slice(0, 6);
+export function Preview({ site, onViewJobs }: { site: JobSite; onViewJobs?: (siteId: string) => void }) {
+  const allMine = useJobs((s) => s.jobs).filter((j) => j.siteId === site.id);
+  const jobs = allMine.slice(0, 6);
   const steps = useJobs((s) => s.steps).filter((x) => x.siteId === site.id).slice(-14).reverse();
   const last = steps[0];
   const [focus, setFocus] = useState(0);
@@ -205,6 +208,7 @@ export function Preview({ site }: { site: JobSite }) {
           <IconButton size="xs" icon={RefreshCw} label="Reload" onClick={() => toast({ tone: 'info', title: `${ag?.name} reloads ${site.domain}` })} />
           <div className="js-url"><Lock size={11} className="good" /><span className="ellipsis">{site.url}</span></div>
           <span className={cx('js-live', site.state)}>{site.state === 'scanning' ? <><i />LIVE</> : site.state.toUpperCase()}</span>
+          {onViewJobs && <button type="button" className="btn ghost sm" data-js-view-jobs onClick={() => onViewJobs(site.id)}><Briefcase size={13} />View {allMine.length} job{allMine.length === 1 ? '' : 's'}</button>}
           <Tip label="Open the real site in a new tab"><a className="icon-btn xs" href={site.url} target="_blank" rel="noopener noreferrer" aria-label="Open site"><ExternalLink size={13} /></a></Tip>
         </div>
         <div className="js-page-mock">
@@ -289,7 +293,12 @@ export function JobsTab() {
   const rawStatus = sp.get('status');
   const f: 'all' | JobStatus = (Object.keys(STATUS) as JobStatus[]).find((s) => s === rawStatus) ?? 'all';
   const setF = (v: 'all' | JobStatus) => setSp((p) => { const n = new URLSearchParams(p); if (v === 'all') n.delete('status'); else n.set('status', v); return n; }, { replace: true });
-  const [site, setSite] = useState('all');
+  // the site filter lives in ?jobsite= (not ?site=, which is Investigate's selection); an unknown or removed site is All sites
+  const rawSite = sp.get('jobsite');
+  const site = (rawSite && sites.some((s) => s.id === rawSite)) ? rawSite : 'all';
+  const setSite = (v: string) => setSp((p) => { const n = new URLSearchParams(p); if (v === 'all') n.delete('jobsite'); else n.set('jobsite', v); return n; }, { replace: true });
+  // one URL update for both filters, so the second write doesn't undo the first
+  const clearUrlFilters = () => setSp((p) => { const n = new URLSearchParams(p); n.delete('status'); n.delete('jobsite'); return n; }, { replace: true });
   const [q, setQ] = useState('');
   const [sel, setSel] = useState<string | null>(null);
   // match the query inside one field (title, company or a single skill), never across their joined text;
@@ -344,7 +353,7 @@ export function JobsTab() {
             ); })}
           </AnimatePresence>
           {list.length === 0 && (jobs.length > 0
-            ? <EmptyState icon={Search} title="No matching jobs" action={<button className="btn" onClick={() => { setF('all'); setSite('all'); setQ(''); }}>Clear filters</button>} />
+            ? <EmptyState icon={Search} title="No matching jobs" action={<button className="btn" onClick={() => { clearUrlFilters(); setQ(''); }}>Clear filters</button>} />
             : <EmptyState icon={Briefcase} title="No jobs here yet" body="Agents add jobs as they investigate your sites." />)}
         </div>
       </div>
