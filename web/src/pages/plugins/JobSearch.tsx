@@ -104,6 +104,19 @@ export function SitesPane({ sel, onSel }: { sel?: JobSite; onSel: (id: string) =
   const { addSite, setSiteState, removeSite, restoreSite } = useJobs();
   const [url, setUrl] = useState('');
   const [err, setErr] = useState('');
+  const rowEls = useRef(new Map<string, HTMLDivElement>());
+  const urlInput = useRef<HTMLInputElement>(null);
+  const remove = (id: string) => {
+    // the clicked button unmounts with its row: keep focus in the pane (next row, else previous, else the URL input)
+    const list = useJobs.getState().sites;
+    const i = list.findIndex((x) => x.id === id);
+    const next = i < 0 ? undefined : (list[i + 1] ?? list[i - 1]);
+    const r = removeSite(id);
+    if (!r) return;
+    const target = (next && rowEls.current.get(next.id)) || urlInput.current;
+    target?.focus();
+    toast({ tone: 'info', title: `${r.site.domain} removed`, body: `Its ${r.jobs.length} job${r.jobs.length === 1 ? ' was' : 's were'} removed too.`, action: { label: 'Undo', run: () => restoreSite(r.site, r.index, r.jobs) } });
+  };
   const add = (e: React.FormEvent) => {
     e.preventDefault();
     const r = addSite(url);
@@ -115,7 +128,7 @@ export function SitesPane({ sel, onSel }: { sel?: JobSite; onSel: (id: string) =
     <div className="js-sites-in">
       <div className="js-pane-h"><Globe size={15} className="info" /><b>Job sites</b><HelpTrigger k="jobs.sites" /><span className="spacer" /><span className="dim tnum" style={{ fontSize: 12 }}>{sites.length}</span></div>
       <form className="js-add" onSubmit={add}>
-        <div className="input-wrap grow"><Plus size={14} /><input className="input" value={url} onChange={(e) => { setUrl(e.target.value); setErr(''); }} placeholder="Add a site URL…" aria-label="Job site URL" /></div>
+        <div className="input-wrap grow"><Plus size={14} /><input ref={urlInput} className="input" value={url} onChange={(e) => { setUrl(e.target.value); setErr(''); }} placeholder="Add a site URL…" aria-label="Job site URL" /></div>
         <IconButton size="sm" variant="active" icon={Search} label="Add site and start searching" type="submit" disabled={!url.trim()} />
       </form>
       <AnimatePresence>{err && <motion.div className="field-error" style={{ fontSize: 12 }} initial={{ opacity: 0, height: 0 }} animate={{ opacity: 1, height: 'auto' }} exit={{ opacity: 0, height: 0 }} role="alert">{err}</motion.div>}</AnimatePresence>
@@ -126,7 +139,7 @@ export function SitesPane({ sel, onSel }: { sel?: JobSite; onSel: (id: string) =
             const ag = AGENT_BY_ID[s.agentId];
             const on = s.id === sel?.id;
             return (
-              <motion.div key={s.id} layout role="option" aria-selected={on} tabIndex={0} className={cx('js-site', on && 'on', s.state)}
+              <motion.div key={s.id} ref={(el: HTMLDivElement | null) => { if (el) rowEls.current.set(s.id, el); else rowEls.current.delete(s.id); }} layout role="option" aria-selected={on} tabIndex={0} className={cx('js-site', on && 'on', s.state)}
                 initial={{ opacity: 0, x: -10 }} animate={{ opacity: 1, x: 0 }} exit={{ opacity: 0, x: -20 }} transition={{ delay: i * .03 }}
                 onClick={() => onSel(s.id)} onKeyDown={(e) => { if (e.key === 'Enter') onSel(s.id); }}>
                 {on && <motion.span layoutId="js-site-sel" className="js-site-sel" />}
@@ -138,8 +151,7 @@ export function SitesPane({ sel, onSel }: { sel?: JobSite; onSel: (id: string) =
                 <span className={cx('js-state', s.state)} title={s.state}>{s.state === 'scanning' ? <Radar size={13} /> : s.state === 'paused' ? <Pause size={12} /> : <CircleDot size={12} />}</span>
                 <span className="js-site-act">
                   <IconButton size="xs" icon={s.state === 'scanning' ? Pause : Play} label={s.state === 'scanning' ? `Pause ${s.domain}` : `Start ${s.domain}`} onClick={(e) => { e.stopPropagation(); setSiteState(s.id, s.state === 'scanning' ? 'paused' : 'scanning'); }} />
-                  <IconButton size="xs" icon={Trash2} label={`Remove ${s.domain}`} onClick={(e) => { e.stopPropagation(); const r = removeSite(s.id); if (!r) return;
-                    toast({ tone: 'info', title: `${r.site.domain} removed`, body: `Its ${r.jobs.length} job${r.jobs.length === 1 ? ' was' : 's were'} removed too.`, action: { label: 'Undo', run: () => restoreSite(r.site, r.index, r.jobs) } }); }} />
+                  <IconButton size="xs" icon={Trash2} label={`Remove ${s.domain}`} onClick={(e) => { e.stopPropagation(); remove(s.id); }} />
                 </span>
               </motion.div>
             );
