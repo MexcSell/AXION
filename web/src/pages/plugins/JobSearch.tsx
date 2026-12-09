@@ -267,6 +267,20 @@ export function JobsTab() {
     .sort((a, b) => (b.bidAt ?? b.foundAt) - (a.bidAt ?? a.foundAt)), [jobs, f, site, q]);
   const cur = list.find((j) => j.id === sel) ?? list[0];
   const count = (s: JobStatus) => jobs.filter((j) => j.status === s).length;
+  const rowEls = useRef(new Map<string, HTMLDivElement>());
+  const listEl = useRef<HTMLDivElement>(null);
+  const skip = (j: Job) => {
+    // under a filter that hides skipped jobs the row (and the detail with the clicked button) goes away:
+    // select and focus the next row (else the previous, else the list); otherwise keep focus on this job's row
+    const i = list.findIndex((x) => x.id === j.id);
+    const stays = f === 'all' || f === 'skipped';
+    const next = stays ? j : i < 0 ? undefined : (list[i + 1] ?? list[i - 1]);
+    useJobs.getState().setJobStatus(j.id, 'skipped');
+    if (next) setSel(next.id);
+    const target = (next && rowEls.current.get(next.id)) || listEl.current;
+    target?.focus();
+    toast({ tone: 'info', title: `Skipped ${j.title}`, action: { label: 'Undo', run: () => useJobs.getState().setJobStatus(j.id, 'found') } });
+  };
   return (
     <div className="js-jobs">
       <div className="js-jobs-l">
@@ -275,10 +289,10 @@ export function JobsTab() {
           <select className="select" style={{ width: 150 }} value={site} onChange={(e) => setSite(e.target.value)} aria-label="Filter by site"><option value="all">All sites</option>{sites.map((s) => <option key={s.id} value={s.id}>{s.domain}</option>)}</select>
           <div className="input-wrap" style={{ width: 200 }}><Search size={14} /><input className="input" placeholder="Search jobs…" value={q} onChange={(e) => setQ(e.target.value)} aria-label="Search jobs" /></div>
         </div>
-        <div className="js-job-rows" role="listbox" aria-label="Researched jobs">
+        <div ref={listEl} tabIndex={-1} className="js-job-rows" role="listbox" aria-label="Researched jobs">
           <AnimatePresence initial={false}>
             {list.map((j, i) => { const S = STATUS[j.status]; const s = sites.find((x) => x.id === j.siteId); return (
-              <motion.div key={j.id} layout role="option" aria-selected={cur?.id === j.id} tabIndex={0} className={cx('js-job-row', cur?.id === j.id && 'on')}
+              <motion.div key={j.id} ref={(el: HTMLDivElement | null) => { if (el) rowEls.current.set(j.id, el); else rowEls.current.delete(j.id); }} layout role="option" aria-selected={cur?.id === j.id} tabIndex={0} className={cx('js-job-row', cur?.id === j.id && 'on')}
                 onClick={() => setSel(j.id)} onKeyDown={(e) => { if (e.target !== e.currentTarget) return; if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); setSel(j.id); } }}
                 initial={{ opacity: 0, y: 6 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0 }} transition={{ delay: Math.min(i, 12) * .02 }}>
                 <span className="js-status" style={{ ['--h' as string]: S.hue }}><S.icon size={14} /></span>
@@ -293,12 +307,12 @@ export function JobsTab() {
             : <EmptyState icon={Briefcase} title="No jobs here yet" body="Agents add jobs as they investigate your sites." />)}
         </div>
       </div>
-      <AnimatePresence mode="wait">{cur && <JobDetail key={cur.id} j={cur} />}</AnimatePresence>
+      <AnimatePresence mode="wait">{cur && <JobDetail key={cur.id} j={cur} onSkip={skip} />}</AnimatePresence>
     </div>
   );
 }
 
-function JobDetail({ j }: { j: Job }) {
+function JobDetail({ j, onSkip }: { j: Job; onSkip: (j: Job) => void }) {
   const S = STATUS[j.status];
   const site = useJobs((s) => s.sites.find((x) => x.id === j.siteId));
   const profile = useJobs((s) => s.profile);
@@ -327,7 +341,7 @@ function JobDetail({ j }: { j: Job }) {
       </div>
       <div className="row wrap" style={{ gap: 6, marginTop: 'auto', paddingTop: 10 }}>
         {(j.status === 'found' || j.status === 'skipped') && <button className="btn primary sm" onClick={() => { setStatus(j.id, 'bid'); toast({ tone: 'success', title: 'Bid sent (demo)', body: `${ag?.name} tailored your profile to “${j.title}”.` }); }}><Send size={13} />Bid now</button>}
-        {j.status === 'found' && <button className="btn sm" onClick={() => setStatus(j.id, 'skipped')}><SkipForward size={13} />Skip</button>}
+        {j.status === 'found' && <button className="btn sm" onClick={() => onSkip(j)}><SkipForward size={13} />Skip</button>}
         <button className="btn ghost sm" onClick={() => openDialog('mission-create', { text: `Prepare a stronger application for “${j.title}” at ${j.company} (${j.url}).` })}><Target size={13} />Make a mission</button>
       </div>
     </motion.aside>
