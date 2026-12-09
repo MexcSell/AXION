@@ -91,7 +91,10 @@ interface JobsState {
   setSiteState: (id: string, state: SiteState) => void;
   setProfile: (p: Partial<JobProfile>) => void;
   addDocs: (docs: ProfileDoc[]) => void;
-  removeDoc: (id: string) => void;
+  /** removes a document; returns it and its old index so it can be restored (Undo), or null if it was not there */
+  removeDoc: (id: string) => { doc: ProfileDoc; index: number } | null;
+  /** puts a removed document back at its old index (no-op if a doc with that id is already listed) */
+  restoreDoc: (doc: ProfileDoc, index: number) => void;
   setJobStatus: (id: string, status: JobStatus) => void;
   /** one simulation tick for a scanning site: read a page, find a job, draft or bid */
   tick: (siteId: string) => void;
@@ -124,7 +127,19 @@ export const useJobs = create<JobsState>()(persist((set, get) => ({
   setSiteState: (id, state) => set((s) => ({ sites: s.sites.map((x) => (x.id === id ? { ...x, state, lastRunAt: Date.now() } : x)) })),
   setProfile: (p) => set((s) => ({ profile: { ...s.profile, ...p, updatedAt: Date.now() } })),
   addDocs: (docs) => set((s) => ({ profile: { ...s.profile, docs: [...s.profile.docs, ...docs], updatedAt: Date.now() } })),
-  removeDoc: (id) => set((s) => ({ profile: { ...s.profile, docs: s.profile.docs.filter((d) => d.id !== id), updatedAt: Date.now() } })),
+  removeDoc: (id) => {
+    const index = get().profile.docs.findIndex((d) => d.id === id);
+    if (index < 0) return null;
+    const doc = get().profile.docs[index];
+    set((s) => ({ profile: { ...s.profile, docs: s.profile.docs.filter((d) => d.id !== id), updatedAt: Date.now() } }));
+    return { doc, index };
+  },
+  restoreDoc: (doc, index) => set((s) => {
+    if (s.profile.docs.some((d) => d.id === doc.id)) return {};
+    const docs = [...s.profile.docs];
+    docs.splice(Math.max(0, Math.min(index, docs.length)), 0, doc);
+    return { profile: { ...s.profile, docs, updatedAt: Date.now() } };
+  }),
   setJobStatus: (id, status) => set((s) => ({ jobs: s.jobs.map((j) => (j.id === id ? { ...j, status, ...(status === 'bid' ? { bidAt: Date.now(), tailored: j.tailored ?? tailor(j, s.profile) } : {}), ...(status === 'won' || status === 'lost' ? { decidedAt: Date.now() } : {}) } : j)) })),
   tick: (siteId) => {
     const st = get();

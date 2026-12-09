@@ -329,7 +329,12 @@ const accepts = (f: File) => DOC_ACCEPT.split(',').some((a) => a.startsWith('.')
   : a.endsWith('/*') ? f.type.startsWith(a.slice(0, -1)) : f.type === a);
 export function ProfileTab() {
   const profile = useJobs((s) => s.profile);
-  const { setProfile, addDocs, removeDoc } = useJobs();
+  const { setProfile, addDocs, removeDoc, restoreDoc } = useJobs();
+  const remove = (id: string) => {
+    const r = removeDoc(id);
+    if (!r) return;
+    toast({ tone: 'info', title: `Removed ${r.doc.name}`, action: { label: 'Undo', run: () => restoreDoc(r.doc, r.index) } });
+  };
   const [headline, setHeadline] = useState(profile.headline);
   const [text, setText] = useState(profile.text);
   const [over, setOver] = useState(false);
@@ -371,7 +376,7 @@ export function ProfileTab() {
             {profile.docs.map((d) => { const I = DOC_ICON[d.kind]; return (
               <motion.div key={d.id} layout className="js-doc" initial={{ opacity: 0, x: -8 }} animate={{ opacity: 1, x: 0 }} exit={{ opacity: 0, x: 10 }}>
                 <span className="js-doc-ico"><I size={16} /></span><div className="grow" style={{ minWidth: 0 }}><b className="ellipsis">{d.name}</b><div className="dim" style={{ fontSize: 11.5 }}>{d.kind.toUpperCase()} · {Math.max(1, Math.round(d.size / 1024))} KB · added {agoFromTs(d.addedAt)}</div></div>
-                <IconButton size="xs" icon={Trash2} label={`Remove ${d.name}`} onClick={() => removeDoc(d.id)} />
+                <IconButton size="xs" icon={Trash2} label={`Remove ${d.name}`} onClick={() => remove(d.id)} />
               </motion.div>
             ); })}
           </AnimatePresence>
