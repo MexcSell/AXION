@@ -350,9 +350,14 @@ export function ProfileTab() {
   const dirty = headline !== profile.headline || text !== profile.text;
   const add = (list: FileList | File[]) => {
     const all = Array.from(list);
-    const ok = all.filter(accepts);
+    const accepted = all.filter(accepts);
     const skipped = all.filter((f) => !accepts(f));
     if (skipped.length) toast({ tone: 'info', title: `${skipped.length} file${skipped.length > 1 ? 's' : ''} skipped`, body: `Not a supported document type: ${skipped.map((f) => f.name).join(', ')}.` });
+    // a file whose name and size match a listed document (or an earlier file in this batch) is already added
+    const seen = new Set(useJobs.getState().profile.docs.map((d) => `${d.size}:${d.name}`));
+    const ok: File[] = [], dupes: File[] = [];
+    for (const f of accepted) { const k = `${f.size}:${f.name}`; if (seen.has(k)) dupes.push(f); else { seen.add(k); ok.push(f); } }
+    if (dupes.length) toast({ tone: 'info', title: `${dupes.length} file${dupes.length > 1 ? 's' : ''} already added`, body: `Already in your documents: ${dupes.map((f) => f.name).join(', ')}.` });
     if (!ok.length) return;
     const docs = ok.map((f): ProfileDoc => ({ id: 'd' + newKey(), name: f.name, size: f.size, addedAt: Date.now(),
       kind: f.type === 'application/pdf' || /\.pdf$/i.test(f.name) ? 'pdf' : f.type.startsWith('image/') ? 'image' : /\.(docx?|odt|rtf)$/i.test(f.name) ? 'doc' : f.type.startsWith('text/') ? 'txt' : 'file' }));
