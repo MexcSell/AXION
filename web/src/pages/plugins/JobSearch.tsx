@@ -17,6 +17,7 @@ import { Segmented } from '@/components/ui/Form';
 import { Splitter, usePaneWidth } from '@/components/ui/Splitter';
 import { RobotAvatar } from '@/components/art/RobotAvatar';
 import { useTab } from '@/hooks/useTab';
+import { slug } from '@/config/nav';
 import { AGENT_BY_ID } from '@/data/agents';
 import { useJobs, type Job, type JobSite, type JobStatus, type ProfileDoc, type InvestigationStep } from '@/store/jobs';
 import { channelId } from '@/store/chat';
@@ -58,15 +59,22 @@ export default function JobSearchPage() {
   const bids = jobs.filter((j) => ['bid', 'won', 'lost'].includes(j.status));
   const won = jobs.filter((j) => j.status === 'won').length;
   const decided = jobs.filter((j) => j.status === 'won' || j.status === 'lost').length;
+  // a tile opens Jobs filtered to its status (one URL update, so ?tab and ?status don't overwrite each other)
+  const [, setSp] = useSearchParams();
+  const openJobs = (status: 'all' | JobStatus) => setSp((p) => {
+    const n = new URLSearchParams(p); n.set('tab', slug('Jobs'));
+    if (status === 'all') n.delete('status'); else n.set('status', status);
+    return n;
+  });
   return (
     <div className="page js-page">
       <TopBoard id="job-search" icon={Briefcase} title="Job Search" help="jobs.page" sub="Add job sites. Agents investigate them, find matching jobs and bid with your profile, tailored to each job."
         actions={<Chip hue={268}>plug-in · v2.0.0</Chip>}
         kpis={[
           { key: 'sites', icon: Globe, value: sites.length, label: 'Job sites', hint: `${sites.filter((s) => s.state === 'scanning').length} being investigated`, color: '#22d3ee', help: 'jobs.sites', onClick: () => setTab('Investigate') },
-          { key: 'found', icon: Eye, value: jobs.length, label: 'Jobs researched', hint: `${jobs.filter((j) => j.status === 'found').length} waiting for a decision`, color: '#3b82f6', help: 'jobs.jobs', onClick: () => setTab('Jobs') },
-          { key: 'bids', icon: Send, value: bids.length, label: 'Bids sent', hint: `${jobs.filter((j) => j.status === 'drafting').length} drafting now`, color: '#a78bfa', help: 'jobs.bid', onClick: () => setTab('Jobs') },
-          { key: 'won', icon: Trophy, value: won, label: 'Won', hint: decided ? `${Math.round((won / decided) * 100)}% of decided bids` : 'no answers yet', color: '#2ee98a', help: 'jobs.jobs', onClick: () => setTab('Jobs') },
+          { key: 'found', icon: Eye, value: jobs.length, label: 'Jobs researched', hint: `${jobs.filter((j) => j.status === 'found').length} waiting for a decision`, color: '#3b82f6', help: 'jobs.jobs', onClick: () => openJobs('all') },
+          { key: 'bids', icon: Send, value: bids.length, label: 'Bids sent', hint: `${jobs.filter((j) => j.status === 'drafting').length} drafting now`, color: '#a78bfa', help: 'jobs.bid', onClick: () => openJobs('bid') },
+          { key: 'won', icon: Trophy, value: won, label: 'Won', hint: decided ? `${Math.round((won / decided) * 100)}% of decided bids` : 'no answers yet', color: '#2ee98a', help: 'jobs.jobs', onClick: () => openJobs('won') },
         ]}
         tabs={{ tabs, value: tab, onChange: setTab, icons: ICONS, ariaLabel: 'Job Search views', counts: { Jobs: jobs.length } }}
         toolbar={<span>{{ Investigate: 'Pick a site to watch the agents work on it live.', Jobs: 'Every researched job, its bid and the profile used.', Profile: 'What the agents tailor for each bid.' }[tab]}</span>} />
@@ -276,7 +284,11 @@ function AgentsPane({ site }: { site: JobSite }) {
 export function JobsTab() {
   const jobs = useJobs((s) => s.jobs);
   const sites = useJobs((s) => s.sites);
-  const [f, setF] = useState<'all' | JobStatus>('all');
+  // the status filter lives in ?status= (like Investigate's ?site=): it survives a reload and can be shared; an unknown value is All
+  const [sp, setSp] = useSearchParams();
+  const rawStatus = sp.get('status');
+  const f: 'all' | JobStatus = (Object.keys(STATUS) as JobStatus[]).find((s) => s === rawStatus) ?? 'all';
+  const setF = (v: 'all' | JobStatus) => setSp((p) => { const n = new URLSearchParams(p); if (v === 'all') n.delete('status'); else n.set('status', v); return n; }, { replace: true });
   const [site, setSite] = useState('all');
   const [q, setQ] = useState('');
   const [sel, setSel] = useState<string | null>(null);
