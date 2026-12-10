@@ -8,11 +8,14 @@
 // ancestor of the staged commit, or the sha is not a commit in the git dir the line names. It does not depend on the previous run.
 // changed: the (live, evolve/main, staged) triple differs from the previous run's, kept in <steps dir>/<n>/golive.state (JSON; not *.json, so the
 // step scrubber's union never reads it; written only after the event was stored, and only when all three values were readable). False on the first run.
+// The state file also keeps the digest of the last stored event (its summary without `changed`, and the first 12 hex of the sha256 of its line). The
+// step tick's timed refresh (`refresh`, an internal option, never an argv flag) stores an event only when `changed` is true or the digest differs,
+// so an unchanged go-live line does not fill the step's timeline; F5 from a request or the command line always stores one.
 // Every external read (axion-guard status via GUARD_BIN, git, tmux, the runner lock, the state file) goes through `GoliveIo`, so tests use fakes; nothing is run
 // through a shell and no free text reaches a command line. Anti-gaming: no task data is read or written here.
 
 import { execFile } from 'node:child_process';
-import { randomBytes } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import { mkdir, readFile, rename, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -22,6 +25,17 @@ import { stepScrubber, scrubSummary } from './scrub.ts';
 
 export type GoliveCheck = { name: 'runner' | 'merged' | 'outcome' | 'sessions'; ok: boolean };
 export type Triple = { live: string; main: string; staged: string };
+/** golive.state: the triple of the last run whose three values were readable, and the digest of the last stored event (absent in an older file) */
+export type GoliveState = Triple & { digest?: string };
+/** F5's internal options (never an argv flag): the tick's timed refresh stores an event only on a difference; `wrote` says whether one was stored */
+export type F5Options = { onlyOnDifference?: boolean; wrote?: boolean };
+
+/** the digest of an event: its summary without `changed` (sorted keys) and the first 12 hex of the sha256 of its line ('' for none) */
+export function eventDigest(summary: Record<string, unknown>, line: string | null): string {
+  const keys = Object.keys(summary).filter((k) => k !== 'changed').sort();
+  const line12 = createHash('sha256').update(line ?? '').digest('hex').slice(0, 12);
+  return `${JSON.stringify(keys.map((k) => [k, summary[k]]))}#${line12}`;
+}
 
 const SHA40 = /^[0-9a-f]{40}$/;
 const SESSION = /^golive(\d{1,4})([a-z])$/;
@@ -119,8 +133,8 @@ export interface GoliveIo {
   history(): Promise<{ event: string; mission?: string; outcome?: string }[] | null>;
   /** the tmux session names; none (no server, no tmux) = [] */
   sessions(): Promise<string[]>;
-  readState(n: number): Promise<Triple | null>;
-  writeState(n: number, t: Triple): Promise<void>;
+  readState(n: number): Promise<GoliveState | null>;
+  writeState(n: number, t: GoliveState): Promise<void>;
   /** the step scrubber over everything a step must never name */
   scrub(): (s: string) => string;
 }
@@ -189,7 +203,12 @@ export function realIo(o: { stepsDir?: string; repo?: string; root?: string; loc
       return r.code === 0 ? r.stdout.split('\n').map((s) => s.trim()).filter(Boolean) : [];
     },
     async readState(n) {
-      try { const v: unknown = JSON.parse(await readFile(stateFile(n), 'utf8')); return isTriple(v) ? { live: v.live, main: v.main, staged: v.staged } : null; } catch { return null; }
+      try {
+        const v: unknown = JSON.parse(await readFile(stateFile(n), 'utf8'));
+        if (!isTriple(v)) return null;
+        const d = (v as { digest?: unknown }).digest;
+        return { live: v.live, main: v.main, staged: v.staged, ...(typeof d === 'string' && d.length <= 2000 ? { digest: d } : {}) };
+      } catch { return null; }
     },
     async writeState(n, t) {
       const f = stateFile(n);
@@ -208,8 +227,16 @@ export async function run(fx: RunnerEffects, args: string[], out: (s: string) =>
   return runWith(fx, args, out, err, realIo());
 }
 
-/** F5 with its external reads passed in (tests pass fakes) */
-export async function runWith(fx: RunnerEffects, args: string[], out: (s: string) => void, err: (s: string) => void, io: GoliveIo): Promise<number> {
+/** the step tick's timed refresh: F5 with no arguments that stores an event only on a difference; the lines are dropped */
+export async function refresh(fx: RunnerEffects, io: GoliveIo = realIo()): Promise<{ code: number; wrote: boolean }> {
+  const o: F5Options = { onlyOnDifference: true };
+  const code = await runWith(fx, [], () => {}, () => {}, io, o);
+  return { code, wrote: o.wrote === true };
+}
+
+/** F5 with its external reads passed in (tests pass fakes); `opts` is internal (the tick's refresh), never set from an argument */
+export async function runWith(fx: RunnerEffects, args: string[], out: (s: string) => void, err: (s: string) => void, io: GoliveIo, opts: F5Options = {}): Promise<number> {
+  opts.wrote = false;
   if (args.length) { err('axion-evolve step run F5 takes no arguments'); return 2; }
   if ((await fx.missions.config()).steps !== true) { err('F5: the live image has no step commands yet (its config does not report steps); nothing changed'); return 1; }
   const st = await fx.missions.stepState();
@@ -246,7 +273,9 @@ export async function runWith(fx: RunnerEffects, args: string[], out: (s: string
   const now: Triple = { live: live ?? '', main: main ?? '', staged: sha ?? '' };
   const isStale = stale(now, (a, b) => anc.get(`${a} ${b}`) ?? false, haveCommit);
   const prev = await io2.readState(n).catch(() => null);
-  const isChanged = !!(live && main && sha) && changed(prev, now); // an unreadable value is no move
+  // a state with an empty value (written with only a digest) is no previous triple
+  const prevT: Triple | null = prev && prev.live && prev.main && prev.staged ? { live: prev.live, main: prev.main, staged: prev.staged } : null;
+  const isChanged = !!(live && main && sha) && changed(prevT, now); // an unreadable value is no move
 
   const scrub = io2.scrub();
   let line: string | null = null;
@@ -263,10 +292,16 @@ export async function runWith(fx: RunnerEffects, args: string[], out: (s: string
     check_runner: checks[0].ok, check_merged: checks[1].ok, check_outcome: checks[2].ok, check_sessions: true, stale: staleNow, changed: isChanged, sha12: sha ? sha.slice(0, 12) : 'none',
   }, scrub);
   if (!summary) { err('F5: the event summary is not valid; nothing recorded'); return 1; }
+  const digest = eventDigest(summary, line);
+  // the tick's timed refresh: nothing moved and the event would equal the last stored one → no event, no state write
+  if (opts.onlyOnDifference && !isChanged && prev?.digest === digest) return 0;
   const r = await fx.missions.stepEvent({ number: n, fn: 'F5', actor: 'runner', summary, textMd: line });
   if (!r.ok) { err(`F5: the event was refused (${r.refusal.error})`); return 1; }
-  // the baseline moves only when all three values were readable (a missing staged ref must not make the next run report a false move)
-  if (live && main && sha) await io2.writeState(n, now).catch(() => { err('F5: the state file could not be written; the next run cannot tell what changed'); });
+  opts.wrote = true;
+  // the baseline moves only when all three values were readable (a missing staged ref must not make the next run report a false move); the digest
+  // of the stored event is kept either way (with the previous triple, or an empty one, when a value was unreadable)
+  const keep: Triple = live && main && sha ? now : prevT ?? { live: '', main: '', staged: '' };
+  await io2.writeState(n, { ...keep, digest }).catch(() => { err('F5: the state file could not be written; the next run cannot tell what changed'); });
 
   out(`F5 step ${n}: ${checks.map((c) => `${c.name} ${c.ok ? 'ok' : 'FAILED'}`).join(', ')}${staleNow ? '; the line is STALE (it cannot go live as it is)' : ''}${isChanged ? '; changed since the last run' : ''}`);
   out(line ?? 'no line: the staged ref is missing or the line is not valid');

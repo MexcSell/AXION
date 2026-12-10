@@ -5,11 +5,11 @@ import { execFileSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { changed, goliveLine, nextLetter, oldSession, outcomeCheck, parseLiveCommit, realIo, run, runWith, stale, validGoliveDir } from './f5-golive.ts';
-import type { GoliveIo, Triple } from './f5-golive.ts';
+import { changed, goliveLine, nextLetter, oldSession, outcomeCheck, parseLiveCommit, realIo, refresh, run, runWith, stale, validGoliveDir } from './f5-golive.ts';
+import type { GoliveIo, GoliveState, Triple } from './f5-golive.ts';
 import type { RunnerEffects } from '../loop.ts';
 
-const A = 'a'.repeat(40), B = 'b'.repeat(40), C = 'c'.repeat(40);
+const A = 'a'.repeat(40), B = 'b'.repeat(40), C = 'c'.repeat(40), D = 'd'.repeat(40);
 
 test('goliveLine equals the line handed over for step 14 go-live 2, byte for byte', () => {
   const expected = 'tmux kill-session -t golive14a 2>/dev/null; TMUX= tmux new -s golive14b \'cd /home/luca/AXION-s14 && evolve/golive.sh /home/luca/AXION-s14/.git 88cc7774d9eccb1ccb79f3460f08e1a42235f20c evolve-step14; echo "exit $?"; read\'';
@@ -76,11 +76,13 @@ test('outcomeCheck: missing outcome fails, a later one passes, a revert fails, n
   assert.equal(outcomeCheck([{ event: 'end', mission: 'M-900', outcome: 'live' }, { event: 'outcome', mission: 'M-900', outcome: 'kept' }, { event: 'end', mission: 'M-901', outcome: 'rolled_back' }]), true);
 });
 
-type World = { runnerFree: boolean; live: string | null; main: string; staged: string | null; ancestors: string[]; sessions: string[]; history: unknown[] | null; state: Triple | null; golive: unknown; stepsFlag: boolean; refuse: boolean; commitOk: boolean; liveThrows: boolean; mainThrows: boolean; ancThrows: boolean };
+type World = { runnerFree: boolean; live: string | null; main: string; staged: string | null; ancestors: string[]; sessions: string[]; history: unknown[] | null; state: GoliveState | null; golive: unknown; stepsFlag: boolean; refuse: boolean; commitOk: boolean; liveThrows: boolean; mainThrows: boolean; ancThrows: boolean; keep?: boolean };
 function setup(w: Partial<World> = {}) {
   const world: World = { runnerFree: true, live: A, main: A, staged: C, ancestors: [A], sessions: [], history: [], state: null, golive: { gitDir: '/w/s15/.git', incomingRef: 'evolve-step15' }, stepsFlag: true, refuse: false, commitOk: true, liveThrows: false, mainThrows: false, ancThrows: false, ...w };
   const events: { number: number; fn: string; actor: string; summary: Record<string, unknown>; textMd: string | null }[] = [];
-  const written: Triple[] = [];
+  const written: GoliveState[] = [];
+  /** the baselines written: the states whose three values were readable (a digest-only write keeps an empty triple) */
+  const base = () => written.filter((w) => w.live && w.main && w.staged).map((w) => ({ live: w.live, main: w.main, staged: w.staged }));
   const fx = {
     missions: {
       async config() { return { settings: null, revertRequests: [], queuedIdeas: 0, ...(world.stepsFlag ? { steps: true } : {}) }; },
@@ -99,11 +101,11 @@ function setup(w: Partial<World> = {}) {
     async isAncestor(_g, a, b) { if (world.ancThrows) throw new Error('x'); return b === world.staged && world.ancestors.includes(a); },
     async sessions() { return world.sessions; },
     async readState() { return world.state; },
-    async writeState(_n, t) { written.push(t); },
+    async writeState(_n, t) { written.push(t); if (world.keep) world.state = t; },
     scrub: () => (s) => s,
   };
   const out: string[] = [], err: string[] = [];
-  return { world, events, written, out, err, go: (args: string[] = []) => runWith(fx, args, (s) => out.push(s), (s) => err.push(s), io) };
+  return { world, events, written, base, out, err, fx, io, go: (args: string[] = []) => runWith(fx, args, (s) => out.push(s), (s) => err.push(s), io) };
 }
 
 test('F5 all green: one event with the four checks, the line in textMd, state written, exit 0', async () => {
@@ -114,7 +116,8 @@ test('F5 all green: one event with the four checks, the line in textMd, state wr
   assert.deepEqual([e.number, e.fn, e.actor], [15, 'F5', 'runner']);
   assert.deepEqual(e.summary, { check_runner: true, check_merged: true, check_outcome: true, check_sessions: true, stale: false, changed: false, sha12: C.slice(0, 12) });
   assert.equal(e.textMd, `tmux kill-session -t golive14b 2>/dev/null; TMUX= tmux new -s golive15a 'cd /w/s15 && evolve/golive.sh /w/s15/.git ${C} evolve-step15; echo "exit $?"; read'`);
-  assert.deepEqual(t.written, [{ live: A, main: A, staged: C }]);
+  assert.deepEqual(t.base(), [{ live: A, main: A, staged: C }]);
+  assert.equal(typeof t.written[0].digest, 'string');
   assert.ok(t.out.join('\n').includes(e.textMd!));
 });
 
@@ -155,7 +158,7 @@ test('F5: an unreadable live commit, an unreadable evolve/main and an ancestry e
     assert.equal(await t.go(), 0);
     assert.equal(t.events[0].summary.check_merged, false, JSON.stringify(w));
     assert.equal(t.events[0].summary.stale, true, JSON.stringify(w));
-    if (!w.ancThrows) assert.equal(t.written.length, 0, 'an unreadable value does not move the baseline');
+    if (!w.ancThrows) assert.equal(t.base().length, 0, 'an unreadable value does not move the baseline');
   }
 });
 
@@ -168,18 +171,19 @@ test('F5: an unreadable runner history fails outcome (fail closed)', async () =>
   assert.equal(u.events[0].summary.check_outcome, false);
 });
 
-test('F5: an incoming ref other than evolve-step<n> gives no line; a missing staged ref is stale, no line, no baseline written', async () => {
+test('F5: an incoming ref other than evolve-step<n> gives no line; a missing staged ref is stale, no line, the baseline does not move', async () => {
   const t = setup({ golive: { gitDir: '/w/s15/.git', incomingRef: 'evolve-step16' } });
   await t.go();
   assert.equal(t.events[0].textMd, null);
   assert.equal(t.events[0].summary.stale, true);
-  assert.equal(t.written.length, 0);
+  assert.equal(t.base().length, 0);
   const u = setup({ staged: null, state: { live: A, main: A, staged: C } });
   await u.go();
   assert.equal(u.events[0].summary.stale, true);
   assert.equal(u.events[0].summary.changed, false);
   assert.equal(u.events[0].textMd, null);
-  assert.equal(u.written.length, 0);
+  // the baseline does not move: only the previous triple is written back, with the new digest
+  assert.ok(u.base().every((b) => b.live === A && b.main === A && b.staged === C));
 });
 
 test('F5 without a golive record exits 2 with the fixed text and records nothing; an image without steps exits 1', async () => {
@@ -200,7 +204,7 @@ test('F5 with the staged ref missing: no line, event still recorded; a refused e
   assert.equal(t.events[0].summary.sha12, 'none');
   const u = setup({ refuse: true });
   assert.equal(await u.go(), 1);
-  assert.equal(u.written.length, 0);
+  assert.equal(u.base().length, 0);
 });
 
 test('F5: a line the scrubber would change is not shown', async () => {
@@ -265,4 +269,38 @@ test('realIo: git ancestry and the staged ref against a throwaway repository; un
     await io.writeState(915, { live: one, main: one, staged: two });
     assert.deepEqual(await io.readState(915), { live: one, main: one, staged: two });
   } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('F5 timed refresh: three identical refreshes write one event; a changed triple writes a new one; a run from a request or the CLI always writes', async () => {
+  const t = setup({ keep: true, sessions: ['golive14b'] });
+  const r1 = await refresh(t.fx, t.io);
+  const r2 = await refresh(t.fx, t.io);
+  const r3 = await refresh(t.fx, t.io);
+  assert.deepEqual([r1, r2, r3].map((r) => [r.code, r.wrote]), [[0, true], [0, false], [0, false]]);
+  assert.equal(t.events.length, 1);
+  t.world.staged = D;
+  t.world.ancestors = [A];
+  const r4 = await refresh(t.fx, t.io);
+  assert.deepEqual([r4.code, r4.wrote], [0, true]);
+  assert.equal(t.events.length, 2);
+  assert.equal(t.events[1].summary.changed, true);
+  assert.equal((await refresh(t.fx, t.io)).wrote, false, 'the changed flag is gone on the next refresh and the digest matches');
+  assert.equal(t.events.length, 2);
+  // a different line (a new session letter) with the same summary is a difference
+  t.world.sessions = ['golive14b', 'golive15a'];
+  assert.equal((await refresh(t.fx, t.io)).wrote, true);
+  assert.equal(t.events.length, 3);
+  // F5 from a request or the CLI writes even with nothing changed
+  assert.equal(await t.go(), 0);
+  assert.equal(t.events.length, 4);
+  assert.equal(await t.go(), 0);
+  assert.equal(t.events.length, 5);
+});
+
+test('F5 timed refresh: an unreadable triple keeps its digest, so it writes once, not every refresh', async () => {
+  const t = setup({ keep: true, liveThrows: true });
+  assert.equal((await refresh(t.fx, t.io)).wrote, true);
+  assert.equal((await refresh(t.fx, t.io)).wrote, false);
+  assert.equal(t.events.length, 1);
+  assert.equal(t.base().length, 0, 'no baseline from an unreadable value');
 });
