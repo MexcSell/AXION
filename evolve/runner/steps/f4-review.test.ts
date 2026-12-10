@@ -3,12 +3,12 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseRules } from '../../guard/classify.ts';
-import { addedLines, GROUPS, RISKY, runF4, scopeReport, splitDiff, withholdBench, WITHHELD } from './f4-review.ts';
+import { addedLines, GROUPS, RISKY, runF4, scopeReport, splitDiff, WITHHELD } from './f4-review.ts';
 import type { RunnerEffects } from '../loop.ts';
 import type { WorkshopRun } from '../workshop.ts';
 
@@ -173,7 +173,7 @@ test('--model: one call with the template, the design and the diff; the review i
     assert.ok(!/t951/.test(t.events[1].textMd ?? '') && /\[task\]/.test(t.events[1].textMd ?? ''));
     assert.ok(!/t951/.test(t.out.join('\n')));
     const lines = readFileSync(join(t.stepsDir, 'f4-model-calls.jsonl'), 'utf8').trim().split('\n');
-    assert.deepEqual(lines.map((l) => JSON.parse(l)), [{ day: '2026-12-10', part: 1 }]);
+    assert.deepEqual(lines.map((l) => JSON.parse(l)).map((l) => [l.kind, l.part, l.parts]), [['call', 1, 1], ['ok', 1, 1]]);
   } finally { t.done(); }
 });
 
@@ -205,6 +205,19 @@ test('a failed review call is counted, leaves an event and exits 1 without quoti
   } finally { t.done(); }
 });
 
+test('with one review left and two parts, a usage line names the part count (no call, no event); --part then works', async () => {
+  const big = (c: string) => `${c.repeat(140_000)}\n`;
+  const t = setup({ files: { 'web/src/p.txt': big('p'), 'web/src/q.txt': big('q'), 'web/src/r.txt': big('r') }, used: 2 });
+  try {
+    const n = t.events.length;
+    assert.equal(await t.run(['--model']), 2);
+    assert.match(t.err.join('\n'), /the diff has 2 parts and 1 model review left today: review one part with --part <1\.\.2>/);
+    assert.deepEqual([t.prompts.length, t.events.length], [0, n + 1], 'only the scope event');
+    assert.equal(await t.run(['--model', '--part', '2']), 0);
+    assert.equal(t.prompts.length, 1);
+  } finally { t.done(); }
+});
+
 test('a diff over the limit goes in several parts, one call each, and the cap counts the parts', async () => {
   const big = (c: string) => `${c.repeat(140_000)}\n`;
   const t = setup({ files: { 'web/src/p.txt': big('p'), 'web/src/q.txt': big('q'), 'web/src/r.txt': big('r') } });
@@ -212,7 +225,7 @@ test('a diff over the limit goes in several parts, one call each, and the cap co
     assert.equal(await t.run(['--model']), 0);
     assert.equal(t.prompts.length, 2, 'three 140k files make two parts');
     assert.match(t.prompts[1], /part 2 of 2/);
-    assert.equal(await t.run(['--model']), 1, 'two more calls would pass 3 a day');
+    assert.equal(await t.run(['--model']), 0, 'both parts were reviewed: nothing is left to charge');
     assert.equal(t.prompts.length, 2);
   } finally { t.done(); }
 });
@@ -240,6 +253,128 @@ test('a benchmark file\'s diff is withheld from the model but still counted in t
     assert.ok(t.prompts[0].includes(`diff --git a/evolve/bench/tasks-v9.json b/evolve/bench/tasks-v9.json\n${WITHHELD}\n`));
     assert.match(t.prompts[0], /diff --git a\/web\/src\/a\.tsx/);
   } finally { t.done(); }
-  const d = 'diff --git a/web/x b/web/x\n+ok\ndiff --git a/evolve/bench/reserve.json b/evolve/bench/reserve.json\n+x\n';
-  assert.equal(withholdBench(d), `diff --git a/web/x b/web/x\n+ok\ndiff --git a/evolve/bench/reserve.json b/evolve/bench/reserve.json\n${WITHHELD}\n`);
+});
+
+const sectionOf = (prompt: string, path: string): string => prompt.split(/^(?=diff --git )/m).filter((c) => c.startsWith(`diff --git a/${path} `)).join('');
+
+test('C1: bench paths (quoted, copied, moved), a file holding a fixture id, and a forbidden path are withheld; a clean file is sent; the others are counted', async () => {
+  const bench = '{"tasks":[{"id":"t951","request":"some task text that is long enough to pair as a copy"}]}\n'.repeat(5);
+  const t = setup({ files: {
+    'evolve/bench/tasks-v9.json': bench, 'evolve/bench/we"ird.json': 'quoted path content\n'.repeat(5),
+    'web/src/leak.ts': 'export const id = "t951";\n', 'web/src/clean.ts': 'export const ok = 1;\n',
+  } });
+  try {
+    assert.equal(await t.run(['--model']), 0);
+    const p = t.prompts[0];
+    assert.ok(!/t951|some task text|quoted path content/.test(p), 'no task data reaches the model');
+    assert.ok(p.includes('+export const ok = 1;'), 'a clean file is sent');
+    assert.ok(p.includes(`diff --git a/web/src/leak.ts b/web/src/leak.ts\n${WITHHELD}\n`));
+    assert.ok(p.includes(`diff --git a/evolve/bench/tasks-v9.json b/evolve/bench/tasks-v9.json\n${WITHHELD}\n`));
+    assert.equal(t.events[1].summary.withheld, 3);
+    assert.equal(t.events[0].summary.files, 4, 'the scope report counts them all');
+  } finally { t.done(); }
+});
+
+test('C1: a bench file moved to one path and copied to another is withheld in both its new places', async () => {
+  const body = Array.from({ length: 40 }, (_, i) => `{"line": ${i}, "text": "benchmark content line number ${i}"}`).join('\n') + '\n';
+  const dir = mkdtempSync(join(tmpdir(), 'f4-mv-'));
+  try {
+    const work = join(dir, 'w');
+    mkdirSync(join(work, 'evolve', 'bench'), { recursive: true });
+    writeFileSync(join(work, 'evolve', 'bench', 'reserve.json'), body);
+    git(work, 'init', '-q', '-b', 'main'); git(work, 'add', '-A'); git(work, 'commit', '-q', '-m', 'b');
+    git(work, 'branch', 'evolve-step901'); git(work, 'checkout', '-q', '-b', 'evolve/main');
+    mkdirSync(join(work, 'web', 'src'), { recursive: true });
+    git(work, 'mv', 'evolve/bench/reserve.json', 'web/src/moved.json');
+    writeFileSync(join(work, 'web', 'src', 'copied.json'), body);
+    git(work, 'add', '-A'); git(work, 'commit', '-q', '-m', 'm');
+    const repo = join(dir, 'r.git');
+    git(dir, 'clone', '-q', '--bare', work, repo);
+    const u = setup();
+    try {
+      const o: string[] = [], e: string[] = [], prompts: string[] = [];
+      const fx = { ...u.fx, stepReview: async (p: string) => { prompts.push(p); return { ok: true, text: 'x', timedOut: false }; } } as unknown as RunnerEffects;
+      const code = await runF4({ repo, stepsDir: u.stepsDir, root: join(u.dir, 'tree'), now: () => new Date('2026-12-10T12:00:00Z') }, fx, ['--model'], (x) => o.push(x), (x) => e.push(x));
+      assert.equal(code, 0, e.join('\n'));
+      assert.ok(!/benchmark content line/.test(prompts[0]));
+      assert.ok(prompts[0].includes(WITHHELD));
+    } finally { u.done(); }
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('I1: webOnly is false for a file moved into web/ from another group (and for a copy)', () => {
+  const r = scopeReport([{ path: 'web/x.ts', status: 'R100', oldPath: 'server/src/x.ts' }], [], GLOBS);
+  assert.deepEqual([r.webOnly, r.groups.web], [false, 1]);
+  assert.equal(scopeReport([{ path: 'web/y.ts', status: 'C90', oldPath: 'evolve/y.ts' }], [], GLOBS).webOnly, false);
+  assert.equal(scopeReport([{ path: 'web/y.ts', status: 'R100', oldPath: 'web/z.ts' }], [], GLOBS).webOnly, true);
+});
+
+test('I2: a repository .gitattributes with `* -diff` cannot hide content from the scan or the model', async () => {
+  const t = setup({ files: { '.gitattributes': '* -diff\n', 'web/src/a.tsx': "const e = process.env.X; eval(y);\n" } });
+  try {
+    assert.equal(await t.run(['--model']), 0);
+    assert.deepEqual([t.events[0].summary.risky_env, t.events[0].summary.risky_eval], [1, 1]);
+    assert.ok(t.prompts[0].includes('+const e = process.env.X; eval(y);'));
+  } finally { t.done(); }
+});
+
+test('I3: --part reviews one part; a part already reviewed for the range today is skipped and not charged; a part number too high is usage', async () => {
+  const big = (c: string) => `${c.repeat(140_000)}\n`;
+  const t = setup({ files: { 'web/src/p.txt': big('p'), 'web/src/q.txt': big('q'), 'web/src/r.txt': big('r') } });
+  try {
+    assert.equal(await t.run(['--model', '--part', '2']), 0);
+    assert.equal(t.prompts.length, 1);
+    assert.match(t.prompts[0], /part 2 of 2/);
+    assert.equal(await t.run(['--model', '--part', '2']), 0, 'again: skipped');
+    assert.equal(t.prompts.length, 1);
+    assert.match(t.out.join('\n'), /part 2 of 2 was already reviewed today for this range; skipped, not counted/);
+    assert.equal(await t.run(['--model']), 0, 'the rest of the range: part 1 only');
+    assert.equal(t.prompts.length, 2);
+    assert.match(t.prompts[1], /part 1 of 2/);
+    const lines = readFileSync(join(t.stepsDir, 'f4-model-calls.jsonl'), 'utf8').trim().split('\n').map((l) => JSON.parse(l));
+    assert.equal(lines.filter((l) => l.kind === 'call').length, 2, 'two charged calls for three attempts');
+    assert.equal(await t.run(['--model', '--part', '3']), 2);
+    assert.equal(await t.run(['--model', '--part', '0']), 2);
+    assert.equal(await t.run(['--part', '1']), 2, '--part needs --model');
+  } finally { t.done(); }
+});
+
+test('M1 M3: perDay above 3 is clamped; a garbled ledger line counts as used; a stale lock is cleared and a fresh one refuses', async () => {
+  const t = setup({ used: 2 });
+  try {
+    const st = (t.fx.missions as unknown as { stepState: () => Promise<{ rules: { rules: { reviews: { perDay: number } } } }> });
+    const orig = st.stepState;
+    st.stepState = async () => { const s = await orig() as { rules: { rules: { reviews: { perDay: number } } } }; s.rules.rules.reviews.perDay = 10; return s; };
+    appendFileSync(join(t.stepsDir, 'f4-model-calls.jsonl'), 'not json\n');
+    assert.equal(await t.run(['--model']), 1, '2 calls + 1 garbled = 3 used; the cap is 3 even with perDay 10');
+    assert.deepEqual(t.prompts, []);
+    assert.equal(t.events.at(-1)!.summary.limit, 3);
+  } finally { t.done(); }
+  const u = setup();
+  try {
+    writeFileSync(join(u.stepsDir, 'f4-model-calls.jsonl.lock'), '');
+    const old = new Date(Date.now() - 120_000);
+    utimesSync(join(u.stepsDir, 'f4-model-calls.jsonl.lock'), old, old);
+    assert.equal(await u.run(['--model']), 0, 'a stale lock is removed');
+    assert.ok(!existsSync(join(u.stepsDir, 'f4-model-calls.jsonl.lock')), 'the lock is released');
+  } finally { u.done(); }
+});
+
+test('M2 M4 M5: a throw from the reviewer leaves a failed event; a cut part is flagged; the review is normalized before the scrub', async () => {
+  const t = setup();
+  try {
+    (t.fx as { stepReview: unknown }).stepReview = async () => { throw new Error('docker said t951'); };
+    assert.equal(await t.run(['--model']), 1);
+    const e = t.events.at(-1)!;
+    assert.deepEqual([e.summary.model, e.summary.ok, e.summary.threw], [true, false, true]);
+    assert.ok(!/t951|docker said/.test(t.err.join('\n')));
+    assert.equal(readFileSync(join(t.stepsDir, 'f4-model-calls.jsonl'), 'utf8').trim().split('\n').length, 1, 'the call was charged');
+  } finally { t.done(); }
+  const u = setup({ files: { 'web/src/huge.txt': `${'h'.repeat(310_000)}\n` } });
+  try {
+    u.setReply({ ok: true, text: 't9\u200b51 and \uff54951 appear', timedOut: false });
+    assert.equal(await u.run(['--model']), 0);
+    assert.equal(u.events[1].summary.cut, true);
+    assert.ok(!/t9\u200b51|t951|\uff54951/.test(u.events[1].textMd ?? ''), 'a split or fullwidth id is gone');
+  } finally { u.done(); }
 });
