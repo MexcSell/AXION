@@ -83,9 +83,11 @@ function gitWorld(dir: string) {
   g('-C', main, 'commit', '-q', '-m', 'one');
   const wt = join(dir, 'wt915');
   g('-C', main, 'worktree', 'add', '-q', '-b', 'evolve-step915', wt);
+  const wt2 = join(dir, 'wt916');
+  g('-C', main, 'worktree', 'add', '-q', '-b', 'evolve-step916', wt2);
   const other = join(dir, 'other');
   g('init', '-q', '-b', 'main', other);
-  return { main, wt, other };
+  return { main, wt, wt2, other };
 }
 
 test('golive refuses (exit 2, no CLI call) a relative path, .. or . segments, a quote, a space, a long path, a missing directory and a plain directory that is not a git dir', async () => {
@@ -111,7 +113,7 @@ test('golive refuses (exit 2, no CLI call) a relative path, .. or . segments, a 
   } finally { t.done(); }
 });
 
-test('golive (C1): a worktree\'s .git gitfile passes; the main checkout\'s .git passes; a git dir whose last segment is not .git, or with no evolve/golive.sh beside it, is exit 2 with no CLI call', async () => {
+test('golive (C1, re-review N1): the step\'s worktree .git gitfile (evolve-step<n> checked out) passes; the main checkout on another branch, another step\'s worktree, a git dir whose last segment is not .git, or with no evolve/golive.sh beside it, is exit 2 with no CLI call', async () => {
   const t = setup();
   try {
     const w = gitWorld(t.dir);
@@ -122,15 +124,20 @@ test('golive (C1): a worktree\'s .git gitfile passes; the main checkout\'s .git 
     execFileSync('git', ['clone', '-q', '--bare', w.main, bare]);
     mkdirSync(join(t.dir, 'evolve'));
     writeFileSync(join(t.dir, 'evolve', 'golive.sh'), '');
-    for (const g of [inner, bare, join(w.other, '.git'), join(w.main, 'evolve', '.git')]) {
+    for (const g of [inner, bare, join(w.other, '.git'), join(w.main, 'evolve', '.git'), join(w.main, '.git'), join(w.wt2, '.git')]) {
       assert.equal(await t.run(['golive', '--number', '915', '--git-dir', g]), 2, g);
     }
     assert.deepEqual(t.calls, [], 'no CLI call for a refused git dir');
     assert.match(t.err.join('\n'), /--git-dir must be <worktree>\/\.git/);
     assert.equal(await t.run(['golive', '--number', '915', '--git-dir', join(w.wt, '.git')]), 0, t.err.join('\n'));
     assert.deepEqual(t.calls.at(-1), { cmd: 'stepGolive', arg: { number: 915, gitDir: join(w.wt, '.git'), incomingRef: 'evolve-step915' } });
-    assert.equal(await t.run(['golive', '--number', '915', '--git-dir', join(w.main, '.git')]), 0);
+    // another step's worktree passes for its own number only
+    assert.equal(await t.run(['golive', '--number', '916', '--git-dir', join(w.wt2, '.git')]), 0);
     assert.deepEqual(t.calls.map((c) => c.cmd), ['config', 'stepGolive', 'config', 'stepGolive']);
+    // a detached HEAD in the step's worktree is refused too
+    execFileSync('git', ['-C', w.wt, 'checkout', '-q', '--detach']);
+    assert.equal(await t.run(['golive', '--number', '915', '--git-dir', join(w.wt, '.git')]), 2);
+    assert.equal(t.calls.length, 4);
   } finally { t.done(); }
 });
 

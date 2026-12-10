@@ -161,7 +161,7 @@ test('separation (1): a 9xx fixture through every step event writer, F2 to F6 an
         holdsLock: () => false,
       } as unknown as RunnerEffects;
       const io: GoliveIo = {
-        runnerFree: async () => true, liveCommit: async () => BASE, staged: async () => SHA_C, isAncestor: async () => true, commitIn: async () => true,
+        runnerFree: async () => true, liveCommit: async () => BASE, staged: async () => SHA_C, isAncestor: async () => true, commitIn: async () => true, branch: async () => 'evolve-step915',
         history: async () => [{ event: 'end', mission: 'M-9001', outcome: 'live' }, { event: 'outcome', mission: 'M-9001', outcome: 'kept' }],
         sessions: async () => ['golive915a', 't902-session'], readState: async () => null, writeState: async () => {}, scrub: () => stepScrubber(w.root, w.stepsDir),
       };

@@ -5,7 +5,8 @@
 // check_outcome, check_sessions, stale, sha12; the line in textMd) and, when the event is recorded, a small state file in the step's own directory.
 //
 // stale (controller ruling): true exactly while the shown line cannot go live as it is: the staged ref is missing, or live or evolve/main is not an
-// ancestor of the staged commit, or the sha is not a commit in the git dir the line names. It does not depend on the previous run.
+// ancestor of the staged commit, or the sha is not a commit in the git dir the line names, or that git dir does not have evolve-step<n> checked out
+// (re-review N1: then it is not the step's worktree, and there is no line). It does not depend on the previous run.
 // changed: the (live, evolve/main, staged) triple differs from the previous run's, kept in <steps dir>/<n>/golive.state (JSON; not *.json, so the
 // step scrubber's union never reads it; written only after the event was stored, and only when all three values were readable). False on the first run.
 // The state file also keeps the digest of the last stored event (its summary without `changed`, and the first 12 hex of the sha256 of its line). The
@@ -129,6 +130,8 @@ export interface GoliveIo {
   isAncestor(gitDir: string, a: string, b: string): Promise<boolean>;
   /** the sha is a commit in the controller's git dir (git cat-file -e <sha>^{commit}) */
   commitIn(gitDir: string, sha: string): Promise<boolean>;
+  /** re-review N1: the branch checked out at the controller's git dir (git symbolic-ref --short HEAD); null when none or unreadable */
+  branch(gitDir: string): Promise<string | null>;
   /** the runner history; a missing file is []; any other read error is null (the outcome check then fails) */
   history(): Promise<{ event: string; mission?: string; outcome?: string }[] | null>;
   /** the tmux session names; none (no server, no tmux) = [] */
@@ -146,6 +149,14 @@ function exec(cmd: string, args: string[], timeoutMs = 30_000): Promise<{ code: 
       resolve({ code, stdout: String(stdout ?? '') });
     });
   });
+}
+
+/** the branch checked out at a git dir (`git --git-dir <g> symbolic-ref --short HEAD`, fixed argv); null on a detached HEAD or any failure */
+export async function goliveBranch(g: string): Promise<string | null> {
+  if (!validGoliveDir(g)) return null;
+  const r = await exec('git', ['--git-dir', g, 'symbolic-ref', '--short', 'HEAD']);
+  const b = r.stdout.trim();
+  return r.code === 0 && /^[A-Za-z0-9._/-]{1,200}$/.test(b) ? b : null;
 }
 
 const installedRoot = (): string => fileURLToPath(new URL('../../..', import.meta.url));
@@ -185,6 +196,7 @@ export function realIo(o: { stepsDir?: string; repo?: string; root?: string; loc
       if (!validGoliveDir(gitDir) || !SHA40.test(sha)) return false;
       return (await exec('git', ['--git-dir', gitDir, 'cat-file', '-e', `${sha}^{commit}`])).code === 0;
     },
+    branch: (gitDir) => goliveBranch(gitDir),
     async history() {
       let text: string;
       try { text = await readFile(historyFile, 'utf8'); } catch (e) { return (e as { code?: unknown }).code === 'ENOENT' ? [] : null; }
@@ -268,10 +280,12 @@ export async function runWith(fx: RunnerEffects, args: string[], out: (s: string
     { name: 'runner', ok: runnerOk }, { name: 'merged', ok: liveIn && mainIn }, { name: 'outcome', ok: outcomeOk }, { name: 'sessions', ok: true },
   ];
 
-  // M3: the sha must be a commit in the git dir the line names (golive.sh step 1 refuses otherwise)
+  // M3: the sha must be a commit in the git dir the line names (golive.sh step 1 refuses otherwise); re-review N1: and that git dir must have the
+  // step's incoming ref checked out (every worktree shares the objects: the main checkout or another step's worktree would run golive.sh from the wrong tree)
   const haveCommit = sha !== null && await io2.commitIn(gitDir, sha).catch(() => false);
+  const onBranch = refOk && (await io2.branch(gitDir).catch(() => null)) === incomingRef;
   const now: Triple = { live: live ?? '', main: main ?? '', staged: sha ?? '' };
-  const isStale = stale(now, (a, b) => anc.get(`${a} ${b}`) ?? false, haveCommit);
+  const isStale = stale(now, (a, b) => anc.get(`${a} ${b}`) ?? false, haveCommit && onBranch);
   const prev = await io2.readState(n).catch(() => null);
   // a state with an empty value (written with only a digest) is no previous triple
   const prevT: Triple | null = prev && prev.live && prev.main && prev.staged ? { live: prev.live, main: prev.main, staged: prev.staged } : null;
@@ -279,7 +293,7 @@ export async function runWith(fx: RunnerEffects, args: string[], out: (s: string
 
   const scrub = io2.scrub();
   let line: string | null = null;
-  if (sha && haveCommit) {
+  if (sha && haveCommit && onBranch) {
     try {
       const l = goliveLine({ n, letter: nextLetter(sessions, n), old: oldSession(sessions), worktree: dirname(gitDir), gitDir, sha });
       // a line the scrubber would change must never be pasted
@@ -287,6 +301,7 @@ export async function runWith(fx: RunnerEffects, args: string[], out: (s: string
     } catch (e) { err(`F5: no line: ${e instanceof Error ? e.message : 'not valid'}`.slice(0, 200)); }
   }
   if (sha && !haveCommit) err('F5: the staged commit is not in the recorded git dir; no line');
+  if (refOk && !onBranch) err('F5: the recorded git dir does not have evolve-step<n> checked out (it is not the step\'s worktree); no line');
   const staleNow = isStale || line === null; // no line at all cannot go live either
   const summary = scrubSummary({
     check_runner: checks[0].ok, check_merged: checks[1].ok, check_outcome: checks[2].ok, check_sessions: true, stale: staleNow, changed: isChanged, sha12: sha ? sha.slice(0, 12) : 'none',

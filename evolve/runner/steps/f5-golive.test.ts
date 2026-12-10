@@ -76,9 +76,9 @@ test('outcomeCheck: missing outcome fails, a later one passes, a revert fails, n
   assert.equal(outcomeCheck([{ event: 'end', mission: 'M-900', outcome: 'live' }, { event: 'outcome', mission: 'M-900', outcome: 'kept' }, { event: 'end', mission: 'M-901', outcome: 'rolled_back' }]), true);
 });
 
-type World = { runnerFree: boolean; live: string | null; main: string; staged: string | null; ancestors: string[]; sessions: string[]; history: unknown[] | null; state: GoliveState | null; golive: unknown; stepsFlag: boolean; refuse: boolean; commitOk: boolean; liveThrows: boolean; mainThrows: boolean; ancThrows: boolean; keep?: boolean };
+type World = { branch: string | null; branchThrows?: boolean; runnerFree: boolean; live: string | null; main: string; staged: string | null; ancestors: string[]; sessions: string[]; history: unknown[] | null; state: GoliveState | null; golive: unknown; stepsFlag: boolean; refuse: boolean; commitOk: boolean; liveThrows: boolean; mainThrows: boolean; ancThrows: boolean; keep?: boolean };
 function setup(w: Partial<World> = {}) {
-  const world: World = { runnerFree: true, live: A, main: A, staged: C, ancestors: [A], sessions: [], history: [], state: null, golive: { gitDir: '/w/s15/.git', incomingRef: 'evolve-step15' }, stepsFlag: true, refuse: false, commitOk: true, liveThrows: false, mainThrows: false, ancThrows: false, ...w };
+  const world: World = { branch: 'evolve-step15', runnerFree: true, live: A, main: A, staged: C, ancestors: [A], sessions: [], history: [], state: null, golive: { gitDir: '/w/s15/.git', incomingRef: 'evolve-step15' }, stepsFlag: true, refuse: false, commitOk: true, liveThrows: false, mainThrows: false, ancThrows: false, ...w };
   const events: { number: number; fn: string; actor: string; summary: Record<string, unknown>; textMd: string | null }[] = [];
   const written: GoliveState[] = [];
   /** the baselines written: the states whose three values were readable (a digest-only write keeps an empty triple) */
@@ -97,6 +97,7 @@ function setup(w: Partial<World> = {}) {
     async liveCommit() { if (world.liveThrows) throw new Error('x'); return world.live; },
     async history() { return world.history as never; },
     async commitIn() { return world.commitOk; },
+    async branch() { if (world.branchThrows) throw new Error('x'); return world.branch; },
     async staged() { return world.staged; },
     async isAncestor(_g, a, b) { if (world.ancThrows) throw new Error('x'); return b === world.staged && world.ancestors.includes(a); },
     async sessions() { return world.sessions; },
@@ -150,6 +151,18 @@ test('F5: a moved live that is still an ancestor is not stale (changed true); a 
   await u.go();
   assert.equal(u.events[0].summary.stale, true);
   assert.equal(u.events[0].textMd, null);
+});
+
+test('re-review N1: a git dir without evolve-step<n> checked out (another branch, a detached HEAD, a read that fails) is stale with no line; the event is still recorded', async () => {
+  for (const w of [{ branch: 'main' }, { branch: 'evolve-step14' }, { branch: null }, { branchThrows: true }] as Partial<World>[]) {
+    const t = setup(w);
+    assert.equal(await t.go(), 0, JSON.stringify(w));
+    assert.equal(t.events.length, 1);
+    assert.equal(t.events[0].textMd, null, JSON.stringify(w));
+    assert.equal(t.events[0].summary.stale, true, JSON.stringify(w));
+    assert.ok(t.err.some((l) => /does not have evolve-step<n> checked out/.test(l)));
+    assert.equal(t.out.at(-1), 'no line: the staged ref is missing or the line is not valid');
+  }
 });
 
 test('F5: an unreadable live commit, an unreadable evolve/main and an ancestry error each give merged false (and stale)', async () => {
@@ -210,7 +223,7 @@ test('F5 with the staged ref missing: no line, event still recorded; a refused e
 test('F5: a line the scrubber would change is not shown', async () => {
   const t = setup();
   const fx = { missions: { async config() { return { steps: true }; }, async stepState() { return { step: { number: 15, golive: { gitDir: '/w/s15/.git', incomingRef: 'evolve-step15' } } }; }, async stepEvent(b: never) { t.events.push(b); return { ok: true as const }; } }, async liveSha() { return A; } } as unknown as RunnerEffects;
-  const io2: GoliveIo = { runnerFree: async () => true, liveCommit: async () => A, staged: async () => C, isAncestor: async () => true, commitIn: async () => true, history: async () => [], sessions: async () => [], readState: async () => null, writeState: async () => {}, scrub: () => (s) => s.replace('evolve/golive.sh', 'X') };
+  const io2: GoliveIo = { runnerFree: async () => true, liveCommit: async () => A, staged: async () => C, isAncestor: async () => true, commitIn: async () => true, branch: async () => 'evolve-step15', history: async () => [], sessions: async () => [], readState: async () => null, writeState: async () => {}, scrub: () => (s) => s.replace('evolve/golive.sh', 'X') };
   assert.equal(await runWith(fx, [], () => {}, () => {}, io2), 0);
   assert.equal(t.events[0].textMd, null);
 });
@@ -306,6 +319,16 @@ test('C1: for a `git worktree add` gitfile the real git reads pass and the line 
     const line = `tmux kill-session -t golive914a 2>/dev/null; TMUX= tmux new -s golive915a 'cd ${wt} && evolve/golive.sh ${wt}/.git ${two} evolve-step915; echo "exit $?"; read'`;
     assert.equal(events[0].textMd, line);
     assert.equal(out.at(-1), line);
+    // re-review N1: the main checkout (another branch) and another step's worktree share the objects, but neither has evolve-step915 checked out
+    const other = join(dir, 'AXION-s916');
+    g('-C', main, 'worktree', 'add', '-q', '-b', 'evolve-step916', other);
+    assert.equal(await real.branch(gitDir), 'evolve-step915');
+    for (const wrong of [join(main, '.git'), join(other, '.git')]) {
+      assert.equal(await real.commitIn(wrong, two), true, 'the shared objects alone do not tell the trees apart');
+      (fx.missions as unknown as { stepState: () => Promise<unknown> }).stepState = async () => ({ step: { number: 915, state: 'frozen', title: 't', goal: 'g', designMd: null, designState: 'published', golive: { gitDir: wrong, incomingRef: 'evolve-step915' } }, rules: null, requests: [] });
+      assert.equal(await runWith(fx, [], () => {}, () => {}, io), 0);
+      assert.equal(events.at(-1)!.textMd, null, wrong);
+    }
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
