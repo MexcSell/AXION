@@ -1,4 +1,4 @@
-// Evolution step 15, F2 (S15-R4), the build: `axion-evolve step run F2 build --base <40-hex> --missions <M-a..M-b|M-x,M-y,...> [--version 3 --old-sets <v1>,<v2>]`.
+// Evolution step 15, F2 (S15-R4), the build: `axion-evolve step run F2 build --base <40-hex> --missions <M-a..M-b|M-x,M-y,...> [--version 2|3 [--old-sets <v1>,<v2>]]`.
 // Run by the controller (root, in tmux) outside runner ticks; it never takes runner.lock. It runs build-tasks.ts, as a child process, on a trial Guard
 // (AXION_GUARD_ROOT=/var/lib/axion-trial/<n>, AXION_GUARD_PREFIX=axion-t<n>t; build-tasks.ts itself refuses a root under /srv/axion-evolve and the
 // live prefix, S4-R29). The request texts come from the mission CLI (stepRequestsText) and are scanned for secrets and emails before anything is
@@ -7,11 +7,13 @@
 // Anti-gaming: no id, text, check name or per-task result in any output, event or error text; skip reasons are counted in fixed buckets.
 //
 // build-tasks.ts takes --version only with --from-went-live (and --qualified-out and --old-sets only with --version 3), never with --missions. So with
-// --version 3 F2 hands it a went-live file and a history file of its own making (<out>/went-live.jsonl, <out>/history.jsonl: the candidates after the
-// revert and injected filter, 0600), and build-tasks.ts then applies its own selection (floor M-161, the fixed CANDIDATES are added).
+// --version 2|3 F2 hands it a went-live file and a history file of its own making (<out>/went-live.jsonl, <out>/history.jsonl: the candidates after the
+// revert and injected filter, 0600), and build-tasks.ts then applies its own selection (floor M-161, the fixed CANDIDATES are added; v2 also caps the
+// set at its default --max 20). The range stays binding: F2 refuses (usage, exit 2) a --version run with a mission below the floor, only the candidates'
+// request texts are handed over, and the counts take only the skips of F2's own candidates.
 
 import { spawn } from 'node:child_process';
-import { chmodSync, closeSync, existsSync, mkdirSync, openSync, readFileSync, writeFileSync } from 'node:fs';
+import { chmodSync, closeSync, existsSync, mkdirSync, openSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs';
 import { dirname, isAbsolute, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { RunnerEffects } from '../loop.ts';
@@ -22,11 +24,14 @@ import type { StepSummary } from '../../../shared/contracts/src/evolve-steps.ts'
 
 const MISSION_RE = /^M-\d{1,6}$/;
 const MAX_MISSIONS = 2000;
+/** build-tasks.ts's selectCandidates drops every went-live mission below this number (its default `from`) */
+const VERSION_FLOOR = 161;
 const MIN_SECRET = 12;
 /** the credential markers the gates look for, and the shapes of a token; matched without regard to case */
 const MARKERS = ['sk-ant-', 'CLAUDE_CODE_OAUTH', '-----BEGIN'];
 const TOKEN_SHAPES = [/\bsk-[A-Za-z0-9_-]{16,}/, /\bgh[pousr]_[A-Za-z0-9]{20,}/, /\bxox[abprs]-[A-Za-z0-9-]{10,}/, /\bAKIA[0-9A-Z]{16}\b/, /\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\./, /\bBearer\s+[A-Za-z0-9._~+/-]{20,}/];
-const EMAIL = /[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+/;
+/** an address has an alphabetic TLD: a version pin (pkg@18.2.0, pkg@5.1) is no address */
+const EMAIL = /[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}\b/;
 const BUILD_FAILED = 'the build did not finish (see build.log in the step directory)';
 
 /**
@@ -74,25 +79,42 @@ const defaultSpawn: Spawner = (cmd, args, o) => new Promise((done) => {
   c.on('close', (code) => end(code ?? 1));
 });
 
+/** what is left under the prefix after a removal; `ok` is false when a list failed (nothing is then known) or anything is left */
+export type CleanupResult = { images: number; containers: number; imagesLeft: number; containersLeft: number; ok: boolean };
+
 /**
  * Removes the docker containers and then the images whose names start with `prefix` (a trial prefix `axion-t<n>t`: any other prefix throws, so the
- * live Guard's `axion-…` names can never match). Containers `docker rm -f`, images `docker rmi -f`; the counts are of the removals that succeeded.
+ * live Guard's `axion-…` names can never match). Containers `docker rm -f -v`, images `docker rmi -f` (an untagged image of the prefix by its id); the
+ * counts are of the removals that succeeded. It then lists again: `containersLeft` and `imagesLeft` are what still carries the prefix, and a failed
+ * list (before or after) makes `ok` false.
  */
-export async function cleanupTrial(fx: RunnerEffects, prefix: string, docker: Docker = defaultDocker): Promise<{ images: number; containers: number }> {
+export async function cleanupTrial(fx: RunnerEffects, prefix: string, docker: Docker = defaultDocker): Promise<CleanupResult> {
   void fx;
   if (!/^axion-t\d{1,4}t$/.test(prefix)) throw new Error('cleanupTrial: not a trial prefix');
-  const named = async (list: string[], rm: string[]): Promise<number> => {
-    const r = await docker(list);
-    if (r.code !== 0) return 0;
-    let n = 0;
-    for (const name of new Set(r.stdout.split('\n').map((l) => l.trim()).filter((l) => l.startsWith(prefix) && !l.includes('<none>')))) {
-      if ((await docker([...rm, name])).code === 0) n++;
+  /** the matching entries: [name, ref to remove it by]; null when the list failed */
+  const list = async (kind: 'containers' | 'images'): Promise<[string, string][] | null> => {
+    const r = await docker(kind === 'containers' ? ['ps', '-a', '--format', '{{.Names}}'] : ['images', '--format', '{{.Repository}}:{{.Tag}} {{.ID}}']);
+    if (r.code !== 0) return null;
+    const out = new Map<string, string>();
+    for (const l of r.stdout.split('\n')) {
+      const [name, id] = l.trim().split(/\s+/);
+      if (!name?.startsWith(prefix)) continue;
+      out.set(name, kind === 'images' && name.endsWith(':<none>') && id ? id : name);
     }
-    return n;
+    return [...out];
   };
-  const containers = await named(['ps', '-a', '--format', '{{.Names}}'], ['rm', '-f']);
-  const images = await named(['images', '--format', '{{.Repository}}:{{.Tag}}'], ['rmi', '-f']);
-  return { images, containers };
+  const sweep = async (kind: 'containers' | 'images'): Promise<{ removed: number; ok: boolean }> => {
+    const before = await list(kind);
+    if (before === null) return { removed: 0, ok: false };
+    let removed = 0;
+    for (const [, ref] of before) if ((await docker(kind === 'containers' ? ['rm', '-f', '-v', ref] : ['rmi', '-f', ref])).code === 0) removed++;
+    const after = await list(kind);
+    return { removed, ok: after !== null && after.length === 0 };
+  };
+  const after = async (kind: 'containers' | 'images'): Promise<number> => (await list(kind))?.length ?? 0;
+  const c = await sweep('containers');
+  const i = await sweep('images');
+  return { containers: c.removed, images: i.removed, containersLeft: await after('containers'), imagesLeft: await after('images'), ok: c.ok && i.ok };
 }
 
 type Parsed = { base: string; missions: string[]; version?: 2 | 3; oldSets?: string[] };
@@ -128,6 +150,9 @@ function parseArgs(args: string[]): Parsed | string {
   return { base: o.base, missions, version: 3, oldSets };
 }
 
+/** build-tasks' historyFacts: `injected` true or a non-empty string */
+const isInjected = (v: unknown): boolean => v === true || (typeof v === 'string' && v !== '');
+
 const installedRoot = (): string => fileURLToPath(new URL('../../..', import.meta.url));
 
 /** the fixed buckets a skip reason is counted in (the text itself is never kept: it names missions and tests) */
@@ -142,7 +167,7 @@ function readJson(file: string): unknown {
 }
 
 /** counts from the outputs and the child's stdout line; numbers only */
-function countsOf(out: string, version: 2 | 3 | undefined): Record<string, number> {
+function countsOf(out: string, version: 2 | 3 | undefined, candidates: ReadonlySet<string>): Record<string, number> {
   const set = readJson(join(out, 'tasks.json')) as { tasks?: unknown[]; skipped?: { why?: unknown }[] } | null;
   const qual = readJson(join(out, 'qualified.json')) as { qualifying?: unknown[] } | null;
   const tasks = Array.isArray(set?.tasks) ? set.tasks.length : 0;
@@ -151,6 +176,8 @@ function countsOf(out: string, version: 2 | 3 | undefined): Record<string, numbe
   const buckets: Record<string, number> = {};
   let skipped = 0;
   for (const x of Array.isArray(set?.skipped) ? set.skipped : []) {
+    // only F2's own candidates count (build-tasks adds its fixed CANDIDATES in --version mode)
+    if (typeof (x as { mission?: unknown })?.mission !== 'string' || !candidates.has((x as { mission: string }).mission)) continue;
     skipped++;
     const why = typeof x?.why === 'string' ? x.why : '';
     const b = SKIP_BUCKETS.find(([, re]) => re.test(why))?.[0] ?? 'skipOther';
@@ -171,9 +198,10 @@ function countsOf(out: string, version: 2 | 3 | undefined): Record<string, numbe
 
 /** `run`'s body with its effects injectable (tests); `run` is this with the real ones */
 export async function runF2(fx: RunnerEffects, args: string[], out: (s: string) => void, err: (s: string) => void, deps: F2Deps = {}): Promise<number> {
-  const usage = (why: string): number => { err(`axion-evolve step run F2: ${why}`); err('usage: axion-evolve step run F2 build --base <40-hex> --missions <M-a..M-b|M-x,M-y,...> [--version 3 --old-sets <v1 file>,<v2 file>]'); return 2; };
+  const usage = (why: string): number => { err(`axion-evolve step run F2: ${why}`); err('usage: axion-evolve step run F2 build --base <40-hex> --missions <M-a..M-b|M-x,M-y,...> [--version 2|3 [--old-sets <v1 file>,<v2 file>]]'); return 2; };
   const p = parseArgs(args);
   if (typeof p === 'string') return usage(p);
+  if (p.version !== undefined && p.missions.some((m) => Number(m.slice(2)) < VERSION_FLOOR)) return usage(`with --version the missions start at M-${VERSION_FLOOR} (build-tasks drops the earlier ones)`);
   const refuse = (why: string): number => { err(`axion-evolve step run F2 build: refused (${why})`); return 1; };
   if ((deps.uid ?? (() => process.getuid?.() ?? -1))() !== 0) return refuse('it runs as root only: the trial Guard and the step directory belong to root');
   let st;
@@ -207,6 +235,19 @@ export async function runF2(fx: RunnerEffects, args: string[], out: (s: string) 
     } catch { err('axion-evolve step run F2 build: an event could not be written'); }
   };
 
+  // one F2 per step: <out>/f2.lock (O_EXCL, the pid in it; stale when that pid is dead). Not runner.lock (I7).
+  const lock = join(outDir, 'f2.lock');
+  const take = (): boolean => { try { writeFileSync(lock, `${process.pid}\n`, { flag: 'wx', mode: 0o600 }); return true; } catch { return false; } };
+  if (!take()) {
+    let pid = NaN;
+    try { pid = Number(readFileSync(lock, 'utf8').trim()); } catch { /* gone, or unreadable: not stale */ }
+    let dead = false;
+    if (Number.isInteger(pid) && pid > 0) { try { process.kill(pid, 0); } catch (e) { dead = (e as NodeJS.ErrnoException).code === 'ESRCH'; } }
+    if (!dead) return refuse('another F2 run holds this step (its f2.lock exists)');
+    try { unlinkSync(lock); } catch { /* the other check races it */ }
+    if (!take()) return refuse('another F2 run holds this step (its f2.lock exists)');
+  }
+  const go = async (): Promise<number> => {
   // the candidates: the missions asked for whose change went live, minus the injected demos and the reverts (the runner's own record and history)
   const wentLive = new Map<string, string>();
   for (const m of p.missions) {
@@ -217,7 +258,7 @@ export async function runF2(fx: RunnerEffects, args: string[], out: (s: string) 
   let history;
   try { history = await fx.readHistory(); } catch { err('axion-evolve step run F2 build: the runner history cannot be read; nothing changed'); return 1; }
   const excludedSet = new Set<string>(KNOWN_INJECTED_MISSIONS);
-  for (const h of history) if (typeof h.mission === 'string' && (h.injected === true || h.origin === 'revert' || (h.revertOf && typeof h.revertOf === 'object'))) excludedSet.add(h.mission);
+  for (const h of history) if (typeof h.mission === 'string' && (isInjected((h as { injected?: unknown }).injected) || h.origin === 'revert' || (h.revertOf && typeof h.revertOf === 'object'))) excludedSet.add(h.mission);
   const live = [...wentLive.keys()];
   const candidates = live.filter((m) => !excludedSet.has(m));
   await emit({ stage: 'start', requested: p.missions.length, wentLive: live.length, excluded: live.length - candidates.length, candidates: candidates.length, version: p.version ?? 0 },
@@ -250,13 +291,39 @@ export async function runF2(fx: RunnerEffects, args: string[], out: (s: string) 
     argv.push('--from-went-live', wl, '--history', hi, '--version', String(p.version));
     if (p.version === 3) argv.push('--old-sets', p.oldSets!.join(','), '--qualified-out', join(outDir, 'qualified.json'));
   }
+  // the candidates, in the shape the step scrubber reads, so they are in its union even when the build fails (S15-R9)
+  const cand = join(outDir, 'candidates.json');
+  writeFileSync(cand, `${JSON.stringify({ tasks: [], skipped: candidates.map((m) => ({ mission: m })) })}\n`, { mode: 0o600 });
+  chmodSync(cand, 0o600);
   const log = join(outDir, 'build.log');
   writeFileSync(log, '', { mode: 0o600 });
   chmodSync(log, 0o600);
 
-  let cleaned = { images: 0, containers: 0 }, ok = false;
+  const cleanup = async (): Promise<CleanupResult> => {
+    try { return await cleanupTrial(fx, tp.prefix, deps.docker); } catch { return { images: 0, containers: 0, imagesLeft: 0, containersLeft: 0, ok: false }; }
+  };
+  // a run that was killed left its containers and images: remove them first, and stop when that cannot be done
+  const pre = await cleanup();
+  if (!pre.ok) {
+    await emit({ stage: 'cleanup', phase: 'before', images: pre.images, containers: pre.containers, imagesLeft: pre.imagesLeft, containersLeft: pre.containersLeft, cleanupOk: false }, 'F2 build stopped: the trial images and containers could not be cleared before the build.');
+    err('axion-evolve step run F2 build: refused (the trial images and containers cannot be cleared first; counts are in the event)');
+    return 1;
+  }
+  // Ctrl-C or a kill in tmux: clean up, then leave (the child is in the same process group and ends with us)
+  const onSignal = (code: number) => () => { void cleanup().then(() => { try { unlinkSync(lock); } catch { /* gone */ } process.exit(code); }); };
+  const onInt = onSignal(130), onTerm = onSignal(143);
+  process.once('SIGINT', onInt);
+  process.once('SIGTERM', onTerm);
+
+  let cleaned: CleanupResult = { images: 0, containers: 0, imagesLeft: 0, containersLeft: 0, ok: false }, ok = false;
   try {
-    const code = await (deps.spawn ?? defaultSpawn)(process.execPath, argv, { env: { ...process.env, AXION_GUARD_ROOT: trialRoot, AXION_GUARD_PREFIX: tp.prefix } as Record<string, string>, cwd: tree, log });
+    // the child's environment: ours without any AXION_GUARD_* (a live override must not reach the trial Guard), plus the two F2 sets
+    const env: Record<string, string> = {};
+    for (const [k, v] of Object.entries(process.env)) if (v !== undefined && !k.startsWith('AXION_GUARD_')) env[k] = v;
+    env.AXION_GUARD_ROOT = trialRoot;
+    env.AXION_GUARD_PREFIX = tp.prefix;
+    const code = await (deps.spawn ?? defaultSpawn)(process.execPath, argv, { env, cwd: tree, log });
+    for (const f of ['tasks.json', 'qualified.json']) { try { chmodSync(join(outDir, f), 0o600); } catch { /* not written */ } }
     if (code !== 0) {
       await emit({ stage: 'build', exitCode: code, candidates: have.length }, BUILD_FAILED);
       err(`axion-evolve step run F2 build: ${BUILD_FAILED}`);
@@ -264,22 +331,31 @@ export async function runF2(fx: RunnerEffects, args: string[], out: (s: string) 
       // the outputs and the log are scanned before anything reads them (S15-R4); a hit stops here with a count
       const files: Record<string, string> = {};
       for (const f of ['tasks.json', 'qualified.json', 'build.log']) { try { files[f] = readFileSync(join(outDir, f), 'utf8'); } catch { /* not written (qualified.json only with --version 3) */ } }
-      const outScan = scanTexts(files, secrets);
-      if (outScan.secretHits > 0) {
-        await emit({ stage: 'build', exitCode: 0, outputSecretHits: outScan.secretHits }, `F2 build stopped: the outputs hold ${outScan.secretHits} secret hits.`);
-        err(`axion-evolve step run F2 build: stopped, the outputs hold ${outScan.secretHits} secret hit(s) (count only)`);
+      const sets = { ...files };
+      delete sets['build.log'];
+      // secrets in the outputs and the log, emails in the task files (the log may quote a commit subject)
+      const outScan = { secretHits: scanTexts(files, secrets).secretHits, emailHits: scanTexts(sets, secrets).emailHits };
+      if (outScan.secretHits > 0 || outScan.emailHits > 0) {
+        await emit({ stage: 'build', exitCode: 0, outputSecretHits: outScan.secretHits, outputEmailHits: outScan.emailHits }, `F2 build stopped: the outputs hold ${outScan.secretHits} secret hits and ${outScan.emailHits} email hits.`);
+        err(`axion-evolve step run F2 build: stopped, the outputs hold ${outScan.secretHits} secret hit(s) and ${outScan.emailHits} email hit(s) (counts only)`);
       } else {
-        const c = countsOf(outDir, p.version);
+        const c = countsOf(outDir, p.version, new Set(candidates));
         await emit({ stage: 'build', exitCode: 0, candidates: have.length, ...c }, `F2 build done: ${have.length} candidates, ${c.qualified} qualified, ${c.hard} hard, ${c.skipped} skipped.`);
         out(`F2 build done: ${have.length} candidates, ${c.qualified} qualified, ${c.hard} hard, ${c.skipped} skipped; the outputs are in ${outDir}`);
         ok = true;
       }
     }
   } catch { err('axion-evolve step run F2 build: the build could not be run'); } finally {
-    try { cleaned = await cleanupTrial(fx, tp.prefix, deps.docker); } catch { err('axion-evolve step run F2 build: the trial images and containers could not be listed or removed'); }
-    await emit({ stage: 'cleanup', images: cleaned.images, containers: cleaned.containers }, `F2 build cleanup: ${cleaned.images} images and ${cleaned.containers} containers removed.`);
+    process.off('SIGINT', onInt);
+    process.off('SIGTERM', onTerm);
+    cleaned = await cleanup();
+    await emit({ stage: 'cleanup', phase: 'after', images: cleaned.images, containers: cleaned.containers, imagesLeft: cleaned.imagesLeft, containersLeft: cleaned.containersLeft, cleanupOk: cleaned.ok },
+      `F2 build cleanup: ${cleaned.images} images and ${cleaned.containers} containers removed; ${cleaned.imagesLeft} images and ${cleaned.containersLeft} containers left.`);
+    if (!cleaned.ok) err('axion-evolve step run F2 build: the trial images or containers could not be fully removed (counts are in the event)');
   }
-  return ok ? 0 : 1;
+  return ok && cleaned.ok ? 0 : 1;
+  };
+  try { return await go(); } finally { try { unlinkSync(lock); } catch { /* gone */ } }
 }
 
 export async function run(fx: RunnerEffects, args: string[], out: (s: string) => void, err: (s: string) => void): Promise<number> {
