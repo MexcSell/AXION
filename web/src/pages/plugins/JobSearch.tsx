@@ -203,7 +203,11 @@ export function Preview({ site, onViewJobs }: { site: JobSite; onViewJobs?: (sit
   const steps = useJobs((s) => s.steps).filter((x) => x.siteId === site.id).slice(-14).reverse();
   const last = steps[0];
   const [focus, setFocus] = useState(0);
-  useEffect(() => { if (site.state !== 'scanning') return; const t = window.setInterval(() => setFocus((f) => (f + 1) % Math.max(1, jobs.length)), 1300); return () => window.clearInterval(t); }, [site.state, jobs.length]);
+  // another site is shown (the component is not recreated): start reading from its first job, in this same render,
+  // so the highlighted row and the cursor never point past the new list
+  const [focusSite, setFocusSite] = useState(site.id);
+  if (focusSite !== site.id) { setFocusSite(site.id); setFocus(0); }
+  useEffect(() => { if (site.state !== 'scanning') return; const t = window.setInterval(() => setFocus((f) => (f + 1) % Math.max(1, jobs.length)), 1300); return () => window.clearInterval(t); }, [site.id, site.state, jobs.length]);
   const ag = AGENT_BY_ID[site.agentId];
   return (
     <div className="js-prev-in">
@@ -411,7 +415,8 @@ function JobDetail({ j, onSkip }: { j: Job; onSkip: (j: Job) => void }) {
         </> : <div className="dim" style={{ fontSize: 12.5 }}>No bid yet. When the agent bids, it tailors your profile to this job and shows the changes here.</div>}
       </div>
       <div className="row wrap" style={{ gap: 6, marginTop: 'auto', paddingTop: 10 }}>
-        {(j.status === 'found' || j.status === 'skipped') && <button className="btn primary sm" onClick={() => { setStatus(j.id, 'bid'); toast({ tone: 'success', title: 'Bid sent (demo)', body: `${ag?.name} tailored your profile to “${j.title}”.` }); }}><Send size={13} />Bid now</button>}
+        {/* drafting too: only a scanning site's tick submits a drafted bid, so on an idle or paused site it would stay in Drafting */}
+        {(j.status === 'found' || j.status === 'skipped' || j.status === 'drafting') && <button className="btn primary sm" onClick={() => { setStatus(j.id, 'bid'); toast({ tone: 'success', title: 'Bid sent (demo)', body: `${ag?.name} tailored your profile to “${j.title}”.` }); }}><Send size={13} />Bid now</button>}
         {j.status === 'found' && <button className="btn sm" onClick={() => onSkip(j)}><SkipForward size={13} />Skip</button>}
         <button className="btn ghost sm" onClick={() => openDialog('mission-create', { text: `Prepare a stronger application for “${j.title}” at ${j.company} (${j.url}).` })}><Target size={13} />Make a mission</button>
       </div>
