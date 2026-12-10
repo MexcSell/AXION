@@ -82,3 +82,15 @@ test('stepScrubber normalizes like cleanText: an id split by a zero-width space,
     assert.deepEqual(scrubSummary({ note: 'ran t9\u200B01' }, s), { note: 'ran [task]' });
   } finally { d.done(); }
 });
+
+test('stepScrubber reads build-tasks\' --qualified-out shape ({version, benchBase, dropTests, qualifying}) and every list of a file at once', () => {
+  const d = dirs();
+  try {
+    writeFileSync(join(d.stepsDir, '901', 'qualified-out.json'), JSON.stringify({ version: 3, benchBase: 'a'.repeat(40), dropTests: [], qualifying: [task('t906', 'M-9006', { checkNames: ['synthetic qualifying check 9xx'] })] }));
+    let s = stepScrubber(d.root, d.stepsDir);
+    assert.equal(s('t906, M-9006 and "synthetic qualifying check 9xx"'), '[task], [task] and "[task]"');
+    writeFileSync(join(d.stepsDir, '901', 'both.json'), JSON.stringify({ tasks: [task('t907', 'M-9007')], qualifying: [task('t908', 'M-9008')], qualified: [task('t909', 'M-9009')] }));
+    s = stepScrubber(d.root, d.stepsDir);
+    assert.equal(s('t907 t908 t909 M-9007 M-9008 M-9009'), '[task] [task] [task] [task] [task] [task]');
+  } finally { d.done(); }
+});

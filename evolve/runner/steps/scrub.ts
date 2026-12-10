@@ -18,10 +18,10 @@ const strs = (v: unknown): string[] => (Array.isArray(v) ? v.filter((x): x is st
 
 /**
  * A task set as the scrubber needs it, read leniently (a candidate file of the build need not pass parseTaskSet): a list of tasks, or an object with
- * `tasks` or `qualified` (a list); each task's id, missions (M-<n> only), judge and hidden test paths and check names; `skipped` missions and `dropTests`.
+ * the lists `tasks`, `qualified` and `qualifying` (build-tasks' --qualified-out; every list that is present counts, not one of them); each task's id, missions (M-<n> only), judge and hidden test paths and check names; `skipped` missions and `dropTests`.
  */
 function leniently(v: unknown): BenchTaskSet {
-  const raw: unknown[] = Array.isArray(v) ? v : isRec(v) ? (Array.isArray(v.tasks) ? v.tasks : Array.isArray(v.qualified) ? v.qualified : []) : [];
+  const raw: unknown[] = Array.isArray(v) ? v : isRec(v) ? ['tasks', 'qualified', 'qualifying'].flatMap((k) => (Array.isArray(v[k]) ? (v[k] as unknown[]) : [])) : [];
   const o = isRec(v) ? v : {};
   const tasks = raw.filter(isRec).filter((t) => typeof t.id === 'string' && t.id.length >= 2).map((t) => ({
     id: t.id as string, missions: strs(t.missions).filter((m) => /^M-\d{1,9}$/.test(m)), request: '', revertPatch: '',
