@@ -137,9 +137,12 @@
  * answers `steps: true`. Every refusal text is fixed (never the input; anti-gaming); a contract refusal (rules, pins, summary) is exit 2:
  *   config                          also answers steps: true
  *   step-state                      → {step: {number, state, title, goal, designMd, designState, golive} | null, rules: {version, rules, sha256, codePins} | null,
- *                                    requests: [{id, fn, params, requestedBy, at}], claimed: [{id, fn, claimedAt}]}   the newest step that is draft or frozen
- *                                    (not closed or abandoned), its highest rules version, its PENDING requests, oldest first (the draft is unscrubbed text: for
- *                                    the runner only), and its CLAIMED requests, oldest claim first (ruling R9: claimedAt is the claim's time; no params, no text)
+ *                                    requests: [{id, fn, params, requestedBy, at}], claimed: [{id, fn, claimedAt}], pendingDraft?: {number, title, goal, designMd,
+ *                                    designState}}   the GOVERNING step (review I1): the newest frozen step, else the newest draft (closed and abandoned never), its
+ *                                    highest rules version, its PENDING requests, oldest first (the draft is unscrubbed text: for the runner only), and its CLAIMED
+ *                                    requests, oldest claim first (ruling R9: claimedAt is the claim's time; no params, no text). A newer draft never displaces a
+ *                                    frozen step (its requests wait, pending, until it governs); pendingDraft (present only when there is one) is the newest other
+ *                                    draft whose design is pending-scrub, for the runner's publish only
  *   step-events     stdin {number, kind?: F1..F6|note, since?: ISO} → {events: [{id, kind, at, actor, summary}], firstAt: ISO | null} | exit 1 {error:'no_such_step'}
  *                                    read only: the step's events of that kind (all kinds when left out) at or after `since`, newest first, at most 500; the
  *                                    summaries are aggregates already (no text body is returned); firstAt is the time of the step's first event of any kind
@@ -151,6 +154,9 @@
  *                                    (default: the first approved administrator). Empty or malformed pins are exit 2 (a version is immutable)
  *   step-publish    stdin {number, designMd, title?, goal?} → {ok:true, number} | exit 1 {error:'no_such_step'|'not_pending'}   the runner's scrubbed text
  *                                    replaces a `pending-scrub` draft (the title and goal too, when given) and the draft is `published` (S15-R3)
+ *   step-close      stdin {number, outcome: closed|abandoned} → {ok:true, number, state, from} | exit 1 {error:'no_such_step'|'bad_transition'}   the controller's
+ *                                    end of a step (review I1; `axion-evolve step close`): frozen → closed, draft or frozen → abandoned (forward only), with one
+ *                                    `note` event (summary {state, from}, actor controller) and an audit row
  *   step-golive     stdin {number, gitDir (absolute path), incomingRef: 'evolve-step<number>'} → {ok:true, number} | exit 1 {error:'no_such_step'|'step_abandoned'}
  *                                    CLI only (no route sets it, S15-R7): the controller's git dir and incoming ref, for the golive line
  *   step-event      stdin {number, fn: F1..F6|note, actor: runner|owner|controller, summary, textMd: string|null} → {ok:true, number} | exit 1 {error:'no_such_step'}
@@ -998,6 +1004,7 @@ const StepGoliveIn = z.object({ number: stepNumber, gitDir: z.string().max(200).
 const StepEventIn = z.object({
   number: stepNumber, fn: z.enum(STEP_EVENT_FNS), actor: z.enum(STEP_ACTORS), summary: z.unknown(), textMd: str().max(STEP_TEXT_LIMITS.textMd).nullable(),
 }).strict();
+const StepCloseIn = z.object({ number: stepNumber, outcome: z.enum(['closed', 'abandoned']) }).strict();
 const StepRequestIn = z.object({ id: z.string().min(1).max(80).refine(storable, 'not a request id'), state: z.enum(['claimed', 'done', 'refused']), reason: plain(STEP_TEXT_LIMITS.reason).optional() }).strict();
 const TrainRunsIn = z.object({ base: benchBase, n: z.number().int().min(1).max(STEP_RULE_RANGES.trainRuns[1]) }).strict();
 const RequestsTextIn = z.object({ missions: z.array(z.string().regex(/^M-\d{1,9}$/)).max(CAPS.list) }).strict();
@@ -1010,9 +1017,13 @@ const STEP_EVENTS_MAX = 500;
 const isoOf = (v: unknown) => new Date(v as string).toISOString();
 
 async function stepState(io: CliIo) {
+  // review I1: the governing step is the newest frozen one, else the newest draft; a newer draft never displaces a frozen step
   const s = (await io.pool.query(`select number, state, title, goal, design_md, design_state, golive from evolve_steps where tenant_id = $1 and state in ('draft', 'frozen')
-      order by number desc limit 1`, [TENANT])).rows[0];
+      order by (state = 'frozen') desc, number desc limit 1`, [TENANT])).rows[0];
   if (!s) return { step: null, rules: null, requests: [], claimed: [] };
+  // another draft whose design waits for the runner's scrub: published like the governing step's, but it governs nothing
+  const d = (await io.pool.query(`select number, title, goal, design_md, design_state from evolve_steps where tenant_id = $1 and state = 'draft' and design_state = 'pending-scrub'
+      and number <> $2 order by number desc limit 1`, [TENANT, s.number])).rows[0];
   const r = (await io.pool.query(`select version, rules, rules_sha256, code_pins from evolve_step_rules where tenant_id = $1 and step_number = $2 order by version desc limit 1`, [TENANT, s.number])).rows[0];
   const q = (await io.pool.query(`select id, fn, params, requested_by, created_at from evolve_step_requests where tenant_id = $1 and step_number = $2 and state = 'pending'
       order by created_at, id`, [TENANT, s.number])).rows;
@@ -1025,6 +1036,7 @@ async function stepState(io: CliIo) {
     rules: r ? { version: r.version as number, rules: r.rules as StepRules, sha256: r.rules_sha256 as string, codePins: r.code_pins as Record<string, string> } : null,
     requests: q.map((x) => ({ id: x.id as string, fn: x.fn as string, params: x.params as Record<string, unknown>, requestedBy: x.requested_by as string, at: isoOf(x.created_at) })),
     claimed: cl.map((x) => ({ id: x.id as string, fn: x.fn as string, claimedAt: isoOf(x.updated_at) })),
+    ...(d ? { pendingDraft: { number: d.number as number, title: d.title as string, goal: d.goal as string, designMd: (d.design_md ?? null) as string | null, designState: d.design_state as string } } : {}),
   };
 }
 
@@ -1098,6 +1110,23 @@ async function stepPublish(io: CliIo) {
     await audit(c, { tenantId: TENANT, actor: ACTOR, action: 'evolve.step.publish', subject: `step-${b.number}`, result: 'ok', correlationId: `evolve-step-${b.number}`, detail: { number: b.number, designChars: b.designMd.length } });
     return { ok: true, number: b.number };
   });
+}
+
+/** Review I1: the controller ends a step (forward only: frozen → closed, draft or frozen → abandoned), with one note event of aggregates and an audit row. */
+async function stepClose(io: CliIo) {
+  const b = await readJson(io, StepCloseIn);
+  try {
+    return await tx(io.pool, async (c) => {
+      const s = (await c.query(`select state from evolve_steps where tenant_id = $1 and number = $2 for update`, [TENANT, b.number])).rows[0];
+      if (!s) throw refuse({ error: 'no_such_step' });
+      const from = s.state as string;
+      if (!(from === 'frozen' || (from === 'draft' && b.outcome === 'abandoned'))) throw refuse({ error: 'bad_transition' });
+      await c.query(`update evolve_steps set state = $3, updated_at = now() where tenant_id = $1 and number = $2`, [TENANT, b.number, b.outcome]);
+      await appendStepEvent(c, TENANT, b.number, { fn: 'note', actor: 'controller', summary: { state: b.outcome, from }, textMd: null });
+      await audit(c, { tenantId: TENANT, actor: ACTOR, action: 'evolve.step.close', subject: `step-${b.number}`, result: 'ok', correlationId: `evolve-step-${b.number}`, detail: { number: b.number, from, to: b.outcome } });
+      return { ok: true, number: b.number, state: b.outcome, from };
+    });
+  } catch (e) { if (e instanceof Refusal) throw e; return stepDbRefusal(e); }
 }
 
 async function stepGolive(io: CliIo) {
@@ -1200,13 +1229,13 @@ const COMMANDS = 'halted | recover | next | progress <id> | finish <id> | approv
   + 'claimable | strategy-active | strategy-list | strategy-seed | strategy-candidate | strategy-decide | strategy-activate | bench-start | bench-result | bench-end | '
   + 'bench-cached | bench-count-today | strategy-evidence | outcome <id> | chat-alert | '
   + 'bench-results | bench-usage | population-list | population-set | selection-record | bench-margin | strategy-rejudge | bench-task-counts | '
-  + 'step-state | step-create | step-freeze | step-publish | step-golive | step-event | step-request | step-train-runs | step-requests-text | step-notify | step-events';
+  + 'step-state | step-create | step-freeze | step-publish | step-golive | step-event | step-request | step-train-runs | step-requests-text | step-notify | step-events | step-close';
 /** step 4: the commands that read one JSON object on stdin */
 const STEP4_STDIN = ['strategy-seed', 'strategy-candidate', 'strategy-decide', 'strategy-activate', 'bench-start', 'bench-result', 'bench-end', 'bench-cached',
   'bench-count-today', 'strategy-evidence', 'outcome', 'chat-alert', 'bench-results', 'bench-usage', 'population-list', 'population-set', 'selection-record', 'bench-margin',
   'strategy-rejudge', 'bench-task-counts',
   // step 15
-  'step-create', 'step-freeze', 'step-publish', 'step-golive', 'step-event', 'step-request', 'step-train-runs', 'step-requests-text', 'step-notify', 'step-events'];
+  'step-create', 'step-freeze', 'step-publish', 'step-golive', 'step-event', 'step-request', 'step-train-runs', 'step-requests-text', 'step-notify', 'step-events', 'step-close'];
 /** the commands that read one JSON object on stdin */
 export const readsStdin = (argv: string[]) => ['progress', 'finish', 'sync', 'settings-pause', 'settings-set', ...STEP4_STDIN].includes(argv[0])
   || (argv[0] === 'file' && flag(argv, '--origin') === 'idea');
@@ -1257,6 +1286,7 @@ export async function runCli(argv: string[], io: CliIo): Promise<CliResult> {
     else if (cmd === 'step-freeze') out = await stepFreeze(io);
     else if (cmd === 'step-publish') out = await stepPublish(io);
     else if (cmd === 'step-golive') out = await stepGolive(io);
+    else if (cmd === 'step-close') out = await stepClose(io);
     else if (cmd === 'step-event') out = await stepEvent(io);
     else if (cmd === 'step-request') out = await stepRequest(io);
     else if (cmd === 'step-train-runs') out = await stepTrainRuns(io);

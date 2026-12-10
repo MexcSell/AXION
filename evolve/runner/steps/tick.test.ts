@@ -6,7 +6,7 @@ import { createHash } from 'node:crypto';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
-import { F5_REFRESH_MS, STALE_CLAIM_MS, STEP_NONE_QUIET_MS, STEP_TICK_QUIET_MS, TICK_REASONS, stepTick, stepTickKnown } from './tick.ts';
+import { F5_REFRESH_MS, STALE_CLAIM_MS, STEP_NONE_EARLY_QUIET_MS, STEP_NONE_QUIET_MS, STEP_TICK_QUIET_MS, TICK_REASONS, stepTick, stepTickKnown } from './tick.ts';
 import type { StepTickDeps } from './tick.ts';
 import { PINNED, rulesSha256 } from './rules.ts';
 import type { RunnerEffects } from '../loop.ts';
@@ -48,6 +48,7 @@ function setup(o: { steps?: boolean; step?: Partial<Step> | null; requests?: Req
     step: o.step === null ? null : { number: 915, state: 'frozen', title: 'A step', goal: 'A goal', designMd: '# Design', designState: 'published', golive: null, ...(o.step ?? {}) } as Step | null,
     requests: [...(o.requests ?? [])], claimed: [...(o.claimed ?? [])],
     exit: o.exit ?? 0, claimRefused: o.claimRefused ?? false, stateThrows: false, wrote: true, publishRefused: false, refuseThrows: '' as string,
+    pendingDraft: null as { number: number; title: string; goal: string; designMd: string | null; designState: 'pending-scrub' } | null,
   };
   const fx = {
     now: () => now,
@@ -57,12 +58,15 @@ function setup(o: { steps?: boolean; step?: Partial<Step> | null; requests?: Req
       async stepState() {
         calls.push({ cmd: 'stepState' });
         if (world.stateThrows) throw new Error('evolve-missions step-state: failed (exit 1 ["error"])');
-        return { step: world.step, rules: null, requests: world.requests.map((r) => ({ ...r })), claimed: world.claimed.map((c) => ({ ...c })) };
+        return { step: world.step, rules: null, requests: world.requests.map((r) => ({ ...r })), claimed: world.claimed.map((c) => ({ ...c })),
+          ...(world.pendingDraft ? { pendingDraft: { ...world.pendingDraft } } : {}) };
       },
       async stepPublish(b: unknown) {
         calls.push({ cmd: 'stepPublish', arg: b });
         if (world.publishRefused) return { ok: false as const, refusal: { error: 'bad_state' } };
-        if (world.step) world.step.designState = 'published';
+        const n = (b as { number: number }).number;
+        if (world.pendingDraft?.number === n) world.pendingDraft = null;
+        else if (world.step) world.step.designState = 'published';
         return { ok: true as const };
       },
       async stepRequest(b: { id: string; state: string; reason?: string }) {
@@ -126,15 +130,26 @@ test('no step: none; an unreadable step state: none, with one fixed log line a d
   const t = setup({ step: null });
   try {
     assert.equal(await t.tick(), 'none');
-    // review M1: with no step at all, both parts are known none for an hour (no CLI call)
+    // review M1, ledger N2: with no step at all the late part is known none for an hour, the early part for five minutes (a site draft is
+    // published within five minutes), with no CLI call within the window
     assert.equal(STEP_NONE_QUIET_MS, 3_600_000);
+    assert.equal(STEP_NONE_EARLY_QUIET_MS, 5 * 60_000);
     const n = t.calls.length;
-    t.advance(STEP_NONE_QUIET_MS - 1);
-    assert.equal(stepTickKnown(t.fx), 'none');
+    t.advance(STEP_NONE_EARLY_QUIET_MS - 1);
+    assert.deepEqual([stepTickKnown(t.fx), stepTickKnown(t.fx, 'early'), stepTickKnown(t.fx, 'late')], ['none', 'none', 'none']);
     assert.equal(await t.tick(), 'none');
     assert.equal(t.calls.length, n);
     t.advance(1);
-    assert.equal(stepTickKnown(t.fx), null);
+    assert.deepEqual([stepTickKnown(t.fx), stepTickKnown(t.fx, 'early'), stepTickKnown(t.fx, 'late')], [null, null, 'none']);
+    // the early part reads again (a draft created on the site in the meantime is published); the late part is still known none
+    t.world.step = { number: 916, state: 'draft', title: 'A step', goal: 'A goal', designMd: '# Design', designState: 'pending-scrub', golive: null };
+    assert.equal(await t.tick({ part: 'early' }), 'published');
+    assert.deepEqual(t.cmds().slice(n), ['stepState', 'stepPublish']);
+    t.world.step = null;
+    t.advance(STEP_NONE_QUIET_MS - STEP_NONE_EARLY_QUIET_MS - 1);
+    assert.equal(stepTickKnown(t.fx, 'late'), 'none');
+    t.advance(1);
+    assert.equal(stepTickKnown(t.fx, 'late'), null);
     const u = setup();
     try {
       u.world.stateThrows = true;
@@ -157,6 +172,27 @@ test('a pending draft is published scrubbed (design, title and goal), and nothin
     assert.deepEqual(t.ran, []);
     assert.equal(await t.tick(), 'served', 'the next tick serves the request');
     assert.deepEqual(t.ran.map((r) => r.fn), ['F5']);
+    clean(t);
+  } finally { t.done(); }
+});
+
+test('review I1: a newer draft waiting for the scrub is published (scrubbed), the governing step\'s own draft first; requests, claims and the F5 refresh stay the governing step\'s', async () => {
+  const t = setup({ step: { designState: 'pending-scrub', golive: { gitDir: '/w/s915/.git', incomingRef: 'evolve-step915' } }, requests: [req('q7', 'F5')] });
+  try {
+    t.world.pendingDraft = { number: 916, title: 'About t903', goal: 'Keep M-9004 out', designMd: '# Next\nIt names t901.', designState: 'pending-scrub' };
+    assert.equal(await t.tick({ part: 'early' }), 'published');
+    assert.equal((t.calls.filter((c) => c.cmd === 'stepPublish').at(-1)!.arg as { number: number }).number, 915, 'the governing step\'s draft first');
+    assert.equal(await t.tick({ part: 'early' }), 'published');
+    assert.deepEqual(t.calls.filter((c) => c.cmd === 'stepPublish').at(-1)!.arg, { number: 916, designMd: '# Next\nIt names [task].', title: 'About [task]', goal: 'Keep [task] out' });
+    assert.ok(t.logs.some((l) => l.startsWith('step tick: step 916: the design is published')));
+    assert.deepEqual([t.reqCalls(), t.ran], [[], []], 'nothing else in a publish tick');
+    assert.equal(await t.tick({ part: 'early' }), 'served');
+    assert.deepEqual(t.ran, [{ fn: 'F5', args: [] }]);
+    assert.ok(t.logs.some((l) => l.startsWith('step tick: step 915: a F5 request is done')));
+    t.advance(F5_REFRESH_MS);
+    assert.equal(await t.tick({ part: 'early' }), 'served');
+    assert.deepEqual(t.ran.at(-1), { fn: 'refresh', args: [] });
+    assert.equal(t.calls.filter((c) => c.cmd === 'stepPublish').length, 2);
     clean(t);
   } finally { t.done(); }
 });

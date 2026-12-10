@@ -1,6 +1,6 @@
-// Evolution step 15 (S15-R2, R3, R9): `axion-evolve step <create|freeze|golive|status|run>`, dispatched from cli.ts (one `case 'step'`).
+// Evolution step 15 (S15-R2, R3, R9): `axion-evolve step <create|freeze|golive|close|status|run>`, dispatched from cli.ts (one `case 'step'`).
 // The controller's tool for a step's record: create (the design, title and goal pass the step scrubber first, R7), freeze (the pool and the code
-// pins are computed here from the installed tree, R6), golive (the controller's git dir, F5's input) and status; `run F2..F6` hands over to the
+// pins are computed here from the installed tree, R6), golive (the controller's git dir, F5's input), close (review I1: the step's end) and status; `run F2..F6` hands over to the
 // function modules (f2-build.ts .. f6-release.ts; this is the only file that imports them). Exit codes: 0 done, 1 refused or failed, 2 usage.
 // Anti-gaming: no output names a task id or a file's content; the pool is reported as a count and a hash only.
 
@@ -27,6 +27,7 @@ export const STEP_USAGE = [
   'usage: axion-evolve step create --number <n> --title <t> --goal <g> --design <file>',
   '       axion-evolve step freeze --number <n> --rules <file>',
   '       axion-evolve step golive --number <n> --git-dir <absolute path>',
+  '       axion-evolve step close --number <n> --outcome closed|abandoned',
   '       axion-evolve step status',
   '       axion-evolve step run F2|F3|F4|F5|F6 [args...]',
 ].join('\n');
@@ -141,6 +142,17 @@ export async function stepCommand(fx: RunnerEffects, argv: string[], out: (s: st
         out(`axion-evolve step golive: step ${n} records its git dir and incoming ref evolve-step${n}`);
         return 0;
       }
+      case 'close': {
+        // review I1: the controller ends a step at its close (frozen → closed) or drops it (draft or frozen → abandoned); the next step then governs
+        const f = flags(rest, ['number', 'outcome']);
+        const n = parseNumber(f?.number);
+        if (!f || n === null || (f.outcome !== 'closed' && f.outcome !== 'abandoned')) return usage('close takes --number <n> --outcome closed|abandoned, each once (n 1 to 9999)');
+        if (!(await needSteps('close'))) return 1;
+        const r = await fx.missions.stepClose({ number: n, outcome: f.outcome });
+        if (!r.ok) { err(refusal('close', r)); return 1; }
+        out(`axion-evolve step close: step ${n} moved from ${r.from} to ${r.state} (one note event recorded)`);
+        return 0;
+      }
       case 'status': {
         if (rest.length) return usage('status takes no arguments');
         if (!(await needSteps('status'))) return 1;
@@ -168,7 +180,7 @@ export async function stepCommand(fx: RunnerEffects, argv: string[], out: (s: st
     // fixed word and the error's name and code only: deeper code (F2..F6) can throw paths or quoted content
     const w = (x: unknown) => (typeof x === 'string' && /^[A-Za-z0-9_]{1,40}$/.test(x) ? x : '');
     const err_ = e as { name?: unknown; code?: unknown };
-    err(`axion-evolve step ${['create', 'freeze', 'golive', 'status', 'run'].includes(sub ?? '') ? sub : ''}: failed (${[w(err_?.name), w(err_?.code)].filter(Boolean).join(' ') || 'error'}; details withheld)`);
+    err(`axion-evolve step ${['create', 'freeze', 'golive', 'close', 'status', 'run'].includes(sub ?? '') ? sub : ''}: failed (${[w(err_?.name), w(err_?.code)].filter(Boolean).join(' ') || 'error'}; details withheld)`);
     return 1;
   }
 }

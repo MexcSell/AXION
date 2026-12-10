@@ -1676,7 +1676,7 @@ function cliWorld(answers: Record<string, { code: number; stdout: string }>) {
   const f = dockerFake((args) => answers[args[args.indexOf('src/cli/evolve-missions.ts') + 1]] ?? { code: 1, stdout: '' });
   const w = world({ proc: f.proc });
   const last = () => { const c = f.calls.at(-1)!; return { argv: c.args.slice(c.args.indexOf('src/cli/evolve-missions.ts') + 1), body: c.input === '' ? null : JSON.parse(c.input) }; };
-  return { w, last };
+  return { w, last, count: () => f.calls.length };
 }
 
 test('mission CLI step 8: config passes sequential: true only when the CLI says so', async () => {
@@ -1880,6 +1880,45 @@ test('mission CLI step 15: step-state is shape-checked (step, rules with their p
   await assert.rejects(w.fx.missions.stepState(), /step-state/);
 });
 
+test('mission CLI step 15 (review I1): step-state\'s pendingDraft (a newer draft waiting for the scrub) is read when present, absent reads as none; a bad one throws', async () => {
+  const step = { number: 915, state: 'frozen', title: 'A step', goal: 'A goal', designMd: '# D', designState: 'published', golive: null };
+  const draft = { number: 916, title: 'Next', goal: 'Its goal', designMd: '# Raw', designState: 'pending-scrub' };
+  const answers: Record<string, { code: number; stdout: string }> = { 'step-state': ok1({ step, rules: null, requests: [], claimed: [], pendingDraft: draft }) };
+  const { w } = cliWorld(answers);
+  assert.deepEqual((await w.fx.missions.stepState()).pendingDraft, draft);
+  answers['step-state'] = ok1({ step, rules: null, requests: [], claimed: [] });
+  assert.equal('pendingDraft' in (await w.fx.missions.stepState()), false, 'absent: none');
+  answers['step-state'] = ok1({ step, rules: null, requests: [], claimed: [], pendingDraft: { ...draft, designMd: null } });
+  assert.equal((await w.fx.missions.stepState()).pendingDraft?.designMd, null);
+  for (const b of [
+    { step, rules: null, requests: [], pendingDraft: { ...draft, designState: 'published' } }, { step, rules: null, requests: [], pendingDraft: { ...draft, number: 'x' } },
+    { step, rules: null, requests: [], pendingDraft: { ...draft, title: 5 } }, { step, rules: null, requests: [], pendingDraft: { ...draft, number: 915 } },
+    { step, rules: null, requests: [], pendingDraft: 'x' }, { step: null, rules: null, requests: [], pendingDraft: draft },
+  ]) {
+    answers['step-state'] = ok1(b);
+    await assert.rejects(w.fx.missions.stepState(), (e: Error) => /step-state/.test(e.message) && !/# Raw|Next/.test(e.message), JSON.stringify(b).slice(0, 80));
+  }
+});
+
+test('mission CLI step 15 (review I1): step-close sends {number, outcome} on stdin; the answer is checked; a refusal comes back as { ok: false }', async () => {
+  const answers: Record<string, { code: number; stdout: string }> = { 'step-close': ok1({ ok: true, number: 915, state: 'closed', from: 'frozen' }) };
+  const { w, last } = cliWorld(answers);
+  assert.deepEqual(await w.fx.missions.stepClose({ number: 915, outcome: 'closed' }), { ok: true, state: 'closed', from: 'frozen' });
+  assert.deepEqual(last(), { argv: ['step-close'], body: { number: 915, outcome: 'closed' } });
+  answers['step-close'] = ok1({ ok: true, number: 916, state: 'abandoned', from: 'draft' });
+  assert.deepEqual(await w.fx.missions.stepClose({ number: 916, outcome: 'abandoned' }), { ok: true, state: 'abandoned', from: 'draft' });
+  for (const error of ['bad_transition', 'no_such_step']) {
+    answers['step-close'] = refused(error);
+    assert.deepEqual(await w.fx.missions.stepClose({ number: 915, outcome: 'closed' }), { ok: false, refusal: { error } });
+  }
+  for (const bad of [{ ok: true, number: 915, state: 'open', from: 'frozen' }, { ok: true, number: 915, state: 'abandoned', from: 'frozen' }, { ok: true, number: 915, state: 'closed' }, { ok: true, number: 915, state: 'closed', from: 'nowhere' }]) {
+    answers['step-close'] = ok1(bad);
+    await assert.rejects(w.fx.missions.stepClose({ number: 915, outcome: 'closed' }), /step-close/, JSON.stringify(bad));
+  }
+  answers['step-close'] = { code: 2, stdout: '{"error":"bad_input"}\n' };
+  await assert.rejects(w.fx.missions.stepClose({ number: 915, outcome: 'closed' }), /step-close/);
+});
+
 test('mission CLI step 15 (ruling R9): step-state\'s claimed requests are read as id, fn and claimedAt; a bad one throws without a value', async () => {
   const state = { step: { number: 915, state: 'frozen', title: 'A step', goal: 'A goal', designMd: null, designState: 'published', golive: null }, rules: null, requests: [],
     claimed: [{ id: 'q7', fn: 'F4', claimedAt: '2026-12-10T09:00:00.000Z' }, { id: 'q8', fn: 'F1', claimedAt: '2026-12-10T09:30:00.000Z' }] };
@@ -1900,7 +1939,7 @@ test('mission CLI step 15 (ruling R9): step-state\'s claimed requests are read a
 test('mission CLI step 15: step-events sends {number, kind?, since?} and reads id, kind, at, actor and summary; a bad row throws without a value', async () => {
   const ev = (id: string, o: Record<string, unknown> = {}) => ({ id, kind: 'F4', at: '2026-12-10T10:00:00.000Z', actor: 'runner', summary: { model: true, ok: true, part: 1 }, ...o });
   const answers: Record<string, { code: number; stdout: string }> = { 'step-events': ok1({ events: [ev('12'), ev('11', { kind: 'note', actor: 'owner', summary: {} })], firstAt: '2026-12-09T09:00:00.000Z' }) };
-  const { w, last } = cliWorld(answers);
+  const { w, last, count } = cliWorld(answers);
   assert.deepEqual(await w.fx.missions.stepEvents({ number: 915 }), { events: [ev('12'), ev('11', { kind: 'note', actor: 'owner', summary: {} })], firstAt: '2026-12-09T09:00:00.000Z' });
   assert.deepEqual(last(), { argv: ['step-events'], body: { number: 915 } });
   await w.fx.missions.stepEvents({ number: 915, kind: 'F4', since: '2026-12-10T00:00:00.000Z' });
@@ -1918,6 +1957,13 @@ test('mission CLI step 15: step-events sends {number, kind?, since?} and reads i
   }
   answers['step-events'] = refused('no_such_step');
   await assert.rejects(w.fx.missions.stepEvents({ number: 915 }), /step-events/);
+  // review M10 / ledger N3: since is a strict ISO-8601 UTC time with milliseconds, checked before the CLI is called (another form is never sent)
+  answers['step-events'] = ok1({ events: [], firstAt: null });
+  const n = count();
+  for (const since of ['2026-12-10', '2026-02-30T00:00:00.000Z', '1969-12-31T00:00:00.000Z', '2026-12-10T00:00:00Z', '2026-12-10T00:00:00.000+01:00', 'yesterday', '2026-13-40T00:00:00.000Z', '']) {
+    await assert.rejects(w.fx.missions.stepEvents({ number: 915, since }), (e: Error) => /step-events/.test(e.message) && !e.message.includes(since || '\u0000'), since);
+  }
+  assert.equal(count(), n, 'no CLI call for a bad since');
 });
 
 test('mission CLI step 15: step-create, -publish, -golive and -event send their bodies on stdin and map refusals; the event summary is checked before it is sent', async () => {

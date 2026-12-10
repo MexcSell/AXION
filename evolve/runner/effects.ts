@@ -923,7 +923,12 @@ export function makeEffects(o: EffectsOptions): RunnerEffects {
         return { id: q.id, fn: q.fn as StepFunction, claimedAt: q.claimedAt };
       });
       if (step === null && (rules !== null || requests.length > 0 || claimed.length > 0)) throw bad('no step, but rules or requests');
-      return { step, rules, requests, claimed };
+      // review I1: another draft waiting for the scrub (absent: none); it never is the governing step
+      const d = out.pendingDraft;
+      if (d === undefined) return { step, rules, requests, claimed };
+      if (step === null || !isRec(d) || !natural(d.number) || d.number === step.number || !isStr(d.title) || !isStr(d.goal) || !(d.designMd === null || isStr(d.designMd))
+        || d.designState !== 'pending-scrub') throw bad('pendingDraft has an unexpected shape');
+      return { step, rules, requests, claimed, pendingDraft: { number: d.number, title: d.title, goal: d.goal, designMd: d.designMd as string | null, designState: 'pending-scrub' } };
     },
     async stepCreate(b) {
       const r = await stepCall('step-create', { number: b.number, title: b.title, goal: b.goal, designMd: b.designMd });
@@ -939,6 +944,13 @@ export function makeEffects(o: EffectsOptions): RunnerEffects {
     async stepPublish(b) {
       const r = await stepCall('step-publish', { number: b.number, designMd: b.designMd, ...(b.title !== undefined ? { title: b.title } : {}), ...(b.goal !== undefined ? { goal: b.goal } : {}) });
       return r.ok ? { ok: true } : r;
+    },
+    async stepClose(b) {
+      const r = await stepCall('step-close', { number: b.number, outcome: b.outcome });
+      if (!r.ok) return r;
+      const o = r.out;
+      if (o.state !== b.outcome || !(o.from === 'frozen' || (o.from === 'draft' && b.outcome === 'abandoned'))) throw new Error('evolve-missions step-close: unexpected answer');
+      return { ok: true, state: b.outcome, from: o.from };
     },
     async stepGolive(b) {
       const r = await stepCall('step-golive', { number: b.number, gitDir: b.gitDir, incomingRef: b.incomingRef });
@@ -979,6 +991,9 @@ export function makeEffects(o: EffectsOptions): RunnerEffects {
       return texts;
     },
     async stepEvents(q) {
+      // review M10: since is the CLI's strict form (an ISO-8601 UTC time with milliseconds, years 1970..9999, that round-trips); another is never sent
+      if (q.since !== undefined && !(typeof q.since === 'string' && /^(?:19[7-9]\d|[2-9]\d{3})-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z$/.test(q.since) && Date.parse(q.since) >= 0
+        && new Date(q.since).toISOString() === q.since)) throw new Error('evolve-missions step-events: since is not an ISO-8601 UTC time with milliseconds; nothing was sent');
       const { code, out } = await cli('step-events', [], JSON.stringify({ number: q.number, ...(q.kind !== undefined ? { kind: q.kind } : {}), ...(q.since !== undefined ? { since: q.since } : {}) }));
       // the text names the command and the keys, never a value (a summary is aggregates, but a bad answer is not trusted)
       const bad = (why: string) => new Error(`evolve-missions step-events: ${why} (exit ${code} ${JSON.stringify(Object.keys(out)).slice(0, 200)})`);

@@ -43,15 +43,19 @@ export type StepGoliveRecord = { gitDir: string; incomingRef: string };
 export type StepPendingRequest = { id: string; fn: StepFunction; params: Record<string, unknown>; requestedBy: string; at: string };
 /** ruling R9: a claimed request (no params, no text): the tick refuses one claimed too long ago (a restart left it behind) */
 export type StepClaimedRequest = { id: string; fn: StepFunction; claimedAt: string };
+/** review I1: another draft whose design waits for the scrub (the runner publishes it; it governs nothing) */
+export type StepPendingDraft = { number: number; title: string; goal: string; designMd: string | null; designState: 'pending-scrub' };
 /**
- * `step-state`: the newest step that is a draft or frozen, its highest rules version (with the code pins), its pending requests, oldest first, and
- * its claimed requests, oldest claim first (an answer without `claimed`, an image before ruling R9, reads as none)
+ * `step-state`: the governing step (review I1: the newest frozen step, else the newest draft; a newer draft never displaces a frozen one), its
+ * highest rules version (with the code pins), its pending requests, oldest first, and its claimed requests, oldest claim first (an answer without
+ * `claimed`, an image before ruling R9, reads as none); `pendingDraft`, only when there is one: the newest other draft whose design is pending-scrub
  */
 export type StepStateAnswer = {
   step: { number: number; state: StepState; title: string; goal: string; designMd: string | null; designState: StepDesignState; golive: StepGoliveRecord | null } | null;
   rules: { version: number; rules: StepRules; sha256: string; codePins: Record<string, string> } | null;
   requests: StepPendingRequest[];
   claimed: StepClaimedRequest[];
+  pendingDraft?: StepPendingDraft;
 };
 /** the actors of an event (STEP_ACTORS) and the kinds (STEP_EVENT_FNS) */
 export const STEP_ACTOR_NAMES = ['runner', 'owner', 'controller'] as const;
@@ -73,6 +77,8 @@ export interface StepCli {
   stepFreeze(b: { number: number; rules: StepRules; codePins: Record<string, string>; by?: string }): Promise<StepOk<{ version: number; sha256: string; previous: string | null }>>;
   /** the scrubbed text of a `pending-scrub` draft (and its title and goal, when given); refusals: no_such_step, not_pending */
   stepPublish(b: { number: number; designMd: string; title?: string; goal?: string }): Promise<StepOk>;
+  /** review I1, CLI only: the controller ends a step (frozen → closed, draft or frozen → abandoned; forward only); refusals: no_such_step, bad_transition */
+  stepClose(b: { number: number; outcome: 'closed' | 'abandoned' }): Promise<StepOk<{ state: 'closed' | 'abandoned'; from: 'draft' | 'frozen' }>>;
   /** CLI only (S15-R7); refusals: no_such_step, step_abandoned */
   stepGolive(b: { number: number; gitDir: string; incomingRef: string }): Promise<StepOk>;
   /** one event; the summary is aggregates only (checked here and by the CLI); refusal: no_such_step */
@@ -86,7 +92,7 @@ export interface StepCli {
   /** S15-R11: one owner-only notification per `key` (route /evolve?tab=steps); `created` false = this key was sent before */
   stepNotify(n: { key: string; title: string; body: string }): Promise<{ created: boolean; id: string | null }>;
   /**
-   * read only: the step's events of `kind` (all when left out) at or after `since`, newest first, at most STEP_EVENTS_MAX; `firstAt` is the time of the
+   * read only: the step's events of `kind` (all when left out) at or after `since` (a strict ISO-8601 UTC time with milliseconds, checked before the call), newest first, at most STEP_EVENTS_MAX; `firstAt` is the time of the
    * step's first event of any kind (null: none). A refusal (no_such_step) or a bad answer throws (the F4 cap then fails closed)
    */
   stepEvents(q: { number: number; kind?: StepEventFn; since?: string }): Promise<{ events: StepEventRow[]; firstAt: string | null }>;

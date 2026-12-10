@@ -149,6 +149,7 @@ export const USAGE = `usage: axion-evolve <command>
   axion-evolve step create --number <n> --title <t> --goal <g> --design <file>   (step 15: a step's draft; the text is scrubbed first)
   axion-evolve step freeze --number <n> --rules <file>   (step 15: freeze the rules with the pool and the code pins computed here)
   axion-evolve step golive --number <n> --git-dir <absolute path>   (step 15: record the controller's git dir; the incoming ref is evolve-step<n>)
+  axion-evolve step close --number <n> --outcome closed|abandoned   (step 15: end a step; the next step then governs)
   axion-evolve step status | step run F2|F3|F4|F5|F6 [args...]   (step 15: the current step; run a function of it)
 exit codes: 0 live/noop/done, 1 failed/refused/error, 2 usage, 3 needs the owner's approval, 4 busy, 5 nothing claimed (bench: stopped)`;
 
@@ -460,7 +461,8 @@ async function selfImproveNow(fx: RunnerEffects, out: (s: string) => void, err: 
     if (k.length) err(`axion-evolve self-improve --now: removed leftover containers ${k.join(', ')}`);
     await closeLeftoverBenchRuns(fx);
     await fx.benchRemove();
-    const r = await selfImproveTick(fx, effectiveLimits(st), cfg);
+    // step 15 (review Minor 4): the step tick's early part runs, but never answers --now: the cycle path goes on and decides the answer
+    const r = await selfImproveTick(fx, effectiveLimits(st), cfg, { now: true });
     if (r === null) {
       const n = cyclesToday(await fx.readHistory(), fx.now());
       const cap = perDay !== null && n >= perDay ? `${n} self-improvement cycle${n === 1 ? '' : 's'} today already (at most ${perDay} per UTC day)` : null;

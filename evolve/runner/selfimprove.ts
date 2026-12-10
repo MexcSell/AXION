@@ -640,16 +640,20 @@ const stamp = (t: number) => new Date(t).toISOString().replace(/[-:T]/g, '').sli
  * (runner-history, and those this runner started) are under benchCyclesPerDay (≤ 20; step 9: 0 = no day cap; absent = no cycle), no cooling-off, and nothing
  * stops a bench now (benchStopReason: a stop, PAUSED, the quota pause, a run halt, the Settings pause, a claimable mission).
  * Otherwise the cycle runs, and every cycle writes its `self-improve` lines (a `start` line before the GM call, then one end
- * line with the outcome). Step 15 (ruling T10 I2): on an image with steps the step tick's early part runs first, before all of these (self-improvement
- * off or paused included); a tick it spends returns `step` (no cycle, no history line). Never throws.
+ * line with the outcome). Step 15 (rulings T10 I2 and N1): on an image with steps the step tick's early part runs first, before this function's
+ * gates (self-improvement off included); a Settings pause, PAUSED, the quota pause, a run halt, a waiting approve, a Guard deploy or any other loop
+ * stop holds the daemon's tick before it calls this function, so it holds the early part too. A tick the early part spends returns `step` (no
+ * cycle, no history line), except for `self-improve --now` (`o.now`): there the early part runs and the cycle path goes on as before, so the
+ * command's answer and exit status are the cycle's, never the step work's. Never throws.
  */
-export async function selfImproveTick(fx: RunnerEffects, _limits: Limits, config: CliConfig, o: { inject?: boolean } = {}): Promise<SelfImproveResult | null> {
+export async function selfImproveTick(fx: RunnerEffects, _limits: Limits, config: CliConfig, o: { inject?: boolean; now?: boolean } = {}): Promise<SelfImproveResult | null> {
   if (o.inject) return null;
-  // step 15 (ruling T10 I2): the step tick's early part (stale claims, a pending draft, the F1/F5 requests and the refusals, F5's timed refresh: no
-  // bench time, no model quota) runs before every gate below on an image with steps, self-improvement off or paused included; anything but none ends the tick
+  // step 15 (rulings T10 I2 and N1): the step tick's early part (stale claims, a pending draft, the F1/F5 requests and the refusals, F5's timed refresh:
+  // no bench time, no model quota) runs before every gate below on an image with steps, self-improvement off included (a pause or a loop stop holds
+  // the daemon's tick before this function is called, and so the early part); anything but none ends the tick, unless `--now` asked for the cycle
   if (config.steps === true) {
     const step = await stepTick(fx, { steps: true, part: 'early' });
-    if (step !== 'none') return { kind: 'self-improve', outcome: 'step', step };
+    if (step !== 'none' && !o.now) return { kind: 'self-improve', outcome: 'step', step };
   }
   const st = config.settings;
   if (!st || (st as Partial<DbSettings>).selfImproveEnabled !== true || st.paused) return null;

@@ -64,9 +64,10 @@ describe('the runner\'s host copies (the installed runner has no shared/ next to
 describe('config and stdin', () => {
   it('config answers steps: true; the step commands (except step-state) read stdin', async () => {
     expect(ok(await cli(['config'])).steps).toBe(true);
-    for (const c of ['step-create', 'step-freeze', 'step-publish', 'step-golive', 'step-event', 'step-request', 'step-train-runs', 'step-requests-text', 'step-notify', 'step-events']) expect(readsStdin([c]), c).toBe(true);
+    for (const c of ['step-create', 'step-freeze', 'step-publish', 'step-golive', 'step-event', 'step-request', 'step-train-runs', 'step-requests-text', 'step-notify', 'step-events', 'step-close']) expect(readsStdin([c]), c).toBe(true);
     expect(readsStdin(['step-state'])).toBe(false);
     expect((await cli(['no-such-command'])).out.detail).toMatch(/step-state \| step-create \| step-freeze/);
+    expect((await cli(['no-such-command'])).out.detail).toMatch(/\| step-close/);
   });
 });
 
@@ -110,6 +111,77 @@ describe('step-create and step-state', () => {
     ]);
     await q(`update evolve_steps set state = 'abandoned' where number = 902`);
     expect(ok(await cli(['step-state'])).step).toBeNull(); // 901 is closed, 902 abandoned
+  });
+});
+
+describe('the governing step (review I1) and step-close', () => {
+  it('a newer draft does not displace a frozen step: step-state answers the newest frozen step, its requests and claims; the newer draft only as pendingDraft while its design is pending-scrub', async () => {
+    await create(915); ok(await freeze(915));
+    await request('r-15', 915, 'F5', {});
+    await request('r-15c', 915, 'F4', { model: false });
+    ok(await cli(['step-request'], { id: 'r-15c', state: 'claimed' }));
+    await create(916);
+    await request('r-16', 916, 'F5', {});
+    let s = ok(await cli(['step-state']));
+    expect(s.step).toMatchObject({ number: 915, state: 'frozen' });
+    expect(s.rules).toMatchObject({ version: 1, sha256: SHA1 });
+    expect(s.requests.map((x: { id: string }) => x.id)).toEqual(['r-15']);
+    expect(s.claimed.map((x: { id: string }) => x.id)).toEqual(['r-15c']);
+    expect('pendingDraft' in s).toBe(false); // the newer draft is published (step-create)
+    // a site draft waiting for the scrub: answered for the publish only
+    await q(`update evolve_steps set design_state = 'pending-scrub', design_md = '# Raw' where number = 916`);
+    s = ok(await cli(['step-state']));
+    expect(s.step.number).toBe(915);
+    expect(s.pendingDraft).toEqual({ number: 916, title: 'A step', goal: 'A goal', designMd: '# Raw', designState: 'pending-scrub' });
+    ok(await cli(['step-publish'], { number: 916, designMd: '# Scrubbed' }));
+    s = ok(await cli(['step-state']));
+    expect(s.step.number).toBe(915);
+    expect('pendingDraft' in s).toBe(false);
+    // the newer draft's request is left pending (not refused) while it does not govern
+    expect((await q(`select state from evolve_step_requests where id = 'r-16'`)).rows[0].state).toBe('pending');
+    // the governing step's own pending-scrub design is the step's, never a pendingDraft
+    await q(`update evolve_steps set state = 'abandoned' where number = 915`);
+    await q(`update evolve_steps set design_state = 'pending-scrub' where number = 916`);
+    s = ok(await cli(['step-state']));
+    expect(s.step).toMatchObject({ number: 916, state: 'draft', designState: 'pending-scrub' });
+    expect(s.requests.map((x: { id: string }) => x.id)).toEqual(['r-16']);
+    expect('pendingDraft' in s).toBe(false);
+    // a newer frozen step governs
+    await q(`update evolve_steps set design_state = 'published' where number = 916`);
+    await create(917); ok(await freeze(917));
+    expect(ok(await cli(['step-state'])).step).toMatchObject({ number: 917, state: 'frozen' });
+  });
+
+  it('step-close: frozen → closed, draft or frozen → abandoned, forward only; one note event of aggregates and an audit row; then the next step governs', async () => {
+    await create(915); ok(await freeze(915)); await create(916);
+    expect(ok(await cli(['step-state'])).step.number).toBe(915);
+    expect(ok(await cli(['step-close'], { number: 915, outcome: 'closed' }))).toEqual({ ok: true, number: 915, state: 'closed', from: 'frozen' });
+    expect((await q(`select state from evolve_steps where number = 915`)).rows[0].state).toBe('closed');
+    expect((await q(`select fn, actor, summary, text_md from evolve_step_events where step_number = 915 and fn = 'note'`)).rows)
+      .toEqual([{ fn: 'note', actor: 'controller', summary: { state: 'closed', from: 'frozen' }, text_md: null }]);
+    expect((await q(`select subject, detail->>'from' as "from", detail->>'to' as "to" from audit_events where action = 'evolve.step.close'`)).rows)
+      .toEqual([{ subject: 'step-915', from: 'frozen', to: 'closed' }]);
+    expect(ok(await cli(['step-state'])).step).toMatchObject({ number: 916, state: 'draft' });
+    // forward only: a closed step stays closed, a draft is never closed (only abandoned); an unknown step is refused; nothing is written
+    expect(await cli(['step-close'], { number: 915, outcome: 'abandoned' })).toMatchObject({ code: 1, out: { error: 'bad_transition' } });
+    expect(await cli(['step-close'], { number: 915, outcome: 'closed' })).toMatchObject({ code: 1, out: { error: 'bad_transition' } });
+    expect(await cli(['step-close'], { number: 916, outcome: 'closed' })).toMatchObject({ code: 1, out: { error: 'bad_transition' } });
+    expect(await cli(['step-close'], { number: 950, outcome: 'closed' })).toMatchObject({ code: 1, out: { error: 'no_such_step' } });
+    expect((await q(`select state from evolve_steps where number = 916`)).rows[0].state).toBe('draft');
+    expect(ok(await cli(['step-close'], { number: 916, outcome: 'abandoned' }))).toEqual({ ok: true, number: 916, state: 'abandoned', from: 'draft' });
+    expect(ok(await cli(['step-state'])).step).toBeNull();
+    // a frozen step may be abandoned
+    await create(917); ok(await freeze(917));
+    expect(ok(await cli(['step-close'], { number: 917, outcome: 'abandoned' }))).toEqual({ ok: true, number: 917, state: 'abandoned', from: 'frozen' });
+    // bad input is exit 2 and writes nothing
+    for (const bad of [{ number: 917 }, { number: 917, outcome: 'open' }, { number: 0, outcome: 'closed' }, { number: 917, outcome: 'closed', extra: 1 }, { outcome: 'closed' }]) {
+      expect((await cli(['step-close'], bad)).code, JSON.stringify(bad)).toBe(2);
+    }
+    expect((await q(`select step_number, summary from evolve_step_events where fn = 'note' order by id`)).rows).toEqual([
+      { step_number: 915, summary: { state: 'closed', from: 'frozen' } }, { step_number: 916, summary: { state: 'abandoned', from: 'draft' } },
+      { step_number: 917, summary: { state: 'abandoned', from: 'frozen' } },
+    ]);
+    expect((await q(`select count(*)::int as n from audit_events where action = 'evolve.step.close'`)).rows[0].n).toBe(3);
   });
 });
 

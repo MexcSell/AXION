@@ -3875,17 +3875,32 @@ test('step 15: the day\'s cycles used, the re-judge and screening known none: th
   assert.deepEqual(wg.calls, []);
 });
 
-test('step 15: self-improve --now reports a step tick that served as ran (exit 0)', async () => {
+test('step 15 (review Minor 4): self-improve --now is never answered by the early step part: it runs, then the cycle path goes on and decides the answer and the exit', async () => {
+  const withStepsFlag = (f: ReturnType<typeof fake>) => {
+    const m = f.fx.missions as unknown as { config: () => Promise<CliConfig> };
+    const c0 = m.config.bind(m);
+    m.config = async () => ({ ...(await c0()), steps: true });
+  };
+  // the early part refuses the F2 request, then the re-judge runs: its answer, exit 0
   const f = rjFake({ 1: [T(2, 3, 4), T(2, 3, 4)] }, { ...SCR, runs: [...RJ_RUNS(), screenRun(12_000)] });
-  withSteps(f, [{ id: 'q1', fn: 'F2', params: {} }]);
-  const m = f.fx.missions as unknown as { config: () => Promise<CliConfig> };
-  const c0 = m.config.bind(m);
-  m.config = async () => ({ ...(await c0()), steps: true });
+  const w = withSteps(f, [{ id: 'q1', fn: 'F2', params: {} }]);
+  withStepsFlag(f);
   const r = await nowOf(f);
-  assert.deepEqual([r.code, JSON.parse(r.out.at(-1)!)], [0, { kind: 'self-improve', outcome: 'step', step: 'served' }], r.err.join('\n'));
+  assert.deepEqual([r.code, JSON.parse(r.out.at(-1)!)], [0, { kind: 'self-improve', outcome: 'rejudge', rejudge: 'decided' }], r.err.join('\n'));
+  assert.deepEqual(w.marks.map((x) => [x.id, x.state]), [['q1', 'refused']], 'the early part ran');
+  // the early part refuses the F2 request, then nothing on the cycle path can run (the day's cycle used): exit 1, nothing ran
+  const used: HistoryEntry = { at: new Date(NOW - 3_600_000).toISOString(), event: 'self-improve', cycle: 's20261129090000', outcome: 'refused' };
+  const g = rjFake({}, { ...SCR, screening: false, rejudged: [1, 3], history: [used] });
+  const wg = withSteps(g, [{ id: 'q1', fn: 'F2', params: {} }]);
+  withStepsFlag(g);
+  const n = await nowOf(g);
+  assert.equal(n.code, 1, n.out.join('\n'));
+  assert.ok(!n.out.some((l) => l.includes('"step"')), 'no step answer');
+  assert.match(n.err.at(-1)!, /nothing ran/);
+  assert.deepEqual(wg.marks.map((x) => [x.id, x.state]), [['q1', 'refused']], 'the early part ran');
 });
 
-test('step 15 (ruling T10 I2): with self-improvement off (or paused) the early part still publishes a draft and serves an F1 request; an F3 request waits behind the gates', async () => {
+test('step 15 (rulings T10 I2, N1): with self-improvement off (or settings handed in that read paused) the early part still publishes a draft and serves an F1 request; an F3 request waits behind the gates (in the daemon a Settings pause, PAUSED or a loop stop holds the tick before this function, so the early part too)', async () => {
   for (const st of [settings({ selfImproveEnabled: false }), settings({ paused: true })]) {
     const f = fake();
     const w = withSteps(f, [F3_REQ, { id: 'q1', fn: 'F1', params: { rules: STEP_RULES } }], { designState: 'pending-scrub' });

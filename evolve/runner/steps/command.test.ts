@@ -37,6 +37,7 @@ function setup() {
   const calls: { cmd: string; arg?: unknown }[] = [];
   let steps: boolean | undefined = true;
   let state: unknown = { step: null, rules: null, requests: [] };
+  let closeAnswer: unknown = null;
   const fx = {
     missions: {
       async config() { calls.push({ cmd: 'config' }); return { settings: null, revertRequests: [], queuedIdeas: 0, ...(steps ? { steps: true } : {}) }; },
@@ -44,11 +45,12 @@ function setup() {
       async stepFreeze(b: { rules: unknown }) { calls.push({ cmd: 'stepFreeze', arg: b }); return { ok: true as const, version: 1, sha256: rulesSha256(b.rules as never), previous: null }; },
       async stepGolive(b: unknown) { calls.push({ cmd: 'stepGolive', arg: b }); return { ok: true as const }; },
       async stepState() { calls.push({ cmd: 'stepState' }); return state; },
+      async stepClose(b: { outcome: string }) { calls.push({ cmd: 'stepClose', arg: b }); return closeAnswer ?? { ok: true as const, state: b.outcome, from: 'frozen' }; },
     },
   } as unknown as RunnerEffects;
   const out: string[] = [], err: string[] = [];
   const run = (argv: string[]) => stepCommand(fx, argv, (s) => out.push(s), (s) => err.push(s), { root, stepsDir });
-  return { dir, root, stepsDir, calls, out, err, run, fx, setState: (s: unknown) => { state = s; }, noSteps: () => { steps = undefined; }, done: () => rmSync(dir, { recursive: true, force: true }) };
+  return { dir, root, stepsDir, calls, out, err, run, fx, setState: (s: unknown) => { state = s; }, setClose: (a: unknown) => { closeAnswer = a; }, noSteps: () => { steps = undefined; }, done: () => rmSync(dir, { recursive: true, force: true }) };
 }
 
 test('run F9 exits 2 with a usage line; run F3 and F4 with bad arguments exit 2; an unknown subcommand and none exit 2', async () => {
@@ -129,6 +131,31 @@ test('golive (C1): a worktree\'s .git gitfile passes; the main checkout\'s .git 
     assert.deepEqual(t.calls.at(-1), { cmd: 'stepGolive', arg: { number: 915, gitDir: join(w.wt, '.git'), incomingRef: 'evolve-step915' } });
     assert.equal(await t.run(['golive', '--number', '915', '--git-dir', join(w.main, '.git')]), 0);
     assert.deepEqual(t.calls.map((c) => c.cmd), ['config', 'stepGolive', 'config', 'stepGolive']);
+  } finally { t.done(); }
+});
+
+test('close (review I1) sends the number and the outcome; a usage error is exit 2 with no CLI call; a refusal is exit 1 with its word; an old image is exit 1', async () => {
+  const t = setup();
+  try {
+    for (const bad of [['close'], ['close', '--number', '915'], ['close', '--number', '915', '--outcome', 'done'], ['close', '--number', '0', '--outcome', 'closed'],
+      ['close', '--number', '915', '--outcome', 'closed', '--outcome', 'closed'], ['close', '--number', '915', '--outcome', 'closed', '--x', 'y']]) {
+      assert.equal(await t.run(bad), 2, bad.join(' '));
+    }
+    assert.deepEqual(t.calls, []);
+    assert.ok(t.err.some((l) => l.includes('axion-evolve step close --number <n> --outcome closed|abandoned')));
+    assert.equal(await t.run(['close', '--number', '915', '--outcome', 'closed']), 0);
+    assert.deepEqual(t.calls.at(-1), { cmd: 'stepClose', arg: { number: 915, outcome: 'closed' } });
+    assert.equal(t.out.at(-1), 'axion-evolve step close: step 915 moved from frozen to closed (one note event recorded)');
+    assert.equal(await t.run(['close', '--outcome', 'abandoned', '--number', '916']), 0);
+    assert.deepEqual(t.calls.at(-1), { cmd: 'stepClose', arg: { number: 916, outcome: 'abandoned' } });
+    t.setClose({ ok: false, refusal: { error: 'bad_transition' } });
+    t.err.length = 0;
+    assert.equal(await t.run(['close', '--number', '915', '--outcome', 'closed']), 1);
+    assert.deepEqual(t.err, ['axion-evolve step close: refused (bad_transition)']);
+    t.noSteps();
+    t.calls.length = 0;
+    assert.equal(await t.run(['close', '--number', '915', '--outcome', 'closed']), 1);
+    assert.deepEqual(t.calls.map((x) => x.cmd), ['config']);
   } finally { t.done(); }
 });
 

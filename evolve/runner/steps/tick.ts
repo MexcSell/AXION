@@ -1,8 +1,12 @@
 // Evolution step 15 (S15-R1, R3, R7, rulings R6, R9 and T10 I2): the step tick, in two parts, only when the image's config reports `steps: true`.
-// The early part (no bench time, no model quota) runs from selfimprove.ts selfImproveTick before every gate (self-improvement off or paused, the
-// courtesy, the cooling-off, a bench stop, the one-off work, screening). Per tick it does at most one of these (in this order):
-//   - publish a `pending-scrub` design: the design, title and goal pass the step scrubber, then `step-publish` (S15-R3; a scrubber that cannot be
-//     built publishes nothing: fail closed, and the requests are still served; a publish the CLI refuses ends the part's tick);
+// The early part (no bench time, no model quota) runs from selfimprove.ts selfImproveTick before that function's gates (self-improvement off, the
+// courtesy, the cooling-off, a bench stop, the one-off work, screening). It runs only when the daemon's tick reaches selfImproveTick, so whatever
+// holds that tick holds the early part too (ruling T10 N1): a Settings pause, PAUSED, the quota pause, a run halt, a waiting approve, a Guard deploy,
+// any loop stop. Steps come from the command line or from the site (a site PUT creates a draft). The step it serves is step-state's governing step
+// (review I1: the newest frozen step, else the newest draft). Per tick it does at most one of these (in this order):
+//   - publish a `pending-scrub` design, the governing step's, else a newer draft's (step-state's pendingDraft: published, but it governs nothing): the
+//     design, title and goal pass the step scrubber, then `step-publish` (S15-R3; a scrubber that cannot be built publishes nothing: fail closed, and
+//     the requests are still served; a publish the CLI refuses ends the part's tick);
 //   - the oldest pending request the early part answers: F2 is refused (CLI only, design I7), F6 is refused (ruling T10 c3: it runs from the command
 //     line in this step), a request that fails the allow-list check (parseStepRequest, the host copy) is refused; all three unclaimed. An F1 or F5
 //     request is claimed, F1 is frozen with the pool and the code pins of the installed tree by the requesting owner (ruling R6), F5 runs in process;
@@ -45,8 +49,10 @@ export const STALE_CLAIM_MS = 60 * 60_000;
  * while F5 is due. A fully idle runner then passes populationTick's early returns once per window, so a request waits at most this long
  */
 export const STEP_TICK_QUIET_MS = 5 * 60_000;
-/** review M1: with no step at all a part is known `none` this long (steps are created from the command line; nothing can be pending) */
+/** review M1: with no step at all the late part is known `none` this long (its F3 and F4 requests need a step that already exists) */
 export const STEP_NONE_QUIET_MS = 60 * 60_000;
+/** ledger N2: with no step at all the early part is known `none` only this long (a draft created on the site is published within it) */
+export const STEP_NONE_EARLY_QUIET_MS = 5 * 60_000;
 
 /** the fixed reasons a request is refused with (each at most 300 characters, the column's cap; none quotes a value) */
 export const TICK_REASONS = {
@@ -138,7 +144,7 @@ async function runPart(fx: RunnerEffects, d: StepTickDeps, part: StepTickPart): 
   try {
     if (stepTickKnown(fx, part) === 'none') return 'none';
     const r = await (part === 'early' ? early(fx, d, m) : late(fx, d));
-    if (r === 'nostep') { pm.noneAt = fx.now(); pm.quietMs = STEP_NONE_QUIET_MS; return 'none'; }
+    if (r === 'nostep') { pm.noneAt = fx.now(); pm.quietMs = part === 'early' ? STEP_NONE_EARLY_QUIET_MS : STEP_NONE_QUIET_MS; return 'none'; }
     if (r === 'none') { pm.noneAt = fx.now(); pm.quietMs = STEP_TICK_QUIET_MS; } else delete pm.noneAt;
     return r;
   } catch {
@@ -183,12 +189,14 @@ async function early(fx: RunnerEffects, d: StepTickDeps, m: Memo): Promise<StepT
     }
   }
 
-  // S15-R3: a pending draft is scrubbed and published; a publish the CLI refuses ends this part's tick (review M7)
-  if (step.designState === 'pending-scrub') {
-    const p = await publish(fx, rootOf(d), d.stepsDir ?? join(runnerPaths().root, 'steps'), step);
+  // S15-R3: a pending draft is scrubbed and published, the governing step's first, else a newer draft's (review I1: it is published, but it governs
+  // nothing: its requests wait until it governs); a publish the CLI refuses ends this part's tick (review M7)
+  const draft = step.designState === 'pending-scrub' ? step : s.pendingDraft?.designState === 'pending-scrub' ? s.pendingDraft : null;
+  if (draft) {
+    const p = await publish(fx, rootOf(d), d.stepsDir ?? join(runnerPaths().root, 'steps'), draft);
     if (p === 'published') return 'published';
     if (p === 'refused') return 'none';
-    onceADay(fx, `step-tick-unpublished-${step.number}`, TEXTS.notPublished);
+    onceADay(fx, `step-tick-unpublished-${draft.number}`, TEXTS.notPublished);
   }
 
   // the oldest request this part answers
@@ -223,7 +231,7 @@ async function late(fx: RunnerEffects, d: StepTickDeps): Promise<StepTickResult 
   return 'served';
 }
 
-async function publish(fx: RunnerEffects, root: string, stepsDir: string, step: NonNullable<StepStateAnswer['step']>): Promise<'published' | 'refused' | 'skipped'> {
+async function publish(fx: RunnerEffects, root: string, stepsDir: string, step: { number: number; title: string; goal: string; designMd: string | null }): Promise<'published' | 'refused' | 'skipped'> {
   let scrub: (s: string) => string;
   try { scrub = stepScrubber(root, stepsDir); } catch { return 'skipped'; }
   const B = STEP_TEXT_BOUNDS;
