@@ -35,7 +35,7 @@ import * as f4 from './f4-review.ts';
 import * as f5 from './f5-golive.ts';
 
 export type StepTickResult = 'none' | 'served' | 'published';
-/** ruling T10 I2: `early` runs before every gate, `late` behind them; `all` (tests) is the early part, then the late part when it did nothing */
+/** rulings T10 I2, N1: `early` runs before selfImproveTick's gates (a pause or loop stop still holds it), `late` behind them; `all` (tests) is the early part, then the late part when it did nothing */
 export type StepTickPart = 'early' | 'late';
 type Fn = (fx: RunnerEffects, args: string[], out: (s: string) => void, err: (s: string) => void) => Promise<number>;
 type Served = 'F3' | 'F4' | 'F5';

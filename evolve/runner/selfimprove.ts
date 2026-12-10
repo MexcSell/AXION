@@ -548,7 +548,7 @@ export type SelfImproveOutcome = 'promoted' | 'refused' | 'screened_out' | 'stop
   | 'rejudge'
   /** step 13 (S13-R2): a tick spent on a screening chunk of the reserve (screen.ts; never a `self-improve` line, never the day's cycle) */
   | 'screening'
-  /** step 15 (S15-R1, R3): a tick spent on the step tick (steps/tick.ts: a design published, a request served or the go-live line refreshed; the early part before every gate) */
+  /** step 15 (S15-R1, R3): a tick spent on the step tick (steps/tick.ts: a design published, a request served or the go-live line refreshed; the early part before this tick's own gates, never while a pause or loop stop holds the daemon's tick) */
   | 'step';
 export type SelfImproveResult = { kind: 'self-improve'; outcome: SelfImproveOutcome; version?: number;
   /** step 7: why a tick was skipped (the quota courtesy) or refused (the budget) */
