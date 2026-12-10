@@ -467,6 +467,8 @@ export interface RunnerEffects extends BenchEffects, SelfImproveEffects {
   idea(o: { changeDir: string; prompt: string }): Promise<WorkshopRun>;
   /** the idea judge (tester-01): no tools, no mount (workshop.ts runJudge); step 5 (C7): `capMs`, the attack's referee (2 min) */
   judge(o: { prompt: string; name: string; capMs?: number }): Promise<WorkshopRun>;
+  /** step 15 (S15-R6): the step reviewer, a Workshop model call with no tools (workshop.ts runStepReviewer); absent in a fake that does not need it */
+  stepReview?(prompt: string): Promise<WorkshopRun>;
   // ---- step 3 (Task 7): the thumbs-down revert ----
   /**
    * the revert of `target` on `live` in the bare repo.git, no worktree: `git merge-tree --write-tree --merge-base=<target>

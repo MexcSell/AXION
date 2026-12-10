@@ -1,0 +1,228 @@
+// Evolution step 15, F4 (S15-R6): the scope report, the diff split, the review's cap and scrub, against a temp bare repo with synthetic commits.
+// Fixtures are synthetic (9xx ids).
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { parseRules } from '../../guard/classify.ts';
+import { addedLines, GROUPS, RISKY, runF4, scopeReport, splitDiff } from './f4-review.ts';
+import type { RunnerEffects } from '../loop.ts';
+import type { WorkshopRun } from '../workshop.ts';
+
+const GLOBS = parseRules(readFileSync(fileURLToPath(new URL('../../protected.txt', import.meta.url)), 'utf8'));
+const GIT_ID = ['-c', 'user.name=t', '-c', 'user.email=t@example.invalid', '-c', 'commit.gpgsign=false'];
+
+test('scopeReport: groups, web only, protected hits from the real protected.txt, each risky pattern counted once a line', () => {
+  const files = [
+    { path: 'web/src/a.tsx', status: 'M' }, { path: 'web/src/b.tsx', status: 'A' }, { path: 'server/src/x.ts', status: 'M' }, { path: 'evolve/runner/y.ts', status: 'M' },
+    { path: 'server/migrations/0099_x.up.sql', status: 'A' }, { path: 'shared/contracts/src/z.ts', status: 'M' }, { path: 'README.md', status: 'M' },
+  ];
+  const added = [
+    "const c = spawn('ls')", 'eval(x)', 'const f = new Function("a")', 'el.innerHTML = s', '<div dangerouslySetInnerHTML={h} />',
+    'const apiKey = "abcdef123456"', 'const t = process.env.HOME', 'fetch("https://example.invalid/x")', 'a line with eval( and process.env and https://x.invalid/y',
+    'nothing risky here',
+  ];
+  const r = scopeReport(files, added, GLOBS);
+  assert.deepEqual(r.groups, { web: 2, server: 1, evolve: 1, migrations: 1, contracts: 1, other: 1 });
+  assert.deepEqual(Object.keys(r.groups), [...GROUPS]);
+  assert.equal(r.webOnly, false);
+  // server/migrations/** (an added file still hits), evolve/**, shared/contracts is not in protected.txt (only evolve-loop.ts and evolve-steps.ts)
+  assert.equal(r.protectedHits, 2);
+  assert.deepEqual(r.risky, { spawn: 1, eval: 3, html: 2, secret: 1, env: 2, url: 2 });
+  assert.deepEqual(Object.keys(r.risky), Object.keys(RISKY));
+  // a line counts once per pattern even when it matches a pattern twice
+  assert.equal(scopeReport([], ['eval(a); eval(b)'], GLOBS).risky.eval, 1);
+  const web = scopeReport([{ path: 'web/src/a.tsx', status: 'M' }, { path: 'web/docs/x.md', status: 'A' }], [], GLOBS);
+  assert.deepEqual([web.webOnly, web.protectedHits], [true, 0]);
+  assert.equal(scopeReport([], [], GLOBS).webOnly, false);
+  // protected: a modify rule skips a new file; a rename is checked on its old path
+  assert.equal(scopeReport([{ path: 'web/scripts/new.mjs', status: 'A' }], [], GLOBS).protectedHits, 0);
+  assert.equal(scopeReport([{ path: 'web/other.ts', status: 'R100', oldPath: 'server/src/auth/a.ts' }], [], GLOBS).protectedHits, 1);
+});
+
+test('addedLines skips the file headers, not a line that starts with ++', () => {
+  const diff = 'diff --git a/x b/x\nindex 1..2 100644\n--- a/x\n+++ b/x\n@@ -1,2 +1,3 @@\n keep\n+++ real line\n+plain\n-gone\n';
+  assert.deepEqual(addedLines(diff), ['++ real line', 'plain']);
+});
+
+test('splitDiff keeps each file whole and splits at the limit; a file over the limit is a part of its own', () => {
+  const f = (name: string, size: number) => `diff --git a/${name} b/${name}\n@@ -0,0 +1 @@\n+${'x'.repeat(size)}\n`;
+  const a = f('a', 100), b = f('b', 100), c = f('c', 100);
+  assert.deepEqual(splitDiff('', 300), []);
+  assert.deepEqual(splitDiff(a + b + c, 1000), [a + b + c]);
+  assert.deepEqual(splitDiff(a + b + c, a.length * 2), [a + b, c]);
+  const big = f('big', 5000);
+  assert.deepEqual(splitDiff(a + big + b, 1000), [a, big, b]);
+  for (const p of splitDiff(a + b + c + big, a.length * 2)) assert.ok(p.startsWith('diff --git '));
+  assert.equal(splitDiff(a + b + c + big, a.length * 2).join(''), a + b + c + big);
+  const s = splitDiff(f('p', 200_000) + f('q', 90_000) + f('r', 90_000), 300_000);
+  assert.deepEqual(s.map((p) => p.length <= 300_000), [true, true]);
+});
+
+// ---- the command, against a temp bare repo ----
+
+const git = (dir: string, ...a: string[]) => execFileSync('git', [...GIT_ID, '-C', dir, ...a], { encoding: 'utf8', env: { ...process.env, GIT_CONFIG_GLOBAL: '/dev/null' } }).trim();
+
+function setup(opts: { files?: Record<string, string>; used?: number } = {}) {
+  const dir = mkdtempSync(join(tmpdir(), 'f4-test-'));
+  const work = join(dir, 'work');
+  mkdirSync(work);
+  git(work, 'init', '-q', '-b', 'main');
+  writeFileSync(join(work, 'base.txt'), 'base\n');
+  git(work, 'add', '-A');
+  git(work, 'commit', '-q', '-m', 'base');
+  const base = git(work, 'rev-parse', 'HEAD');
+  git(work, 'branch', 'evolve-step901');
+  git(work, 'checkout', '-q', '-b', 'evolve/main');
+  const files = opts.files ?? { 'web/src/a.tsx': 'export const a = 1;\n', 'evolve/runner/b.ts': "const e = process.env.X;\n// call eval(x) and spawn('ls') at https://example.invalid/p\n" };
+  for (const [p, c] of Object.entries(files)) { mkdirSync(dirname(join(work, p)), { recursive: true }); writeFileSync(join(work, p), c); }
+  git(work, 'add', '-A');
+  git(work, 'commit', '-q', '-m', 'agent change');
+  const head = git(work, 'rev-parse', 'HEAD');
+  const repo = join(dir, 'repo.git');
+  git(dir, 'clone', '-q', '--bare', work, repo);
+  const stepsDir = join(dir, 'steps');
+  mkdirSync(stepsDir);
+  if (opts.used) writeFileSync(join(stepsDir, 'f4-model-calls.jsonl'), Array.from({ length: opts.used }, () => JSON.stringify({ day: '2026-12-10', part: 1 })).join('\n') + '\n');
+  const root = join(dir, 'tree');
+  mkdirSync(join(root, 'evolve', 'bench'), { recursive: true });
+  writeFileSync(join(root, 'evolve', 'bench', 'tasks.json'), JSON.stringify({ tasks: [{ id: 't951', missions: ['M-9951'], judgeTests: [], hiddenTests: [] }] }));
+  const events: { fn: string; summary: Record<string, unknown>; textMd: string | null }[] = [];
+  const prompts: string[] = [];
+  let reply: WorkshopRun = { ok: true, text: '## Critical\nNone. See t951.\n## Important\nNone.\n## Minor\nNone.\n', timedOut: false };
+  const fx = {
+    missions: {
+      async config() { return { steps: true }; },
+      async stepState() {
+        return { step: { number: 901, state: 'frozen', title: 'T', goal: 'G', designMd: 'The design mentions t951.', designState: 'published', golive: null }, rules: { version: 1, rules: { reviews: { perDay: 3 } }, sha256: 'a'.repeat(64), codePins: {} }, requests: [] };
+      },
+      async stepEvent(b: { fn: string; summary: Record<string, unknown>; textMd: string | null }) { events.push({ fn: b.fn, summary: b.summary, textMd: b.textMd }); return { ok: true }; },
+    },
+    async stepReview(p: string) { prompts.push(p); return reply; },
+  } as unknown as RunnerEffects;
+  const out: string[] = [], err: string[] = [];
+  const deps = { repo, stepsDir, root, now: () => new Date('2026-12-10T12:00:00Z') };
+  return {
+    dir, base, head, events, prompts, out, err, fx, repo, stepsDir, setReply(r: WorkshopRun) { reply = r; },
+    run: (args: string[]) => runF4(deps, fx, args, (s) => out.push(s), (s) => err.push(s)),
+    done: () => rmSync(dir, { recursive: true, force: true }),
+  };
+}
+
+test('the default range gives the scope report and one F4 event with aggregates only; no model call without --model', async () => {
+  const t = setup();
+  try {
+    const before = git(t.repo, 'for-each-ref');
+    assert.equal(await t.run([]), 0);
+    assert.equal(t.events.length, 1);
+    const s = t.events[0].summary;
+    assert.equal(t.events[0].fn, 'F4');
+    assert.deepEqual([s.model, s.files, s.commits, s.web, s.evolve, s.protectedHits, s.webOnly], [false, 2, 1, 1, 1, 1, false]);
+    assert.deepEqual([s.risky_spawn, s.risky_eval, s.risky_env, s.risky_url, s.risky_html, s.risky_secret], [1, 1, 1, 1, 0, 0]);
+    assert.equal(s.from12, t.base.slice(0, 12));
+    assert.match(t.events[0].textMd ?? '', /protected-path hits: 1 \(evolve\/runner\/b\.ts\)/);
+    assert.ok(!/eval\(x\)|example\.invalid/.test(t.out.join('\n') + (t.events[0].textMd ?? '')), 'no added line is quoted');
+    assert.deepEqual(t.prompts, []);
+    assert.equal(git(t.repo, 'for-each-ref'), before, 'no ref changed');
+  } finally { t.done(); }
+});
+
+test('an explicit range works; a web-only change is web only; an empty range is zeros', async () => {
+  const t = setup({ files: { 'web/src/a.tsx': 'x\n' } });
+  try {
+    assert.equal(await t.run(['--from', t.base, '--to', t.head]), 0);
+    assert.deepEqual([t.events[0].summary.webOnly, t.events[0].summary.protectedHits], [true, 0]);
+    assert.equal(await t.run(['--from', t.head, '--to', t.head]), 0);
+    assert.deepEqual([t.events[1].summary.files, t.events[1].summary.webOnly], [0, false]);
+    assert.equal(await t.run(['--from', t.head, '--to', t.head, '--model']), 0);
+    assert.deepEqual(t.prompts, [], 'nothing to review: no call');
+  } finally { t.done(); }
+});
+
+test('non-hex, short or lone --from / --to and unknown arguments exit 2 before anything is read or written', async () => {
+  const t = setup();
+  try {
+    for (const a of [['--from', 'xyz', '--to', t.head], ['--from', t.base.slice(0, 12), '--to', t.head], ['--from', t.base], ['--to', t.head], ['--from', t.base.toUpperCase(), '--to', t.head],
+      ['--from'], ['--other'], ['--model', '--model'], ['--from', t.base, '--from', t.base, '--to', t.head]]) {
+      assert.equal(await t.run(a), 2, a.join(' '));
+    }
+    assert.deepEqual(t.events, []);
+    // a sha that is not in the repo is a refusal (1)
+    assert.equal(await t.run(['--from', 'a'.repeat(40), '--to', t.head]), 1);
+  } finally { t.done(); }
+});
+
+test('--model: one call with the template, the design and the diff; the review is scrubbed (a 9xx id is gone) before the event and the output', async () => {
+  const t = setup();
+  try {
+    assert.equal(await t.run(['--model']), 0);
+    assert.equal(t.prompts.length, 1);
+    assert.match(t.prompts[0], /correctness/i);
+    assert.match(t.prompts[0], /part 1 of 1/);
+    assert.match(t.prompts[0], /diff --git a\/web\/src\/a\.tsx/);
+    assert.ok(!/t951/.test(t.prompts[0]), 'the design reaches the model scrubbed');
+    assert.match(t.prompts[0], /The design mentions \[task\]\./);
+    assert.equal(t.events.length, 2);
+    assert.equal(t.events[1].summary.model, true);
+    assert.ok(!/t951/.test(t.events[1].textMd ?? '') && /\[task\]/.test(t.events[1].textMd ?? ''));
+    assert.ok(!/t951/.test(t.out.join('\n')));
+    const lines = readFileSync(join(t.stepsDir, 'f4-model-calls.jsonl'), 'utf8').trim().split('\n');
+    assert.deepEqual(lines.map((l) => JSON.parse(l)), [{ day: '2026-12-10', part: 1 }]);
+  } finally { t.done(); }
+});
+
+test('a fourth model review in a UTC day is refused with an event and no call; an earlier day does not count', async () => {
+  const t = setup({ used: 3 });
+  try {
+    assert.equal(await t.run(['--model']), 1);
+    assert.deepEqual(t.prompts, []);
+    const last = t.events.at(-1)!;
+    assert.deepEqual([last.fn, last.summary.model, last.summary.refused, last.summary.used, last.summary.limit], ['F4', false, 'perDay', 3, 3]);
+    assert.match(t.err.join('\n'), /at most 3 a UTC day/);
+  } finally { t.done(); }
+  const u = setup();
+  try {
+    writeFileSync(join(u.stepsDir, 'f4-model-calls.jsonl'), `${JSON.stringify({ day: '2026-12-09', part: 1 })}\n`.repeat(5));
+    assert.equal(await u.run(['--model']), 0);
+    assert.equal(u.prompts.length, 1);
+  } finally { u.done(); }
+});
+
+test('a failed review call is counted, leaves an event and exits 1 without quoting the error', async () => {
+  const t = setup();
+  try {
+    t.setReply({ ok: false, text: '', timedOut: true, error: 'secret detail t951' });
+    assert.equal(await t.run(['--model']), 1);
+    assert.deepEqual([t.events.at(-1)!.summary.model, t.events.at(-1)!.summary.ok, t.events.at(-1)!.summary.timedOut], [true, false, true]);
+    assert.ok(!/t951|secret detail/.test(t.err.join('\n')));
+    assert.equal(readFileSync(join(t.stepsDir, 'f4-model-calls.jsonl'), 'utf8').trim().split('\n').length, 1);
+  } finally { t.done(); }
+});
+
+test('a diff over the limit goes in several parts, one call each, and the cap counts the parts', async () => {
+  const big = (c: string) => `${c.repeat(140_000)}\n`;
+  const t = setup({ files: { 'web/src/p.txt': big('p'), 'web/src/q.txt': big('q'), 'web/src/r.txt': big('r') } });
+  try {
+    assert.equal(await t.run(['--model']), 0);
+    assert.equal(t.prompts.length, 2, 'three 140k files make two parts');
+    assert.match(t.prompts[1], /part 2 of 2/);
+    assert.equal(await t.run(['--model']), 1, 'two more calls would pass 3 a day');
+    assert.equal(t.prompts.length, 2);
+  } finally { t.done(); }
+});
+
+test('without the step reviewer or without steps the command stops with a fixed text', async () => {
+  const t = setup();
+  try {
+    delete (t.fx as { stepReview?: unknown }).stepReview;
+    assert.equal(await t.run(['--model']), 1);
+    assert.match(t.err.join('\n'), /no step reviewer/);
+  } finally { t.done(); }
+});
+
+test('the template is installed next to the module', () => {
+  assert.ok(existsSync(new URL('./review-prompt.md', import.meta.url)));
+});
