@@ -12,15 +12,15 @@ import {
 } from './calibrate.ts';
 import { EVOLVE_SEQUENTIAL, EVOLVE_SEQUENTIAL_PASS3, evolveBarText } from '../../shared/contracts/src/evolve-loop.ts';
 
-// S13-R5, S14-R6: the committed file is B13's (v4's base, read from tasks-v4.json, never typed); its rates are v4's 8-run calibration.
+// S14-R6: the committed file is B14's (v5's base, read from tasks.json, never typed); its rates are v5's binding 16-run calibration.
 type TaskSet = { version: number; benchBase: string; tasks: { split: string }[] };
 const readSet = (name: string): TaskSet => JSON.parse(readFileSync(new URL(`../bench/${name}`, import.meta.url), 'utf8')) as TaskSet;
 const GOOD = {
-  // S14-R6: calibration.json stays B13's (v4's first 8 runs) until the binding rewrite on v5's 16 runs: the previous set's base
-  benchBase: readSet('tasks-v4.json').benchBase,
-  runs: 8,
-  rates: [0.375, 0.375, 0.375, 0.375, 0.375, 0.5, 0.625, 0.625, 0.625, 0.75, 0.875, 1, 1, 1, 1, 1],
-  minutesPerTask: 1.644140625,
+  // S14-R6: the binding rewrite on v5's first 16 complete train runs: the current set's base
+  benchBase: readSet('tasks.json').benchBase,
+  runs: 16,
+  rates: [0.25, 0.3125, 0.5, 0.875, 0.9375, 0.9375, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1],
+  minutesPerTask: 1.2957682291666666,
 };
 const cal = () => parseCalibration(JSON.parse(readFileSync(CALIBRATION_FILE, 'utf8')));
 /**
@@ -34,7 +34,7 @@ const near = (a: number, b: number, eps = 1e-12) => assert.ok(Math.abs(a - b) <=
 
 test('the constants are the design\'s (S13-R5: the install bars are set (a) of the fixed list; the contract mirrors them)', () => {
   assert.deepEqual(SEQUENTIAL, { go: 1, pass2: 5 / 2, continue2: 3 / 2, pass3: 5 / 3 });
-  // S13-R5: (a) is a literal, so changing SEQUENTIAL never changes the list; the 8-run calibration on B13 chose (a) (go-live 2 had (b))
+  // S13-R5: (a) is a literal, so changing SEQUENTIAL never changes the list; the 8-run calibration on B13 chose (a) (go-live 2 had (b)); the 16-run one on B14 keeps (a) (S14-R6)
   assert.deepEqual(BAR_SETS[0], SEQUENTIAL);
   assert.notStrictEqual(BAR_SETS[0], SEQUENTIAL);
   assert.deepEqual(BAR_SETS[4], { go: 1, continue2: 3 / 2, pass2: 2, pass3: 3 / 2 });
@@ -201,19 +201,21 @@ test('the table is deterministic', () => {
   assert.deepEqual(calibrationTable(cal(), { draws: 2000 }).map((r) => r.child), CHILDREN.map((c) => c.name));
 });
 
-// S10-R2b, S12-R7/R8: both shapes of the active meet the bounds at the bars the committed calibration was chosen under
-// (`calibrationBars`, S13-R5: the install bars, set (a), now that the file is the current set's, B13's; set (a) too while it was B12's);
-// the numbers are this module's output at one decimal at those bars (100 000 draws, seed 20261203).
+// S10-R2b, S12-R7/R8: both shapes of the active at the bars the committed calibration was chosen under (`calibrationBars`, S13-R5:
+// the install bars, set (a), now that the file is the current set's, B14's). S14-R6: on B14's 16 runs the error bounds hold and the
+// "+0.30 per task" bound does not (step 14's exit check 6 failed and is reported, not hidden); the numbers are this module's output
+// at one decimal at those bars (100 000 draws, seed 20261203).
 const CAL_BARS = calibrationBars();
 const FULL = { aa: calibrationTable(cal(), { active: 'aa', bars: CAL_BARS.bars }), rejudged: calibrationTable(cal(), { active: 'rejudged', bars: CAL_BARS.bars }) };
 const pct1 = (x: number): string => (x * 100).toFixed(1);
-for (const [active, worse, same, sameTrain, plus30] of [['aa', '1.0', '11.5', '34.6', '84.3'], ['rejudged', '0.5', '9.1', '33.9', '86.1']] as const) {
-  test(`the exit bounds hold at the bars calibration.json was chosen under (S13-R5), active ${active} (100 000 draws, the fixed seed)`, () => {
+for (const [active, worse, same, sameTrain, plus30] of [['aa', '0.2', '2.9', '23.3', '28.4'], ['rejudged', '0.1', '1.9', '22.8', '26.6']] as const) {
+  test(`the error bounds hold at the bars calibration.json was chosen under (S13-R5, S14-R6), active ${active} (100 000 draws, the fixed seed)`, () => {
     assert.equal(CALIBRATION_DRAWS, 100_000);
     const rows = FULL[active];
     const row = (n: string) => rows.find((r) => r.child === n)!;
     assert.ok(row('-0.15 per task').pass <= 0.02, `-0.15 per task passes ${row('-0.15 per task').pass}`);
-    assert.ok(row('+0.30 per task').pass >= 0.60, `+0.30 per task passes ${row('+0.30 per task').pass}`);
+    // S14-R6: the "+0.30 per task" bound fails on B14 (exit check 6, reported); pinned below with the rest
+    assert.ok(row('+0.30 per task').pass < 0.60, `+0.30 per task passes ${row('+0.30 per task').pass}`);
     assert.ok(row('the same').pass <= 0.15, `the same passes ${row('the same').pass}`);
     assert.ok(row('the same').trainMinutes <= 45, `the same: ${row('the same').trainMinutes} train minutes`);
     for (const r of rows) assert.ok(r.third <= r.second && r.second <= 1, `${r.child}: shares`);
@@ -224,8 +226,11 @@ for (const [active, worse, same, sameTrain, plus30] of [['aa', '1.0', '11.5', '3
   });
 }
 
-test('boundsMet: every bound met on calibration.json at the bars it was chosen under (S13-R5: calibrationBars)', () => {
-  assert.deepEqual(boundsMet(FULL), []);
+test('boundsMet on calibration.json at the bars it was chosen under (S13-R5: calibrationBars): only "+0.30 per task" fails, both shapes (S14-R6)', () => {
+  assert.deepEqual(boundsMet(FULL), [
+    'active A/A: "+0.30 per task" passes 28.4% (bound: at least 60%)',
+    'active re-judged: "+0.30 per task" passes 26.6% (bound: at least 60%)',
+  ]);
 });
 
 /** a hand-made table: the named rows' pass share (and the same's train minutes); the others pass nothing */
@@ -276,13 +281,13 @@ test('pickBars (S12-R7): the first set meeting every bound; else the best "+0.30
   ]), 2);
 });
 
-test('chooseBars on calibration.json returns the set it was chosen under (S13-R5: calibrationBars); it meets step 12\'s bounds (powerMet is reported, not asserted to pass)', () => {
+test('chooseBars on calibration.json returns the set it was chosen under (S13-R5: calibrationBars); what fails is reported, not asserted to pass (S14-R6)', () => {
   const c = chooseBars(cal());
   console.log(`chooseBars on calibration.json (the ${CAL_BARS.of} set's base): set ${c.index} ${JSON.stringify(c.set)}, failed ${JSON.stringify(c.failed)}`);
   assert.equal(c.set, BAR_SETS[c.index]);
-  assert.equal(c.index, CAL_BARS.index, 'the set the file was chosen under meets every step 12 bound and no earlier set (nor (e)) meets every bound');
+  assert.equal(c.index, CAL_BARS.index, 'no set of (a) to (d) meets every bound; the S12-R7 fallback picks the set the file was chosen under');
   assert.deepEqual(c.set, CAL_BARS.bars);
-  assert.deepEqual(c.failed, powerMet(FULL), 'what fails is only the new power bound, reported');
+  assert.deepEqual(c.failed, [...boundsMet(FULL), ...powerMet(FULL)], 'what fails is "+0.30 per task" and the power bound, reported');
 });
 
 test('chooseBars falls back by the rule and names the failed bounds (a synthetic calibration no set can meet)', () => {

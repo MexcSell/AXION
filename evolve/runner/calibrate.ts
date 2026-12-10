@@ -14,7 +14,8 @@ export type Bars = { readonly go: number; readonly continue2: number; readonly p
  * Run 1: under `go` refused; run 2: `pass2` or more passes, under `continue2` refused; run 3: `pass3` or more passes.
  * S13-R5: set (a) of the fixed list, chosen by `chooseBars` on the 8-run calibration on B13 (`calibration.json`): no set meets
  * the power bound on both shapes, and (a) is the first that meets every error bound. Go-live 2 shipped (b), chosen on the
- * provisional calibration; this is the third go-live S13-R5 provides for.
+ * provisional calibration; this is the third go-live S13-R5 provides for. S14-R6: the binding 16-run calibration on B14 keeps
+ * (a): no set of (a) to (d) meets every bound, and the S12-R7 fallback picks (a).
  */
 export const SEQUENTIAL: Bars = { go: 1, pass2: 5 / 2, continue2: 3 / 2, pass3: 5 / 3 };
 export type SeqStep = 'refuse' | 'continue' | 'pass';
