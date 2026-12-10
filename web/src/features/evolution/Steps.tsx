@@ -55,10 +55,10 @@ function StepList({ steps, selected, onSelect, onNew }: { steps: StepDto[]; sele
       <div className="row evo-card-h"><Footprints size={15} className="info" aria-hidden /><b>Steps</b><HelpTrigger k="evolve.steps.list" /><span className="spacer" />
         <button type="button" className="btn sm" onClick={onNew} data-new-step="" title="Start a draft for a new step"><Plus size={13} aria-hidden />New</button></div>
       {steps.length === 0 ? <div className="dim stp-none">No step yet. Start a draft, or let the controller create one.</div> : (
-        <ul className="stp-items" role="listbox" aria-label="Steps, newest first">
+        <ul className="stp-items" aria-label="Steps, newest first">
           {steps.map((s, i) => (
-            <motion.li key={s.number} role="option" aria-selected={s.number === selected} initial={reduce ? false : { opacity: 0, x: -6 }} animate={{ opacity: 1, x: 0 }} transition={{ delay: Math.min(i, 8) * .03 }}>
-              <button type="button" className={cx('stp-item', s.number === selected && 'on')} onClick={() => onSelect(s.number)} data-step={s.number} data-step-title={s.title}>
+            <motion.li key={s.number} initial={reduce ? false : { opacity: 0, x: -6 }} animate={{ opacity: 1, x: 0 }} transition={{ delay: Math.min(i, 8) * .03 }}>
+              <button type="button" className={cx('stp-item', s.number === selected && 'on')} aria-current={s.number === selected ? 'true' : undefined} onClick={() => onSelect(s.number)} data-step={s.number} data-step-title={s.title}>
                 <span className="stp-item-n tnum">{s.number}</span>
                 <span className="stp-item-main">
                   <span className="stp-item-t">{s.title || 'Untitled'}</span>
@@ -211,7 +211,7 @@ export function StepsPanel() {
             <StepGoliveCard golive={step.golive} stepNumber={step.number} />
           </>
         ) : (
-          <div className="stp-empty"><EmptyState icon={Footprints} title="No step selected" body="Start a draft with New, or wait for the controller to create step records." /></div>
+          <div className="stp-empty"><EmptyState icon={Footprints} title="No step yet" body="Start a draft with New, or wait for the controller to create the step records." /></div>
         )}
       </div>
       {editing && <DraftModal key={editing} step={editing === 'edit' ? step : null} nextNumber={nextNumber} onClose={() => setEditing(null)} onSave={onSave} />}

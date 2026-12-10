@@ -105,7 +105,8 @@ export function StepRulesCard({ step, owner, onFreeze }: { step: StepDto; owner:
   const [open, setOpen] = useState(false);
   const rules = step.rules;
   const pending = openFreeze(step);
-  const refused = !pending ? step.requests.find((r) => r.fn === 'F1' && r.state === 'refused') : undefined;
+  const newestF1 = step.requests.find((r) => r.fn === 'F1'); // newest first: an old refusal must not outlive a later request
+  const refused = !pending && newestF1?.state === 'refused' ? newestF1 : undefined;
   const closed = step.state === 'closed' || step.state === 'abandoned';
   const blocked = step.designState === 'pending-scrub' ? 'The design is waiting for the scrub.' : closed ? 'This step is closed.' : !owner ? 'Only the owner can freeze rules.' : pending ? FREEZE_PENDING_TEXT : null;
   return (

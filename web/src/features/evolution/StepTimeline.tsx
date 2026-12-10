@@ -83,7 +83,8 @@ export function StepTimeline({ step, onRun }: { step: StepDto; onRun: (p: Exclud
           const info = FN_INFO[fn];
           const ev = newestEvent(step.events, fn);
           const open = step.requests.find((r) => r.fn === fn && (r.state === 'pending' || r.state === 'claimed'));
-          const refused = !open ? step.requests.find((r) => r.fn === fn && r.state === 'refused') : undefined;
+          const latest = step.requests.find((r) => r.fn === fn); // newest first
+          const refused = !open && latest?.state === 'refused' ? latest : undefined;
           const newerRefusal = refused && (!ev || refused.at > ev.at);
           const all = ev ? summaryItems(ev.summary) : [];
           const items = all.slice(0, SHOWN), more = all.slice(SHOWN);
