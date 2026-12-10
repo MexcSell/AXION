@@ -22,6 +22,8 @@ test('pickA: the bounds 0.2 and 0.85 are inclusive; no results is never picked',
   const c = m({ t901: [1, 5], t902: [17, 20], t903: [1, 6], t904: [18, 20], t905: [4, 9], t906: [0, 0], t907: [0, 6], t908: [6, 6], t909: [2, 10] });
   // 1/5 = 0.2 and 17/20 = 0.85 in; 1/6 and 18/20 out; 2/10 = 0.2 in
   assert.deepEqual(pickA(c, SELECT), ['t901', 't902', 't905', 't909']);
+  // batch A's own shapes: 5 of 6 (0.83) and 2 of 9 (0.22) in, 1 of 6 (0.17) and 8 of 9 (0.89) out
+  assert.deepEqual(pickA(m({ t911: [5, 6], t912: [2, 9], t913: [1, 6], t914: [8, 9] }), SELECT), ['t911', 't912']);
   assert.deepEqual(pickA(c, { ...SELECT, pickLow: 0, pickHigh: 1 }), ['t901', 't902', 't903', 't904', 't905', 't907', 't908', 't909']);
 });
 

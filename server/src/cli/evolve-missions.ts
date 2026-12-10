@@ -163,10 +163,11 @@
  *                                    category evolution, route /evolve?tab=steps); one per `key`: audited as evolve.step.notify, which is what dedupes it
  *   bench-start                     also takes step: {number, rulesSha256, batch: 'A'|'B'} and stamps the run in the same insert (S15-R2); a hash that is
  *                                    not the step's highest rules version is exit 1 {error:'bad_stamp'} and writes nothing
- *   bench-task-counts               also takes step: {number, batch: 'A'|'B', includeUnstamped} (S15-R4, R10): the counts of the base's runs of that
- *                                    purpose stamped with the step and batch (plus, with includeUnstamped, its unstamped screen runs); then seconds is
- *                                    the engineer seconds of every run stamped with the step (any base, batch, state) and secondsToday those started in
- *                                    the UTC day; without step the answer is step 13's
+ *   bench-task-counts               also takes step: {number, batch: 'A'|'B', includeUnstamped (batch A only; true with B is exit 2)} (S15-R4, R10):
+ *                                    the counts of the base's runs of that purpose stamped with the step and batch (plus, with includeUnstamped, its
+ *                                    unstamped screen runs); then seconds is the engineer seconds of every run stamped with the step (any base, batch,
+ *                                    state; each run the greater of its own and its results' sum), secondsToday those started in the UTC day, and
+ *                                    running: [{id, startedAt, seconds, solved, total}] its stamped runs still running; without step the answer is step 13's
  *
  * Texts from the runner and the agents are stored verbatim (never interpreted), cut to fixed lengths (see CAPS). Every write takes the
  * mission row lock first (`select … for update`) and merges into the row it read; state changes use system actions only.
@@ -780,7 +781,8 @@ const ResultsIn = z.object({ strategyVersion: version, benchBase, split: z.liter
 const UsageIn = z.object({ benchBase }).strict();
 // step 15 (S15-R4, R10): `step` counts by step and batch (the stamped runs; batch A may add the unstamped screen runs on the base) and answers secondsToday
 const TaskCountsIn = z.object({ benchBase, purpose: z.enum(BENCH_PURPOSES),
-  step: z.object({ number: stepNumber, batch: z.enum(STEP_BATCHES), includeUnstamped: z.boolean() }).strict().optional() }).strict();
+  step: z.object({ number: stepNumber, batch: z.enum(STEP_BATCHES), includeUnstamped: z.boolean() }).strict()
+    .refine((s) => s.batch === 'A' || !s.includeUnstamped, { message: 'batch B never counts unstamped runs', path: ['includeUnstamped'] }).optional() }).strict();
 const PopulationSetIn = z.object({
   benchBase, version, inPool: z.boolean(), reason: plain(300), fitness: frac.optional(), novelty: frac.optional(), trainSolved: count.optional(), trainTotal: count.optional(),
   engineerSeconds: z.number().int().min(0).max(2 ** 31 - 1).optional(),

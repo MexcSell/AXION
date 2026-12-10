@@ -405,9 +405,14 @@ async function populationText(fx: RunnerEffects): Promise<{ code: number; text: 
   const sel = last?.selection;
   const usage = await fx.missions.benchUsage({ benchBase: base }).catch(() => null);
   // step 13 (S13-R2): the screening line, only while screening is open (the step's own state; a read failure prints no line, never its text)
-  const sc = await screeningState(fx, set).catch(() => null);
+  const sc = await screeningState(fx, set, { steps: cfg.steps === true }).catch(() => null);
   const screening = sc?.kind === 'open'
-    ? `screening: ${sc.k} of ${sc.n * SCREENING.resultsPerTask} task results on ${sc.base.slice(0, 12)} (${Math.round(sc.seconds / 60)} of ${SCREENING.capMin} engineer-minutes)` : null;
+    ? `screening: ${sc.k} of ${sc.n * SCREENING.resultsPerTask} task results on ${sc.base.slice(0, 12)} (${Math.round(sc.seconds / 60)} of ${SCREENING.capMin} engineer-minutes)`
+    // step 15 (fix round 1, M3): a governing step's screening, counts only
+    : sc?.kind === 'step' ? `screening: step ${sc.number} on ${sc.base.slice(0, 12)}: ${sc.screening.kind === 'open' ? `batch ${sc.screening.batch} open, next chunk ${sc.screening.chunk.length} tasks`
+      : sc.screening.kind === 'refused' ? `refused (${sc.screening.reason})` : sc.screening.kind}`
+      + (sc.seconds === null || sc.secondsToday === null ? '' : ` (${Math.round(sc.seconds / 60)} of ${sc.capMin} engineer-minutes, ${Math.round(sc.secondsToday / 60)} of ${sc.dailyCapMin} today)`)
+    : null;
   const rejudgeLine = usage ? `re-judge: ${(usage.rejudgeSeconds / 60).toFixed(1)} of ${POPULATION.rejudgeCapMin} engineer-minutes used on this base`
     : 're-judge: not known (the live image does not report the re-judge minutes)';
   const lines = [

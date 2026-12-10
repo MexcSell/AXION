@@ -1055,7 +1055,7 @@ export function makeEffects(o: EffectsOptions): RunnerEffects {
         ...(q.step ? { step: { number: q.step.number, batch: q.step.batch, includeUnstamped: q.step.includeUnstamped } } : {}) }));
       const n = (x: unknown): x is number => typeof x === 'number' && Number.isInteger(x) && x >= 0;
       const bad = () => new Error(`evolve-missions bench-task-counts: exit ${code} ${JSON.stringify(Object.keys(out)).slice(0, 200)}`);
-      if (code !== 0 || !Array.isArray(out.tasks) || !n(out.seconds) || (q.step !== undefined && !n(out.secondsToday))) throw bad();
+      if (code !== 0 || !Array.isArray(out.tasks) || !n(out.seconds) || (q.step !== undefined && (!n(out.secondsToday) || !Array.isArray(out.running)))) throw bad();
       const seen = new Set<string>();
       const tasks = out.tasks.map((t): { taskId: string; solved: number; of: number } => {
         if (!isRec(t) || !isStr(t.taskId) || !TASK_ID_RE.test(t.taskId) || !n(t.solved) || !n(t.of) || t.solved > t.of) throw bad();
@@ -1064,7 +1064,13 @@ export function makeEffects(o: EffectsOptions): RunnerEffects {
         seen.add(t.taskId);
         return { taskId: t.taskId, solved: t.solved, of: t.of };
       });
-      return q.step ? { tasks, seconds: out.seconds, secondsToday: out.secondsToday as number } : { tasks, seconds: out.seconds };
+      if (!q.step) return { tasks, seconds: out.seconds };
+      // step 15: the step's running runs (a run id, an ISO start, counts; never a task id)
+      const running = (out.running as unknown[]).map((r) => {
+        if (!isRec(r) || !isStr(r.id) || !RUN_ID_RE.test(r.id) || !isStr(r.startedAt) || !Number.isFinite(Date.parse(r.startedAt)) || !n(r.seconds) || !n(r.solved) || !n(r.total) || r.solved > r.total) throw bad();
+        return { id: r.id, startedAt: r.startedAt, seconds: r.seconds, solved: r.solved, total: r.total };
+      });
+      return { tasks, seconds: out.seconds, secondsToday: out.secondsToday as number, running };
     },
     async sync(p) {
       const { code, out } = await cli('sync', [], JSON.stringify(p));

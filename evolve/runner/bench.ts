@@ -313,6 +313,9 @@ export async function benchStopReason(fx: RunnerEffects, purpose?: BenchPurpose)
   return null;
 }
 
+/** step 15 (fix round 1, C1): a stamped run's full budget in engineer seconds: its chunk's tasks x its per-task cap */
+export const stepRunBudget = (s: { tasks: number; capSeconds: number }): number => Math.max(0, Math.round(s.tasks)) * Math.max(0, Math.round(s.capSeconds));
+
 /**
  * M14: every bench run of runner-history whose start line has no end line (the runner died during it, its tree may be gone)
  * is ended `stopped` with what its task lines recorded, and an end line closes it. Never throws (an older live image's CLI
@@ -321,10 +324,12 @@ export async function benchStopReason(fx: RunnerEffects, purpose?: BenchPurpose)
 export async function closeLeftoverBenchRuns(fx: RunnerEffects): Promise<string[]> {
   const closed: string[] = [];
   try {
-    const open = new Map<string, { solved: number; total: number; seconds: number }>();
+    const open = new Map<string, { solved: number; total: number; seconds: number; budget?: number }>();
     for (const e of await fx.readHistory()) {
       if (e.event !== 'bench' || typeof e.run !== 'string') continue;
-      if (e.outcome === 'start') open.set(e.run, { solved: 0, total: 0, seconds: 0 });
+      // step 15 (fix round 1, C1): a step-stamped run is ended at its full budget (tasks x per-task cap): the task the restart cut off spent engineer
+      // time no task line recorded, and the step's caps must see it
+      if (e.outcome === 'start') open.set(e.run, { solved: 0, total: 0, seconds: 0, ...(e.stepRun ? { budget: stepRunBudget(e.stepRun) } : {}) });
       else if (e.outcome === 'progress') {
         // m5: a holdout run writes aggregate lines only
         const o = open.get(e.run);
@@ -336,9 +341,10 @@ export async function closeLeftoverBenchRuns(fx: RunnerEffects): Promise<string[
     }
     for (const [run, o] of open) {
       try {
-        const r = await fx.missions.benchEnd({ runId: run, state: 'stopped', solved: o.solved, total: o.total, engineerSeconds: Math.round(o.seconds) });
-        const how = r.ok ? 'ended stopped' : `bench-end refused (${r.refusal.error}): nothing left to end`;
-        await fx.appendHistory({ event: 'bench', run, outcome: 'stopped', solved: o.solved, total: o.total, seconds: Math.round(o.seconds), reason: `left running by an earlier runner; ${how}` });
+        const seconds = Math.max(Math.round(o.seconds), o.budget ?? 0);
+        const r = await fx.missions.benchEnd({ runId: run, state: 'stopped', solved: o.solved, total: o.total, engineerSeconds: seconds });
+        const how = r.ok ? `ended stopped${o.budget !== undefined ? ' (counted at its step budget)' : ''}` : `bench-end refused (${r.refusal.error}): nothing left to end`;
+        await fx.appendHistory({ event: 'bench', run, outcome: 'stopped', solved: o.solved, total: o.total, seconds, reason: `left running by an earlier runner; ${how}` });
         fx.log(`bench run ${run}: left running by an earlier runner; ${how}`);
         closed.push(run);
       } catch (e) {
@@ -459,7 +465,9 @@ async function benchRun(fx: RunnerEffects, o: BenchRunOptions): Promise<BenchOut
     }
   };
 
-  await hist({ outcome: 'start', split: o.split, purpose: o.purpose, strategyVersion: o.strategy.version, reason: `${tasks.length} tasks on ${set.benchBase.slice(0, 12)}` });
+  await hist({ outcome: 'start', split: o.split, purpose: o.purpose, strategyVersion: o.strategy.version, reason: `${tasks.length} tasks on ${set.benchBase.slice(0, 12)}`,
+    // step 15 (fix round 1, C1): a stamped run's budget, for the restart that may cut it off
+    ...(o.step ? { stepRun: { number: o.step.number, batch: o.step.batch, tasks: tasks.length, capSeconds: Math.round(benchCapMs(lim) / 1000) } } : {}) });
   o.onStart?.(run);
   // 4a review M5: a race applies to a child's train run only (purpose cycle); aa, seed and manual runs are full scores
   const race = o.split === 'train' && o.purpose === 'cycle' ? o.race : undefined;

@@ -18,12 +18,23 @@
 // from the installed tree at every read, steps/rules.ts), batch A (each pool task up to `maxResults` results on the rules' base, counting the
 // earlier unstamped `screen` runs when `countEarlierScreen`, stopping early at `earlyStopSame` results when all are the same), then batch B
 // (`batchBResults` fresh results per task picked from batch A, steps/select.ts; B starts only when A has no open task), the total cap (`capMin`
-// over all the step's stamped runs) and the daily cap (`dailyCapMin`, the UTC day). Each chunk is stamped {number, rulesSha256, batch}. A code pin
-// or pool mismatch runs nothing and writes one F2 event a UTC day (summary {refused: 'pins'|'pool'}, no text). Without a governing step the path
-// below is step 14's, unchanged. The same anti-gaming rules hold: fixed log texts, counts only, no error text in any log or event.
+// over all the step's stamped runs) and the daily cap (`dailyCapMin`, the UTC day). Each chunk is stamped {number, rulesSha256, batch}. A code pin,
+// pool or rules-hash mismatch runs nothing and writes one F2 event a UTC day (summary {refused: 'pins'|'pool'|'rules'}, no text; the day is kept in
+// <stepsDir>/<n>/, so a restart writes no second one). Without a governing step the path below is step 14's, unchanged. The same anti-gaming rules
+// hold: fixed log texts, counts only, no error text in any log or event.
+// Fix round 1 (C1, I1): the caps are "at most". Each stamped run counts as the greater of its row's and its results' engineer seconds (the server). A
+// stamped run still `running` counts as its full budget (its chunk's tasks x its per-task cap, from its start line in runner-history; else 8 tasks at
+// today's cap) and blocks every new chunk; one a restart left (started before this process first screened, or older than twice its budget) is ended
+// `stopped` at that budget through bench-end (the startup sweep, bench.ts closeLeftoverBenchRuns, does the same for a run it finds first). A chunk
+// takes at most floor(room / per-task cap) tasks, room = the smaller of what is left of the total and of the day's cap, so even a chunk whose every task
+// runs to its cap stays within both. A run counts to the UTC day it started, even when it ends after 00:00 UTC.
 
+import { mkdir, readFile, writeFile, chmod } from 'node:fs/promises';
+import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { parseTaskSet, runBench } from './bench.ts';
+import { benchCapMs, parseTaskSet, runBench, stepRunBudget } from './bench.ts';
+import { runnerPaths } from './config.ts';
+import { effectiveLimits } from './limits.ts';
 import type { BenchStepStamp, BenchTaskSet } from './bench.ts';
 import type { RunnerEffects } from './loop.ts';
 import { onceADay, stoppedToday } from './oneoff.ts';
@@ -31,7 +42,7 @@ import { POPULATION } from './population.ts';
 import { REJUDGE_QUIET_MS } from './rejudge.ts';
 import { loadOldSets } from './selfimprove.ts';
 import { parseStepRules } from './stepcli.ts';
-import { checkPins, checkPool, resolvePool } from './steps/rules.ts';
+import { checkPins, checkPool, resolvePool, rulesSha256 } from './steps/rules.ts';
 import { batchAState, pickA } from './steps/select.ts';
 import type { TaskCounts } from './steps/select.ts';
 import type { StepBatch, StepRules } from '../../shared/contracts/src/evolve-steps.ts';
@@ -44,22 +55,29 @@ export type ScreeningResult = 'none' | 'ran' | 'stopped' | 'error';
 
 /**
  * step 15 (S15-R4): a governing step's screening: the next chunk of its batch, or why nothing runs: `done` (batch A has no open task and every picked
- * task has its batch B results), `capped` (the total cap), `daily-cap` (the UTC day's cap) or `refused` (reason `pins` or `pool`: a mismatch)
+ * task has its batch B results), `capped` (no task fits in what is left of the total cap), `daily-cap` (none fits in the UTC day's), `busy` (a stamped
+ * run of the step is still running) or `refused` (reason `pins`, `pool` or `rules`: a mismatch)
  */
-export type StepScreening = { kind: 'open'; batch: StepBatch; chunk: string[] } | { kind: 'done' | 'capped' | 'daily-cap' | 'refused'; reason: string };
+export type StepScreening = { kind: 'open'; batch: StepBatch; chunk: string[] } | { kind: 'done' | 'capped' | 'daily-cap' | 'busy' | 'refused'; reason: string };
+/** a stamped run a restart left running: ended `stopped` at its budget by the screening step */
+export type StepOrphan = { id: string; solved: number; total: number; budget: number };
 
 export type ScreeningState =
   | { kind: 'off' }
   | { kind: 'done'; base: string; k: number; n: number; seconds: number }
   | { kind: 'open'; base: string; chunk: string[]; k: number; n: number; seconds: number }
-  /** step 15: a governing step (its number, its rules hash, the rules' base); seconds null when nothing was counted (a refusal) */
-  | { kind: 'step'; number: number; rulesSha256: string; base: string; screening: StepScreening; seconds: number | null; secondsToday: number | null };
+  /**
+   * step 15: a governing step (its number, its rules hash, the rules' base, its caps in minutes); seconds and secondsToday are what the caps count
+   * (a running run at its budget), null when nothing was counted (a refusal); orphans: the running runs a restart left (ended by screeningStep only)
+   */
+  | { kind: 'step'; number: number; rulesSha256: string; base: string; screening: StepScreening; seconds: number | null; secondsToday: number | null;
+    capMin: number; dailyCapMin: number; orphans: StepOrphan[] };
 
 /**
  * step 15: `steps` = the caller's config reports `steps: true` (only then is `step-state` asked: an older image has no step commands); `root` = the
- * installed tree the pool and the code pins are read from (tests pass a temp dir)
+ * installed tree the pool and the code pins are read from; `stepsDir` = where the steps' own directories are (<runner root>/steps; tests pass temp dirs)
  */
-export type ScreeningOptions = { steps?: boolean; root?: string };
+export type ScreeningOptions = { steps?: boolean; root?: string; stepsDir?: string };
 
 /** the step's log lines: fixed texts (no task id, no check name, no error text) */
 export const SCREENING_TEXTS = {
@@ -75,13 +93,17 @@ export const SCREENING_TEXTS = {
   stepCapped: 'screening: the step\'s total cap of engineer-minutes is used; nothing more runs',
   stepDailyCap: 'screening: the step\'s daily cap of engineer-minutes is used; waits for tomorrow',
   stepDone: 'screening: the step\'s batches A and B are complete',
+  stepRules: 'screening: the step\'s rules do not hash to their frozen sha256; nothing runs (S15-R2)',
+  stepBusy: 'screening: a run of the step is still running; no new chunk starts until it ends',
+  stepOrphanFailed: 'screening: a step run left running by an earlier runner could not be ended; tried again within the hour',
 } as const;
 
 /** the fixed reasons of a step's screening that is not open (`refused` carries `pins` or `pool`) */
 export const STEP_SCREENING_REASONS = {
   done: 'batch A has no open task and every picked task has its batch B results',
-  capped: 'the total cap is used',
-  dailyCap: 'the daily cap is used',
+  capped: 'no task fits in what is left of the total cap',
+  dailyCap: 'no task fits in what is left of the daily cap',
+  busy: 'a stamped run of the step is still running',
 } as const;
 
 const dayOf = (t: number) => new Date(t).toISOString().slice(0, 10);
@@ -89,7 +111,7 @@ const dayOf = (t: number) => new Date(t).toISOString().slice(0, 10);
 /** the installed tree: this file is <root>/evolve/runner/screen.ts */
 const installedRoot = (): string => fileURLToPath(new URL('../..', import.meta.url));
 
-type GoverningStep = { number: number; sha256: string; rules: StepRules; codePins: Record<string, string> };
+type GoverningStep = { number: number; sha256: string; rules: StepRules; codePins: Record<string, string>; hashOk: boolean };
 
 /** step 15: the step whose rules govern screening (frozen, with rules that have a pool), or null; rules that do not parse throw (a fixed text) */
 async function governingStep(fx: RunnerEffects): Promise<GoverningStep | null> {
@@ -99,8 +121,13 @@ async function governingStep(fx: RunnerEffects): Promise<GoverningStep | null> {
   if (raw === null || typeof raw !== 'object' || Array.isArray(raw)) return null;
   const pool = (raw as Record<string, unknown>).pool;
   if (pool === null || typeof pool !== 'object' || Array.isArray(pool)) return null;
-  return { number: s.step.number, sha256: s.rules.sha256, rules: parseStepRules(raw), codePins: s.rules.codePins };
+  const rules = parseStepRules(raw);
+  // fix round 1 (M4): the rules screened under must hash (host canonicalJson) to the frozen sha256 every chunk is stamped with
+  return { number: s.step.number, sha256: s.rules.sha256, rules, codePins: s.rules.codePins, hashOk: rulesSha256(rules) === s.rules.sha256 };
 }
+
+/** per RunnerEffects (one process): when it first read a governing step's state; a stamped run started before then was left by an earlier runner */
+const firstRead = new WeakMap<RunnerEffects, number>();
 
 /**
  * step 15 (S15-R4, R10): a governing step's state. The pins and the pool are checked first (the files only; a mismatch is `refused` with no count
@@ -111,8 +138,11 @@ async function governingStep(fx: RunnerEffects): Promise<GoverningStep | null> {
 async function stepReadState(fx: RunnerEffects, g: GoverningStep, root: string): Promise<ScreeningState> {
   const S = g.rules.screening;
   const base = g.rules.pool.benchBase;
-  const head = { kind: 'step' as const, number: g.number, rulesSha256: g.sha256, base };
-  const refused = (reason: 'pins' | 'pool'): ScreeningState => ({ ...head, screening: { kind: 'refused', reason }, seconds: null, secondsToday: null });
+  const now = fx.now();
+  if (!firstRead.has(fx)) firstRead.set(fx, now);
+  const head = { kind: 'step' as const, number: g.number, rulesSha256: g.sha256, base, capMin: S.capMin, dailyCapMin: S.dailyCapMin };
+  const refused = (reason: 'pins' | 'pool' | 'rules'): ScreeningState => ({ ...head, screening: { kind: 'refused', reason }, seconds: null, secondsToday: null, orphans: [] });
+  if (!g.hashOk) return refused('rules');
   if (checkPins(g.codePins, root).length > 0) return refused('pins');
   if (checkPool(g.rules, root) !== 'ok') return refused('pool');
   const ids = resolvePool(g.rules, root).ids;
@@ -120,18 +150,39 @@ async function stepReadState(fx: RunnerEffects, g: GoverningStep, root: string):
   try { reserve = parseTaskSet(await fx.benchReserve()); } catch { return refused('pool'); }
   const train = new Set(reserve.tasks.filter((t) => t.split === 'train').map((t) => t.id));
   if (reserve.version !== g.rules.pool.reserveVersion || reserve.benchBase !== base || ids.some((id) => !train.has(id))) return refused('pool');
+  // I1: the per-task engineer cap a chunk's tasks run under (bench.ts benchCapMs, from the settings in force)
+  const per = Math.round(benchCapMs(effectiveLimits((await fx.missions.config()).settings)) / 1000);
   const index = new Map(ids.map((id, i) => [id, i]));
-  const read = async (batch: StepBatch, includeUnstamped: boolean): Promise<{ counts: TaskCounts; seconds: number; secondsToday: number }> => {
+  type Read = { counts: TaskCounts; seconds: number; secondsToday: number; running: { id: string; startedAt: string; seconds: number; solved: number; total: number }[] };
+  const read = async (batch: StepBatch, includeUnstamped: boolean): Promise<Read> => {
     const c = await fx.missions.benchTaskCounts({ benchBase: base, purpose: 'screen', step: { number: g.number, batch, includeUnstamped } });
-    if (c.secondsToday === undefined) throw new Error('the counts of a step carry no seconds of the day');
+    if (c.secondsToday === undefined || c.running === undefined) throw new Error('the counts of a step carry no seconds of the day or running runs');
     const of = new Map(c.tasks.map((t) => [t.taskId, t]));
-    return { counts: new Map(ids.map((id) => [id, { s: of.get(id)?.solved ?? 0, n: of.get(id)?.of ?? 0 }])), seconds: c.seconds, secondsToday: c.secondsToday };
+    return { counts: new Map(ids.map((id) => [id, { s: of.get(id)?.solved ?? 0, n: of.get(id)?.of ?? 0 }])), seconds: c.seconds, secondsToday: c.secondsToday, running: c.running };
   };
   /** the fewest results first, ties in the pool's order, at most chunkMax */
   const chunkOf = (open: string[], counts: TaskCounts): string[] =>
     [...open].sort((x, y) => counts.get(x)!.n - counts.get(y)!.n || index.get(x)! - index.get(y)!).slice(0, SCREENING.chunkMax);
   const a = await read('A', S.countEarlierScreen);
-  let next: StepScreening | null = null;
+  // C1: a running stamped run counts as its full budget; one a restart left (started before this process first read, or older than twice its
+  // budget: the engineer time plus the prepare, the judge and the Guard) is an orphan the step ends
+  let seconds = a.seconds, secondsToday = a.secondsToday;
+  const orphans: StepOrphan[] = [];
+  if (a.running.length > 0) {
+    const starts = new Map<string, { tasks: number; capSeconds: number }>();
+    for (const e of await fx.readHistory()) if (e.event === 'bench' && e.outcome === 'start' && typeof e.run === 'string' && e.stepRun) starts.set(e.run, e.stepRun);
+    for (const r of a.running) {
+      const st = starts.get(r.id) ?? { tasks: SCREENING.chunkMax, capSeconds: per };
+      const budget = Math.max(r.seconds, stepRunBudget(st));
+      const at = Date.parse(r.startedAt);
+      seconds += budget - r.seconds;
+      if (dayOf(at) === dayOf(now)) secondsToday += budget - r.seconds;
+      if (at < firstRead.get(fx)! || now - at > 2 * stepRunBudget(st) * 1000) orphans.push({ id: r.id, solved: r.solved, total: r.total, budget });
+    }
+  }
+  const counted = { seconds, secondsToday, orphans };
+  if (a.running.length > 0) return { ...head, screening: { kind: 'busy', reason: STEP_SCREENING_REASONS.busy }, ...counted };
+  let next: Extract<StepScreening, { kind: 'open' }> | null = null;
   const stateA = batchAState(a.counts, S);
   if (stateA.open.length > 0) next = { kind: 'open', batch: 'A', chunk: chunkOf(stateA.open, a.counts) };
   else {
@@ -142,12 +193,15 @@ async function stepReadState(fx: RunnerEffects, g: GoverningStep, root: string):
       if (open.length > 0) next = { kind: 'open', batch: 'B', chunk: chunkOf(open, b.counts) };
     }
   }
-  // a chunk never starts at a cap; the cap never cuts a running chunk
-  const screening: StepScreening = next === null ? { kind: 'done', reason: STEP_SCREENING_REASONS.done }
-    : a.seconds >= S.capMin * 60 ? { kind: 'capped', reason: STEP_SCREENING_REASONS.capped }
-      : a.secondsToday >= S.dailyCapMin * 60 ? { kind: 'daily-cap', reason: STEP_SCREENING_REASONS.dailyCap }
-        : next;
-  return { ...head, screening, seconds: a.seconds, secondsToday: a.secondsToday };
+  if (next === null) return { ...head, screening: { kind: 'done', reason: STEP_SCREENING_REASONS.done }, ...counted };
+  // I1: at most as many tasks as fit, each at its full cap, in what is left of both caps (the cap never cuts a running chunk: it cannot reach it)
+  const totalRoom = S.capMin * 60 - seconds, dayRoom = S.dailyCapMin * 60 - secondsToday;
+  const fit = Math.floor(Math.min(totalRoom, dayRoom) / per);
+  if (fit <= 0) {
+    const screening: StepScreening = totalRoom < per ? { kind: 'capped', reason: STEP_SCREENING_REASONS.capped } : { kind: 'daily-cap', reason: STEP_SCREENING_REASONS.dailyCap };
+    return { ...head, screening, ...counted };
+  }
+  return { ...head, screening: { ...next, chunk: next.chunk.slice(0, fit) }, ...counted };
 }
 
 /** the state, and whether it is off because the image has no screening (the step's log line; screeningState writes no log) */
@@ -180,10 +234,12 @@ async function readState(fx: RunnerEffects, set: BenchTaskSet, o: ScreeningOptio
 }
 
 /**
- * S13-R2: the screening's state on `set`, shared by the step and `axion-evolve population` (so they never disagree): off (no flag,
+ * S13-R2: the screening's state on `set`, shared by the step and `axion-evolve population`: off (no flag,
  * no usable reserve, a reserve not of the set's version (S14-R3), or the reserve's base is the set's), done (no task under 3 results, or the cap used),
  * or open with the next chunk. k = Σ min(results, 3) over the reserve, n = the reserve's size. Writes nothing, logs nothing; a CLI or
- * file read failure throws (the callers catch it).
+ * file read failure throws (the callers catch it). Step 15: with `o.steps` (both callers pass their config's `steps`), a governing step's state
+ * (`kind: 'step'`). The two read the same data, but a run the runner has in flight shows to `population` as `busy` (and, in its separate process,
+ * as left by an earlier runner: `population` never ends it), so they can differ while a chunk runs.
  */
 export async function screeningState(fx: RunnerEffects, set: BenchTaskSet, o: ScreeningOptions = {}): Promise<ScreeningState> {
   return (await readState(fx, set, o)).state;
@@ -241,17 +297,44 @@ export async function screeningStep(fx: RunnerEffects, set: BenchTaskSet, o: Scr
   return r;
 }
 
-/** step 15: one F2 event a UTC day per refusal kind (counts and fixed words only, no text); a failed write is tried again at the next read */
-async function refusalEvent(fx: RunnerEffects, number: number, what: 'pins' | 'pool'): Promise<void> {
-  onceADay(fx, `screening-step-${what}`, what === 'pins' ? SCREENING_TEXTS.stepPins : SCREENING_TEXTS.stepPool);
+/**
+ * step 15: one F2 event a UTC day per refusal kind (fixed words only, no text). The day is kept in <stepsDir>/<n>/screening-refused-<kind> (mode 600, the
+ * directory 700; fix round 1, M2: a restart writes no second event that day) and in memory (a marker that cannot be written still holds in this
+ * process). A failed event write is tried again at the next read.
+ */
+async function refusalEvent(fx: RunnerEffects, number: number, what: 'pins' | 'pool' | 'rules', stepsDir: string): Promise<void> {
+  onceADay(fx, `screening-step-${what}`, what === 'pins' ? SCREENING_TEXTS.stepPins : what === 'pool' ? SCREENING_TEXTS.stepPool : SCREENING_TEXTS.stepRules);
   const m = mapOf(refusedDay, fx);
   const key = `${number}:${what}`;
   const day = dayOf(fx.now());
+  const dir = join(stepsDir, String(number));
+  const file = join(dir, `screening-refused-${what}`);
   if (m.get(key) === day) return;
+  if ((await readFile(file, 'utf8').then((t) => t.trim(), () => '')) === day) { m.set(key, day); return; }
   try {
     await fx.missions.stepEvent({ number, fn: 'F2', actor: 'runner', summary: { refused: what }, textMd: null });
-    m.set(key, day);
-  } catch { /* never its text; the next read tries again */ }
+  } catch { return; /* never its text; the next read tries again */ }
+  m.set(key, day);
+  try {
+    await mkdir(dir, { recursive: true, mode: 0o700 });
+    await chmod(dir, 0o700);
+    await writeFile(file, `${day}\n`, { mode: 0o600 });
+    await chmod(file, 0o600);
+  } catch { /* the in-memory marker holds for this process */ }
+}
+
+/** C1: end each run a restart left running, `stopped` at its full budget (bench-end), with its end line (S7-R12 counts it); never throws */
+async function endOrphans(fx: RunnerEffects, orphans: StepOrphan[]): Promise<void> {
+  for (const r of orphans) {
+    try {
+      const e = await fx.missions.benchEnd({ runId: r.id, state: 'stopped', solved: r.solved, total: r.total, engineerSeconds: r.budget });
+      const how = e.ok ? 'ended stopped by the step\'s screening (counted at its step budget)' : `bench-end refused (${e.refusal.error}): nothing left to end`;
+      await fx.appendHistory({ event: 'bench', run: r.id, outcome: 'stopped', solved: r.solved, total: r.total, seconds: r.budget, reason: `left running by an earlier runner; ${how}` });
+      fx.log(`bench run ${r.id}: left running by an earlier runner; ${how}`);
+    } catch {
+      onceADay(fx, 'screening-step-orphan', SCREENING_TEXTS.stepOrphanFailed);
+    }
+  }
 }
 
 async function step(fx: RunnerEffects, set: BenchTaskSet, o: ScreeningOptions): Promise<ScreeningResult> {
@@ -263,7 +346,15 @@ async function step(fx: RunnerEffects, set: BenchTaskSet, o: ScreeningOptions): 
   let stamp: BenchStepStamp | undefined;
   if (state.kind === 'step') {
     const sc = state.screening;
-    if (sc.kind === 'refused') { await refusalEvent(fx, state.number, sc.reason === 'pins' ? 'pins' : 'pool'); return 'none'; }
+    if (sc.kind === 'refused') {
+      await refusalEvent(fx, state.number, sc.reason === 'pins' || sc.reason === 'rules' ? sc.reason : 'pool', o.stepsDir ?? join(runnerPaths().root, 'steps'));
+      return 'none';
+    }
+    if (sc.kind === 'busy') {
+      onceADay(fx, 'screening-step-busy', SCREENING_TEXTS.stepBusy);
+      await endOrphans(fx, state.orphans);
+      return 'none';
+    }
     if (sc.kind !== 'open') {
       onceADay(fx, `screening-step-${sc.kind}`, sc.kind === 'capped' ? SCREENING_TEXTS.stepCapped : sc.kind === 'daily-cap' ? SCREENING_TEXTS.stepDailyCap : SCREENING_TEXTS.stepDone);
       return 'none';

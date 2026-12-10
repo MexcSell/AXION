@@ -194,10 +194,13 @@ export interface MissionCli extends BenchCli, SelfImproveCli, PopulationCli, Ste
   benchTaskCounts(q: { benchBase: string; purpose: BenchPurpose;
     /**
      * step 15 (S15-R4, R10): count by step and batch (the runs stamped with them; with includeUnstamped also the unstamped screen runs on the
-     * base); the answer's seconds are then every stamped run of the step (all time) and secondsToday those started in the UTC day. Only to an
+     * base); the answer's seconds are then every stamped run of the step (all time; each the greater of its row's and its results' seconds) and
+     * secondsToday those started in the UTC day (a run counts to the day it started), and `running` lists its stamped runs still running. Only to an
      * image whose config reports steps: true
      */
-    step?: { number: number; batch: 'A' | 'B'; includeUnstamped: boolean } }): Promise<{ tasks: { taskId: string; solved: number; of: number }[]; seconds: number; secondsToday?: number }>;
+    step?: { number: number; batch: 'A' | 'B'; includeUnstamped: boolean } }): Promise<{ tasks: { taskId: string; solved: number; of: number }[]; seconds: number; secondsToday?: number;
+      /** step 15 (with `step`): the step's stamped runs still running (each run's seconds: the greater of its row's and its results' sum) */
+      running?: { id: string; startedAt: string; seconds: number; solved: number; total: number }[] }>;
   /** step 3: the scorecard rows and the runner status (throws on any failure) */
   sync(p: { changes: ChangeRow[]; runner: EvolveRunnerStatus }): Promise<void>;
   /** step 3: the Settings › Evolution pause from the host (`settings-pause`, the reason ≤ 200 on stdin as {reason}, never argv; no --by) */
@@ -314,6 +317,11 @@ export type HistoryEntry = {
   uncounted?: true;
   /** step 4.1 (F5), on a recover line */
   guardRollback?: boolean; sha?: string; step?: string;
+  /**
+   * step 15 (S15-R4, fix round 1 C1), on a step-stamped bench run's start line: its step, batch, chunk size and per-task engineer cap (seconds), so a
+   * run a restart cuts off is ended at its full budget (tasks x cap: closeLeftoverBenchRuns and the step's screening)
+   */
+  stepRun?: { number: number; batch: 'A' | 'B'; tasks: number; capSeconds: number };
   mission?: string; attempt?: number; commit?: string; base?: string; ref?: string;
   /** an end's outcome (live, rolled_back, rejected, failed, needs_owner, stopped, gone, error, inject_live, requeued, settled, …) */
   outcome?: string; reason?: string; injected?: boolean; by?: string; since?: string;

@@ -867,6 +867,28 @@ test('step 13 (S13-R2): population prints the screening line while screening is 
   assert.ok(!off.calls.some((c) => c.startsWith('benchTaskCounts')), 'off: no count read');
 });
 
+test('step 15 (fix round 1, M3): population passes the config\'s steps and prints one step screening line (counts only); it writes nothing', async () => {
+  const f = screenFx(() => ({ tasks: [], seconds: 0 }));
+  const cfg0 = f.fx.missions.config.bind(f.fx.missions);
+  const events: unknown[] = [];
+  const rules = { schema: 1, pool: { reserveFile: 'reserve.json', reserveVersion: 4, benchBase: RBASE13, excludeSet: { file: 'tasks.json', version: 5, splits: ['train', 'holdout'] }, poolSha256: '0'.repeat(64), poolCount: 26 },
+    screening: { maxResults: 9, earlyStopSame: 6, countEarlierScreen: true, batchBResults: 6, capMin: 600, dailyCapMin: 240 },
+    select: { pickLow: 0.2, pickHigh: 0.85, trainSize: 16, powerBound: 0.5 }, calibration: { trainRuns: 16 }, reviews: { perDay: 3 } };
+  Object.assign(f.fx.missions, {
+    async config() { return { ...(await cfg0()), steps: true }; },
+    // empty pins: the installed tree never matches, so the state is a refusal (and population must not write its event)
+    async stepState() { return { step: { number: 915, state: 'frozen', title: 'S', goal: 'G', designMd: null, designState: 'published', golive: null }, rules: { version: 1, rules, sha256: 'a'.repeat(64), codePins: {} }, requests: [] }; },
+    async stepEvent(e: unknown) { events.push(e); return { ok: true }; },
+  });
+  const out: string[] = [];
+  const err: string[] = [];
+  assert.equal(await main(['population'], { env: { AXION_GUARD_ROOT: '/nonexistent-root' }, out: (s: string) => out.push(s), err: (s: string) => err.push(s), effects: () => f.fx, noSignals: true }), 0, err.join('\n'));
+  const lines = out.join('\n').split('\n').filter((l) => l.startsWith('screening'));
+  // the hash of these rules is not 'a' x 64: refused before anything is counted
+  assert.deepEqual(lines, ['screening: step 915 on 5630c7c9dd89: refused (rules)']);
+  assert.deepEqual(events, []);
+});
+
 test('S7-R22: self-improve --clear-courtesy writes one population/courtesy-cleared line (no quota text) and ends the courtesy', async () => {
   assert.deepEqual(parseArgs(['self-improve', '--clear-courtesy']), { cmd: 'self-improve', clearCourtesy: true });
   assert.throws(() => parseArgs(['self-improve', '--clear-courtesy', '--now']), UsageError);
