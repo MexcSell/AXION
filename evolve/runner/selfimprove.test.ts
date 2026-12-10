@@ -30,7 +30,7 @@ import { secretForms } from './gates.ts';
 import { main, parseArgs, UsageError } from './cli.ts';
 import { REJUDGE_QUIET_MS, rejudgeKnown, rejudgeStarts, rejudgeStep } from './rejudge.ts';
 import { screeningKnown, screeningStep } from './screen.ts';
-import { STEP_TICK_QUIET_MS, stepTickKnown, TICK_REASONS } from './steps/tick.ts';
+import { F5_REFRESH_MS, setStepTickTestDeps, STEP_TICK_QUIET_MS, stepTickKnown, TICK_REASONS } from './steps/tick.ts';
 import { parseTaskSet } from './bench.ts';
 import { loadPopulation, rewriteStored } from './popcycle.ts';
 import { SEQUENTIAL, barText } from './calibrate.ts';
@@ -3786,36 +3786,59 @@ test('step 13 (S13-R2): self-improve --now prints a screening tick: exit 0 when 
 
 /** the image reports steps: true */
 const stepTickOf = (f: ReturnType<typeof fake>, s: DbSettings | null = settings()) => { f.popImage(); return selfImproveTick(f.fx, HOST_LIMITS, { ...popCfg(s), steps: true }); };
-/** a fake step-state with these pending requests (a published, frozen step without rules: screening keeps step 14's path) and a step-request that records */
-function withSteps(f: ReturnType<typeof fake>, requests: { id: string; fn: string; params: Record<string, unknown> }[] = []) {
+/**
+ * a fake step-state with these pending requests (a frozen step without rules: screening keeps step 14's path; `designState` and `golive` as given),
+ * a step-request that records (a claim answers the stored row), a step-publish that records, and fake step functions and F5 refresh (`ran`);
+ * the tree and the steps' directory are an empty temporary directory (nothing under /srv is read)
+ */
+function withSteps(f: ReturnType<typeof fake>, requests: { id: string; fn: string; params: Record<string, unknown> }[] = [], o: { designState?: string; golive?: boolean } = {}) {
   const calls: string[] = [];
   const marks: { id: string; state: string; reason?: string }[] = [];
+  const ran: string[] = [];
   const pending = requests.map((r) => ({ ...r, requestedBy: 'u-owner', at: new Date(NOW - 3_600_000).toISOString() }));
+  const step = { number: 915, state: 'frozen', title: 'A step', goal: 'A goal', designMd: '# D', designState: o.designState ?? 'published', golive: o.golive ? { gitDir: '/w/s915/.git', incomingRef: 'evolve-step915' } : null };
   const m = f.fx.missions as unknown as Record<string, unknown>;
   m.stepState = async () => {
     calls.push('stepState');
-    return { step: { number: 915, state: 'frozen', title: 'A step', goal: 'A goal', designMd: '# D', designState: 'published', golive: null }, rules: null, requests: pending.map((r) => ({ ...r })), claimed: [] };
+    return { step: { ...step }, rules: null, requests: pending.map((r) => ({ ...r })), claimed: [] };
   };
   m.stepRequest = async (b: { id: string; state: string; reason?: string }) => {
     calls.push(`stepRequest:${b.state}`); marks.push(b);
     const i = pending.findIndex((r) => r.id === b.id);
-    if (i >= 0) pending.splice(i, 1);
-    return { ok: true, id: b.id, state: b.state, fn: 'F2', params: {}, requestedBy: 'u-owner' };
+    const row = i >= 0 ? pending.splice(i, 1)[0] : undefined;
+    return { ok: true, id: b.id, state: b.state, fn: row?.fn ?? 'F5', params: row?.params ?? {}, requestedBy: 'u-owner' };
   };
-  return { calls, marks, add: (r: { id: string; fn: string; params: Record<string, unknown> }) => pending.push({ ...r, requestedBy: 'u-owner', at: new Date(NOW).toISOString() }) };
+  m.stepPublish = async () => { calls.push('stepPublish'); step.designState = 'published'; return { ok: true }; };
+  const dir = mkdtempSync(join(tmpdir(), 'si-step-'));
+  mkdirSync(join(dir, 'steps'));
+  const fn = (name: string) => async () => { ran.push(name); return 0; };
+  setStepTickTestDeps(f.fx, { root: dir, stepsDir: join(dir, 'steps'), fns: { F3: fn('F3'), F4: fn('F4'), F5: fn('F5') }, refreshF5: async () => { ran.push('refresh'); return { code: 0, wrote: true }; } });
+  return { calls, marks, ran, add: (r: { id: string; fn: string; params: Record<string, unknown> }) => pending.push({ ...r, requestedBy: 'u-owner', at: new Date(NOW).toISOString() }) };
 }
+/** a synthetic rules object that passes the allow-list (its pool resolves from no installed file here: the freeze is refused, the request answered) */
+const STEP_RULES = {
+  schema: 1,
+  pool: { reserveFile: 'reserve.json', reserveVersion: 4, benchBase: 'a'.repeat(40), excludeSet: { file: 'tasks.json', version: 5, splits: ['train', 'holdout'] }, poolSha256: 'e'.repeat(64), poolCount: 2 },
+  screening: { maxResults: 9, earlyStopSame: 6, countEarlierScreen: true, batchBResults: 6, capMin: 600, dailyCapMin: 240 },
+  select: { pickLow: 0.2, pickHigh: 0.85, trainSize: 16, powerBound: 0.5 },
+  calibration: { trainRuns: 16 },
+  reviews: { perDay: 3 },
+};
+const F4_REQ = { id: 'q4', fn: 'F4', params: { model: false } };
+const F3_REQ = { id: 'q3', fn: 'F3', params: { base: 'a'.repeat(40), n: 16 } };
 
-test('step 15: with steps: true the step tick runs after the screening and before the re-judge; a served request ends the tick; without the flag no step call', async () => {
+test('step 15: with steps: true the step tick\'s late part runs after the screening and before the re-judge; a served request ends the tick; without the flag no step call', async () => {
   const f = rjFake({ 1: [T(2, 3, 4), T(2, 3, 4)] }, { ...SCR, runs: [...RJ_RUNS(), screenRun(12_000)] });
-  const w = withSteps(f, [{ id: 'q1', fn: 'F2', params: {} }]);
+  const w = withSteps(f, [F4_REQ]);
   assert.deepEqual(await stepTickOf(f), { kind: 'self-improve', outcome: 'step', step: 'served' });
-  assert.deepEqual(w.marks, [{ id: 'q1', state: 'refused', reason: TICK_REASONS.f2 }]);
+  assert.deepEqual(w.marks, [{ id: 'q4', state: 'claimed' }, { id: 'q4', state: 'done' }]);
+  assert.deepEqual(w.ran, ['F4']);
   assert.deepEqual([f.rejudges, screenStarts(f), cycleLines(f.history)], [[], [], []], 'the re-judge waits; screening had nothing to run');
   // nothing left for the step tick: the re-judge runs as before
   assert.deepEqual(await stepTickOf(f), { kind: 'self-improve', outcome: 'rejudge', rejudge: 'decided' });
   // an image without steps: true: no step call at all, the tick as before
   const g = rjFake({ 1: [T(2, 3, 4), T(2, 3, 4)] }, { ...SCR, runs: [...RJ_RUNS(), screenRun(12_000)] });
-  const wg = withSteps(g, [{ id: 'q1', fn: 'F2', params: {} }]);
+  const wg = withSteps(g, [F4_REQ, { id: 'q1', fn: 'F2', params: {} }]);
   assert.deepEqual(await popTick(g), { kind: 'self-improve', outcome: 'rejudge', rejudge: 'decided' });
   assert.deepEqual(wg.calls, []);
 });
@@ -3840,11 +3863,11 @@ test('step 15: the day\'s cycles used, the re-judge and screening known none: th
   assert.equal(w.calls.slice(k2).filter((c) => c === 'stepState').length >= 1, true);
   assert.equal(stepTickKnown(f.fx), 'none');
   // a request arrives; once the window is over the tick does not return early and serves it (the re-judge and screening still known none)
-  w.add({ id: 'q2', fn: 'F2', params: {} });
+  w.add({ id: 'q2', fn: 'F4', params: { model: false } });
   f.advance(STEP_TICK_QUIET_MS);
-  assert.deepEqual([rejudgeKnown(f.fx, BASE), screeningKnown(f.fx, BASE), stepTickKnown(f.fx)], ['none', 'none', null]);
+  assert.deepEqual([rejudgeKnown(f.fx, BASE), screeningKnown(f.fx, BASE), stepTickKnown(f.fx, 'late')], ['none', 'none', null]);
   assert.deepEqual(await stepTickOf(f), { kind: 'self-improve', outcome: 'step', step: 'served' });
-  assert.deepEqual(w.marks.map((x) => [x.id, x.state]), [['q2', 'refused']]);
+  assert.deepEqual(w.marks.map((x) => [x.id, x.state]), [['q2', 'claimed'], ['q2', 'done']]);
   // without steps: true the same idle tick returns early as before (the step memo is not consulted)
   const g = rjFake({}, { ...SCR, screening: false, rejudged: [1, 3], history: [used] });
   const wg = withSteps(g, [{ id: 'q3', fn: 'F2', params: {} }]);
@@ -3860,4 +3883,36 @@ test('step 15: self-improve --now reports a step tick that served as ran (exit 0
   m.config = async () => ({ ...(await c0()), steps: true });
   const r = await nowOf(f);
   assert.deepEqual([r.code, JSON.parse(r.out.at(-1)!)], [0, { kind: 'self-improve', outcome: 'step', step: 'served' }], r.err.join('\n'));
+});
+
+test('step 15 (ruling T10 I2): with self-improvement off (or paused) the early part still publishes a draft and serves an F1 request; an F3 request waits behind the gates', async () => {
+  for (const st of [settings({ selfImproveEnabled: false }), settings({ paused: true })]) {
+    const f = fake();
+    const w = withSteps(f, [F3_REQ, { id: 'q1', fn: 'F1', params: { rules: STEP_RULES } }], { designState: 'pending-scrub' });
+    assert.deepEqual(await stepTickOf(f, st), { kind: 'self-improve', outcome: 'step', step: 'published' });
+    assert.ok(w.calls.includes('stepPublish'));
+    assert.deepEqual(w.marks, []);
+    assert.deepEqual(await stepTickOf(f, st), { kind: 'self-improve', outcome: 'step', step: 'served' });
+    assert.deepEqual(w.marks, [{ id: 'q1', state: 'claimed' }, { id: 'q1', state: 'refused', reason: TICK_REASONS.poolUnreadable }], 'the F1 request is claimed and answered (the freeze path ran)');
+    f.advance(30_000);
+    assert.equal(await stepTickOf(f, st), null);
+    f.advance(STEP_TICK_QUIET_MS);
+    assert.equal(await stepTickOf(f, st), null);
+    assert.deepEqual(w.ran, [], 'the F3 request is never served with self-improvement off');
+    assert.ok(!w.marks.some((x) => x.id === 'q3'));
+  }
+});
+
+test('step 15 (ruling T10 I2): during the cooling-off the F5 refresh runs and an F3 request waits', async () => {
+  const f = rjFake({ 1: [T(2, 3, 4), T(2, 3, 4)] }, { ...SCR, runs: [...RJ_RUNS(), screenRun(12_000)] });
+  const st = settings({ lastRollbackAt: new Date(NOW - 3_600_000).toISOString() });
+  const w = withSteps(f, [F3_REQ], { golive: true });
+  assert.deepEqual(await stepTickOf(f, st), { kind: 'self-improve', outcome: 'step', step: 'served' });
+  assert.deepEqual(w.ran, ['refresh']);
+  f.advance(30_000);
+  assert.equal(await stepTickOf(f, st), null, 'the cooling-off holds the late part');
+  f.advance(F5_REFRESH_MS);
+  assert.deepEqual(await stepTickOf(f, st), { kind: 'self-improve', outcome: 'step', step: 'served' });
+  assert.deepEqual(w.ran, ['refresh', 'refresh']);
+  assert.deepEqual(w.marks, [], 'the F3 request waits');
 });

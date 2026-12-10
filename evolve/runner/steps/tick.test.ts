@@ -6,7 +6,7 @@ import { createHash } from 'node:crypto';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
-import { F5_REFRESH_MS, STALE_CLAIM_MS, STEP_TICK_QUIET_MS, TICK_REASONS, stepTick, stepTickKnown } from './tick.ts';
+import { F5_REFRESH_MS, STALE_CLAIM_MS, STEP_NONE_QUIET_MS, STEP_TICK_QUIET_MS, TICK_REASONS, stepTick, stepTickKnown } from './tick.ts';
 import type { StepTickDeps } from './tick.ts';
 import { PINNED, rulesSha256 } from './rules.ts';
 import type { RunnerEffects } from '../loop.ts';
@@ -47,7 +47,7 @@ function setup(o: { steps?: boolean; step?: Partial<Step> | null; requests?: Req
     steps: o.steps ?? true,
     step: o.step === null ? null : { number: 915, state: 'frozen', title: 'A step', goal: 'A goal', designMd: '# Design', designState: 'published', golive: null, ...(o.step ?? {}) } as Step | null,
     requests: [...(o.requests ?? [])], claimed: [...(o.claimed ?? [])],
-    exit: o.exit ?? 0, claimRefused: o.claimRefused ?? false, stateThrows: false,
+    exit: o.exit ?? 0, claimRefused: o.claimRefused ?? false, stateThrows: false, wrote: true, publishRefused: false, refuseThrows: '' as string,
   };
   const fx = {
     now: () => now,
@@ -59,9 +59,15 @@ function setup(o: { steps?: boolean; step?: Partial<Step> | null; requests?: Req
         if (world.stateThrows) throw new Error('evolve-missions step-state: failed (exit 1 ["error"])');
         return { step: world.step, rules: null, requests: world.requests.map((r) => ({ ...r })), claimed: world.claimed.map((c) => ({ ...c })) };
       },
-      async stepPublish(b: unknown) { calls.push({ cmd: 'stepPublish', arg: b }); if (world.step) world.step.designState = 'published'; return { ok: true as const }; },
+      async stepPublish(b: unknown) {
+        calls.push({ cmd: 'stepPublish', arg: b });
+        if (world.publishRefused) return { ok: false as const, refusal: { error: 'bad_state' } };
+        if (world.step) world.step.designState = 'published';
+        return { ok: true as const };
+      },
       async stepRequest(b: { id: string; state: string; reason?: string }) {
         calls.push({ cmd: 'stepRequest', arg: b });
+        if (b.id === world.refuseThrows && b.state === 'refused') throw new Error('a failure that names t901');
         const i = world.requests.findIndex((r) => r.id === b.id);
         if (b.state === 'claimed') {
           if (world.claimRefused || i < 0) return { ok: false as const, refusal: { error: 'bad_transition' } };
@@ -83,7 +89,12 @@ function setup(o: { steps?: boolean; step?: Partial<Step> | null; requests?: Req
     if (world.exit === 'throws') throw new Error('a failure that names t901');
     return world.exit;
   };
-  const deps: StepTickDeps = { steps: o.steps === undefined ? true : o.steps, root, stepsDir, fns: { F3: fake('F3'), F4: fake('F4'), F5: fake('F5'), F6: fake('F6') } };
+  const refreshF5 = async (): Promise<{ code: number; wrote: boolean }> => {
+    ran.push({ fn: 'refresh', args: [] });
+    if (world.exit === 'throws') throw new Error('a failure that names t901');
+    return { code: world.exit, wrote: world.wrote };
+  };
+  const deps: StepTickDeps = { steps: o.steps === undefined ? true : o.steps, root, stepsDir, fns: { F3: fake('F3'), F4: fake('F4'), F5: fake('F5') }, refreshF5 };
   const cmds = () => calls.map((c) => c.cmd);
   const reqCalls = () => calls.filter((c) => c.cmd === 'stepRequest').map((c) => c.arg as { id: string; state: string; reason?: string });
   return {
@@ -115,6 +126,15 @@ test('no step: none; an unreadable step state: none, with one fixed log line a d
   const t = setup({ step: null });
   try {
     assert.equal(await t.tick(), 'none');
+    // review M1: with no step at all, both parts are known none for an hour (no CLI call)
+    assert.equal(STEP_NONE_QUIET_MS, 3_600_000);
+    const n = t.calls.length;
+    t.advance(STEP_NONE_QUIET_MS - 1);
+    assert.equal(stepTickKnown(t.fx), 'none');
+    assert.equal(await t.tick(), 'none');
+    assert.equal(t.calls.length, n);
+    t.advance(1);
+    assert.equal(stepTickKnown(t.fx), null);
     const u = setup();
     try {
       u.world.stateThrows = true;
@@ -180,29 +200,59 @@ test('an F2 request is refused: F2 runs from the command line only; nothing runs
   } finally { t.done(); }
 });
 
-test('a valid request is claimed, run with in-process arguments built from its parsed parameters, then marked done; the oldest goes first', async () => {
+test('a valid request is claimed, run with in-process arguments built from its parsed parameters, then marked done; F6 is refused unclaimed; the early part goes first, each part takes its oldest', async () => {
   const t = setup({ requests: [req('q3', 'F3', { base: BASE, n: 16 }), req('q4', 'F4', { from: SHA_B, to: SHA_C, model: true }), req('q5', 'F4', { model: false }), req('q6', 'F6'), req('q7', 'F5')] });
   try {
     assert.equal(await t.tick(), 'served');
-    assert.deepEqual(t.reqCalls(), [{ id: 'q3', state: 'claimed' }, { id: 'q3', state: 'done' }]);
+    assert.deepEqual(t.reqCalls(), [{ id: 'q6', state: 'refused', reason: TICK_REASONS.f6 }], 'ruling T10 c3 (review M5): refused before any claim');
+    assert.deepEqual(t.ran, []);
     for (let i = 0; i < 4; i++) assert.equal(await t.tick(), 'served');
     assert.deepEqual(t.ran, [
-      { fn: 'F3', args: ['--base', BASE, '--n', '16'] }, { fn: 'F4', args: ['--from', SHA_B, '--to', SHA_C, '--model'] }, { fn: 'F4', args: [] }, { fn: 'F6', args: [] }, { fn: 'F5', args: [] },
+      { fn: 'F5', args: [] }, { fn: 'F3', args: ['--base', BASE, '--n', '16'] }, { fn: 'F4', args: ['--from', SHA_B, '--to', SHA_C, '--model'] }, { fn: 'F4', args: [] },
     ]);
-    assert.deepEqual(t.reqCalls().filter((r) => r.state !== 'claimed').map((r) => [r.id, r.state]), [['q3', 'done'], ['q4', 'done'], ['q5', 'done'], ['q6', 'done'], ['q7', 'done']]);
+    assert.deepEqual(t.reqCalls().filter((r) => r.state !== 'claimed').map((r) => [r.id, r.state]), [['q6', 'refused'], ['q7', 'done'], ['q3', 'done'], ['q4', 'done'], ['q5', 'done']]);
+    assert.ok(!t.reqCalls().some((r) => r.id === 'q6' && r.state === 'claimed'));
     assert.equal(await t.tick(), 'none', 'nothing left');
+    clean(t);
+  } finally { t.done(); }
+});
+
+test('ruling T10 I2: the early part serves F1 and F5 and refuses F2, F6 and invalid requests, never F3 or F4; the late part serves only F3 and F4 and does nothing else', async () => {
+  const t = setup({ step: { designState: 'pending-scrub', golive: { gitDir: '/w/s915/.git', incomingRef: 'evolve-step915' } }, claimed: [{ id: 'c1', fn: 'F5', claimedAt: iso(T0 - 61 * 60_000) }],
+    requests: [req('q3', 'F3', { base: BASE, n: 16 }), req('q4', 'F4', { model: false }), req('q7', 'F5')] });
+  try {
+    // the late part: no stale claim refused, no publish, no F5 request, no refresh; the oldest F3 or F4
+    assert.equal(await t.tick({ part: 'late' }), 'served');
+    assert.deepEqual(t.ran, [{ fn: 'F3', args: ['--base', BASE, '--n', '16'] }]);
+    assert.ok(!t.cmds().includes('stepPublish'));
+    assert.deepEqual(t.reqCalls().map((r) => r.id), ['q3', 'q3']);
+    // the early part: the stale claim, then the draft; then the F5 request; then the refresh; never the F4 request
+    assert.equal(await t.tick({ part: 'early' }), 'published');
+    assert.deepEqual(t.reqCalls().at(-1), { id: 'c1', state: 'refused', reason: TICK_REASONS.restarted });
+    assert.equal(await t.tick({ part: 'early' }), 'served');
+    assert.deepEqual(t.ran.at(-1), { fn: 'F5', args: [] });
+    t.advance(F5_REFRESH_MS);
+    assert.equal(await t.tick({ part: 'early' }), 'served');
+    assert.deepEqual(t.ran.at(-1), { fn: 'refresh', args: [] });
+    t.advance(30_000);
+    assert.equal(await t.tick({ part: 'early' }), 'none');
+    assert.equal(stepTickKnown(t.fx, 'early'), 'none');
+    assert.equal(stepTickKnown(t.fx, 'late'), null, 'the late part has its own window');
+    assert.ok(!t.ran.some((r) => r.fn === 'F4'));
+    assert.equal(await t.tick({ part: 'late' }), 'served');
+    assert.deepEqual(t.ran.at(-1), { fn: 'F4', args: [] });
     clean(t);
   } finally { t.done(); }
 });
 
 test('a function that refuses (exit 1), rejects its arguments (exit 2) or throws marks the request refused with a fixed reason (no output or error text)', async () => {
   for (const exit of [1, 2, 'throws'] as const) {
-    const t = setup({ requests: [req('q8', 'F6')], exit });
+    const t = setup({ requests: [req('q8', 'F3', { base: BASE, n: 16 })], exit });
     try {
       assert.equal(await t.tick(), 'served');
       const last = t.reqCalls().at(-1)!;
       assert.deepEqual([last.id, last.state], ['q8', 'refused']);
-      assert.equal(last.reason, exit === 1 ? TICK_REASONS.refused('F6') : exit === 2 ? TICK_REASONS.usage('F6') : TICK_REASONS.threw('F6'));
+      assert.equal(last.reason, exit === 1 ? TICK_REASONS.refused('F3') : exit === 2 ? TICK_REASONS.usage('F3') : TICK_REASONS.threw('F3'));
       clean(t);
     } finally { t.done(); }
   }
@@ -254,7 +304,8 @@ test('F5 refreshes the go-live line at most once per 10 minutes while the step h
   try {
     assert.equal(F5_REFRESH_MS, 600_000);
     assert.equal(await t.tick(), 'served');
-    assert.deepEqual(t.ran, [{ fn: 'F5', args: [] }]);
+    assert.deepEqual(t.ran, [{ fn: 'refresh', args: [] }]);
+    assert.equal(t.logs.length, 1);
     for (const ms of [30_000, 4 * 60_000, 5 * 60_000]) {
       t.advance(ms);
       assert.equal(await t.tick(), 'none');
@@ -271,6 +322,22 @@ test('F5 refreshes the go-live line at most once per 10 minutes while the step h
     assert.equal(await t.tick(), 'none');
     assert.equal(t.ran.length, 3);
     assert.ok(!t.cmds().includes('stepRequest'), 'a refresh is no request');
+    // ruling T10 c6: a refresh that wrote nothing (nothing differs) is none, with no log line
+    t.world.exit = 0;
+    t.world.wrote = false;
+    const logs = t.logs.length;
+    t.advance(F5_REFRESH_MS);
+    assert.equal(await t.tick(), 'none');
+    assert.equal(t.ran.length, 4);
+    assert.equal(t.logs.length, logs);
+    t.advance(30_000);
+    assert.equal(await t.tick(), 'none');
+    assert.equal(t.ran.length, 4, 'not again within 10 minutes');
+    // a refresh that throws: none, one fixed line a day, no error text
+    t.world.exit = 'throws';
+    t.advance(F5_REFRESH_MS);
+    assert.equal(await t.tick(), 'none');
+    assert.ok(!/t90\d/.test(t.logs.join('\n')));
   } finally { t.done(); }
   const u = setup();
   try {
@@ -303,9 +370,9 @@ test('stepTickKnown: a none is known for the quiet window (no CLI call), never w
   } finally { t.done(); }
 });
 
-test('the real step functions behind the tick accept the arguments it builds: F3, F4 and F5 stop at their own step gates (exit 1), F6 needs flags a request cannot carry (exit 2)', async () => {
+test('the real step functions behind the tick accept the arguments it builds: F3, F4 and F5 stop at their own step gates (exit 1); F6 is refused unclaimed (ruling T10 c3)', async () => {
   // no fakes for the functions: the tick's own function table. Each stops before any file, git, tmux or Guard access: F3 at its step read, F4 and F5
-  // at the config check, F6 at its flags (a usage error from F3, F4 or F5 would mean the tick builds arguments their parsers refuse)
+  // at the config check (a usage error from F3, F4 or F5 would mean the tick builds arguments their parsers refuse)
   const t = setup({ requests: [req('r3', 'F3', { base: BASE, n: 16 }), req('r4', 'F4', { from: SHA_B, to: SHA_C, model: true }), req('r5', 'F5'), req('r6', 'F6')] });
   try {
     const m = t.fx.missions as unknown as { stepState: () => Promise<unknown>; config: () => Promise<unknown> };
@@ -314,14 +381,39 @@ test('the real step functions behind the tick accept the arguments it builds: F3
     // the tick's own read answers the step and its requests; a step function's read answers no step; config answers no steps
     m.stepState = async () => (reads++ % 2 === 0 ? state0() : { step: null, rules: null, requests: [], claimed: [] });
     m.config = async () => ({ settings: null, revertRequests: [], queuedIdeas: 0 });
-    for (let i = 0; i < 4; i++) {
+    for (const part of ['early', 'early', 'late', 'late'] as const) {
       reads = 0;
-      assert.equal(await t.tick({ fns: undefined }), 'served');
+      assert.equal(await t.tick({ fns: undefined, part }), 'served');
     }
     assert.deepEqual(t.reqCalls().filter((r) => r.state !== 'claimed'), [
+      { id: 'r5', state: 'refused', reason: TICK_REASONS.refused('F5') }, { id: 'r6', state: 'refused', reason: TICK_REASONS.f6 },
       { id: 'r3', state: 'refused', reason: TICK_REASONS.refused('F3') }, { id: 'r4', state: 'refused', reason: TICK_REASONS.refused('F4') },
-      { id: 'r5', state: 'refused', reason: TICK_REASONS.refused('F5') }, { id: 'r6', state: 'refused', reason: TICK_REASONS.usage('F6') },
     ]);
+    assert.ok(!t.reqCalls().some((r) => r.id === 'r6' && r.state === 'claimed'), 'F6 is never claimed');
     assert.ok(!t.cmds().includes('stepEvent'), 'no function got as far as an event');
+  } finally { t.done(); }
+});
+
+test('review M3: a stale claim whose refusal throws does not stop the others or the tick; one fixed line a day, no error text', async () => {
+  const t = setup({ claimed: [{ id: 'c1', fn: 'F4', claimedAt: iso(T0 - 61 * 60_000) }, { id: 'c2', fn: 'F3', claimedAt: iso(T0 - 62 * 60_000) }], requests: [req('q7', 'F5')] });
+  try {
+    t.world.refuseThrows = 'c1';
+    assert.equal(await t.tick(), 'served');
+    assert.deepEqual(t.reqCalls().filter((r) => r.state === 'refused').map((r) => r.id), ['c1', 'c2']);
+    assert.deepEqual(t.ran, [{ fn: 'F5', args: [] }]);
+    assert.equal(t.logs.filter((l) => /could not be refused \(details withheld\)/.test(l)).length, 1);
+    clean(t);
+  } finally { t.done(); }
+});
+
+test('review M7: a publish the CLI refuses ends the early part\'s tick (no request served with it)', async () => {
+  const t = setup({ step: { designState: 'pending-scrub' }, requests: [req('q7', 'F5')] });
+  try {
+    t.world.publishRefused = true;
+    assert.equal(await t.tick({ part: 'early' }), 'none');
+    assert.ok(t.cmds().includes('stepPublish'));
+    assert.deepEqual(t.reqCalls(), []);
+    assert.deepEqual(t.ran, []);
+    assert.ok(t.logs.some((l) => /not published \(bad_state\)/.test(l)));
   } finally { t.done(); }
 });

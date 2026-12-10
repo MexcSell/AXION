@@ -116,7 +116,7 @@ function setup(opts: { files?: Record<string, string>; used?: number; baseFiles?
         eventQueries.push(q);
         if (eventsFail) throw new Error('evolve-missions step-events: failed or refused (exit 1 ["error"])');
         const rows = stored.map((e, i) => ({ id: String(i + 1), kind: e.kind, at: e.at, actor: 'runner', summary: e.summary }))
-          .filter((e) => (q.kind === undefined || e.kind === q.kind) && (q.since === undefined || Date.parse(e.at) >= Date.parse(q.since))).reverse();
+          .filter((e) => (q.kind === undefined || e.kind === q.kind) && (q.since === undefined || Date.parse(e.at) >= Date.parse(q.since))).reverse().slice(0, 500);
         return { events: rows, firstAt: stored.length ? [...stored].sort((a, b) => Date.parse(a.at) - Date.parse(b.at))[0].at : null };
       },
     },
@@ -256,6 +256,22 @@ test('the cap fails closed: when step-events fails, a model review is refused (e
     assert.match(t.err.join('\n'), /model reviews of today cannot be counted/);
     assert.ok(!existsSync(join(t.stepsDir, 'f4-model-calls.jsonl')), 'nothing charged');
   } finally { t.done(); }
+});
+
+test('review M2: a full step-events answer (500 rows: older rows of the day may be missing) counts as unreadable: a model review is refused', async () => {
+  const many = Array.from({ length: 500 }, () => ({ kind: 'F4', at: '2026-12-10T01:00:00.000Z', summary: { model: false, parts: 1 } as Record<string, unknown> }));
+  const t = setup({ stored: many });
+  try {
+    assert.equal(await t.run(['--model']), 1);
+    assert.deepEqual(t.prompts, []);
+    assert.match(t.err.join('\n'), /model reviews of today cannot be counted/);
+  } finally { t.done(); }
+  // a day with fewer rows than the cap (its own scope event included) is a whole answer
+  const u = setup({ stored: many.slice(10) });
+  try {
+    assert.equal(await u.run(['--model']), 0, u.err.join('\n'));
+    assert.equal(u.prompts.length, 1);
+  } finally { u.done(); }
 });
 
 test('a failed review call is counted, leaves an event and exits 1 without quoting the error', async () => {

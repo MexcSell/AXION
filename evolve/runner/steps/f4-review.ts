@@ -17,7 +17,7 @@ import type { ClassifyInput } from '../../guard/classify.ts';
 import { runnerPaths } from '../config.ts';
 import type { RunnerEffects } from '../loop.ts';
 import { normalizeLines } from '../selfimprove.ts';
-import { STEP_TEXT_BOUNDS } from '../stepcli.ts';
+import { STEP_EVENTS_MAX, STEP_TEXT_BOUNDS } from '../stepcli.ts';
 import { scrubSummary, stepScrubber } from './scrub.ts';
 
 export const GROUPS = ['web', 'server', 'evolve', 'migrations', 'contracts', 'other'] as const;
@@ -273,6 +273,8 @@ export async function runF4(deps: F4Deps, fx: RunnerEffects, args: string[], out
   const eventsUsed = async (): Promise<number | null> => {
     try {
       const r = await fx.missions.stepEvents({ number: n, kind: 'F4', since });
+      // review M2: a full answer may have dropped older rows of the day: it counts as unreadable (fail closed)
+      if (r.events.length >= STEP_EVENTS_MAX) return null;
       return r.events.filter((e) => e.kind === 'F4' && e.summary.model === true && Date.parse(e.at) >= Date.parse(since)).length;
     } catch { return null; }
   };

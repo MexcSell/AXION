@@ -286,6 +286,14 @@ test('F5 timed refresh: three identical refreshes write one event; a changed tri
   assert.equal(t.events[1].summary.changed, true);
   assert.equal((await refresh(t.fx, t.io)).wrote, false, 'the changed flag is gone on the next refresh and the digest matches');
   assert.equal(t.events.length, 2);
+  // a check that flips is a difference
+  t.world.runnerFree = false;
+  assert.equal((await refresh(t.fx, t.io)).wrote, true);
+  assert.equal(t.events.at(-1)!.summary.check_runner, false);
+  t.world.runnerFree = true;
+  assert.equal((await refresh(t.fx, t.io)).wrote, true, 'and flips back');
+  assert.equal(t.events.length, 4);
+  t.events.splice(2, 2);
   // a different line (a new session letter) with the same summary is a difference
   t.world.sessions = ['golive14b', 'golive15a'];
   assert.equal((await refresh(t.fx, t.io)).wrote, true);
