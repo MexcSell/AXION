@@ -1,7 +1,4 @@
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
-import { readFileSync } from 'node:fs';
-import { join, dirname } from 'node:path';
-import { fileURLToPath } from 'node:url';
 import { makeTestApp, withAdmin, type TestApp } from './helpers.ts';
 import { tx } from '../src/db.ts';
 import { runCli, readsStdin } from '../src/cli/evolve-missions.ts';
@@ -46,16 +43,8 @@ const freeze = (n: number, rules: StepRules = RULES, o: Record<string, unknown> 
 const request = (id: string, n: number, fn: string, params: Record<string, unknown>, by = A.adminId, at = '2026-12-10T10:00:00Z') =>
   q(`insert into evolve_step_requests (id, tenant_id, step_number, fn, params, requested_by, created_at) values ($1, $2, $3, $4, $5::jsonb, $6, $7)`, [id, TENANT, n, fn, JSON.stringify(params), by, at]);
 
+// the no-value-import-from-shared/ guard for the whole evolve/ tree lives in evolve15-runner-imports.test.ts (no DB)
 describe('the runner\'s host copies (the installed runner has no shared/ next to it)', () => {
-  const RUNNER = join(dirname(fileURLToPath(import.meta.url)), '..', '..', 'evolve', 'runner');
-
-  it('the runner\'s step files import nothing but types from shared/ (git archive evolve ships no shared/)', () => {
-    for (const f of ['effects.ts', 'stepcli.ts', 'loop.ts', 'bench.ts']) {
-      const bad = readFileSync(join(RUNNER, f), 'utf8').split('\n').filter((l) => /^(import|export)\b(?!\s+type\b).*\bfrom\s+'[^']*shared\//.test(l));
-      expect(bad, f).toEqual([]);
-    }
-  });
-
   it('the host copies equal the contract: the names, the summary bounds and the summary check (same copies, same refusals)', () => {
     expect([...STEP_FUNCTION_NAMES]).toEqual([...STEP_FUNCTIONS]);
     expect([...STEP_STATE_NAMES]).toEqual([...STEP_STATES]);

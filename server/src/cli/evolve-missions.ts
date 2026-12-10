@@ -158,7 +158,7 @@
  *                                    oldest first; engineerSeconds is the sum of the run's per-task seconds; `solved` is one 0/1 list in ONE fixed task order
  *                                    (by task id), the same for every run: no task id is ever returned (anti-gaming)
  *   step-requests-text stdin {missions: M-id[] (≤ 500)} → {texts: {<M-id>: text}}   the request text of each named improve mission whose change went live,
- *                                    redacted (secrets and e-mail shapes, trajectory/redact.ts scrubString) and cut to 20,000 characters; any other id is left out
+ *                                    cut to 20,000 characters, then redacted (secrets and e-mail shapes, trajectory/redact.ts scrubString; the cut comes first so the scan is bounded); any other id is left out
  *   step-notify     stdin {key, title (1..120), body (1..600)} → {ok:true, created, id}   an owner-only notification (the first approved administrator;
  *                                    category evolution, route /evolve?tab=steps); one per `key`: audited as evolve.step.notify, which is what dedupes it
  *   bench-start                     also takes step: {number, rulesSha256, batch: 'A'|'B'} and stamps the run in the same insert (S15-R2); a hash that is
@@ -189,7 +189,7 @@ import { normalizeName } from '../auth/names.ts';
 import { readSettings, writeSettings, setPause, upsertChanges, writeRunnerStatus, revertRequests, recordRevert, revertMission, type ChangeRow,
   activeStrategy, listStrategies, seedStrategy, insertCandidate, decideStrategy, activateStrategy, startBenchRun, recordBenchResult, endBenchRun, cachedBenchRun,
   benchRunsToday, strategyEvidence, benchResultRuns, benchUsage, benchTaskCounts, listPopulation, setPopulationMember, recordSelection, raiseMargin, rejudgeStrategy } from '../evolve-loop/store.ts';
-import { freezeRules, appendStepEvent, rulesSha256 } from '../evolve-loop/steps.ts';
+import { freezeRules, appendStepEvent } from '../evolve-loop/steps.ts';
 import { SettingsIn, PauseReason } from '../evolve-loop/schemas.ts';
 import { EVOLVE_OUTCOMES, EVOLVE_ORIGINS, EVOLVE_ATTACK_OUTCOMES, EVOLVE_PAUSE_REASON_MAX, STRATEGY_SLOT_MAX, BENCH_SPLITS, BENCH_PURPOSES, BENCH_RUN_STATES, EVOLVE_MARGIN, EVOLVE_VERDICTS, EVOLVE_OUTCOME_RULES,
   EVOLVE_OUTCOME_DEMOS, EVOLVE_REVERT_WHY, EVOLVE_CHAT_BOUNDS, EVOLVE_OUTCOME_BOUNDS, EVOLVE_REJUDGE_REASON_MAX, type EvolveRunnerStatus, type EvolveSettings, type EvolveRevertWhy, type StrategyBench } from '../../../shared/contracts/src/evolve-loop.ts';
@@ -1141,7 +1141,8 @@ async function stepRequestsText(io: CliIo) {
   const rows = ids.length === 0 ? [] : (await io.pool.query(`select m.id, r.text from missions m join mission_revisions r on r.mission_id = m.id and r.revision = m.current_revision
       where m.tenant_id = $1 and m.deleted_at is null and r.kind = 'improve' and m.presentation->'evolve'->>'state' = 'live' and m.id = any($2::text[]) order by m.id`, [TENANT, ids])).rows;
   const texts: Record<string, string> = {};
-  for (const r of rows) texts[r.id as string] = clip(scrubString(String(r.text), () => {}), CAPS.missionText);
+  for (const r of rows) // bound the text BEFORE the scan (scrubString's patterns are not linear; its other caller scans at most 8,000 characters), so no unscanned text is ever returned
+    texts[r.id as string] = clip(scrubString(clip(String(r.text), CAPS.missionText), () => {}), CAPS.missionText);
   return { texts };
 }
 
