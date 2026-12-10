@@ -19,5 +19,4 @@ export const UNEXERCISED_ALLOWED: [RegExp, string][] = [
   [/^POST \/tasks\/:id\/reviews \.review\.stale never non-null$/, 'a review just written is current by construction: it can only become stale when the task is attempted again, which the following GET shows filled'],
   [/^GET \/operations\/health \.backup\.(last|file) never non-null$/, 'no backup job has run in the test database'],
   [/^(GET \/lessons|GET \/lessons\/:lid|POST \/agents\/:id\/lessons) \S*submittedBy never non-null$/, 'submittedBy is set only when a lesson is proposed by an agent on a person\'s behalf; no route sets it'],
-  [/^PUT \/evolve\/steps\/:n \.rules never non-null$/, 'evolution step 15: PUT edits a draft only, and a draft has no rules version by construction (the freeze makes the step frozen, after which PUT answers 409); the freeze, request and GET answers show the rules filled'],
 ];

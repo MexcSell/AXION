@@ -47,7 +47,7 @@ export const ROUTES: Record<string, RouteEntry> = {
   'POST /evolve/strategies/:version/activate': { v: C.strategyActivateBody, admin: true },
   'GET /evolve/steps': { v: C.stepsBody, admin: true },
   'GET /evolve/steps/:n': { v: C.stepBody, admin: true },
-  'PUT /evolve/steps/:n': { v: C.stepBody, admin: true },
+  'PUT /evolve/steps/:n': { v: C.stepDraftBody, admin: true },
   'POST /evolve/steps/:n/freeze': { v: C.stepBody, admin: true },
   'POST /evolve/steps/:n/requests': { v: C.stepBody, admin: true },
   'GET /channels/:key/messages': { v: C.messagePage },

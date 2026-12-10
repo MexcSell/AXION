@@ -629,9 +629,13 @@ const stepRules: V<StepRules> = obj<StepRules>({ schema: lit(1),
   calibration: obj<StepRules['calibration']>({ trainRuns: int }), reviews: obj<StepRules['reviews']>({ perDay: int }) });
 const stepEvent: V<StepEventDto> = obj<StepEventDto>({ at: iso, fn: oneOf(STEP_EVENT_FNS), actor: oneOf(STEP_ACTORS),
   summary: dict(either(num, either(bool, either(str, arr(num))))), textMd: nullable(str) });
-const stepDto: V<StepDto> = obj<StepDto>({ number: int, title: str, goal: str, state: oneOf(STEP_STATES), designMd: nullable(str), designState: oneOf(STEP_DESIGN_STATES),
-  rules: nullable(obj<StepRulesDto>({ version: int, rules: stepRules, sha256: str, frozenAt: iso, frozenBy: str })), events: arr(stepEvent),
+const stepRulesDto: V<StepRulesDto> = obj<StepRulesDto>({ version: int, rules: stepRules, sha256: str, frozenAt: iso, frozenBy: str });
+const stepDtoWith = (rules: V<StepRulesDto | null>): V<StepDto> => obj<StepDto>({ number: int, title: str, goal: str, state: oneOf(STEP_STATES), designMd: nullable(str), designState: oneOf(STEP_DESIGN_STATES),
+  rules, events: arr(stepEvent),
   requests: arr(obj<StepRequestDto>({ id: str, fn: oneOf(STEP_FUNCTIONS), state: str, reason: nullable(str), at: iso })),
   golive: nullable(obj<StepGoliveDto>({ line: nullable(str), stale: bool, checks: arr(obj<StepGoliveDto['checks'][number]>({ name: str, ok: bool })) })) });
+const stepDto: V<StepDto> = stepDtoWith(nullable(stepRulesDto));
 export const stepBody: V<StepDto> = stepDto;
+/** PUT /evolve/steps/:n edits a draft only (a frozen step answers 409), and a draft has no rules version: rules is null by construction. */
+export const stepDraftBody: V<StepDto> = stepDtoWith(nul);
 export const stepsBody: V<StepDto[]> = arr(stepDto);
