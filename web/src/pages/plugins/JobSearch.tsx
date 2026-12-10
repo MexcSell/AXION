@@ -17,6 +17,7 @@ import { Segmented } from '@/components/ui/Form';
 import { Splitter, usePaneWidth } from '@/components/ui/Splitter';
 import { RobotAvatar } from '@/components/art/RobotAvatar';
 import { useTab } from '@/hooks/useTab';
+import { slug } from '@/config/nav';
 import { AGENT_BY_ID } from '@/data/agents';
 import { useJobs, type Job, type JobSite, type JobStatus, type ProfileDoc, type InvestigationStep } from '@/store/jobs';
 import { channelId } from '@/store/chat';
@@ -39,6 +40,9 @@ const STATUS: Record<JobStatus, { label: string; hue: number; icon: typeof Send 
 };
 const STEP_ICON: Record<InvestigationStep['kind'], typeof Eye> = { open: Globe, read: Eye, match: Target, draft: PenLine, bid: Send, result: Trophy, learn: BookOpen };
 const ICONS = [Radar, Briefcase, UserRound];
+/** the statuses a sent bid can have: the "Bids sent" tile counts them, and ?status=sent lists them */
+const SENT: JobStatus[] = ['bid', 'won', 'lost'];
+type JobFilter = 'all' | 'sent' | JobStatus;
 
 /** Simulation driver: every scanning site advances while the plug-in is open. */
 function useInvestigation() {
@@ -55,18 +59,27 @@ export default function JobSearchPage() {
   const jobs = useJobs((s) => s.jobs);
   const sites = useJobs((s) => s.sites);
   useInvestigation();
-  const bids = jobs.filter((j) => ['bid', 'won', 'lost'].includes(j.status));
+  const bids = jobs.filter((j) => SENT.includes(j.status));
   const won = jobs.filter((j) => j.status === 'won').length;
   const decided = jobs.filter((j) => j.status === 'won' || j.status === 'lost').length;
+  // a tile opens Jobs filtered to its status (one URL update, so ?tab and ?status don't overwrite each other);
+  // the tiles count over every job, so a leftover site filter (?jobsite=) or search (?jobq=) is cleared in the same update
+  const [, setSp] = useSearchParams();
+  const openJobs = (status: JobFilter) => setSp((p) => {
+    const n = new URLSearchParams(p); n.set('tab', slug('Jobs'));
+    if (status === 'all') n.delete('status'); else n.set('status', status);
+    n.delete('jobsite'); n.delete('jobq');
+    return n;
+  });
   return (
     <div className="page js-page">
       <TopBoard id="job-search" icon={Briefcase} title="Job Search" help="jobs.page" sub="Add job sites. Agents investigate them, find matching jobs and bid with your profile, tailored to each job."
         actions={<Chip hue={268}>plug-in · v2.0.0</Chip>}
         kpis={[
           { key: 'sites', icon: Globe, value: sites.length, label: 'Job sites', hint: `${sites.filter((s) => s.state === 'scanning').length} being investigated`, color: '#22d3ee', help: 'jobs.sites', onClick: () => setTab('Investigate') },
-          { key: 'found', icon: Eye, value: jobs.length, label: 'Jobs researched', hint: `${jobs.filter((j) => j.status === 'found').length} waiting for a decision`, color: '#3b82f6', help: 'jobs.jobs', onClick: () => setTab('Jobs') },
-          { key: 'bids', icon: Send, value: bids.length, label: 'Bids sent', hint: `${jobs.filter((j) => j.status === 'drafting').length} drafting now`, color: '#a78bfa', help: 'jobs.bid', onClick: () => setTab('Jobs') },
-          { key: 'won', icon: Trophy, value: won, label: 'Won', hint: decided ? `${Math.round((won / decided) * 100)}% of decided bids` : 'no answers yet', color: '#2ee98a', help: 'jobs.jobs', onClick: () => setTab('Jobs') },
+          { key: 'found', icon: Eye, value: jobs.length, label: 'Jobs researched', hint: `${jobs.filter((j) => j.status === 'found').length} waiting for a decision`, color: '#3b82f6', help: 'jobs.jobs', onClick: () => openJobs('all') },
+          { key: 'bids', icon: Send, value: bids.length, label: 'Bids sent', hint: `${jobs.filter((j) => j.status === 'drafting').length} drafting now`, color: '#a78bfa', help: 'jobs.bid', onClick: () => openJobs('sent') },
+          { key: 'won', icon: Trophy, value: won, label: 'Won', hint: decided ? `${Math.round((won / decided) * 100)}% of decided bids` : 'no answers yet', color: '#2ee98a', help: 'jobs.jobs', onClick: () => openJobs('won') },
         ]}
         tabs={{ tabs, value: tab, onChange: setTab, icons: ICONS, ariaLabel: 'Job Search views', counts: { Jobs: jobs.length } }}
         toolbar={<span>{{ Investigate: 'Pick a site to watch the agents work on it live.', Jobs: 'Every researched job, its bid and the profile used.', Profile: 'What the agents tailor for each bid.' }[tab]}</span>} />
@@ -85,17 +98,30 @@ function Investigate() {
   const [sp, setSp] = useSearchParams();
   const sel = sites.find((s) => s.id === sp.get('site')) ?? sites[0];
   const setSel = (id: string) => setSp((p) => { const n = new URLSearchParams(p); n.set('site', id); return n; }, { replace: true });
+  // "View N jobs" opens the Jobs tab filtered to this site (?jobsite=, apart from Investigate's ?site=), in one URL update;
+  // N counts every job of the site, so a leftover status (?status=) or search (?jobq=) is cleared too
+  const viewJobs = (id: string) => setSp((p) => { const n = new URLSearchParams(p); n.set('tab', slug('Jobs')); n.set('jobsite', id); n.delete('status'); n.delete('jobq'); return n; });
   const [leftW, setLeftW, resetLeft] = usePaneWidth('jobs.sites', 270);
   const [rightW, setRightW, resetRight] = usePaneWidth('jobs.agents', 380);
   return (
     <div className="js-split">
       <aside className="panel js-sites" style={{ ['--pane-w' as string]: `${leftW}px` }} aria-label="Job sites"><SitesPane sel={sel} onSel={setSel} /></aside>
       <Splitter pane="prev" width={leftW} onChange={setLeftW} onReset={resetLeft} min={220} maxFrac={.3} label="Resize job sites" />
-      <section className="panel js-preview" aria-label="Site preview">{sel ? <Preview site={sel} /> : <EmptyState icon={Globe} title="Add a job site" body="Paste a job site address on the left. Its agent starts investigating right away." />}</section>
+      <section className="panel js-preview" aria-label="Site preview">{sel ? <Preview site={sel} onViewJobs={viewJobs} /> : <EmptyState icon={Globe} title="Add a job site" body="Paste a job site address on the left. Its agent starts investigating right away." />}</section>
       <Splitter pane="next" width={rightW} onChange={setRightW} onReset={resetRight} min={300} maxFrac={.38} label="Resize agents and chat" />
       <aside className="panel js-agents" style={{ ['--pane-w' as string]: `${rightW}px` }} aria-label="Mobilized agents">{sel && <AgentsPane site={sel} />}</aside>
     </div>
   );
+}
+
+/** Listbox navigation: the row index ArrowUp/ArrowDown/Home/End move to from row i of n, or -1 for any other key. */
+function listboxMove(key: string, i: number, n: number): number {
+  if (n === 0) return -1;
+  if (key === 'ArrowDown') return Math.min(i + 1, n - 1);
+  if (key === 'ArrowUp') return Math.max(i - 1, 0);
+  if (key === 'Home') return 0;
+  if (key === 'End') return n - 1;
+  return -1;
 }
 
 export function SitesPane({ sel, onSel }: { sel?: JobSite; onSel: (id: string) => void }) {
@@ -106,6 +132,7 @@ export function SitesPane({ sel, onSel }: { sel?: JobSite; onSel: (id: string) =
   const [err, setErr] = useState('');
   const rowEls = useRef(new Map<string, HTMLDivElement>());
   const urlInput = useRef<HTMLInputElement>(null);
+  const errId = useId();
   const remove = (id: string) => {
     // the clicked button unmounts with its row: keep focus in the pane (next row, else previous, else the URL input)
     const list = useJobs.getState().sites;
@@ -116,13 +143,14 @@ export function SitesPane({ sel, onSel }: { sel?: JobSite; onSel: (id: string) =
     const target = (next && rowEls.current.get(next.id)) || urlInput.current;
     target?.focus();
     toast({ tone: 'info', title: `${r.site.domain} removed`, body: `Its ${r.jobs.length} job${r.jobs.length === 1 ? ' was' : 's were'} removed too.`, action: { label: 'Undo', run: () => {
-      if (!restoreSite(r.site, r.index, r.jobs)) toast({ tone: 'info', title: `${r.site.domain} is already listed`, body: 'It was added again since it was removed.' });
+      if (!restoreSite(r.site, r.index, r.jobs, r.steps)) toast({ tone: 'info', title: `${r.site.domain} is already listed`, body: 'It was added again since it was removed.' });
     } } });
   };
   const add = (e: React.FormEvent) => {
     e.preventDefault();
     const r = addSite(url);
-    if (!r.ok) { setErr(r.error); return; }
+    // a rejected address: show the error, linked to the input, and put focus back in the input to fix it
+    if (!r.ok) { setErr(r.error); urlInput.current?.focus(); return; }
     setUrl(''); setErr(''); onSel(r.site.id);
     toast({ tone: 'success', title: `${r.site.domain} added`, body: `${AGENT_BY_ID[r.site.agentId]?.name} started investigating it.` });
   };
@@ -130,10 +158,11 @@ export function SitesPane({ sel, onSel }: { sel?: JobSite; onSel: (id: string) =
     <div className="js-sites-in">
       <div className="js-pane-h"><Globe size={15} className="info" /><b>Job sites</b><HelpTrigger k="jobs.sites" /><span className="spacer" /><span className="dim tnum" style={{ fontSize: 12 }}>{sites.length}</span></div>
       <form className="js-add" onSubmit={add}>
-        <div className="input-wrap grow"><Plus size={14} /><input ref={urlInput} className="input" value={url} onChange={(e) => { setUrl(e.target.value); setErr(''); }} placeholder="Add a site URL…" aria-label="Job site URL" /></div>
+        <div className="input-wrap grow"><Plus size={14} /><input ref={urlInput} className="input" value={url} onChange={(e) => { setUrl(e.target.value); setErr(''); }} placeholder="Add a site URL…" aria-label="Job site URL"
+          aria-invalid={err ? true : undefined} aria-describedby={err ? errId : undefined} /></div>
         <IconButton size="sm" variant="active" icon={Search} label="Add site and start searching" type="submit" disabled={!url.trim()} />
       </form>
-      <AnimatePresence>{err && <motion.div className="field-error" style={{ fontSize: 12 }} initial={{ opacity: 0, height: 0 }} animate={{ opacity: 1, height: 'auto' }} exit={{ opacity: 0, height: 0 }} role="alert">{err}</motion.div>}</AnimatePresence>
+      <AnimatePresence>{err && <motion.div className="field-error" style={{ fontSize: 12 }} initial={{ opacity: 0, height: 0 }} animate={{ opacity: 1, height: 'auto' }} exit={{ opacity: 0, height: 0 }} role="alert" id={errId}>{err}</motion.div>}</AnimatePresence>
       <div className="js-site-list fit-scroll" role="listbox" aria-label="Job sites">
         <AnimatePresence initial={false}>
           {sites.map((s, i) => {
@@ -143,7 +172,9 @@ export function SitesPane({ sel, onSel }: { sel?: JobSite; onSel: (id: string) =
             return (
               <motion.div key={s.id} ref={(el: HTMLDivElement | null) => { if (el) rowEls.current.set(s.id, el); else rowEls.current.delete(s.id); }} layout role="option" aria-selected={on} tabIndex={0} className={cx('js-site', on && 'on', s.state)}
                 initial={{ opacity: 0, x: -10 }} animate={{ opacity: 1, x: 0 }} exit={{ opacity: 0, x: -20 }} transition={{ delay: i * .03 }}
-                onClick={() => onSel(s.id)} onKeyDown={(e) => { if (e.target !== e.currentTarget) return; if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); onSel(s.id); } }}>
+                onClick={() => onSel(s.id)} onKeyDown={(e) => { if (e.target !== e.currentTarget) return; if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); onSel(s.id); return; }
+                  const to = sites[listboxMove(e.key, i, sites.length)];
+                  if (to) { e.preventDefault(); onSel(to.id); rowEls.current.get(to.id)?.focus(); } }}>
                 {on && <motion.span layoutId="js-site-sel" className="js-site-sel" />}
                 <span className="js-fav" style={{ ['--h' as string]: (s.domain.charCodeAt(0) * 37) % 360 }}>{s.name[0]}</span>
                 <div className="grow" style={{ minWidth: 0 }}>
@@ -166,8 +197,9 @@ export function SitesPane({ sel, onSel }: { sel?: JobSite; onSel: (id: string) =
 }
 
 /** A live preview of the site the agent is working on: browser chrome, a job board, a moving cursor and the current step. */
-export function Preview({ site }: { site: JobSite }) {
-  const jobs = useJobs((s) => s.jobs).filter((j) => j.siteId === site.id).slice(0, 6);
+export function Preview({ site, onViewJobs }: { site: JobSite; onViewJobs?: (siteId: string) => void }) {
+  const allMine = useJobs((s) => s.jobs).filter((j) => j.siteId === site.id);
+  const jobs = allMine.slice(0, 6);
   const steps = useJobs((s) => s.steps).filter((x) => x.siteId === site.id).slice(-14).reverse();
   const last = steps[0];
   const [focus, setFocus] = useState(0);
@@ -182,6 +214,7 @@ export function Preview({ site }: { site: JobSite }) {
           <IconButton size="xs" icon={RefreshCw} label="Reload" onClick={() => toast({ tone: 'info', title: `${ag?.name} reloads ${site.domain}` })} />
           <div className="js-url"><Lock size={11} className="good" /><span className="ellipsis">{site.url}</span></div>
           <span className={cx('js-live', site.state)}>{site.state === 'scanning' ? <><i />LIVE</> : site.state.toUpperCase()}</span>
+          {onViewJobs && <button type="button" className="btn ghost sm" data-js-view-jobs onClick={() => onViewJobs(site.id)}><Briefcase size={13} />View {allMine.length} job{allMine.length === 1 ? '' : 's'}</button>}
           <Tip label="Open the real site in a new tab"><a className="icon-btn xs" href={site.url} target="_blank" rel="noopener noreferrer" aria-label="Open site"><ExternalLink size={13} /></a></Tip>
         </div>
         <div className="js-page-mock">
@@ -261,19 +294,40 @@ function AgentsPane({ site }: { site: JobSite }) {
 export function JobsTab() {
   const jobs = useJobs((s) => s.jobs);
   const sites = useJobs((s) => s.sites);
-  const [f, setF] = useState<'all' | JobStatus>('all');
-  const [site, setSite] = useState('all');
-  const [q, setQ] = useState('');
+  // the status filter lives in ?status= (like Investigate's ?site=): it survives a reload and can be shared; an unknown value is All.
+  // 'sent' matches every sent bid (bid, won, lost), the same jobs the "Bids sent" tile counts
+  const [sp, setSp] = useSearchParams();
+  const rawStatus = sp.get('status');
+  const f: JobFilter = rawStatus === 'sent' ? 'sent' : (Object.keys(STATUS) as JobStatus[]).find((s) => s === rawStatus) ?? 'all';
+  const setF = (v: JobFilter) => setSp((p) => { const n = new URLSearchParams(p); if (v === 'all') n.delete('status'); else n.set('status', v); return n; }, { replace: true });
+  // the site filter lives in ?jobsite= (not ?site=, which is Investigate's selection); an unknown or removed site is All sites
+  const rawSite = sp.get('jobsite');
+  const site = (rawSite && sites.some((s) => s.id === rawSite)) ? rawSite : 'all';
+  const setSite = (v: string) => setSp((p) => { const n = new URLSearchParams(p); if (v === 'all') n.delete('jobsite'); else n.set('jobsite', v); return n; }, { replace: true });
+  // one URL update for all three filters, so a later write doesn't undo an earlier one
+  const clearUrlFilters = () => setSp((p) => { const n = new URLSearchParams(p); n.delete('status'); n.delete('jobsite'); n.delete('jobq'); return n; }, { replace: true });
+  // the search text: the input keeps what is typed (so inner/trailing spaces can be typed), the trimmed query lives in ?jobq=
+  const urlQ = (sp.get('jobq') ?? '').trim();
+  const [q, setQ] = useState(urlQ);
+  const changeQ = (v: string) => {
+    setQ(v);
+    const t = v.trim();
+    setSp((p) => { const n = new URLSearchParams(p); if (t) n.set('jobq', t); else n.delete('jobq'); return n; }, { replace: true });
+  };
+  // the URL changed elsewhere (back/forward, a shared link, Clear filters): follow it unless the input already matches
+  useEffect(() => { setQ((cur) => (cur.trim() === urlQ ? cur : urlQ)); }, [urlQ]);
   const [sel, setSel] = useState<string | null>(null);
   // match the query inside one field (title, company or a single skill), never across their joined text;
   // the trimmed query is used, so outer spaces don't hide matches and a spaces-only query filters nothing
   const query = q.trim().toLowerCase();
-  const list = useMemo(() => jobs.filter((j) => (f === 'all' || j.status === f) && (site === 'all' || j.siteId === site) && (!query || [j.title, j.company, ...j.skills].some((t) => t.toLowerCase().includes(query))))
+  const list = useMemo(() => jobs.filter((j) => (f === 'all' || (f === 'sent' ? SENT.includes(j.status) : j.status === f)) && (site === 'all' || j.siteId === site) && (!query || [j.title, j.company, ...j.skills].some((t) => t.toLowerCase().includes(query))))
     .sort((a, b) => (b.bidAt ?? b.foundAt) - (a.bidAt ?? a.foundAt)), [jobs, f, site, query]);
   const cur = list.find((j) => j.id === sel) ?? list[0];
-  // counts follow the chosen site, so each button's count matches the rows it would show
-  const siteJobs = useMemo(() => site === 'all' ? jobs : jobs.filter((j) => j.siteId === site), [jobs, site]);
+  // counts follow the chosen site and the search text, so each button's count matches the rows it would show
+  const siteJobs = useMemo(() => jobs.filter((j) => (site === 'all' || j.siteId === site) && (!query || [j.title, j.company, ...j.skills].some((t) => t.toLowerCase().includes(query)))), [jobs, site, query]);
   const count = (s: JobStatus) => siteJobs.filter((j) => j.status === s).length;
+  // the chosen site, when it is the only active filter and has no jobs at all (e.g. a newly added site)
+  const emptySite = site !== 'all' && f === 'all' && !query && !jobs.some((j) => j.siteId === site) ? sites.find((s) => s.id === site) : undefined;
   const rowEls = useRef(new Map<string, HTMLDivElement>());
   const listEl = useRef<HTMLDivElement>(null);
   const skip = (j: Job) => {
@@ -297,15 +351,17 @@ export function JobsTab() {
     <div className="js-jobs">
       <div className="js-jobs-l">
         <div className="row wrap" style={{ gap: 8, marginBottom: 10 }}>
-          <Segmented ariaLabel="Bid status" size="sm" value={f} onChange={setF} options={[{ key: 'all', label: `All ${siteJobs.length}` }, ...(['bid', 'won', 'lost', 'drafting', 'found', 'skipped'] as JobStatus[]).map((s) => ({ key: s, label: `${STATUS[s].label} ${count(s)}` }))]} />
+          <Segmented ariaLabel="Bid status" size="sm" value={f} onChange={setF} options={[{ key: 'all', label: `All ${siteJobs.length}` }, { key: 'sent', label: `Sent ${siteJobs.filter((j) => SENT.includes(j.status)).length}`, title: 'Every sent bid: Bid sent, Won and Not selected' }, ...(['bid', 'won', 'lost', 'drafting', 'found', 'skipped'] as JobStatus[]).map((s) => ({ key: s, label: `${STATUS[s].label} ${count(s)}` }))]} />
           <select className="select" style={{ width: 150 }} value={site} onChange={(e) => setSite(e.target.value)} aria-label="Filter by site"><option value="all">All sites</option>{sites.map((s) => <option key={s.id} value={s.id}>{s.domain}</option>)}</select>
-          <div className="input-wrap" style={{ width: 200 }}><Search size={14} /><input className="input" placeholder="Search jobs…" value={q} onChange={(e) => setQ(e.target.value)} aria-label="Search jobs" /></div>
+          <div className="input-wrap" style={{ width: 200 }}><Search size={14} /><input className="input" placeholder="Search jobs…" value={q} onChange={(e) => changeQ(e.target.value)} aria-label="Search jobs" /></div>
         </div>
         <div ref={listEl} tabIndex={-1} className="js-job-rows" role="listbox" aria-label="Researched jobs">
           <AnimatePresence initial={false}>
             {list.map((j, i) => { const S = STATUS[j.status]; const s = sites.find((x) => x.id === j.siteId); return (
               <motion.div key={j.id} ref={(el: HTMLDivElement | null) => { if (el) rowEls.current.set(j.id, el); else rowEls.current.delete(j.id); }} layout role="option" aria-selected={cur?.id === j.id} tabIndex={0} className={cx('js-job-row', cur?.id === j.id && 'on')}
-                onClick={() => setSel(j.id)} onKeyDown={(e) => { if (e.target !== e.currentTarget) return; if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); setSel(j.id); } }}
+                onClick={() => setSel(j.id)} onKeyDown={(e) => { if (e.target !== e.currentTarget) return; if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); setSel(j.id); return; }
+                  const to = list[listboxMove(e.key, i, list.length)];
+                  if (to) { e.preventDefault(); setSel(to.id); rowEls.current.get(to.id)?.focus(); } }}
                 initial={{ opacity: 0, y: 6 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0 }} transition={{ delay: Math.min(i, 12) * .02 }}>
                 <span className="js-status" style={{ ['--h' as string]: S.hue }}><S.icon size={14} /></span>
                 <div className="grow" style={{ minWidth: 0 }}><b className="ellipsis">{j.title}</b><div className="dim ellipsis" style={{ fontSize: 11.5 }}>{j.company} · {s?.domain} · {j.rate}</div></div>
@@ -314,8 +370,11 @@ export function JobsTab() {
               </motion.div>
             ); })}
           </AnimatePresence>
-          {list.length === 0 && (jobs.length > 0
-            ? <EmptyState icon={Search} title="No matching jobs" action={<button className="btn" onClick={() => { setF('all'); setSite('all'); setQ(''); }}>Clear filters</button>} />
+          {/* only the site filter is on and that site has no jobs at all: say so, rather than "No matching jobs" */}
+          {list.length === 0 && (emptySite
+            ? <EmptyState icon={Briefcase} title={`No jobs on ${emptySite.domain} yet`} body="Its agent adds jobs here as it investigates the site." action={<button className="btn" onClick={() => setSite('all')}>Show all sites</button>} />
+            : jobs.length > 0
+            ? <EmptyState icon={Search} title="No matching jobs" action={<button className="btn" onClick={() => { clearUrlFilters(); setQ(''); }}>Clear filters</button>} />
             : <EmptyState icon={Briefcase} title="No jobs here yet" body="Agents add jobs as they investigate your sites." />)}
         </div>
       </div>

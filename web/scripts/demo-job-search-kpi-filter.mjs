@@ -1,0 +1,120 @@
+// Job Search (web/src/pages/plugins/JobSearch.tsx): the KPI tiles open the Jobs tab filtered to their status, and the
+// Jobs status filter lives in the ?status= search param (like Investigate's ?site=).
+// The Job Search page has no route in the app (/plugins/job-search redirects), so this script mounts the real page
+// (default export, from the Vite dev server, with the app's own React, router and stores) inside the signed-in page,
+// in a MemoryRouter, the way demo-job-search-skipped-filter.mjs mounts JobsTab. A small probe records the router URL.
+// 1. Start on the Profile tab, click the "Won" tile: the Jobs tab shows, the Won segment is pressed, the URL has
+//    status=won, every row is Won and the row count equals the tile's number.
+// 2. Reload the browser page and mount again at the recorded URL: the Won filter is still pressed, only Won rows.
+// 3. Mount at ?tab=jobs&status=bogus: All is pressed and every job is listed.
+// 4. "Jobs researched" opens All; "Bids sent" opens Bid sent.
+// Only Luca signs in (through _session.mjs).
+// Run: ./scripts/api-e2e.sh demo-job-search-kpi-filter.mjs  (the base URL comes from _base.mjs)
+import { chromium } from 'playwright';
+import { signIn, settle } from './_session.mjs';
+import { resolveBase } from './_base.mjs';
+const base = resolveBase();
+const b = await chromium.launch();
+let bad = 0;
+const check = (name, ok, extra = '') => { if (!ok) bad++; console.log(`${ok ? 'PASS' : 'FAIL'} ${name}${extra ? ' — ' + extra : ''}`); };
+const until = async (f, ms = 10000, step = 100) => { const t0 = Date.now(); for (;;) { try { if (await f()) return true; } catch { /* retry */ } if (Date.now() - t0 > ms) return false; await new Promise((r) => setTimeout(r, step)); } };
+const esc = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+const errors = [];
+const ctx = await b.newContext({ viewport: { width: 1600, height: 940 } });
+await ctx.addInitScript(() => { try { localStorage.setItem('axion.testhook', '1'); localStorage.setItem('axion.settings.v1', JSON.stringify({ state: { themeMode: 'dark', motion: 'reduced' }, version: 0 })); } catch { /* ignore */ } });
+await signIn(ctx, 'Luca');
+const p = await ctx.newPage();
+p.on('pageerror', (e) => errors.push(e.message));
+
+let urls = null;
+const open = async () => {
+  await p.goto(base + '/overview', { waitUntil: 'domcontentloaded' });
+  await settle(p);
+  const src = async (path) => (await (await p.request.get(base + path)).text());
+  const texts = (await src('/src/main.tsx')) + '\n' + (await src('/src/pages/plugins/JobSearch.tsx'));
+  const dep = (file) => new RegExp(`"([^"]*/deps/${esc(file)}(?:\\?[^"]*)?)"`).exec(texts)?.[1] ?? null;
+  urls = { react: dep('react.js'), dom: dep('react-dom_client.js'), router: dep('react-router-dom.js') };
+};
+/** mount the real Job Search page at `entry` (path + search) in a MemoryRouter; the probe keeps the router URL in window.__jsKpiLoc */
+const mount = (entry) => p.evaluate(async ({ urls, entry }) => {
+  const pick = (m, k) => m[k] ?? m.default?.[k];
+  const R = await import(urls.react), D = await import(urls.dom), RR = await import(urls.router);
+  const mod = await import('/src/pages/plugins/JobSearch.tsx');
+  const { TipProvider } = await import('/src/components/ui/Tip.tsx');
+  const Page = mod.default;
+  if (!Page) return 'JobSearchPage is not the default export';
+  const h = pick(R, 'createElement');
+  const useLocation = pick(RR, 'useLocation');
+  const Probe = () => { const l = useLocation(); window.__jsKpiLoc = l.pathname + l.search; return null; };
+  if (window.__jsKpiRoot) { window.__jsKpiRoot.unmount(); document.getElementById('jsk-harness')?.remove(); }
+  const host = document.createElement('div');
+  host.id = 'jsk-harness';
+  host.style.cssText = 'position:fixed;inset:20px;z-index:99999;display:flex;flex-direction:column;background:#111;overflow:auto';
+  document.body.appendChild(host);
+  const root = pick(D, 'createRoot')(host);
+  window.__jsKpiRoot = root;
+  root.render(h(TipProvider, null, h(pick(RR, 'MemoryRouter'), { initialEntries: [entry] },
+    h(Probe), h('div', { id: 'jsk-page', style: { flex: 1, display: 'flex', flexDirection: 'column' } }, h(Page)))));
+  return 'ok';
+}, { urls, entry }).catch((e) => String(e));
+
+const root = p.locator('#jsk-page');
+const group = root.getByRole('radiogroup', { name: 'Bid status' });
+const seg = (re) => group.getByRole('radio', { name: re });
+const rows = root.locator('[role=listbox][aria-label="Researched jobs"] .js-job-row');
+const tile = (label) => root.getByRole('button', { name: new RegExp(`^${esc(label)}: \\d+$`) });
+const tileNum = async (label) => Number(/(\d+)$/.exec((await tile(label).getAttribute('aria-label')) ?? '')?.[1] ?? NaN);
+const segNum = async (re) => Number(/(\d+)$/.exec((await seg(re).innerText()).trim())?.[1] ?? NaN);
+const chips = () => rows.evaluateAll((els) => els.map((e) => e.querySelector(':scope > .chip')?.textContent?.trim() ?? ''));
+const loc = () => p.evaluate(() => window.__jsKpiLoc ?? '');
+const statusOf = (u) => new URLSearchParams(u.split('?')[1] ?? '').get('status');
+const tabOf = (u) => new URLSearchParams(u.split('?')[1] ?? '').get('tab');
+const onlyWon = async () => { const c = await chips(); return c.length > 0 && c.every((x) => x === 'Won') && c.length === await tileNum('Won'); };
+
+try {
+  await open();
+  check('the app\'s React, react-dom and router modules are found', !!urls.react && !!urls.dom && !!urls.router, JSON.stringify(urls));
+
+  // 1. click the Won tile from the Profile tab
+  let m = await mount('/job-search?tab=profile');
+  check('the real Job Search page is mounted', m === 'ok', m);
+  check('the Won tile shows', await until(async () => (await tile('Won').count()) === 1, 8000));
+  const wonN = await tileNum('Won');
+  check('the seed has Won jobs', wonN > 0, `Won tile ${wonN}`);
+  check('the Bid status filter is not shown on the Profile tab', (await group.count()) === 0);
+  await tile('Won').click();
+  check('the Jobs tab opens', await until(async () => (await group.count()) === 1, 8000));
+  check('the Won segment is pressed', await until(async () => (await seg(/^Won \d+$/).getAttribute('aria-checked')) === 'true', 8000));
+  check('the URL has tab=jobs and status=won', await until(async () => { const u = await loc(); return tabOf(u) === 'jobs' && statusOf(u) === 'won'; }, 8000), await loc());
+  check('only Won rows show and their count matches the tile', await until(onlyWon, 8000), `${JSON.stringify(await chips())} tile ${await tileNum('Won')}`);
+  check('the Won segment count matches the tile', await until(async () => (await segNum(/^Won \d+$/)) === await tileNum('Won'), 8000));
+  const saved = await loc();
+
+  // 2. reload: the filter comes back from the URL
+  await open();
+  m = await mount(saved);
+  check('the page mounts again after a reload', m === 'ok', m);
+  check('after a reload the Won segment is still pressed', await until(async () => (await seg(/^Won \d+$/).getAttribute('aria-checked')) === 'true', 8000));
+  check('after a reload only Won rows show and the count matches the tile', await until(onlyWon, 8000), `${JSON.stringify(await chips())} tile ${await tileNum('Won')}`);
+
+  // 3. an unknown status falls back to All
+  m = await mount('/job-search?tab=jobs&status=bogus');
+  check('the page mounts at status=bogus', m === 'ok', m);
+  check('?status=bogus shows All pressed', await until(async () => (await seg(/^All \d+$/).getAttribute('aria-checked')) === 'true', 8000));
+  check('no other segment is pressed', await until(async () => (await group.locator('[role=radio][aria-checked=true]').count()) === 1, 8000));
+  check('?status=bogus lists every job', await until(async () => (await rows.count()) === await segNum(/^All \d+$/) && (await rows.count()) > 0, 8000), `${await rows.count()} rows`);
+
+  // 4. the other tiles
+  await seg(/^Won \d+$/).click();
+  check('picking a segment writes ?status=', await until(async () => statusOf(await loc()) === 'won', 8000), await loc());
+  await tile('Jobs researched').click();
+  check('Jobs researched opens All', await until(async () => (await seg(/^All \d+$/).getAttribute('aria-checked')) === 'true' && statusOf(await loc()) === null, 8000), await loc());
+  await tile('Bids sent').click();
+  check('Bids sent opens Bid sent', await until(async () => (await seg(/^Bid sent \d+$/).getAttribute('aria-checked')) === 'true' && statusOf(await loc()) === 'bid', 8000), await loc());
+  check('Bid sent rows all have the Bid sent chip', await until(async () => (await chips()).every((c) => c === 'Bid sent'), 8000), JSON.stringify(await chips()));
+
+  check('no page errors', errors.length === 0, errors.join(' | ').slice(0, 200));
+} catch (e) { check('script ran to the end', false, String(e.stack ?? e).split('\n').slice(0, 3).join(' | ')); }
+await b.close();
+console.log(bad ? `FAILED: ${bad}` : 'all checks passed');
+process.exit(bad ? 1 : 0);

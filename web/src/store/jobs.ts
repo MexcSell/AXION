@@ -87,10 +87,10 @@ interface JobsState {
   profile: JobProfile;
   steps: InvestigationStep[];
   addSite: (url: string) => { ok: true; site: JobSite } | { ok: false; error: string };
-  /** removes a site and its jobs; returns them and the site's old index so they can be restored (Undo), or null if it was not there */
-  removeSite: (id: string) => { site: JobSite; index: number; jobs: Job[] } | null;
-  /** puts a removed site back at its old index with its jobs; no-op (returns false) if that site or domain is already listed */
-  restoreSite: (site: JobSite, index: number, jobs: Job[]) => boolean;
+  /** removes a site, its jobs and its investigation steps; returns them and the site's old index so they can be restored (Undo), or null if it was not there */
+  removeSite: (id: string) => { site: JobSite; index: number; jobs: Job[]; steps: InvestigationStep[] } | null;
+  /** puts a removed site back at its old index with its jobs and steps (steps merged in time order); no-op (returns false) if that site or domain is already listed */
+  restoreSite: (site: JobSite, index: number, jobs: Job[], steps?: InvestigationStep[]) => boolean;
   setSiteState: (id: string, state: SiteState) => void;
   setProfile: (p: Partial<JobProfile>) => void;
   addDocs: (docs: ProfileDoc[]) => void;
@@ -136,10 +136,12 @@ export const useJobs = create<JobsState>()(persist((set, get) => ({
     if (index < 0) return null;
     const site = get().sites[index];
     const jobs = get().jobs.filter((j) => j.siteId === id);
-    set((s) => ({ sites: s.sites.filter((x) => x.id !== id), jobs: s.jobs.filter((j) => j.siteId !== id) }));
-    return { site, index, jobs };
+    // a re-added domain gets the same id: drop the steps too, so they don't show up under the new site
+    const steps = get().steps.filter((x) => x.siteId === id);
+    set((s) => ({ sites: s.sites.filter((x) => x.id !== id), jobs: s.jobs.filter((j) => j.siteId !== id), steps: s.steps.filter((x) => x.siteId !== id) }));
+    return { site, index, jobs, steps };
   },
-  restoreSite: (site, index, jobs) => {
+  restoreSite: (site, index, jobs, steps = []) => {
     let restored = false;
     set((s) => {
       // the same site may have been added again since it was removed: don't list it twice
@@ -148,7 +150,12 @@ export const useJobs = create<JobsState>()(persist((set, get) => ({
       sites.splice(Math.max(0, Math.min(index, sites.length)), 0, site);
       const have = new Set(s.jobs.map((j) => j.id));
       restored = true;
-      return { sites, jobs: [...s.jobs, ...jobs.filter((j) => j.siteId === site.id && !have.has(j.id))] };
+      const key = (x: InvestigationStep) => `${x.siteId}|${x.at}|${x.kind}|${x.text}`;
+      const haveSteps = new Set(s.steps.map(key));
+      const back = steps.filter((x) => x.siteId === site.id && !haveSteps.has(key(x)));
+      // stable sort: steps with the same time keep their order
+      const merged = back.length ? [...s.steps, ...back].map((x, i) => ({ x, i })).sort((a, b) => a.x.at - b.x.at || a.i - b.i).map((e) => e.x).slice(-120) : s.steps;
+      return { sites, jobs: [...s.jobs, ...jobs.filter((j) => j.siteId === site.id && !have.has(j.id))], steps: merged };
     });
     return restored;
   },
@@ -174,7 +181,14 @@ export const useJobs = create<JobsState>()(persist((set, get) => ({
     });
     return restored;
   },
-  setJobStatus: (id, status) => set((s) => ({ jobs: s.jobs.map((j) => (j.id === id ? { ...j, status, ...(status === 'bid' ? { bidAt: Date.now(), tailored: j.tailored ?? tailor(j, s.profile) } : {}), ...(status === 'won' || status === 'lost' ? { decidedAt: Date.now() } : {}) } : j)) })),
+  setJobStatus: (id, status) => set((s) => {
+    const jobs = s.jobs.map((j) => (j.id === id ? { ...j, status, ...(status === 'bid' ? { bidAt: Date.now(), tailored: j.tailored ?? tailor(j, s.profile) } : {}), ...(status === 'won' || status === 'lost' ? { decidedAt: Date.now() } : {}) } : j));
+    // a manual Bid now is logged in the site's investigation process, like an agent's own bid
+    const was = s.jobs.find((j) => j.id === id);
+    if (status !== 'bid' || !was || was.status === 'bid') return { jobs };
+    const step: InvestigationStep = { at: Date.now(), siteId: was.siteId, kind: 'bid', text: `You sent a bid for “${was.title}” with the profile tailored to it` };
+    return { jobs, steps: [...s.steps, step].slice(-120) };
+  }),
   tick: (siteId) => {
     const st = get();
     const site = st.sites.find((x) => x.id === siteId);
