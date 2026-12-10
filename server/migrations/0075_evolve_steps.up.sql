@@ -181,3 +181,13 @@ end $$;
 create trigger evolve_step_stamp_guard before insert on evolve_bench_runs for each row when (new.step_number is not null) execute function evolve_step_stamp_guard();
 create trigger evolve_step_stamp_update_guard before update on evolve_bench_runs for each row when (new.step_number is not null or old.step_number is not null)
   execute function evolve_step_stamp_guard();
+
+-- A stamped run is never deleted: with every stamped run of a step gone, a new rules version would be allowed again, so "after the first
+-- stamped run the rules are final" holds against DELETE too. Fires only for a stamped row: an unstamped delete (the e2e fixture's tenant-wide
+-- delete, 0073's down) runs exactly as before.
+create function evolve_step_stamp_delete_guard() returns trigger language plpgsql as $$
+begin
+  raise exception 'evolve_bench_runs: a stamped run is never deleted, so its step''s rules stay final';
+end $$;
+create trigger evolve_step_stamp_delete_guard before delete on evolve_bench_runs for each row when (old.step_number is not null)
+  execute function evolve_step_stamp_delete_guard();

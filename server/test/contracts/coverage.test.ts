@@ -35,7 +35,8 @@ import { saveTrajectory } from '../../src/trajectory/recorder.ts';
 import { TRAJECTORIES } from '../phaseA/trajectory-fixtures.ts';
 import { runFixture } from '../phaseA/trajectory-executor.ts';
 import { upsertChanges, writeRunnerStatus, recordRevert, seedStrategy, insertCandidate, decideStrategy, startBenchRun, recordBenchResult, endBenchRun, setPopulationMember, raiseMargin, recordSelection } from '../../src/evolve-loop/store.ts';
-import { appendStepEvent } from '../../src/evolve-loop/steps.ts';
+import { appendStepEvent, freezeRules } from '../../src/evolve-loop/steps.ts';
+import type { StepRules } from '../../../shared/contracts/src/evolve-steps.ts';
 const ST = { baseline: 'No change: keep the current chart as it is.', expectedCost: 'No added cost is expected in this test.' }; // c64: every proposal states a baseline and its expected cost
 
 /**
@@ -717,7 +718,8 @@ describe('API coverage run', () => {
       await call(admin, 'PUT', '/evolve/settings', '/evolve/settings', { body: { selfImproveEnabled: true, benchCyclesPerDay: 20, benchWeeklyMinutes: 0 } });
       await call(admin, 'POST', '/evolve/pause', '/evolve/pause', { body: { paused: false } });
       await call(admin, 'GET', '/evolve/settings', '/evolve/settings');
-      // step 15: a step (draft, a request refused by the runner, an F5 and a note event, the published design, the freeze, a second request)
+      // step 15: a step (draft, a request refused by the runner, an F5 and a note event, the published design, the runner's freeze with pins,
+      // the owner's amendment request through the freeze route (ruling R6), a second request)
       const stepRules = { schema: 1, pool: { reserveFile: 'reserve.json', reserveVersion: 4, benchBase: 'd'.repeat(40), excludeSet: { file: 'tasks.json', version: 5, splits: ['train', 'holdout'] },
         poolSha256: 'e'.repeat(64), poolCount: 26 }, screening: { maxResults: 9, earlyStopSame: 6, countEarlierScreen: true, batchBResults: 6, capMin: 600, dailyCapMin: 240 },
         select: { pickLow: 0.2, pickHigh: 0.85, trainSize: 16, powerBound: 0.5 }, calibration: { trainRuns: 16 }, reviews: { perDay: 3 } };
@@ -732,7 +734,8 @@ describe('API coverage run', () => {
       });
       await call(admin, 'PUT', '/evolve/steps/:n', '/evolve/steps/901', { body: draft });
       await t.pool.query(`update evolve_steps set design_state = 'published' where tenant_id = 't-1' and number = 901`); // the runner's scrub
-      await call(admin, 'POST', '/evolve/steps/:n/freeze', '/evolve/steps/901/freeze', { body: { rules: stepRules } });
+      await tx(t.app.db, (c) => freezeRules(c, 't-1', 901, stepRules as StepRules, A.adminId, { 'evolve/runner/screen.ts': '1'.repeat(40) }, 'runner'));
+      await call(admin, 'POST', '/evolve/steps/:n/freeze', '/evolve/steps/901/freeze', { body: { rules: { ...stepRules, pool: { ...stepRules.pool, poolCount: 25 } } } });
       await call(admin, 'POST', '/evolve/steps/:n/requests', '/evolve/steps/901/requests', { body: { fn: 'F3', base: 'd'.repeat(40), n: 16 } });
       await call(admin, 'GET', '/evolve/steps', '/evolve/steps');
       await call(admin, 'GET', '/evolve/steps/:n', '/evolve/steps/901');

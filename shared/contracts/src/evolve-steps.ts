@@ -24,8 +24,14 @@ export const STEP_ACTORS = ['runner', 'owner', 'controller'] as const;
 export type StepActor = (typeof STEP_ACTORS)[number];
 export const STEP_REQUEST_STATES = ['pending', 'claimed', 'done', 'refused'] as const;
 export type StepRequestState = (typeof STEP_REQUEST_STATES)[number];
-/** The functions the site may request (S15-R1): F1 is the controller's CLI path, F2's build is CLI only in step 15 (S15-R4). */
-export const STEP_REQUEST_FNS = ['F3', 'F4', 'F5', 'F6'] as const;
+/**
+ * The functions a request may name (S15-R1). F1 is filed only by the owner's freeze (POST /evolve/steps/:n/freeze, ruling R6): the site cannot
+ * compute the code pins, so the runner claims the request, resolves the pool and the pins, and freezes through the CLI. F2's build is CLI
+ * only in step 15 (S15-R4). POST /evolve/steps/:n/requests takes F3..F6 only.
+ */
+export const STEP_REQUEST_FNS = ['F1', 'F3', 'F4', 'F5', 'F6'] as const;
+/** What a non-author sees of a draft that waits for the scrub (S15-R3): this title, an empty goal and no design. */
+export const STEP_PENDING_TITLE = 'Waiting for the scrub';
 /** The four go-live checks of F5 (S15-R7), in display order; F5 stores them in its event summary as booleans `check_<name>`. */
 export const STEP_GOLIVE_CHECKS = ['runner', 'merged', 'outcome', 'sessions'] as const;
 
@@ -59,6 +65,7 @@ export const STEP_RULE_RANGES = {
 const OTHER_RANGES = { reserveVersion: [1, 1000], excludeVersion: [1, 1000], poolCount: [1, 10_000] } as const;
 
 export type StepRequestParams =
+  | { fn: 'F1'; rules: StepRules }
   | { fn: 'F3'; base: string; n: number }
   | { fn: 'F4'; from?: string; to?: string; model: boolean }
   | { fn: 'F5' } | { fn: 'F6' };
@@ -82,6 +89,8 @@ export interface StepDto {
 export const STEP_RULES_INVALID = 'The step rules are not valid.';
 export const STEP_REQUEST_INVALID = 'The step request is not valid.';
 export const STEP_SUMMARY_INVALID = 'The step event summary is not valid.';
+/** A freeze without code pins, or with a pin that is not a path and a 40-hex git blob sha (S15-R2, ruling R6). */
+export const STEP_PINS_INVALID = 'A freeze needs the code pins: each a path and its git blob sha.';
 /** A refused input. `message` is one of the fixed texts above; `field` is a path of this file's schema (never a key or value of the input). */
 export class StepInputError extends Error {
   readonly field: string;
@@ -164,14 +173,21 @@ export function canonicalJson(x: unknown): string {
 }
 
 /**
- * The allow-list of site requests (S15-R1): a function name plus typed parameters with ranges, nothing else. Shas are 40 lowercase hex; F3's n
- * lies within STEP_RULE_RANGES.trainRuns; F4's range is both shas or neither. Throws a StepInputError (STEP_REQUEST_INVALID) otherwise.
+ * The allow-list of requests (S15-R1): a function name plus typed parameters with ranges, nothing else. F1's rules pass parseStepRules; shas
+ * are 40 lowercase hex; F3's n lies within STEP_RULE_RANGES.trainRuns; F4's range is both shas or neither. Throws a StepInputError
+ * (STEP_REQUEST_INVALID) otherwise.
  */
 export function parseStepRequest(x: unknown): StepRequestParams {
   const M = STEP_REQUEST_INVALID;
   const bad = (field: string): never => { throw new StepInputError(M, field); };
   if (!isObj(x)) return bad('request');
   switch (x.fn) {
+    case 'F1': {
+      const o = exact(x, ['fn', 'rules'], M, 'request');
+      let rules: StepRules;
+      try { rules = parseStepRules(o.rules); } catch { return bad('rules'); }
+      return { fn: 'F1', rules };
+    }
     case 'F3': {
       const o = exact(x, ['fn', 'base', 'n'], M, 'request');
       if (!isHex(o.base, 40)) bad('base');
@@ -212,6 +228,24 @@ export function parseStepSummary(x: unknown): StepSummary {
     else if (typeof v === 'string' && v.length <= L.string) out[k] = v;
     else if (Array.isArray(v) && v.length <= L.array && v.every((n) => typeof n === 'number' && Number.isFinite(n))) out[k] = [...(v as number[])];
     else throw new StepInputError(M, 'summary');
+  }
+  return out;
+}
+
+const PIN_PATH = /^[A-Za-z0-9_.@+-]+(\/[A-Za-z0-9_.@+-]+)*$/;
+/**
+ * Code pins (S15-R2): a non-empty map of at most 50 repo-relative paths (no `.` or `..` segment) to 40-hex git blob shas. Returns a copy;
+ * throws a StepInputError (STEP_PINS_INVALID) otherwise. An empty map is refused: a version is immutable, so it could never get pins later.
+ */
+export function parseCodePins(x: unknown): Record<string, string> {
+  const bad = (): never => { throw new StepInputError(STEP_PINS_INVALID, 'codePins'); };
+  if (!isObj(x)) return bad();
+  const entries = Object.entries(x);
+  if (entries.length < 1 || entries.length > 50) bad();
+  const out: Record<string, string> = {};
+  for (const [k, v] of entries) {
+    if (k.length > 200 || !PIN_PATH.test(k) || k.split('/').some((seg) => seg === '.' || seg === '..') || !isHex(v, 40)) bad();
+    out[k] = v as string;
   }
   return out;
 }

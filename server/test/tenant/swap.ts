@@ -92,14 +92,19 @@ export const NOID_CASES: Record<string, SwapCase> = {
   'POST /me/password': asBrowser('POST', '/me/password', { current: 'pass1234', next: 'pass12345' }, throwawayMember),
 };
 /** Write routes with an id that c79's WRITE_CASES does not cover (its WRITE_EXCEPTIONS), built here for the caller's own tenant. */
+/** evolution step 15: valid synthetic step rules (made-up hex), so the freeze case passes the body checks and reaches the step lookup */
+const SWAP_STEP_RULES = { schema: 1, pool: { reserveFile: 'reserve.json', reserveVersion: 4, benchBase: 'd'.repeat(40), excludeSet: { file: 'tasks.json', version: 5, splits: ['train', 'holdout'] },
+  poolSha256: 'e'.repeat(64), poolCount: 26 }, screening: { maxResults: 9, earlyStopSame: 6, countEarlierScreen: true, batchBResults: 6, capMin: 600, dailyCapMin: 240 },
+  select: { pickLow: 0.2, pickHigh: 0.85, trainSize: 16, powerBound: 0.5 }, calibration: { trainRuns: 16 }, reviews: { perDay: 3 } };
 export const SWAP_ID_EXTRA: Record<string, SwapCase> = {
   // evolution step 4: the caller's own tenant's version 1 (the fixture has no strategy, so 404 either way); a forged tenant field changes nothing
   'POST /evolve/strategies/:version/activate': jsonCase('POST', () => ({ url: '/evolve/strategies/1/activate', body: {} })),
-  // evolution step 15: per-tenant step numbers. The draft (step 1) is the caller's own and answers the same on every run; the freeze body is
-  // refused (400) before any step is read; the request names step 2, which no case creates (404 on every run, so repeated runs never fill the
-  // open-request cap). A forged tenant field changes nothing
+  // evolution step 15: per-tenant step numbers. The draft (step 1) is the caller's own and answers the same on every run. The freeze sends valid
+  // synthetic rules to step 3 and the request names step 2; no case creates either, so both answer 404 on every run (or 403 when the viewer is
+  // not its tenant's owner) and never fill the open-request cap; a forged body field is refused (400), which MR2 skips. A forged tenant field
+  // changes nothing
   'PUT /evolve/steps/:n': jsonCase('PUT', () => ({ url: '/evolve/steps/1', body: { title: 'Swap step', goal: 'The tenant swap relation.', designMd: '# Swap step' } })),
-  'POST /evolve/steps/:n/freeze': jsonCase('POST', () => ({ url: '/evolve/steps/1/freeze', body: { rules: {} } })),
+  'POST /evolve/steps/:n/freeze': jsonCase('POST', () => ({ url: '/evolve/steps/3/freeze', body: { rules: SWAP_STEP_RULES } })),
   'POST /evolve/steps/:n/requests': jsonCase('POST', () => ({ url: '/evolve/steps/2/requests', body: { fn: 'F5' } })),
   'POST /organization/revisions/:seq/rollback-proposal': jsonCase('POST', (t) => ({ url: `/organization/revisions/${t.ids.revision}/rollback-proposal`, body: { why: 'swap' }, headers: idem() })),
 };

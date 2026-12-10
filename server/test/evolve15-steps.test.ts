@@ -11,7 +11,8 @@ import { discoverAppendOnly, checkAppendOnlyGuards } from './append-only-guards.
 import { seedStrategy, startBenchRun, endBenchRun } from '../src/evolve-loop/store.ts';
 import { readStep, freezeRules, appendStepEvent, rulesSha256, firstAdmin } from '../src/evolve-loop/steps.ts';
 import {
-  parseStepRules, parseStepRequest, parseStepSummary, canonicalJson, StepInputError, STEP_RULE_RANGES, STEP_RULES_INVALID, STEP_REQUEST_INVALID, type StepRules,
+  parseStepRules, parseStepRequest, parseStepSummary, parseCodePins, canonicalJson, StepInputError, STEP_RULE_RANGES, STEP_RULES_INVALID, STEP_REQUEST_INVALID,
+  STEP_PINS_INVALID, STEP_PENDING_TITLE, type StepRules,
 } from '../../shared/contracts/src/evolve-steps.ts';
 
 // Evolution step 15, task 1 (S15-R1, R2, R3; M2): the step contract, migration 0075 and its DB rules, the store and the admin routes /evolve/steps.
@@ -35,6 +36,8 @@ const RULES: StepRules = {
 /** A second, different version (an amendment before data). */
 const RULES2: StepRules = { ...clone(RULES), pool: { ...clone(RULES.pool), poolCount: 25 } };
 const RULES3: StepRules = { ...clone(RULES), screening: { ...clone(RULES.screening), dailyCapMin: 200 } };
+/** Synthetic code pins (S15-R2): repo paths to made-up blob shas. */
+const PINS = { 'evolve/runner/screen.ts': '1'.repeat(40), 'evolve/runner/steps/rules.ts': '2'.repeat(40) };
 /** Where each ranged rule lives in StepRules. */
 const RANGE_AT: Record<keyof typeof STEP_RULE_RANGES, 'screening' | 'select' | 'calibration' | 'reviews'> = {
   maxResults: 'screening', earlyStopSame: 'screening', batchBResults: 'screening', capMin: 'screening', dailyCapMin: 'screening',
@@ -111,9 +114,11 @@ describe('the step contract (pure)', () => {
     expect(parseStepRequest({ fn: 'F4', model: true })).toEqual({ fn: 'F4', model: true });
     expect(parseStepRequest({ fn: 'F4', from: BASE, to: 'd'.repeat(40), model: false })).toEqual({ fn: 'F4', from: BASE, to: 'd'.repeat(40), model: false });
     expect(parseStepRequest({ fn: 'F5' })).toEqual({ fn: 'F5' });
+    expect(parseStepRequest({ fn: 'F1', rules: clone(RULES) })).toEqual({ fn: 'F1', rules: RULES });
     expect(parseStepRequest({ fn: 'F6' })).toEqual({ fn: 'F6' });
     const bad: [string, unknown][] = [
-      ['unknown fn', { fn: 'F9' }], ['F1 (CLI only)', { fn: 'F1' }], ['F2 (CLI only)', { fn: 'F2' }], ['no fn', {}],
+      ['unknown fn', { fn: 'F9' }], ['F1 without rules', { fn: 'F1' }], ['F1 with bad rules', { fn: 'F1', rules: { ...clone(RULES), extra: 1 } }],
+      ['F1 with an extra key', { fn: 'F1', rules: RULES, by: 'u-1' }], ['F1 with uppercase hex', { fn: 'F1', rules: withField('pool', 'benchBase', 'A'.repeat(40)) }], ['F2 (CLI only)', { fn: 'F2' }], ['no fn', {}],
       ['n as a string', { fn: 'F3', base: BASE, n: '16' }], ['n below the range', { fn: 'F3', base: BASE, n: STEP_RULE_RANGES.trainRuns[0] - 1 }],
       ['n above the range', { fn: 'F3', base: BASE, n: STEP_RULE_RANGES.trainRuns[1] + 1 }], ['negative n', { fn: 'F3', base: BASE, n: -1 }],
       ['a sha with ;', { fn: 'F3', base: 'a'.repeat(39) + ';', n: 16 }], ['a path', { fn: 'F3', base: '../../etc/passwd', n: 16 }],
@@ -124,6 +129,13 @@ describe('the step contract (pure)', () => {
       ['an array', [{ fn: 'F5' }]], ['a string', 'F5'], ['null', null],
     ];
     for (const [name, x] of bad) expect(refusal(() => parseStepRequest(x)), name).toBe(STEP_REQUEST_INVALID);
+  });
+
+  it('parseCodePins needs a non-empty map of repo paths to 40-hex blob shas (an empty map is refused)', () => {
+    expect(parseCodePins({ ...PINS })).toEqual(PINS);
+    for (const x of [{}, null, [], { 'evolve/runner/screen.ts': 'A'.repeat(40) }, { 'evolve/runner/screen.ts': '1'.repeat(39) }, { '../screen.ts': '1'.repeat(40) },
+      { '/abs/screen.ts': '1'.repeat(40) }, { 'a b.ts': '1'.repeat(40) }, { 'evolve//x.ts': '1'.repeat(40) }])
+      expect(refusal(() => parseCodePins(x)), JSON.stringify(x)).toBe(STEP_PINS_INVALID);
   });
 
   it('parseStepSummary keeps numbers, booleans, short strings and number lists; refuses objects, nulls, long strings and mixed lists', () => {
@@ -192,7 +204,7 @@ describe('migration 0075', () => {
       const names = (await s.pool.query(`select tgname from pg_trigger g join pg_class c on c.oid = g.tgrelid where c.relnamespace = current_schema()::regnamespace
         and not g.tgisinternal and c.relname like 'evolve_%' order by 1`)).rows.map((r) => r.tgname as string);
       for (const n of names) expect(n).toMatch(/^evolve_step_\w+_guard$/);
-      expect(names.length).toBe(9);
+      expect(names.length).toBe(10);
     } finally { await s.drop(); }
   });
 });
@@ -203,7 +215,7 @@ const q = (sql: string, args: unknown[] = []) => t.pool.query(sql, args);
 const step = (n: number, o: { state?: string; design?: string; designState?: string } = {}) =>
   q(`insert into evolve_steps (tenant_id, number, title, goal, design_md, design_state, state) values ($1, $2, 'A step', 'A goal', $3, $4, $5)`,
     [TENANT, n, o.design ?? '# Design', o.designState ?? 'published', o.state ?? 'draft']);
-const freeze = (n: number, r: StepRules, by = 'u-owner') => tx(t.pool, (c) => freezeRules(c, TENANT, n, r, by));
+const freeze = (n: number, r: StepRules, by = 'u-owner') => tx(t.pool, (c) => freezeRules(c, TENANT, n, r, by, PINS));
 const versions = async (n: number) => (await q(`select version, rules_sha256 from evolve_step_rules where tenant_id = $1 and step_number = $2 order by version`, [TENANT, n])).rows;
 /** a bench run inserted the way the step 14 image does (no new column named), or stamped */
 const run = (id: string, stamp?: { n: number; sha: string; batch: string }) => stamp
@@ -230,7 +242,7 @@ describe('the DB rules of 0075 (triggers)', () => {
     await expect(q(`delete from evolve_step_events`)).rejects.toThrow(/append-only/);
     await expect(q(`truncate evolve_step_events`)).rejects.toThrow(/append-only/);
     expect((await versions(901)).length).toBe(1);
-    expect((await q(`select count(*)::int as n from evolve_step_events`)).rows[0].n).toBe(1);
+    expect((await q(`select count(*)::int as n from evolve_step_events`)).rows[0].n).toBe(2); // the freeze's F1 event and the note
   });
 
   it('a second rules version before any stamped run succeeds; a version out of sequence is refused', async () => {
@@ -244,6 +256,38 @@ describe('the DB rules of 0075 (triggers)', () => {
       .rejects.toThrow(/next rules version is 3/);
     await expect(q(`insert into evolve_step_rules (tenant_id, step_number, version, rules, rules_sha256, frozen_by) values ($1, 999, 1, '{}', $2, 'x')`, [TENANT, SHA_X]))
       .rejects.toThrow(/no such step/);
+  });
+
+  it('freezeRules (the CLI\'s path) needs the code pins: empty or malformed pins throw and store nothing; a freeze stores its pins and an F1 event', async () => {
+    await dbSetup();
+    await step(914);
+    await expect(tx(t.pool, (c) => freezeRules(c, TENANT, 914, RULES, 'u-owner', {}))).rejects.toThrow(STEP_PINS_INVALID);
+    await expect(tx(t.pool, (c) => freezeRules(c, TENANT, 914, RULES, 'u-owner', { 'evolve/runner/screen.ts': 'x' }))).rejects.toThrow(StepInputError);
+    expect((await versions(914)).length).toBe(0);
+    expect((await q(`select state from evolve_steps where number = 914`)).rows[0].state).toBe('draft');
+    expect(await tx(t.pool, (c) => freezeRules(c, TENANT, 914, RULES, 'u-owner', PINS, 'runner'))).toMatchObject({ kind: 'ok', version: 1 });
+    expect((await q(`select code_pins, frozen_by from evolve_step_rules where step_number = 914`)).rows).toEqual([{ code_pins: PINS, frozen_by: 'u-owner' }]);
+    expect((await q(`select fn, actor, summary, text_md from evolve_step_events where step_number = 914`)).rows)
+      .toEqual([{ fn: 'F1', actor: 'runner', summary: { version: 1, rulesSha256: rulesSha256(RULES), pins: 2 }, text_md: null }]);
+    await tx(t.pool, (c) => freezeRules(c, TENANT, 914, RULES2, 'u-owner', PINS));
+    expect((await q(`select actor, summary from evolve_step_events where step_number = 914 order by id desc limit 1`)).rows[0])
+      .toEqual({ actor: 'controller', summary: { version: 2, rulesSha256: rulesSha256(RULES2), pins: 2, previousSha256: rulesSha256(RULES) } });
+  });
+
+  it('a stamped bench run is never deleted (its step\'s rules stay final); unstamped runs delete as before, tenant-wide too', async () => {
+    await dbSetup();
+    await step(915);
+    await freeze(915, RULES);
+    await run('r-915', { n: 915, sha: rulesSha256(RULES), batch: 'A' });
+    await run('r-plain-1');
+    await run('r-plain-2');
+    await expect(q(`delete from evolve_bench_runs where id = 'r-915'`)).rejects.toThrow(/stamped run is never deleted/);
+    await expect(q(`delete from evolve_bench_runs where tenant_id = $1`, [TENANT])).rejects.toThrow(/stamped run is never deleted/); // the whole statement fails
+    expect((await q(`select count(*)::int as n from evolve_bench_runs`)).rows[0].n).toBe(3);
+    await q(`delete from evolve_bench_runs where id = 'r-plain-1'`);
+    await q(`delete from evolve_bench_runs where tenant_id = $1 and step_number is null`, [TENANT]); // the e2e fixture's tenant-wide delete, on unstamped rows
+    expect((await q(`select id from evolve_bench_runs`)).rows).toEqual([{ id: 'r-915' }]);
+    await expect(freeze(915, RULES2)).rejects.toThrow(/rules are final/);
   });
 
   it('a rules version after a bench run carries the step\'s number is refused (the rules are final)', async () => {
@@ -264,7 +308,7 @@ describe('the DB rules of 0075 (triggers)', () => {
       await a.query('begin'); await b.query('begin');
       await a.query(`insert into evolve_bench_runs (tenant_id, id, strategy_version, split, bench_base, state, purpose, step_number, rules_sha256, step_batch)
         values ($1, 'r-904', 1, 'train', $2, 'running', 'screen', 904, $3, 'A')`, [TENANT, BASE, rulesSha256(RULES)]);
-      const second = freezeRules(b, TENANT, 904, RULES2, 'u-owner').then(() => 'frozen', (e: Error) => e.message);
+      const second = freezeRules(b, TENANT, 904, RULES2, 'u-owner', PINS).then(() => 'frozen', (e: Error) => e.message);
       await new Promise((r) => setTimeout(r, 300));
       await a.query('commit');
       expect(await second).toMatch(/rules are final/);
@@ -280,8 +324,8 @@ describe('the DB rules of 0075 (triggers)', () => {
     const a = await t.pool.connect(), b = await t.pool.connect();
     try {
       await a.query('begin'); await b.query('begin');
-      expect(await freezeRules(a, TENANT, 905, RULES2, 'u-owner')).toMatchObject({ kind: 'ok', version: 2 });
-      const second = freezeRules(b, TENANT, 905, RULES3, 'u-owner');
+      expect(await freezeRules(a, TENANT, 905, RULES2, 'u-owner', PINS)).toMatchObject({ kind: 'ok', version: 2 });
+      const second = freezeRules(b, TENANT, 905, RULES3, 'u-owner', PINS);
       await new Promise((r) => setTimeout(r, 300));
       await a.query('commit');
       expect(await second).toMatchObject({ kind: 'ok', version: 3, previous: rulesSha256(RULES2) });
@@ -402,6 +446,7 @@ describe('the routes /evolve/steps', () => {
     expect(r.status).toBe(403);
     expect(r.body.message).toBe('Only the owner (the first administrator) can do this.');
     expect((await kai.req('POST', '/evolve/steps/15/requests', { fn: 'F6' })).status).toBe(200);
+    expect((await q(`select count(*)::int as n from evolve_step_requests where fn = 'F1'`)).rows[0].n).toBe(0);
     expect((await owner.req('POST', '/evolve/steps/15/freeze', { rules: RULES })).status).toBe(200);
   });
 
@@ -411,7 +456,11 @@ describe('the routes /evolve/steps', () => {
     expect(r.status).toBe(200);
     expect(r.body).toEqual({ number: 15, title: DRAFT.title, goal: DRAFT.goal, state: 'draft', designMd: DRAFT.designMd, designState: 'pending-scrub', rules: null, events: [], requests: [], golive: null });
     expect((await q(`select design_state, design_by from evolve_steps where number = 15`)).rows[0].design_state).toBe('pending-scrub');
-    expect((await kai.req('GET', '/evolve/steps/15')).body.designMd).toBeNull();
+    // another administrator sees neither the design nor its title and goal (all unscrubbed free text) until the scrub publishes it
+    const other = (await kai.req('GET', '/evolve/steps/15')).body;
+    expect([other.title, other.goal, other.designMd, other.designState]).toEqual([STEP_PENDING_TITLE, '', null, 'pending-scrub']);
+    expect((await kai.req('GET', '/evolve/steps')).body.map((s: { title: string; goal: string }) => [s.title, s.goal])).toEqual([[STEP_PENDING_TITLE, '']]);
+    expect(JSON.stringify((await kai.req('GET', '/evolve/steps')).body)).not.toContain('Move the step process');
     expect((await owner.req('GET', '/evolve/steps')).body.map((s: { number: number; designMd: string | null }) => [s.number, s.designMd])).toEqual([[15, DRAFT.designMd]]);
     const f = await owner.req('POST', '/evolve/steps/15/freeze', { rules: RULES });
     expect(f.status).toBe(409);
@@ -419,35 +468,47 @@ describe('the routes /evolve/steps', () => {
     expect((await q(`select count(*)::int as n from evolve_step_rules`)).rows[0].n).toBe(0);
     expect((await audits('evolve.step.draft')).map((a) => a.subject)).toEqual(['step-15']);
     await publish(15);
-    expect((await kai.req('GET', '/evolve/steps/15')).body.designMd).toBe(DRAFT.designMd);
+    expect((await kai.req('GET', '/evolve/steps/15')).body).toMatchObject({ title: DRAFT.title, goal: DRAFT.goal, designMd: DRAFT.designMd });
   });
 
-  it('the freeze: the next rules version, its hash, an F1 event and an audit row; equal rules again get 409; a PUT on a frozen step gets 409', async () => {
+  it('the freeze files an owner F1 request (ruling R6); the runner\'s freeze then makes the version; refusals: 409 pending, equal, final, PUT on frozen; 400 invalid', async () => {
     const { owner, ownerId } = await routeSetup();
     await owner.req('PUT', '/evolve/steps/15', DRAFT);
     await publish(15);
     const f = await owner.req('POST', '/evolve/steps/15/freeze', { rules: RULES });
     expect(f.status).toBe(200);
-    expect(f.body.state).toBe('frozen');
-    expect(f.body.rules).toMatchObject({ version: 1, rules: RULES, sha256: rulesSha256(RULES), frozenBy: 'Luca' });
-    expect(f.body.events).toEqual([{ at: expect.any(String), fn: 'F1', actor: 'owner', summary: { version: 1, rulesSha256: rulesSha256(RULES) }, textMd: null }]);
-    expect((await q(`select frozen_by, code_pins from evolve_step_rules`)).rows).toEqual([{ frozen_by: ownerId, code_pins: {} }]);
-    expect((await audits('evolve.step.freeze'))[0]).toMatchObject({ subject: 'step-15', detail: { number: 15, version: 1, rulesSha256: rulesSha256(RULES) } });
-    expect((await owner.req('POST', '/evolve/steps/15/freeze', { rules: RULES })).status).toBe(409);
+    expect(f.body).toMatchObject({ state: 'draft', rules: null, events: [] }); // no version: the site cannot compute the code pins
+    expect(f.body.requests).toEqual([{ id: expect.any(String), fn: 'F1', state: 'pending', reason: null, at: expect.any(String) }]);
+    expect((await q(`select fn, params, requested_by, state from evolve_step_requests`)).rows).toEqual([{ fn: 'F1', params: { rules: RULES }, requested_by: ownerId, state: 'pending' }]);
+    expect(parseStepRequest({ fn: 'F1', ...(await q(`select params from evolve_step_requests`)).rows[0].params })).toEqual({ fn: 'F1', rules: RULES }); // the runner re-validates
+    expect((await q(`select count(*)::int as n from evolve_step_rules`)).rows[0].n).toBe(0);
+    expect((await audits('evolve.step.freeze'))[0]).toMatchObject({ subject: 'step-15', detail: { number: 15, request: f.body.requests[0].id, rulesSha256: rulesSha256(RULES) } });
+    // the runner serves it: freezeRules with the pins, by the requesting owner
+    await tx(t.pool, (c) => freezeRules(c, TENANT, 15, RULES, ownerId, PINS, 'runner'));
+    const g = (await owner.req('GET', '/evolve/steps/15')).body;
+    expect(g.state).toBe('frozen');
+    expect(g.rules).toMatchObject({ version: 1, rules: RULES, sha256: rulesSha256(RULES), frozenBy: 'Luca' });
+    expect(g.events).toEqual([{ at: expect.any(String), fn: 'F1', actor: 'runner', summary: { version: 1, rulesSha256: rulesSha256(RULES), pins: 2 }, textMd: null }]);
+    const same = await owner.req('POST', '/evolve/steps/15/freeze', { rules: RULES });
+    expect([same.status, same.body.message]).toEqual([409, 'These rules equal the current version.']);
     const p = await owner.req('PUT', '/evolve/steps/15', { ...DRAFT, designMd: '# Changed' });
     expect(p.status).toBe(409);
     expect((await q(`select design_md from evolve_steps where number = 15`)).rows[0].design_md).toBe(DRAFT.designMd);
-    // an amendment before data, then a stamped run: the rules are final
-    expect((await owner.req('POST', '/evolve/steps/15/freeze', { rules: RULES2 })).body.rules).toMatchObject({ version: 2, sha256: rulesSha256(RULES2) });
+    // an amendment before data is filed; after a stamped run the rules are final
+    expect((await owner.req('POST', '/evolve/steps/15/freeze', { rules: RULES2 })).status).toBe(200);
     await tx(t.pool, (c) => seedStrategy(c, TENANT, G));
-    await run('r-15', { n: 15, sha: rulesSha256(RULES2), batch: 'A' });
+    await run('r-15', { n: 15, sha: rulesSha256(RULES), batch: 'A' });
     const late = await owner.req('POST', '/evolve/steps/15/freeze', { rules: RULES3 });
-    expect(late.status).toBe(409);
-    expect(late.body.message).toBe('A bench run already carries this step, so its rules are final.');
-    // refusals of the input: 400 with a fixed text, unknown step 404
+    expect([late.status, late.body.message]).toEqual([409, 'A bench run already carries this step, so its rules are final.']);
+    expect((await q(`select count(*)::int as n from evolve_step_requests where fn = 'F1'`)).rows[0].n).toBe(2);
+    // refusals of the input: 400 with a fixed text; unknown step 404; F1 only through the freeze
     expect((await owner.req('POST', '/evolve/steps/15/freeze', { rules: { ...clone(RULES), extra: 1 } })).status).toBe(400);
+    expect((await owner.req('POST', '/evolve/steps/15/freeze', {})).status).toBe(400);
     expect((await owner.req('POST', '/evolve/steps/15/freeze', { rules: RULES, tenantId: 't-2' })).status).toBe(400);
     expect((await owner.req('POST', '/evolve/steps/16/freeze', { rules: RULES })).status).toBe(404);
+    const viaRequests = await owner.req('POST', '/evolve/steps/15/requests', { fn: 'F1', rules: RULES3 });
+    expect([viaRequests.status, viaRequests.body.message]).toEqual([400, STEP_REQUEST_INVALID]);
+    expect((await q(`select count(*)::int as n from evolve_step_requests where fn = 'F1'`)).rows[0].n).toBe(2);
   });
 
   it('a request with a hostile parameter gets 400 and stores no row; a good one is stored with its typed params and audited', async () => {
@@ -456,7 +517,7 @@ describe('the routes /evolve/steps', () => {
     const hostile: unknown[] = [
       { fn: 'F3', base: '../../etc/passwd', n: 16 }, { fn: 'F3', base: 'a'.repeat(39) + ';', n: 16 }, { fn: 'F3', base: BASE, n: '16' }, { fn: 'F3', base: BASE, n: -1 },
       { fn: 'F3', base: BASE, n: 1000 }, { fn: 'F9' }, { fn: 'F2' }, { fn: 'F5', path: '/tmp/x' }, { fn: 'F4', from: BASE, to: 'main; rm -rf /', model: true },
-      { fn: 'F3', base: 'a'.repeat(900_000), n: 16 }, { fn: 'F5', tenantId: 't-2' }, [], 'F5',
+      { fn: 'F3', base: 'a'.repeat(900_000), n: 16 }, { fn: 'F5', tenantId: 't-2' }, [], 'F5', { fn: 'F1', rules: RULES },
     ];
     for (const b of hostile) {
       const r = await owner.req('POST', '/evolve/steps/15/requests', b);

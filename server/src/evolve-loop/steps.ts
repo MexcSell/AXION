@@ -7,8 +7,8 @@ import { ApiError, badRequest, notFound } from '../errors.ts';
 import { tx, type Db, type Tx } from '../db.ts';
 import { audit } from '../audit.ts';
 import {
-  parseStepRules, parseStepRequest, parseStepSummary, canonicalJson, StepInputError, STEP_TEXT_LIMITS, STEP_GOLIVE_CHECKS, STEP_EVENT_FNS, STEP_ACTORS,
-  STEP_OPEN_REQUESTS_MAX,
+  parseStepRules, parseStepRequest, parseStepSummary, parseCodePins, canonicalJson, StepInputError, STEP_TEXT_LIMITS, STEP_GOLIVE_CHECKS, STEP_EVENT_FNS, STEP_ACTORS,
+  STEP_OPEN_REQUESTS_MAX, STEP_PENDING_TITLE, STEP_REQUEST_INVALID,
   type StepDto, type StepEventDto, type StepRequestDto, type StepGoliveDto, type StepRules, type StepRequestParams, type StepSummary, type StepEventFn, type StepActor,
 } from '../../../shared/contracts/src/evolve-steps.ts';
 
@@ -20,11 +20,13 @@ import {
  *  GET  /evolve/steps/:n             StepDto (404 unknown)
  *  PUT  /evolve/steps/:n             {title, goal, designMd}: creates or edits a draft (409 once frozen, closed or abandoned); stores the design
  *                                    `pending-scrub` (the runner scrubs and publishes it, S15-R3); audited evolve.step.draft
- *  POST /evolve/steps/:n/freeze      {rules}: the owner only (403 otherwise); 409 while the design waits for the scrub, on a closed or
- *                                    abandoned step, on rules equal to the current version, or (the DB) once a bench run carries the step;
- *                                    writes the next rules version and an F1 event; audited evolve.step.freeze
- *  POST /evolve/steps/:n/requests    a StepRequestParams (the allow-list, 400 otherwise, nothing stored); 409 on an abandoned step or with
- *                                    STEP_OPEN_REQUESTS_MAX open requests; audited evolve.step.request
+ *  POST /evolve/steps/:n/freeze      {rules}: the owner only (403 otherwise). Files an F1 request (ruling R6): the site cannot compute the
+ *                                    code pins, so the runner claims it, resolves the pool and the pins and freezes through the CLI
+ *                                    (`freezeRules`, by the requesting owner). 409 while the design waits for the scrub, on a closed or
+ *                                    abandoned step, once a bench run carries the step (the rules are final), on rules equal to the current
+ *                                    version, or with STEP_OPEN_REQUESTS_MAX open requests; audited evolve.step.freeze
+ *  POST /evolve/steps/:n/requests    a StepRequestParams of F3..F6 (the allow-list, 400 otherwise, nothing stored; F1 only through the
+ *                                    freeze); 409 on an abandoned step or with STEP_OPEN_REQUESTS_MAX open requests; audited evolve.step.request
  * Every write answers the step as it is after the write. No route sets `golive` (CLI only, S15-R7) or writes a bench run, and no stored value
  * reaches a shell, a ref name or a path: requests are a function name plus typed parameters with ranges.
  * Error texts are fixed: they never quote the input (anti-gaming).
@@ -84,10 +86,11 @@ async function stepDto(db: Q, tenant: string, row: StepRow, viewer: string | und
      order by created_at desc, id desc limit ${REQUESTS_MAX}`, [tenant, n])).rows;
   const f5 = (await db.query(`select summary, text_md from evolve_step_events where tenant_id = $1 and step_number = $2 and fn = 'F5'
      order by at desc, id desc limit 1`, [tenant, n])).rows[0];
-  // S15-R3: a draft that waits for the scrub is shown to its author only
+  // S15-R3: a draft that waits for the scrub is shown to its author only: its title, goal and design are unscrubbed free text
   const hidden = row.design_state === 'pending-scrub' && viewer !== undefined && row.design_by !== viewer;
   return {
-    number: n, title: row.title, goal: row.goal, state: row.state, designMd: hidden ? null : row.design_md ?? null, designState: row.design_state,
+    number: n, title: hidden ? STEP_PENDING_TITLE : row.title, goal: hidden ? '' : row.goal, state: row.state, designMd: hidden ? null : row.design_md ?? null,
+    designState: row.design_state,
     rules: rules ? { version: rules.version, rules: rules.rules as StepRules, sha256: rules.rules_sha256, frozenAt: iso(rules.frozen_at), frozenBy: rules.frozen_by } : null,
     events: events.map((e): StepEventDto => ({ at: iso(e.at), fn: e.fn, actor: e.actor, summary: summaryOf(e.summary), textMd: e.text_md ?? null })),
     requests: requests.map((r): StepRequestDto => ({ id: r.id, fn: r.fn, state: r.state, reason: r.reason ?? null, at: iso(r.created_at) })),
@@ -95,7 +98,7 @@ async function stepDto(db: Q, tenant: string, row: StepRow, viewer: string | und
   };
 }
 
-/** Every step of the tenant, newest (highest number) first, at most 50. `viewer` (a user id) hides other authors' pending drafts. */
+/** Every step of the tenant, newest (highest number) first, at most 50. `viewer` (a user id) hides other authors' pending drafts (title, goal, design). */
 export async function readSteps(db: Q, tenant: string, viewer?: string): Promise<StepDto[]> {
   const rows = (await db.query(`select ${STEP_COLS} from evolve_steps where tenant_id = $1 order by number desc limit ${STEPS_MAX}`, [tenant])).rows as StepRow[];
   const out: StepDto[] = [];
@@ -127,12 +130,14 @@ export type FreezeResult =
   | { kind: 'unknown' | 'closed' | 'pending' | 'unchanged' };
 
 /**
- * Freezes the step's rules: the next rules version (immutable), and a draft becomes frozen. `rules` must come from parseStepRules; `by` is the
- * user id of who froze them; `codePins` maps a path to its git blob sha (the runner records them, S15-R2; the site cannot, so it stores {}).
- * Refused: an unknown step, a closed or abandoned one, a design that waits for the scrub (S15-R3), rules equal to the current version. The DB
- * refuses a version once a bench run carries the step (a trigger error, which the caller maps).
+ * Freezes the step's rules (the mission CLI's path, ruling R6): the next rules version (immutable), its F1 event, and a draft becomes frozen.
+ * `rules` must come from parseStepRules; `by` is the user id of who froze them (for a site request, the requesting owner); `codePins` maps each
+ * pinned path to its git blob sha (S15-R2). Empty or malformed pins throw a StepInputError (STEP_PINS_INVALID): a version is immutable, so it
+ * could never get pins later. Refused (a result): an unknown step, a closed or abandoned one, a design that waits for the scrub (S15-R3), rules
+ * equal to the current version. The DB refuses a version once a bench run carries the step (a trigger error, which the caller maps).
  */
-export async function freezeRules(c: Tx, tenant: string, n: number, rules: StepRules, by: string, codePins: Record<string, string> = {}): Promise<FreezeResult> {
+export async function freezeRules(c: Tx, tenant: string, n: number, rules: StepRules, by: string, codePins: Record<string, string>, actor: StepActor = 'controller'): Promise<FreezeResult> {
+  const pins = parseCodePins(codePins);
   const s = (await c.query(`select state, design_state from evolve_steps where tenant_id = $1 and number = $2 for update`, [tenant, n])).rows[0];
   if (!s) return { kind: 'unknown' };
   if (s.state !== 'draft' && s.state !== 'frozen') return { kind: 'closed' };
@@ -142,9 +147,32 @@ export async function freezeRules(c: Tx, tenant: string, n: number, rules: StepR
   if (top && top.rules_sha256 === sha) return { kind: 'unchanged' };
   const version = (top ? Number(top.version) : 0) + 1;
   await c.query(`insert into evolve_step_rules (tenant_id, step_number, version, rules, rules_sha256, code_pins, frozen_by) values ($1, $2, $3, $4::jsonb, $5, $6::jsonb, $7)`,
-    [tenant, n, version, JSON.stringify(rules), sha, JSON.stringify(codePins), by]);
+    [tenant, n, version, JSON.stringify(rules), sha, JSON.stringify(pins), by]);
   if (s.state === 'draft') await c.query(`update evolve_steps set state = 'frozen', updated_at = now() where tenant_id = $1 and number = $2`, [tenant, n]);
-  return { kind: 'ok', version, sha256: sha, previous: top ? (top.rules_sha256 as string) : null };
+  const previous = top ? (top.rules_sha256 as string) : null;
+  await appendStepEvent(c, tenant, n, { fn: 'F1', actor, textMd: null,
+    summary: { version, rulesSha256: sha, pins: Object.keys(pins).length, ...(previous ? { previousSha256: previous } : {}) } });
+  return { kind: 'ok', version, sha256: sha, previous };
+}
+
+export type FreezeRequestResult = { kind: 'ok'; id: string; sha256: string } | { kind: 'unknown' | 'closed' | 'pending' | 'final' | 'unchanged' | 'busy' };
+/**
+ * The owner's freeze from the site (ruling R6): files an F1 request with the rules (from parseStepRules) for the runner, which adds the pool
+ * check and the code pins and calls freezeRules. Refused up front what the freeze would refuse: an unknown step, a closed or abandoned one, a
+ * pending design, a step a bench run already carries (the rules are final), rules equal to the current version, a full request queue.
+ */
+export async function requestFreeze(c: Tx, tenant: string, n: number, rules: StepRules, by: string): Promise<FreezeRequestResult> {
+  const s = (await c.query(`select state, design_state from evolve_steps where tenant_id = $1 and number = $2 for update`, [tenant, n])).rows[0];
+  if (!s) return { kind: 'unknown' };
+  if (s.state !== 'draft' && s.state !== 'frozen') return { kind: 'closed' };
+  if (s.design_state === 'pending-scrub') return { kind: 'pending' };
+  if ((await c.query(`select 1 from evolve_bench_runs where tenant_id = $1 and step_number = $2 limit 1`, [tenant, n])).rowCount) return { kind: 'final' };
+  const sha = rulesSha256(rules);
+  const top = (await c.query(`select rules_sha256 from evolve_step_rules where tenant_id = $1 and step_number = $2 order by version desc limit 1`, [tenant, n])).rows[0];
+  if (top && top.rules_sha256 === sha) return { kind: 'unchanged' };
+  const r = await fileRequest(c, tenant, n, { fn: 'F1', rules }, by);
+  if (r.kind !== 'ok') return { kind: r.kind === 'busy' ? 'busy' : r.kind };
+  return { kind: 'ok', id: r.id, sha256: sha };
 }
 
 export interface StepEventIn { fn: StepEventFn; actor: StepActor; summary: unknown; textMd: string | null }
@@ -241,17 +269,17 @@ export default async function evolveStepRoutes(app: FastifyInstance) {
     const b = parse(FreezeIn, req.body);
     const rules = asBadRequest(() => parseStepRules(b.rules));
     await tx(app.db, async (c) => {
-      const r = await freezeRules(c, ctx.tenantId, n, rules, ctx.user.id);
+      const r = await requestFreeze(c, ctx.tenantId, n, rules, ctx.user.id);
       if (r.kind !== 'ok') {
         if (r.kind === 'unknown') throw notFound('No such step.');
         if (r.kind === 'closed') throw new ApiError('CONFLICT', 409, 'This step is closed or abandoned; its rules cannot change.');
         if (r.kind === 'pending') throw new ApiError('CONFLICT', 409, 'The design is waiting for the scrub; freeze it once it is published.');
-        throw new ApiError('CONFLICT', 409, 'These rules equal the current version.');
+        if (r.kind === 'final') throw new ApiError('CONFLICT', 409, 'A bench run already carries this step, so its rules are final.');
+        if (r.kind === 'unchanged') throw new ApiError('CONFLICT', 409, 'These rules equal the current version.');
+        throw new ApiError('CONFLICT', 409, `This step already has ${STEP_OPEN_REQUESTS_MAX} open requests; wait for the runner to serve them.`);
       }
-      await appendStepEvent(c, ctx.tenantId, n, { fn: 'F1', actor: 'owner', textMd: null,
-        summary: { version: r.version, rulesSha256: r.sha256, ...(r.previous ? { previousSha256: r.previous } : {}) } });
       await audit(c, { tenantId: ctx.tenantId, actor: ctx.user.id, action: 'evolve.step.freeze', subject: `step-${n}`, result: 'ok', correlationId: ctx.correlationId,
-        detail: { number: n, version: r.version, rulesSha256: r.sha256, previousSha256: r.previous } });
+        detail: { number: n, request: r.id, rulesSha256: r.sha256 } });
     }).catch(dbRefusal);
     return fresh(ctx, n);
   });
@@ -260,6 +288,7 @@ export default async function evolveStepRoutes(app: FastifyInstance) {
     const ctx = await requireAdmin(req);
     const n = stepNumber(req);
     const params = asBadRequest(() => parseStepRequest(req.body));
+    if (params.fn === 'F1') throw badRequest(STEP_REQUEST_INVALID, { fn: 'not valid' }); // F1 only through the owner's freeze
     await tx(app.db, async (c) => {
       const r = await fileRequest(c, ctx.tenantId, n, params, ctx.user.id);
       if (r.kind !== 'ok') {
