@@ -37,7 +37,7 @@ const SHA_RE = /^[0-9a-f]{40}$/;
 export type ScopeFile = { path: string; status: string; oldPath?: string };
 export type ScopeReport = { groups: Record<Group, number>; protectedHits: number; risky: Record<string, number>; webOnly: boolean };
 
-const groupOf = (p: string): Group =>
+export const groupOf = (p: string): Group =>
   p.startsWith('server/migrations/') ? 'migrations' : p.startsWith('shared/contracts/') ? 'contracts' : p.startsWith('web/') ? 'web'
     : p.startsWith('server/') ? 'server' : p.startsWith('evolve/') ? 'evolve' : 'other';
 
@@ -82,6 +82,17 @@ export function splitDiff(diff: string, max: number): string[] {
   }
   if (cur !== '') parts.push(cur);
   return parts;
+}
+
+/** the one line that stands for a benchmark file's diff in what the model reads: its content (task text, test names) is never sent or quoted */
+export const WITHHELD = '[the content of this benchmark file is withheld from the review]';
+
+/** the diff with every file section under evolve/bench/ replaced by its header line and WITHHELD (the scope counts use the whole diff) */
+export function withholdBench(diff: string): string {
+  return diff.split(/^(?=diff --git )/m).map((c) => {
+    const head = c.slice(0, c.indexOf('\n') < 0 ? c.length : c.indexOf('\n'));
+    return head.startsWith('diff --git ') && /(?: [ab]\/)evolve\/bench\//.test(head) ? `${head}\n${WITHHELD}\n` : c;
+  }).join('');
 }
 
 /** where things are (tests pass temp dirs): the agent repo, the steps directory, the installed tree, protected.txt, the clock */
@@ -167,7 +178,10 @@ export async function runF4(deps: F4Deps, fx: RunnerEffects, args: string[], out
     `- groups: ${GROUPS.map((g) => `${g} ${rep.groups[g]}`).join(', ')}`,
     `- protected-path hits: ${rep.protectedHits}${hitPaths.length ? ` (${hitPaths.slice(0, 50).join(', ')})` : ''}`,
     `- risky patterns in added lines (lines): ${Object.entries(rep.risky).map(([k, v]) => `${k} ${v}`).join(', ')}`,
-  ].join('\n'));
+    '', '## Paths touched', '',
+    ...GROUPS.filter((g) => rep.groups[g] > 0).flatMap((g) => [`### ${g} (${rep.groups[g]})`, ...files.filter((f) => groupOf(f.path) === g).slice(0, 300)
+      .map((f) => `- ${f.status.slice(0, 1)} ${f.path}${f.oldPath !== undefined ? ` (from ${f.oldPath})` : ''}`), '']),
+  ].join('\n')).slice(0, STEP_TEXT_BOUNDS.textMd);
   const scopeSummary = scrubSummary({
     model: false, commits, files: files.length, ...rep.groups, protectedHits: rep.protectedHits, webOnly: rep.webOnly,
     ...Object.fromEntries(Object.entries(rep.risky).map(([k, v]) => [`risky_${k}`, v])), from12: lo.slice(0, 12), to12: hi.slice(0, 12),
@@ -183,7 +197,7 @@ export async function runF4(deps: F4Deps, fx: RunnerEffects, args: string[], out
   if (!model) return 0;
 
   // ---- the model review ----
-  const parts = splitDiff(diff, MAX_PART);
+  const parts = splitDiff(withholdBench(diff), MAX_PART);
   if (parts.length === 0) { out('F4: nothing to review (no changes in the range); no model call'); return 0; }
   const perDay = state.rules?.rules.reviews.perDay ?? 3;
   const day = now().toISOString().slice(0, 10);

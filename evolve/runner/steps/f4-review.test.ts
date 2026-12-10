@@ -8,7 +8,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseRules } from '../../guard/classify.ts';
-import { addedLines, GROUPS, RISKY, runF4, scopeReport, splitDiff } from './f4-review.ts';
+import { addedLines, GROUPS, RISKY, runF4, scopeReport, splitDiff, withholdBench, WITHHELD } from './f4-review.ts';
 import type { RunnerEffects } from '../loop.ts';
 import type { WorkshopRun } from '../workshop.ts';
 
@@ -125,6 +125,9 @@ test('the default range gives the scope report and one F4 event with aggregates 
     assert.equal(s.from12, t.base.slice(0, 12));
     assert.match(t.events[0].textMd ?? '', /protected-path hits: 1 \(evolve\/runner\/b\.ts\)/);
     assert.ok(!/eval\(x\)|example\.invalid/.test(t.out.join('\n') + (t.events[0].textMd ?? '')), 'no added line is quoted');
+    // the paths touched, grouped, are listed (the controller compares them with its own read)
+    assert.match(t.out.join('\n'), /### web \(1\)\n- A web\/src\/a\.tsx\n/);
+    assert.match(t.events[0].textMd ?? '', /### evolve \(1\)\n- A evolve\/runner\/b\.ts\n/);
     assert.deepEqual(t.prompts, []);
     assert.equal(git(t.repo, 'for-each-ref'), before, 'no ref changed');
   } finally { t.done(); }
@@ -225,4 +228,18 @@ test('without the step reviewer or without steps the command stops with a fixed 
 
 test('the template is installed next to the module', () => {
   assert.ok(existsSync(new URL('./review-prompt.md', import.meta.url)));
+});
+
+test('a benchmark file\'s diff is withheld from the model but still counted in the scope report', async () => {
+  const t = setup({ files: { 'evolve/bench/tasks-v9.json': '{"tasks":[{"id":"t951","request":"secret task text"}]}\n', 'web/src/a.tsx': 'export const a = 1;\n' } });
+  try {
+    assert.equal(await t.run(['--model']), 0);
+    assert.equal(t.events[0].summary.files, 2);
+    assert.equal(t.events[0].summary.protectedHits, 1);
+    assert.ok(!/secret task text|t951"/.test(t.prompts[0]));
+    assert.ok(t.prompts[0].includes(`diff --git a/evolve/bench/tasks-v9.json b/evolve/bench/tasks-v9.json\n${WITHHELD}\n`));
+    assert.match(t.prompts[0], /diff --git a\/web\/src\/a\.tsx/);
+  } finally { t.done(); }
+  const d = 'diff --git a/web/x b/web/x\n+ok\ndiff --git a/evolve/bench/reserve.json b/evolve/bench/reserve.json\n+x\n';
+  assert.equal(withholdBench(d), `diff --git a/web/x b/web/x\n+ok\ndiff --git a/evolve/bench/reserve.json b/evolve/bench/reserve.json\n${WITHHELD}\n`);
 });
