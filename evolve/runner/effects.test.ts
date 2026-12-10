@@ -1775,6 +1775,26 @@ test('mission CLI step 13 (S13-R2): bench-task-counts sends {benchBase, purpose}
   await assert.rejects(w.fx.missions.benchTaskCounts({ benchBase: B8, purpose: 'screen' }), /bench-task-counts/);
 });
 
+test('mission CLI step 15 (S15-R4, R10): bench-task-counts with a step sends the filter and requires secondsToday and running; without it the body and answer stay step 13\'s', async () => {
+  const RUN = 'b20261210080000-abcdef';
+  const answers: Record<string, { code: number; stdout: string }> = { 'bench-task-counts': { code: 0, stdout: `{"tasks":[{"taskId":"t901","solved":1,"of":3}],"seconds":120,"secondsToday":60,"running":[{"id":"${RUN}","startedAt":"2026-12-10T08:00:00.000Z","seconds":30,"solved":1,"total":2}]}\n` } };
+  const { w, last } = cliWorld(answers);
+  const step = { number: 901, batch: 'A' as const, includeUnstamped: true };
+  assert.deepEqual(await w.fx.missions.benchTaskCounts({ benchBase: B8, purpose: 'screen', step }), { tasks: [{ taskId: 't901', solved: 1, of: 3 }], seconds: 120, secondsToday: 60,
+    running: [{ id: RUN, startedAt: '2026-12-10T08:00:00.000Z', seconds: 30, solved: 1, total: 2 }] });
+  assert.deepEqual(last(), { argv: ['bench-task-counts'], body: { benchBase: B8, purpose: 'screen', step } });
+  // without a step: no step in the body, no secondsToday in the answer (even when the CLI sends one)
+  assert.deepEqual(await w.fx.missions.benchTaskCounts({ benchBase: B8, purpose: 'screen' }), { tasks: [{ taskId: 't901', solved: 1, of: 3 }], seconds: 120 });
+  assert.deepEqual(last(), { argv: ['bench-task-counts'], body: { benchBase: B8, purpose: 'screen' } });
+  const runRow = (o: Record<string, unknown>) => `{"tasks":[],"seconds":5,"secondsToday":1,"running":[${JSON.stringify({ id: RUN, startedAt: '2026-12-10T08:00:00.000Z', seconds: 3, solved: 0, total: 1, ...o })}]}\n`;
+  for (const bad of ['{"tasks":[],"seconds":5,"running":[]}\n', '{"tasks":[],"seconds":5,"secondsToday":-1,"running":[]}\n', '{"tasks":[],"seconds":5,"secondsToday":1.5,"running":[]}\n',
+    '{"tasks":[],"seconds":5,"secondsToday":"1","running":[]}\n', '{"tasks":[],"seconds":5,"secondsToday":1}\n', '{"tasks":[],"seconds":5,"secondsToday":1,"running":{}}\n',
+    runRow({ id: 'no such/id' }), runRow({ startedAt: 'never' }), runRow({ seconds: -1 }), runRow({ solved: 2, total: 1 }), runRow({ total: 0.5 })]) {
+    answers['bench-task-counts'] = { code: 0, stdout: bad };
+    await assert.rejects(w.fx.missions.benchTaskCounts({ benchBase: B8, purpose: 'screen', step: { number: 901, batch: 'B', includeUnstamped: false } }), /bench-task-counts/, bad);
+  }
+});
+
 test('mission CLI step 13 (S13-R2): config passes screening: true only when the CLI says so', async () => {
   const answers: Record<string, { code: number; stdout: string }> = { config: { code: 0, stdout: '{"settings":null,"revertRequests":[],"queuedIdeas":0,"population":true,"screening":true}\n' } };
   const { w } = cliWorld(answers);

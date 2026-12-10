@@ -562,8 +562,43 @@ export async function benchUsage(db: Q, tenant: string, q: { benchBase: string; 
  * Step 13 (S13-R2): per-task counts over the train runs of this base and purpose that ended `done` or `stopped` (an `error` or `running` run
  * contributes none), ordered by task id: how often each task was solved (`solved`) out of how many runs had a result for it (`of`). `seconds`:
  * the engineer seconds of every run of this base and purpose in any state (what screening has spent). Aggregates only.
+ *
+ * Step 15 (S15-R4, R10): with `step`, the counts take only the runs of this base and purpose stamped with that step number and batch, plus (batch A
+ * only, when `includeUnstamped`) the unstamped `screen` runs on the base (batch A counts step 14's earlier screening; the CLI refuses it for batch B).
+ * Each run stamped with the step counts as the greater of its own engineer seconds (written by bench-end) and the sum of its per-task results' (fix
+ * round 1, C1: a run a restart cut off keeps 0 on the run row, its task rows carry what it spent). `seconds` sums every run stamped with the step (any
+ * base, batch or state: the total cap) and `secondsToday` those started in the UTC day of `now` (the daily cap: a run counts to the day it started,
+ * even when it ends after 00:00 UTC). `running` lists the step's stamped runs still `running` (their id, start, seconds as above, solved and result
+ * counts; no task id), so the runner can count a run a restart left as its full budget and end it. Without `step` the query and the answer are step 13's.
  */
-export async function benchTaskCounts(db: Q, tenant: string, q: { benchBase: string; purpose: BenchPurpose }): Promise<{ tasks: { taskId: string; solved: number; of: number }[]; seconds: number }> {
+export async function benchTaskCounts(db: Q, tenant: string, q: { benchBase: string; purpose: BenchPurpose; step?: { number: number; batch: 'A' | 'B'; includeUnstamped: boolean } },
+  now: number = Date.now()): Promise<{ tasks: { taskId: string; solved: number; of: number }[]; seconds: number; secondsToday?: number;
+    running?: { id: string; startedAt: string; seconds: number; solved: number; total: number }[] }> {
+  if (q.step) {
+    const st = q.step;
+    const tasks = (await db.query(`select r.task_id, count(*) filter (where r.solved)::int as solved, count(*)::int as of
+        from evolve_bench_results r join evolve_bench_runs b on b.tenant_id = r.tenant_id and b.id = r.run_id
+       where b.tenant_id = $1 and b.bench_base = $2 and b.split = 'train' and b.state in ('done', 'stopped')
+         and ((b.purpose = $3 and b.step_number = $4 and b.step_batch = $5) or ($5 = 'A' and $6::boolean and b.purpose = 'screen' and b.step_number is null))
+       group by r.task_id order by r.task_id`, [tenant, q.benchBase, q.purpose, st.number, st.batch, st.includeUnstamped])).rows;
+    const day = new Date(now); day.setUTCHours(0, 0, 0, 0);
+    const next = new Date(day.getTime() + 86_400_000);
+    const runs = (await db.query(`select b.id, b.state, b.started_at,
+          greatest(b.engineer_seconds, coalesce((select sum(r.engineer_seconds) from evolve_bench_results r where r.tenant_id = b.tenant_id and r.run_id = b.id), 0))::int as secs,
+          (select count(*) filter (where r.solved) from evolve_bench_results r where r.tenant_id = b.tenant_id and r.run_id = b.id)::int as solved,
+          (select count(*) from evolve_bench_results r where r.tenant_id = b.tenant_id and r.run_id = b.id)::int as total
+        from evolve_bench_runs b where b.tenant_id = $1 and b.step_number = $2 order by b.started_at, b.id`, [tenant, st.number])).rows;
+    const t0 = day.getTime(), t1 = next.getTime();
+    let seconds = 0, secondsToday = 0;
+    const running: { id: string; startedAt: string; seconds: number; solved: number; total: number }[] = [];
+    for (const r of runs) {
+      const at = new Date(r.started_at as string).getTime();
+      seconds += r.secs as number;
+      if (at >= t0 && at < t1) secondsToday += r.secs as number;
+      if (r.state === 'running') running.push({ id: String(r.id), startedAt: new Date(at).toISOString(), seconds: r.secs as number, solved: r.solved as number, total: r.total as number });
+    }
+    return { tasks: tasks.map((r) => ({ taskId: String(r.task_id), solved: r.solved as number, of: r.of as number })), seconds, secondsToday, running };
+  }
   const tasks = (await db.query(`select r.task_id, count(*) filter (where r.solved)::int as solved, count(*)::int as of
       from evolve_bench_results r join evolve_bench_runs b on b.tenant_id = r.tenant_id and b.id = r.run_id
      where b.tenant_id = $1 and b.bench_base = $2 and b.purpose = $3 and b.split = 'train' and b.state in ('done', 'stopped')

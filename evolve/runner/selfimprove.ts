@@ -654,7 +654,7 @@ export async function selfImproveTick(fx: RunnerEffects, _limits: Limits, config
   if (courtesy !== null) return courtesySkip(fx, h, now, courtesy);
   // step 7 (C6): the population path only on an image that has its commands; otherwise the step 4 cycle, unchanged
   // step 8 (rollout): the population path needs the sequential judge too (`sequential: true`); without it, it fails closed
-  if (config.population === true) return populationTick(fx, st, perDay, h, now, config.sequential === true);
+  if (config.population === true) return populationTick(fx, st, perDay, h, now, config.sequential === true, config.steps === true);
   try {
     const mem = started.get(fx);
     const mine = mem && mem.day === dayOf(now) ? mem.n : 0;
@@ -783,7 +783,8 @@ async function failClosed(fx: RunnerEffects, h: HistoryEntry[], now: number, rea
  * that day write nothing and take no slot) → the cycle. An idle tick asks the CLI nothing when the one-off is known done, the day's
  * cycles are used and the re-judge and screening answered `none` within the hour. `perDay` null: no day cap (a stored 0). Never throws.
  */
-async function populationTick(fx: RunnerEffects, st: DbSettings, perDay: number | null, h: HistoryEntry[], now: number, sequential: boolean): Promise<SelfImproveResult | null> {
+// step 15 (S15-R4): `steps` = the config reports steps: true; screening then asks step-state for a governing step (screen.ts)
+async function populationTick(fx: RunnerEffects, st: DbSettings, perDay: number | null, h: HistoryEntry[], now: number, sequential: boolean, steps: boolean): Promise<SelfImproveResult | null> {
   if (!sequential) return failClosed(fx, h, now, JUDGE_SKIP_REASON);
   let set: BenchTaskSet;
   let key = '';
@@ -830,7 +831,7 @@ async function populationTick(fx: RunnerEffects, st: DbSettings, perDay: number 
   }
   if (one !== 'done') return { kind: 'self-improve', outcome: 'one-off', oneOff: one };
   // step 13 (S13-R2): a screening chunk before the re-judge and any cycle (the day cap and the weekly budget do not gate it: its own cap)
-  const screening = await screeningStep(fx, set);
+  const screening = await screeningStep(fx, set, { steps });
   if (screening !== 'none') return { kind: 'self-improve', outcome: 'screening', screening };
   // step 8 (S8-R11): the re-judge before any cycle; it never takes the day's cycle slot
   const rejudge = await rejudgeStep(fx, set, { ownerStop: () => ownerStop(fx), weeklyMin });
