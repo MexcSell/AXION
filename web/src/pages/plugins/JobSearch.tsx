@@ -203,7 +203,11 @@ export function Preview({ site, onViewJobs }: { site: JobSite; onViewJobs?: (sit
   const steps = useJobs((s) => s.steps).filter((x) => x.siteId === site.id).slice(-14).reverse();
   const last = steps[0];
   const [focus, setFocus] = useState(0);
-  useEffect(() => { if (site.state !== 'scanning') return; const t = window.setInterval(() => setFocus((f) => (f + 1) % Math.max(1, jobs.length)), 1300); return () => window.clearInterval(t); }, [site.state, jobs.length]);
+  // another site is shown (the component is not recreated): start reading from its first job, in this same render,
+  // so the highlighted row and the cursor never point past the new list
+  const [focusSite, setFocusSite] = useState(site.id);
+  if (focusSite !== site.id) { setFocusSite(site.id); setFocus(0); }
+  useEffect(() => { if (site.state !== 'scanning') return; const t = window.setInterval(() => setFocus((f) => (f + 1) % Math.max(1, jobs.length)), 1300); return () => window.clearInterval(t); }, [site.id, site.state, jobs.length]);
   const ag = AGENT_BY_ID[site.agentId];
   return (
     <div className="js-prev-in">
