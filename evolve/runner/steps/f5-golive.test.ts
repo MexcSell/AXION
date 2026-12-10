@@ -2,7 +2,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { changed, goliveLine, nextLetter, oldSession, outcomeCheck, parseLiveCommit, realIo, refresh, run, runWith, stale, validGoliveDir } from './f5-golive.ts';
@@ -268,6 +268,44 @@ test('realIo: git ancestry and the staged ref against a throwaway repository; un
     assert.equal(await rio.runnerFree({ holdsLock: () => true } as unknown as RunnerEffects), true);
     await io.writeState(915, { live: one, main: one, staged: two });
     assert.deepEqual(await io.readState(915), { live: one, main: one, staged: two });
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('C1: for a `git worktree add` gitfile the real git reads pass and the line is step 14\'s form: cd <worktree> && evolve/golive.sh <worktree>/.git <sha> evolve-step<n>', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'f5-wt-'));
+  try {
+    const main = join(dir, 'main');
+    const g = (...a: string[]) => execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@t', ...a], { encoding: 'utf8' }).trim();
+    g('init', '-q', '-b', 'main', main);
+    writeFileSync(join(main, 'f'), '1'); g('-C', main, 'add', 'f'); g('-C', main, 'commit', '-q', '-m', 'one');
+    const one = g('-C', main, 'rev-parse', 'HEAD');
+    const wt = join(dir, 'AXION-s915');
+    g('-C', main, 'worktree', 'add', '-q', '-b', 'evolve-step915', wt);
+    writeFileSync(join(wt, 'f'), '2'); g('-C', wt, 'commit', '-q', '-am', 'two');
+    const two = g('-C', wt, 'rev-parse', 'HEAD');
+    const gitDir = join(wt, '.git');
+    assert.ok(statSync(gitDir).isFile(), 'the worktree\'s .git is a gitfile');
+    const real = realIo({ stepsDir: join(dir, 'steps'), repo: join(main, '.git'), root: dir });
+    assert.equal(await real.commitIn(gitDir, two), true);
+    assert.equal(await real.isAncestor(gitDir, one, two), true);
+    assert.equal(await real.staged('evolve-step915'), two);
+    // F5 with the real git reads and the other reads faked
+    const events: { textMd: string | null }[] = [];
+    const fx = {
+      missions: {
+        async config() { return { settings: null, revertRequests: [], queuedIdeas: 0, steps: true }; },
+        async stepState() { return { step: { number: 915, state: 'frozen', title: 't', goal: 'g', designMd: null, designState: 'published', golive: { gitDir, incomingRef: 'evolve-step915' } }, rules: null, requests: [] }; },
+        async stepEvent(b: { textMd: string | null }) { events.push(b); return { ok: true as const }; },
+      },
+      async liveSha() { return one; },
+      holdsLock() { return true; },
+    } as unknown as RunnerEffects;
+    const io: GoliveIo = { ...real, liveCommit: async () => one, history: async () => [], sessions: async () => ['golive914a'], readState: async () => null, writeState: async () => {}, scrub: () => (s) => s };
+    const out: string[] = [], err: string[] = [];
+    assert.equal(await runWith(fx, [], (s) => out.push(s), (s) => err.push(s), io), 0, err.join('\n'));
+    const line = `tmux kill-session -t golive914a 2>/dev/null; TMUX= tmux new -s golive915a 'cd ${wt} && evolve/golive.sh ${wt}/.git ${two} evolve-step915; echo "exit $?"; read'`;
+    assert.equal(events[0].textMd, line);
+    assert.equal(out.at(-1), line);
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 

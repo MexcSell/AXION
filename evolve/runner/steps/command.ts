@@ -4,8 +4,9 @@
 // function modules (f2-build.ts .. f6-release.ts; this is the only file that imports them). Exit codes: 0 done, 1 refused or failed, 2 usage.
 // Anti-gaming: no output names a task id or a file's content; the pool is reported as a count and a hash only.
 
+import { execFile } from 'node:child_process';
 import { readFile, stat } from 'node:fs/promises';
-import { join } from 'node:path';
+import { basename, dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { RunnerEffects } from '../loop.ts';
 import { runnerPaths } from '../config.ts';
@@ -56,6 +57,19 @@ const refusal = (what: string, r: Extract<StepOk, { ok: false }>): string => `ax
 /** the server's rule for a golive git dir (GOLIVE_DIR, 200 characters): it is pasted into the tmux golive line, so only this charset passes */
 export const GOLIVE_DIR_RE = /^\/[A-Za-z0-9_.@+-]+(\/[A-Za-z0-9_.@+-]+)*$/;
 export const GOLIVE_DIR_MAX = 200;
+
+/**
+ * review C1: F5's line runs `cd <dirname(g)> && evolve/golive.sh <g> ...`, so the git dir must be a worktree's `.git`: its last segment is `.git`,
+ * git reads it as a git dir (`git --git-dir <g> rev-parse --git-dir`, fixed argv: a directory and a worktree's gitfile alike) and the worktree holds
+ * evolve/golive.sh. A worktree's own directory under <main>/.git/worktrees passes git but not the segment rule (its parent is no worktree).
+ */
+export async function goliveGitDir(g: string): Promise<boolean> {
+  if (g.length > GOLIVE_DIR_MAX || !GOLIVE_DIR_RE.test(g) || g.split('/').some((x) => x === '.' || x === '..') || basename(g) !== '.git') return false;
+  const read = await new Promise<boolean>((resolve) => {
+    execFile('git', ['--git-dir', g, 'rev-parse', '--git-dir'], { timeout: 30_000, windowsHide: true }, (e) => resolve(e === null));
+  });
+  return read && stat(join(dirname(g), 'evolve', 'golive.sh')).then((s) => s.isFile(), () => false);
+}
 
 export async function stepCommand(fx: RunnerEffects, argv: string[], out: (s: string) => void, err: (s: string) => void, deps: StepCommandDeps = {}): Promise<number> {
   const root = deps.root ?? installedRoot();
@@ -120,9 +134,7 @@ export async function stepCommand(fx: RunnerEffects, argv: string[], out: (s: st
         if (!f || n === null) return usage('golive takes --number <n> --git-dir <absolute path>, each once (n 1 to 9999)');
         const g = f['git-dir'];
         if (g.length > GOLIVE_DIR_MAX || !GOLIVE_DIR_RE.test(g) || g.split('/').some((x) => x === '.' || x === '..')) return usage(`golive: --git-dir must be an absolute path of at most ${GOLIVE_DIR_MAX} characters from A-Z a-z 0-9 _ . @ + - and /, with no . or .. segment`);
-        const isDir = (p: string) => stat(p).then((s) => s.isDirectory(), () => false);
-        const isFile = (p: string) => stat(p).then((s) => s.isFile(), () => false);
-        if (!(await isDir(g)) || !(await isFile(join(g, 'HEAD'))) || !(await isDir(join(g, 'objects')))) return usage('golive: --git-dir is not a git directory (it needs HEAD and objects)');
+        if (!(await goliveGitDir(g))) return usage('golive: --git-dir must be <worktree>/.git (a git directory or a worktree\'s .git file that git reads), with evolve/golive.sh in <worktree>');
         if (!(await needSteps('golive'))) return 1;
         const r = await fx.missions.stepGolive({ number: n, gitDir: g, incomingRef: `evolve-step${n}` });
         if (!r.ok) { err(refusal('golive', r)); return 1; }

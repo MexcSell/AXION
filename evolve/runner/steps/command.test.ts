@@ -1,6 +1,7 @@
 // Evolution step 15 (S15-R2, R3, R9): the `step` command against a fake mission CLI (every call recorded). Fixtures are synthetic (9xx ids).
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -69,25 +70,65 @@ test('run F9 exits 2 with a usage line; run F3 and F4 with bad arguments exit 2;
   } finally { t.done(); }
 });
 
+/** a main checkout and a `git worktree add` of it (its .git is a gitfile), both holding evolve/golive.sh, and a repository without golive.sh */
+function gitWorld(dir: string) {
+  const g = (...a: string[]) => execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@t', ...a], { encoding: 'utf8' }).trim();
+  const main = join(dir, 'main');
+  g('init', '-q', '-b', 'main', main);
+  mkdirSync(join(main, 'evolve'));
+  writeFileSync(join(main, 'evolve', 'golive.sh'), '#!/usr/bin/env bash\n');
+  g('-C', main, 'add', '-A');
+  g('-C', main, 'commit', '-q', '-m', 'one');
+  const wt = join(dir, 'wt915');
+  g('-C', main, 'worktree', 'add', '-q', '-b', 'evolve-step915', wt);
+  const other = join(dir, 'other');
+  g('init', '-q', '-b', 'main', other);
+  return { main, wt, other };
+}
+
 test('golive refuses (exit 2, no CLI call) a relative path, .. or . segments, a quote, a space, a long path, a missing directory and a plain directory that is not a git dir', async () => {
   const t = setup();
   try {
-    const gd = join(t.dir, 'gitdir');
-    mkdirSync(join(gd, 'objects'), { recursive: true });
-    writeFileSync(join(gd, 'HEAD'), 'ref: refs/heads/x\n');
+    const w = gitWorld(t.dir);
+    // a directory named .git with HEAD and objects is still no git dir git reads
+    const fake = join(t.dir, 'fake', '.git');
+    mkdirSync(join(fake, 'objects'), { recursive: true });
+    writeFileSync(join(fake, 'HEAD'), 'ref: refs/heads/x\n');
+    mkdirSync(join(t.dir, 'fake', 'evolve'));
+    writeFileSync(join(t.dir, 'fake', 'evolve', 'golive.sh'), '');
+    const plain = join(t.dir, 'plain', '.git');
+    mkdirSync(plain, { recursive: true });
     const bad = [
-      'relative/path', `${t.dir}/../x`, `${t.dir}/./gitdir`, join(t.dir, 'missing'), t.dir,
-      join(t.dir, "it's"), join(t.dir, 'a b'), join(t.dir, 'a;b'), join(t.dir, '$x'), join(t.dir, 'x`y`'), `${gd}/`, '/' + 'a'.repeat(201),
+      'relative/path', `${t.dir}/../x`, `${t.dir}/./gitdir`, join(t.dir, 'missing', '.git'), t.dir,
+      join(t.dir, "it's"), join(t.dir, 'a b'), join(t.dir, 'a;b'), join(t.dir, '$x'), join(t.dir, 'x`y`'), `${w.wt}/.git/`, '/' + 'a'.repeat(201),
+      fake, plain,
     ];
     for (const g of bad) assert.equal(await t.run(['golive', '--number', '901', '--git-dir', g]), 2, g.slice(0, 40));
-    // a directory with HEAD but without objects, and with objects but without HEAD
-    const noObjects = join(t.dir, 'noobjects'); mkdirSync(noObjects); writeFileSync(join(noObjects, 'HEAD'), 'x');
-    const noHead = join(t.dir, 'nohead'); mkdirSync(join(noHead, 'objects'), { recursive: true });
-    for (const g of [noObjects, noHead]) assert.equal(await t.run(['golive', '--number', '901', '--git-dir', g]), 2, g);
-    assert.equal(await t.run(['golive', '--number', '0', '--git-dir', gd]), 2);
+    assert.equal(await t.run(['golive', '--number', '0', '--git-dir', join(w.wt, '.git')]), 2);
     assert.deepEqual(t.calls, []);
-    assert.equal(await t.run(['golive', '--number', '901', '--git-dir', gd]), 0);
-    assert.deepEqual(t.calls.at(-1), { cmd: 'stepGolive', arg: { number: 901, gitDir: gd, incomingRef: 'evolve-step901' } });
+  } finally { t.done(); }
+});
+
+test('golive (C1): a worktree\'s .git gitfile passes; the main checkout\'s .git passes; a git dir whose last segment is not .git, or with no evolve/golive.sh beside it, is exit 2 with no CLI call', async () => {
+  const t = setup();
+  try {
+    const w = gitWorld(t.dir);
+    // the worktree's own git dir under the main repository: git reads it, but its parent is no worktree (the line would cd there)
+    const inner = execFileSync('git', ['--git-dir', join(w.wt, '.git'), 'rev-parse', '--git-dir'], { encoding: 'utf8' }).trim();
+    assert.ok(inner.endsWith(join('.git', 'worktrees', 'wt915')), inner);
+    const bare = join(t.dir, 'repo.git');
+    execFileSync('git', ['clone', '-q', '--bare', w.main, bare]);
+    mkdirSync(join(t.dir, 'evolve'));
+    writeFileSync(join(t.dir, 'evolve', 'golive.sh'), '');
+    for (const g of [inner, bare, join(w.other, '.git'), join(w.main, 'evolve', '.git')]) {
+      assert.equal(await t.run(['golive', '--number', '915', '--git-dir', g]), 2, g);
+    }
+    assert.deepEqual(t.calls, [], 'no CLI call for a refused git dir');
+    assert.match(t.err.join('\n'), /--git-dir must be <worktree>\/\.git/);
+    assert.equal(await t.run(['golive', '--number', '915', '--git-dir', join(w.wt, '.git')]), 0, t.err.join('\n'));
+    assert.deepEqual(t.calls.at(-1), { cmd: 'stepGolive', arg: { number: 915, gitDir: join(w.wt, '.git'), incomingRef: 'evolve-step915' } });
+    assert.equal(await t.run(['golive', '--number', '915', '--git-dir', join(w.main, '.git')]), 0);
+    assert.deepEqual(t.calls.map((c) => c.cmd), ['config', 'stepGolive', 'config', 'stepGolive']);
   } finally { t.done(); }
 });
 
