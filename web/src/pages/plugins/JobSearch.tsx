@@ -326,6 +326,8 @@ export function JobsTab() {
   // counts follow the chosen site and the search text, so each button's count matches the rows it would show
   const siteJobs = useMemo(() => jobs.filter((j) => (site === 'all' || j.siteId === site) && (!query || [j.title, j.company, ...j.skills].some((t) => t.toLowerCase().includes(query)))), [jobs, site, query]);
   const count = (s: JobStatus) => siteJobs.filter((j) => j.status === s).length;
+  // the chosen site, when it is the only active filter and has no jobs at all (e.g. a newly added site)
+  const emptySite = site !== 'all' && f === 'all' && !query && !jobs.some((j) => j.siteId === site) ? sites.find((s) => s.id === site) : undefined;
   const rowEls = useRef(new Map<string, HTMLDivElement>());
   const listEl = useRef<HTMLDivElement>(null);
   const skip = (j: Job) => {
@@ -368,7 +370,10 @@ export function JobsTab() {
               </motion.div>
             ); })}
           </AnimatePresence>
-          {list.length === 0 && (jobs.length > 0
+          {/* only the site filter is on and that site has no jobs at all: say so, rather than "No matching jobs" */}
+          {list.length === 0 && (emptySite
+            ? <EmptyState icon={Briefcase} title={`No jobs on ${emptySite.domain} yet`} body="Its agent adds jobs here as it investigates the site." action={<button className="btn" onClick={() => setSite('all')}>Show all sites</button>} />
+            : jobs.length > 0
             ? <EmptyState icon={Search} title="No matching jobs" action={<button className="btn" onClick={() => { clearUrlFilters(); setQ(''); }}>Clear filters</button>} />
             : <EmptyState icon={Briefcase} title="No jobs here yet" body="Agents add jobs as they investigate your sites." />)}
         </div>
