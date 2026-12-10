@@ -71,3 +71,14 @@ test('scrubSummary is null when the shape is wrong (not an object, a bad key, to
 test('a key the scrubber would change is dropped', () => {
   assert.deepEqual(scrubSummary({ t901x: 1, ok: 2 }, (x) => x.replace('t901x', '[task]')), { ok: 2 });
 });
+
+test('stepScrubber normalizes like cleanText: an id split by a zero-width space, a fullwidth id and a soft-hyphen mission are all hidden', () => {
+  const d = dirs();
+  try {
+    const s = stepScrubber(d.root, d.stepsDir);
+    assert.equal(s('a t9\u200B01 b'), 'a [task] b');
+    assert.equal(s('a \uFF54\uFF19\uFF10\uFF11 b'), 'a [task] b', 'fullwidth t901');
+    assert.equal(s('M\u200B-9001 and M-90\u00AD02'), '[task] and [task]');
+    assert.deepEqual(scrubSummary({ note: 'ran t9\u200B01' }, s), { note: 'ran [task]' });
+  } finally { d.done(); }
+});

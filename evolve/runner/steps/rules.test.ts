@@ -108,3 +108,11 @@ test('codePins equal `git hash-object` of each pinned file; checkPins names a ch
     assert.throws(() => codePins(root), /cannot be read/);
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
+
+test('checkPins({}) names every pinned path (an empty pin set is never ok)', () => {
+  const root = mkdtempSync(join(tmpdir(), 'pins-empty-test-'));
+  try {
+    PINNED.forEach((p) => { mkdirSync(dirname(join(root, p)), { recursive: true }); writeFileSync(join(root, p), 'x\n'); });
+    assert.deepEqual(checkPins({}, root), [...PINNED].sort());
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});

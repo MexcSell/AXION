@@ -65,16 +65,49 @@ test('run F9 exits 2 with a usage line; run F3 reaches the stub (not built, 2); 
   } finally { t.done(); }
 });
 
-test('golive with a relative --git-dir exits 2 and calls no CLI; with an absolute directory it records the git dir and evolve-step<n>', async () => {
+test('golive refuses (exit 2, no CLI call) a relative path, .. or . segments, a quote, a space, a long path, a missing directory and a plain directory that is not a git dir', async () => {
   const t = setup();
   try {
-    assert.equal(await t.run(['golive', '--number', '901', '--git-dir', 'relative/path']), 2);
-    assert.equal(await t.run(['golive', '--number', '901', '--git-dir', `${t.dir}/../x`]), 2);
-    assert.equal(await t.run(['golive', '--number', '901', '--git-dir', join(t.dir, 'missing')]), 2);
-    assert.equal(await t.run(['golive', '--number', '0', '--git-dir', t.dir]), 2);
+    const gd = join(t.dir, 'gitdir');
+    mkdirSync(join(gd, 'objects'), { recursive: true });
+    writeFileSync(join(gd, 'HEAD'), 'ref: refs/heads/x\n');
+    const bad = [
+      'relative/path', `${t.dir}/../x`, `${t.dir}/./gitdir`, join(t.dir, 'missing'), t.dir,
+      join(t.dir, "it's"), join(t.dir, 'a b'), join(t.dir, 'a;b'), join(t.dir, '$x'), join(t.dir, 'x`y`'), `${gd}/`, '/' + 'a'.repeat(201),
+    ];
+    for (const g of bad) assert.equal(await t.run(['golive', '--number', '901', '--git-dir', g]), 2, g.slice(0, 40));
+    // a directory with HEAD but without objects, and with objects but without HEAD
+    const noObjects = join(t.dir, 'noobjects'); mkdirSync(noObjects); writeFileSync(join(noObjects, 'HEAD'), 'x');
+    const noHead = join(t.dir, 'nohead'); mkdirSync(join(noHead, 'objects'), { recursive: true });
+    for (const g of [noObjects, noHead]) assert.equal(await t.run(['golive', '--number', '901', '--git-dir', g]), 2, g);
+    assert.equal(await t.run(['golive', '--number', '0', '--git-dir', gd]), 2);
     assert.deepEqual(t.calls, []);
-    assert.equal(await t.run(['golive', '--number', '901', '--git-dir', t.dir]), 0);
-    assert.deepEqual(t.calls.at(-1), { cmd: 'stepGolive', arg: { number: 901, gitDir: t.dir, incomingRef: 'evolve-step901' } });
+    assert.equal(await t.run(['golive', '--number', '901', '--git-dir', gd]), 0);
+    assert.deepEqual(t.calls.at(-1), { cmd: 'stepGolive', arg: { number: 901, gitDir: gd, incomingRef: 'evolve-step901' } });
+  } finally { t.done(); }
+});
+
+test('an error thrown below the command prints a fixed word, the error name and code only: no path, no message text', async () => {
+  const t = setup();
+  try {
+    const fx = { missions: { async config() { throw Object.assign(new Error('ENOENT: no such file /srv/axion-evolve/steps/901/t901.json'), { code: 'ENOENT' }); } } } as unknown as RunnerEffects;
+    const err: string[] = [];
+    const f = join(t.dir, 'rules.json');
+    writeFileSync(f, JSON.stringify(rulesFile()));
+    assert.equal(await stepCommand(fx, ['freeze', '--number', '901', '--rules', f], () => {}, (s) => err.push(s), { root: t.root, stepsDir: t.stepsDir }), 1);
+    assert.deepEqual(err, ['axion-evolve step freeze: failed (Error ENOENT; details withheld)']);
+    assert.ok(!/srv|t901|\.json/.test(err.join('')));
+  } finally { t.done(); }
+});
+
+test('a refusal word is cut to 40 characters', async () => {
+  const t = setup();
+  try {
+    (t.fx.missions as unknown as { stepCreate: unknown }).stepCreate = async () => ({ ok: false, refusal: { error: 'x'.repeat(100) } });
+    const d = join(t.dir, 'd.md');
+    writeFileSync(d, '# d');
+    assert.equal(await t.run(['create', '--number', '902', '--title', 'x', '--goal', 'y', '--design', d]), 1);
+    assert.equal(t.err.join(''), `axion-evolve step create: refused (${'x'.repeat(40)})`);
   } finally { t.done(); }
 });
 

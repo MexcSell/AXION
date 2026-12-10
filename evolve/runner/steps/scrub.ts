@@ -5,7 +5,7 @@
 
 import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { join } from 'node:path';
-import { forbiddenUnion, scrubber } from '../selfimprove.ts';
+import { forbiddenUnion, normalizeLines, scrubber } from '../selfimprove.ts';
 import type { BenchTaskSet } from '../bench.ts';
 import { checkStepSummary, STEP_SUMMARY_BOUNDS } from '../stepcli.ts';
 import type { StepEventDto } from '../../../shared/contracts/src/evolve-steps.ts';
@@ -66,7 +66,9 @@ export function stepScrubber(root: string, stepsDir: string): (s: string) => str
       }
     }
   }
-  return scrubber(forbiddenUnion(files.map(readSet)));
+  const scrub = scrubber(forbiddenUnion(files.map(readSet)));
+  // like cleanText (selfimprove.ts): zero-width, soft-hyphen and control characters removed and NFKC applied (a split or fullwidth id is whole only then), before and after the scrub
+  return (s: string) => normalizeLines(scrub(normalizeLines(s)));
 }
 
 /**

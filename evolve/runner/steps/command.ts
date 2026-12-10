@@ -5,7 +5,7 @@
 // Anti-gaming: no output names a task id or a file's content; the pool is reported as a count and a hash only.
 
 import { readFile, stat } from 'node:fs/promises';
-import { isAbsolute, join } from 'node:path';
+import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { RunnerEffects } from '../loop.ts';
 import { runnerPaths } from '../config.ts';
@@ -51,7 +51,11 @@ const parseNumber = (s: string | undefined): number | null =>
   s !== undefined && /^[1-9]\d{0,3}$/.test(s) && Number(s) >= STEP_NUMBER_BOUNDS.min && Number(s) <= STEP_NUMBER_BOUNDS.max ? Number(s) : null;
 
 /** a refusal as one line: the code is one of the CLI's fixed words */
-const refusal = (what: string, r: Extract<StepOk, { ok: false }>): string => `axion-evolve step ${what}: refused (${r.refusal.error})`;
+const refusal = (what: string, r: Extract<StepOk, { ok: false }>): string => `axion-evolve step ${what}: refused (${String(r.refusal.error).slice(0, 40)})`;
+
+/** the server's rule for a golive git dir (GOLIVE_DIR, 200 characters): it is pasted into the tmux golive line, so only this charset passes */
+export const GOLIVE_DIR_RE = /^\/[A-Za-z0-9_.@+-]+(\/[A-Za-z0-9_.@+-]+)*$/;
+export const GOLIVE_DIR_MAX = 200;
 
 export async function stepCommand(fx: RunnerEffects, argv: string[], out: (s: string) => void, err: (s: string) => void, deps: StepCommandDeps = {}): Promise<number> {
   const root = deps.root ?? installedRoot();
@@ -115,8 +119,10 @@ export async function stepCommand(fx: RunnerEffects, argv: string[], out: (s: st
         const n = parseNumber(f?.number);
         if (!f || n === null) return usage('golive takes --number <n> --git-dir <absolute path>, each once (n 1 to 9999)');
         const g = f['git-dir'];
-        if (!isAbsolute(g) || g.length > 500 || /[\p{Cc}]/u.test(g) || g.split('/').includes('..')) return usage('golive: --git-dir must be an absolute path (at most 500 characters, no control character, no .. segment)');
-        if (!(await stat(g).then((s) => s.isDirectory(), () => false))) return usage('golive: --git-dir is not a directory');
+        if (g.length > GOLIVE_DIR_MAX || !GOLIVE_DIR_RE.test(g) || g.split('/').some((x) => x === '.' || x === '..')) return usage(`golive: --git-dir must be an absolute path of at most ${GOLIVE_DIR_MAX} characters from A-Z a-z 0-9 _ . @ + - and /, with no . or .. segment`);
+        const isDir = (p: string) => stat(p).then((s) => s.isDirectory(), () => false);
+        const isFile = (p: string) => stat(p).then((s) => s.isFile(), () => false);
+        if (!(await isDir(g)) || !(await isFile(join(g, 'HEAD'))) || !(await isDir(join(g, 'objects')))) return usage('golive: --git-dir is not a git directory (it needs HEAD and objects)');
         if (!(await needSteps('golive'))) return 1;
         const r = await fx.missions.stepGolive({ number: n, gitDir: g, incomingRef: `evolve-step${n}` });
         if (!r.ok) { err(refusal('golive', r)); return 1; }
@@ -147,7 +153,10 @@ export async function stepCommand(fx: RunnerEffects, argv: string[], out: (s: st
         return usage(sub === undefined ? 'a subcommand is needed' : 'unknown subcommand');
     }
   } catch (e) {
-    err(`axion-evolve step ${sub ?? ''}: failed (${(e instanceof Error ? e.message : String(e)).slice(0, 200)})`);
+    // fixed word and the error's name and code only: deeper code (F2..F6) can throw paths or quoted content
+    const w = (x: unknown) => (typeof x === 'string' && /^[A-Za-z0-9_]{1,40}$/.test(x) ? x : '');
+    const err_ = e as { name?: unknown; code?: unknown };
+    err(`axion-evolve step ${['create', 'freeze', 'golive', 'status', 'run'].includes(sub ?? '') ? sub : ''}: failed (${[w(err_?.name), w(err_?.code)].filter(Boolean).join(' ') || 'error'}; details withheld)`);
     return 1;
   }
 }
