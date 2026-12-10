@@ -191,7 +191,13 @@ export interface MissionCli extends BenchCli, SelfImproveCli, PopulationCli, Ste
    * step 13 (S13-R2): `bench-task-counts` {benchBase, purpose}: per task the judged runs' count (`of`) and solved count, and the
    * engineer seconds of those runs; only to an image whose `config` reports screening: true
    */
-  benchTaskCounts(q: { benchBase: string; purpose: BenchPurpose }): Promise<{ tasks: { taskId: string; solved: number; of: number }[]; seconds: number }>;
+  benchTaskCounts(q: { benchBase: string; purpose: BenchPurpose;
+    /**
+     * step 15 (S15-R4, R10): count by step and batch (the runs stamped with them; with includeUnstamped also the unstamped screen runs on the
+     * base); the answer's seconds are then every stamped run of the step (all time) and secondsToday those started in the UTC day. Only to an
+     * image whose config reports steps: true
+     */
+    step?: { number: number; batch: 'A' | 'B'; includeUnstamped: boolean } }): Promise<{ tasks: { taskId: string; solved: number; of: number }[]; seconds: number; secondsToday?: number }>;
   /** step 3: the scorecard rows and the runner status (throws on any failure) */
   sync(p: { changes: ChangeRow[]; runner: EvolveRunnerStatus }): Promise<void>;
   /** step 3: the Settings › Evolution pause from the host (`settings-pause`, the reason ≤ 200 on stdin as {reason}, never argv; no --by) */

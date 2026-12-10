@@ -3,12 +3,18 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { randomBytes } from 'node:crypto';
-import { SCREENING, screeningKnown, screeningState, screeningStep, SCREENING_TEXTS } from './screen.ts';
+import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { dirname, join } from 'node:path';
+import { SCREENING, screeningKnown, screeningState, screeningStep, SCREENING_TEXTS, STEP_SCREENING_REASONS } from './screen.ts';
+import { codePins, PINNED, resolvePool, rulesSha256 } from './steps/rules.ts';
+import type { StepRules } from '../../shared/contracts/src/evolve-steps.ts';
 import { REJUDGE_QUIET_MS } from './rejudge.ts';
 import { MISSION_CLAIMABLE, parseTaskSet } from './bench.ts';
 import type { BenchTask, BenchTaskSet } from './bench.ts';
 import type { HistoryEntry, RunnerEffects } from './loop.ts';
 import { POPULATION } from './population.ts';
+import type { StepStateAnswer } from './stepcli.ts';
 
 const SECRET = ['sk', 'ant', 'oat01', randomBytes(24).toString('base64url')].join('-');
 const BASE = 'b'.repeat(40);
@@ -44,14 +50,22 @@ type Plan = {
   claimable?: (n: number) => boolean;
   /** bench-end throws (the run's end line is never written; the server row stays running) */
   benchEndThrows?: boolean;
+  /** step 15: the step-state answer (absent: stepState is not expected and throws) */
+  stepState?: StepStateAnswer;
+  /** step 15: the step's runs as the DB holds them (batch null = an unstamped screen run on the base); the fake counts them as bench-task-counts does */
+  stepRuns?: StepRun[];
+  /** step 15: step-event throws */
+  stepEventThrows?: boolean;
 };
+type StepRun = { batch: 'A' | 'B' | null; secs: number; today?: boolean; results: [string, boolean][] };
 
 function world(plan: Plan = {}) {
   const history: HistoryEntry[] = [...(plan.history ?? [])];
   const logs: string[] = [];
   const calls: string[] = [];
   const prepared: string[] = [];
-  const starts: { benchBase: string; purpose: string; strategyVersion: number; split: string }[] = [];
+  const starts: { benchBase: string; purpose: string; strategyVersion: number; split: string; step?: { number: number; rulesSha256: string; batch: string } }[] = [];
+  const events: { number: number; fn: string; actor: string; summary: Record<string, unknown>; textMd: string | null }[] = [];
   let now = NOW;
   let checks = 0;
   const reserveTasks = (): BenchTask[] => { try { return parseTaskSet(plan.reserve === undefined ? RESERVE() : plan.reserve).tasks; } catch { return []; } };
@@ -60,10 +74,35 @@ function world(plan: Plan = {}) {
     async config() { calls.push('config'); return { settings: SETTINGS, revertRequests: [], queuedIdeas: 0, population: true, sequential: true, ...(plan.screening === false ? {} : { screening: true }) }; },
     async claimable() { return { claimable: plan.claimable?.(checks++) ?? (checks++, false) }; },
     async strategyActive() { calls.push('strategyActive'); return plan.active === undefined ? ACTIVE : plan.active; },
-    async benchTaskCounts(q: { benchBase: string; purpose: string }) {
+    async benchTaskCounts(q: { benchBase: string; purpose: string; step?: { number: number; batch: 'A' | 'B'; includeUnstamped: boolean } }) {
+      if (q.step) {
+        // step 15: as the server counts (the stamped runs of the batch, plus the unstamped ones when asked; seconds of every stamped run)
+        const st = q.step;
+        calls.push(`benchTaskCounts:${q.benchBase.slice(0, 12)}:${q.purpose}:${st.batch}:${st.includeUnstamped}`);
+        if (plan.countsThrows !== undefined) throw new Error(plan.countsThrows);
+        const runs = plan.stepRuns ?? [];
+        const per = new Map<string, { solved: number; of: number }>();
+        for (const r of runs.filter((x) => x.batch === st.batch || (st.includeUnstamped && x.batch === null))) {
+          for (const [id, ok] of r.results) { const c = per.get(id) ?? { solved: 0, of: 0 }; c.of++; if (ok) c.solved++; per.set(id, c); }
+        }
+        const stamped = runs.filter((x) => x.batch !== null);
+        return { tasks: [...per].sort(([a], [b]) => a.localeCompare(b)).map(([taskId, c]) => ({ taskId, ...c })),
+          seconds: stamped.reduce((n, r) => n + r.secs, 0), secondsToday: stamped.filter((r) => r.today !== false).reduce((n, r) => n + r.secs, 0) };
+      }
       calls.push(`benchTaskCounts:${q.benchBase.slice(0, 12)}:${q.purpose}`);
       if (plan.countsThrows !== undefined) throw new Error(plan.countsThrows);
       return plan.counts?.() ?? { tasks: [], seconds: 0 };
+    },
+    async stepState() {
+      calls.push('stepState');
+      if (plan.stepState === undefined) throw new Error('step-state is not expected');
+      return structuredClone(plan.stepState);
+    },
+    async stepEvent(e: (typeof events)[number]) {
+      calls.push('stepEvent');
+      if (plan.stepEventThrows) throw new Error('step-event failed: t905');
+      events.push(e);
+      return { ok: true };
     },
     async benchCountToday() { calls.push('benchCountToday'); return 0; },
     async benchStart(b: (typeof starts)[number]) { calls.push('benchStart'); starts.push(b); return { ok: true }; },
@@ -104,7 +143,7 @@ function world(plan: Plan = {}) {
     },
     async benchRemove() {},
   } as unknown as RunnerEffects;
-  return { fx, history, logs, calls, prepared, starts, advance: (ms: number) => { now += ms; } };
+  return { fx, history, logs, calls, prepared, starts, events, advance: (ms: number) => { now += ms; } };
 }
 
 /** no reserve id or judge path in any log line or history line but the bench's own (bench.ts writes those: `bench run …`, event bench) */
@@ -395,4 +434,219 @@ test('S14-R3: off by version (a v4 set with a version-3 reserve, a v5 set with a
     assert.deepEqual([w.starts, w.history, w.logs], [[], [], []], name);
     assert.equal(screeningKnown(w.fx, set.benchBase), 'none', name);
   }
+});
+
+// ---- step 15 (S15-R4, R10): screening under a frozen step's rules (synthetic 9xx ids, a temp tree for the pool and the pins) ----
+
+const SIDS = Array.from({ length: 30 }, (_, i) => `t${901 + i}`);
+/** the pool: the reserve minus the excluded set's 4 tasks (t901..t904) → 26 tasks, t905..t930, in this (sorted) order */
+const POOL = SIDS.slice(4);
+const STEP_RESERVE = () => ({ ...RESERVE(RBASE, 4), tasks: SIDS.map((id) => task(id)) });
+const STEP_N = 915;
+
+/** a tree with evolve/bench (the synthetic reserve and set) and every pinned module; the rules and pins frozen from it */
+function stepTree(o: { countEarlierScreen?: boolean } = {}) {
+  const root = mkdtempSync(join(tmpdir(), 'screen-step-'));
+  mkdirSync(join(root, 'evolve', 'bench'), { recursive: true });
+  writeFileSync(join(root, 'evolve', 'bench', 'reserve.json'), JSON.stringify(STEP_RESERVE()));
+  writeFileSync(join(root, 'evolve', 'bench', 'tasks.json'), JSON.stringify({ version: 5, benchBase: BASE, tasks: SIDS.slice(0, 4).map((id, i) => ({ id, split: i < 3 ? 'train' : 'holdout' })) }));
+  for (const p of PINNED) { mkdirSync(dirname(join(root, p)), { recursive: true }); writeFileSync(join(root, p), `// ${p}\n`); }
+  const rules: StepRules = {
+    schema: 1,
+    pool: { reserveFile: 'reserve.json', reserveVersion: 4, benchBase: RBASE, excludeSet: { file: 'tasks.json', version: 5, splits: ['train', 'holdout'] }, poolSha256: '0'.repeat(64), poolCount: 1 },
+    screening: { maxResults: 9, earlyStopSame: 6, countEarlierScreen: o.countEarlierScreen ?? true, batchBResults: 6, capMin: 600, dailyCapMin: 240 },
+    select: { pickLow: 0.2, pickHigh: 0.85, trainSize: 16, powerBound: 0.5 },
+    calibration: { trainRuns: 16 },
+    reviews: { perDay: 3 },
+  };
+  const pool = resolvePool(rules, root);
+  rules.pool.poolSha256 = pool.sha256;
+  rules.pool.poolCount = pool.count;
+  const sha = rulesSha256(rules);
+  const answer = (over: Partial<{ state: 'draft' | 'frozen' | 'closed'; rules: StepRules; codePins: Record<string, string> }> = {}): StepStateAnswer => ({
+    step: { number: STEP_N, state: over.state ?? 'frozen', title: 'Step', goal: 'Goal', designMd: '# d', designState: 'published', golive: null },
+    rules: { version: 1, rules: over.rules ?? rules, sha256: sha, codePins: over.codePins ?? codePins(root) },
+    requests: [],
+  });
+  return { root, rules, sha, answer, poolCount: pool.count };
+}
+/** `n` results of each id (solved `s` of them), as one run per result (batch `batch`) */
+const results = (batch: 'A' | 'B' | null, o: Record<string, [number, number]>, secs = 60): StepRun[] => {
+  const max = Math.max(0, ...Object.values(o).map(([, n]) => n));
+  return Array.from({ length: max }, (_, k) => ({ batch, secs, results: Object.entries(o).filter(([, [, n]]) => k < n).map(([id, [s]]) => [id, k < s] as [string, boolean]) }));
+};
+const allAt = (ids: string[], s: number, n: number): Record<string, [number, number]> => Object.fromEntries(ids.map((id) => [id, [s, n] as [number, number]]));
+const stepIdsAbsent = (w: ReturnType<typeof world>) => {
+  const out = JSON.stringify([w.logs.filter((l) => !l.startsWith('bench run ') && !l.startsWith('bench: ')), w.history.filter((e) => e.event !== 'bench'), w.events]);
+  for (const id of SIDS) assert.ok(!out.includes(id), `an id in a log, a line or an event: ${out.slice(0, 300)}`);
+};
+
+test('S15-R4: the pool is 26 tasks; a fresh step opens batch A with the first 8 pool tasks, stamped {number, rulesSha256, batch A}, on the rules\' base', async () => {
+  const t = stepTree();
+  assert.equal(t.poolCount, 26);
+  const w = world({ reserve: STEP_RESERVE(), stepState: t.answer() });
+  const st = await screeningState(w.fx, SET(5), { steps: true, root: t.root });
+  assert.deepEqual(st, { kind: 'step', number: STEP_N, rulesSha256: t.sha, base: RBASE, screening: { kind: 'open', batch: 'A', chunk: POOL.slice(0, 8) }, seconds: 0, secondsToday: 0 });
+  assert.equal(await screeningStep(w.fx, SET(5), { steps: true, root: t.root }), 'ran');
+  assert.deepEqual(w.prepared, POOL.slice(0, 8));
+  assert.deepEqual(w.starts.map((s) => [s.benchBase, s.purpose, s.split, s.step]), [[RBASE, 'screen', 'train', { number: STEP_N, rulesSha256: t.sha, batch: 'A' }]]);
+  assert.ok(w.calls.includes(`benchTaskCounts:${RBASE.slice(0, 12)}:screen:A:true`), w.calls.join(','));
+  assert.ok(!w.calls.some((c) => c === `benchTaskCounts:${RBASE.slice(0, 12)}:screen`), 'no unfiltered count read');
+  assert.deepEqual(w.events, []);
+  stepIdsAbsent(w);
+});
+
+test('S15-R10: early stop: 6 of 6 the same stops, 5 of 6 goes on to 9; the fewest results first; chunks stay at most 8', async () => {
+  const t = stepTree();
+  const at9 = allAt(POOL, 4, 9);
+  const plan = (o: Record<string, [number, number]>) => world({ reserve: STEP_RESERVE(), stepState: t.answer(), stepRuns: results('A', { ...at9, ...o }) });
+  const chunk = async (w: ReturnType<typeof world>) => { const s = await screeningState(w.fx, SET(5), { steps: true, root: t.root }); return s.kind === 'step' ? s.screening : null; };
+  // all solved at 6, all failed at 6: stopped; 5 of 6: open
+  assert.deepEqual(await chunk(plan({ t905: [6, 6], t906: [0, 6], t907: [5, 6] })), { kind: 'open', batch: 'A', chunk: ['t907'] });
+  // 5 of 8 still open; at 9 it is full (then nothing of A is open)
+  assert.deepEqual(await chunk(plan({ t907: [5, 8] })), { kind: 'open', batch: 'A', chunk: ['t907'] });
+  // (every task 4 of 9 then: all picked, so batch B opens)
+  assert.deepEqual(await chunk(plan({ t907: [5, 9] })), { kind: 'open', batch: 'B', chunk: POOL.slice(0, 8) });
+  // the fewest first (ties in pool order), at most 8
+  const w = plan({ ...allAt(POOL.slice(0, 12), 1, 4), t930: [0, 3], t920: [1, 5] });
+  assert.deepEqual(await chunk(w), { kind: 'open', batch: 'A', chunk: ['t930', ...POOL.slice(0, 7)] });
+});
+
+test('S15-R10: the earlier unstamped screen results count for batch A only when countEarlierScreen is set', async () => {
+  // 3 unstamped results per task (step 14's) and 3 stamped A results: 6 of 6 the same stops with the earlier ones counted, is open without them
+  for (const [earlier, want] of [[true, 'stopped'], [false, 'open']] as const) {
+    const t = stepTree({ countEarlierScreen: earlier });
+    const runs = [...results(null, allAt(POOL, 3, 3)), ...results('A', allAt(POOL, 3, 3))];
+    const w = world({ reserve: STEP_RESERVE(), stepState: t.answer(), stepRuns: runs });
+    const s = await screeningState(w.fx, SET(5), { steps: true, root: t.root });
+    assert.ok(w.calls.includes(`benchTaskCounts:${RBASE.slice(0, 12)}:screen:A:${earlier}`), w.calls.join(','));
+    if (want === 'open') assert.deepEqual(s.kind === 'step' ? s.screening : null, { kind: 'open', batch: 'A', chunk: POOL.slice(0, 8) });
+    else assert.deepEqual(s.kind === 'step' ? s.screening.kind : null, 'done', 'all stopped at 6 of 6, none picked');
+  }
+});
+
+test('S15-R10: batch B waits for A, takes only the picked tasks (0.2..0.85) and counts only stamped B runs', async () => {
+  const t = stepTree();
+  // A: t905 5/9 (0.56 picked), t906 2/9 (0.22 picked), t907 8/9 (0.89 not), t908 open at 5/6, every other task 9/9 (full, rate 1: not picked)
+  const a = { ...allAt(POOL, 9, 9), t905: [5, 9], t906: [2, 9], t907: [8, 9] } as Record<string, [number, number]>;
+  const wait = world({ reserve: STEP_RESERVE(), stepState: t.answer(), stepRuns: results('A', { ...a, t908: [5, 6] }) });
+  assert.equal(await screeningStep(wait.fx, SET(5), { steps: true, root: t.root }), 'ran');
+  assert.deepEqual(wait.starts.map((s) => s.step?.batch), ['A']);
+  assert.deepEqual(wait.prepared, ['t908']);
+  assert.ok(!wait.calls.some((c) => c.endsWith(':B:false')), 'no B count while A is open');
+  // A complete: B is the picked tasks with fewer than 6 B results; unstamped runs and A runs are not B's
+  const runs = [...results('A', a), ...results(null, allAt(['t905', 't906'], 1, 6)), ...results('B', { t905: [3, 6], t906: [1, 2] })];
+  const w = world({ reserve: STEP_RESERVE(), stepState: t.answer(), stepRuns: runs });
+  const s = await screeningState(w.fx, SET(5), { steps: true, root: t.root });
+  assert.deepEqual(s.kind === 'step' ? s.screening : null, { kind: 'open', batch: 'B', chunk: ['t906'] });
+  assert.ok(w.calls.includes(`benchTaskCounts:${RBASE.slice(0, 12)}:screen:B:false`), w.calls.join(','));
+  assert.equal(await screeningStep(w.fx, SET(5), { steps: true, root: t.root }), 'ran');
+  assert.deepEqual(w.starts.map((x) => x.step), [{ number: STEP_N, rulesSha256: t.sha, batch: 'B' }]);
+  assert.deepEqual(w.prepared, ['t906']);
+  // every picked task has 6 B results: done, nothing runs, one fixed line
+  const done = world({ reserve: STEP_RESERVE(), stepState: t.answer(), stepRuns: [...results('A', a), ...results('B', { t905: [3, 6], t906: [1, 6] })] });
+  assert.equal(await screeningStep(done.fx, SET(5), { steps: true, root: t.root }), 'none');
+  assert.deepEqual([done.starts, done.logs], [[], [SCREENING_TEXTS.stepDone]]);
+  for (const x of [wait, w, done]) stepIdsAbsent(x);
+});
+
+test('S15-R10: the caps stop new chunks: 600 engineer-minutes over the step\'s stamped runs, 240 in the UTC day', async () => {
+  const t = stepTree();
+  const run = (runs: StepRun[]) => world({ reserve: STEP_RESERVE(), stepState: t.answer(), stepRuns: runs });
+  const total = run([{ batch: 'A', secs: 600 * 60, today: false, results: [] }]);
+  const s = await screeningState(total.fx, SET(5), { steps: true, root: t.root });
+  assert.deepEqual(s.kind === 'step' ? [s.screening.kind, s.seconds, s.secondsToday] : null, ['capped', 36_000, 0]);
+  assert.equal(await screeningStep(total.fx, SET(5), { steps: true, root: t.root }), 'none');
+  assert.deepEqual([total.starts, total.logs], [[], [SCREENING_TEXTS.stepCapped]]);
+  // the B runs count toward the cap too
+  const both = run([{ batch: 'A', secs: 300 * 60, today: false, results: [] }, { batch: 'B', secs: 300 * 60, today: false, results: [] }]);
+  assert.equal(await screeningStep(both.fx, SET(5), { steps: true, root: t.root }), 'none');
+  const under = run([{ batch: 'A', secs: 600 * 60 - 1, today: false, results: [] }]);
+  assert.equal(await screeningStep(under.fx, SET(5), { steps: true, root: t.root }), 'ran');
+  const day = run([{ batch: 'A', secs: 240 * 60, results: [] }]);
+  const d = await screeningState(day.fx, SET(5), { steps: true, root: t.root });
+  assert.equal(d.kind === 'step' ? d.screening.kind : null, 'daily-cap');
+  assert.equal(await screeningStep(day.fx, SET(5), { steps: true, root: t.root }), 'none');
+  assert.deepEqual([day.starts, day.logs], [[], [SCREENING_TEXTS.stepDailyCap]]);
+  const dayUnder = run([{ batch: 'A', secs: 240 * 60 - 1, results: [] }]);
+  assert.equal(await screeningStep(dayUnder.fx, SET(5), { steps: true, root: t.root }), 'ran');
+  // unstamped runs never count toward a cap
+  const old = run([{ batch: null, secs: 10_000 * 60, results: [] }]);
+  assert.equal(await screeningStep(old.fx, SET(5), { steps: true, root: t.root }), 'ran');
+});
+
+test('S15-R2: a pin mismatch runs nothing (no count read) and writes one F2 event a UTC day; empty pins and a pool mismatch likewise', async () => {
+  const t = stepTree();
+  const pins = codePins(t.root);
+  writeFileSync(join(t.root, PINNED[0]), '// changed\n');
+  const w = world({ reserve: STEP_RESERVE(), stepState: t.answer({ codePins: pins }) });
+  const s = await screeningState(w.fx, SET(5), { steps: true, root: t.root });
+  assert.deepEqual(s, { kind: 'step', number: STEP_N, rulesSha256: t.sha, base: RBASE, screening: { kind: 'refused', reason: 'pins' }, seconds: null, secondsToday: null });
+  assert.equal(await screeningStep(w.fx, SET(5), { steps: true, root: t.root }), 'none');
+  w.advance(REJUDGE_QUIET_MS);
+  assert.equal(await screeningStep(w.fx, SET(5), { steps: true, root: t.root }), 'none');
+  assert.deepEqual(w.events, [{ number: STEP_N, fn: 'F2', actor: 'runner', summary: { refused: 'pins' }, textMd: null }]);
+  assert.deepEqual([w.starts, w.logs], [[], [SCREENING_TEXTS.stepPins]]);
+  assert.ok(!w.calls.some((c) => c.startsWith('benchTaskCounts')), w.calls.join(','));
+  w.advance(DAY);
+  await screeningStep(w.fx, SET(5), { steps: true, root: t.root });
+  assert.equal(w.events.length, 2, 'the next UTC day: one more');
+  // empty pins
+  const e = world({ reserve: STEP_RESERVE(), stepState: t.answer({ codePins: {} }) });
+  assert.equal(await screeningStep(e.fx, SET(5), { steps: true, root: t.root }), 'none');
+  assert.deepEqual(e.events.map((x) => x.summary), [{ refused: 'pins' }]);
+  // a pool whose hash differs; a reserve run that is not the pool's (another version)
+  const t2 = stepTree();
+  const p = world({ reserve: STEP_RESERVE(), stepState: t2.answer({ rules: { ...t2.rules, pool: { ...t2.rules.pool, poolSha256: 'f'.repeat(64) } } }) });
+  assert.equal(await screeningStep(p.fx, SET(5), { steps: true, root: t2.root }), 'none');
+  assert.deepEqual([p.events.map((x) => x.summary), p.starts, p.logs], [[{ refused: 'pool' }], [], [SCREENING_TEXTS.stepPool]]);
+  const r = world({ reserve: { ...STEP_RESERVE(), version: 5 }, stepState: t2.answer() });
+  assert.equal(await screeningStep(r.fx, SET(5), { steps: true, root: t2.root }), 'none');
+  assert.deepEqual(r.events.map((x) => x.summary), [{ refused: 'pool' }]);
+  // a failing event write is tried again at the next read, and never logged with its text
+  const f = world({ reserve: STEP_RESERVE(), stepState: t.answer({ codePins: pins }), stepEventThrows: true });
+  assert.equal(await screeningStep(f.fx, SET(5), { steps: true, root: t.root }), 'none');
+  f.advance(REJUDGE_QUIET_MS);
+  await screeningStep(f.fx, SET(5), { steps: true, root: t.root });
+  assert.equal(f.calls.filter((c) => c === 'stepEvent').length, 2);
+  assert.deepEqual(f.logs, [SCREENING_TEXTS.stepPins]);
+  for (const x of [w, e, p, r, f]) stepIdsAbsent(x);
+});
+
+test('S15-R4: without a governing step the path is step 14\'s: a v5 set with a version-4 reserve is off; step-state is asked only when the config reports steps', async () => {
+  const t = stepTree();
+  const v4 = { reserve: RESERVE(RBASE, 4), oldReserves: { 1: RESERVE_V3() } };
+  const cases: [string, StepStateAnswer][] = [
+    ['no step', { step: null, rules: null, requests: [] }],
+    ['a draft', t.answer({ state: 'draft' })],
+    ['frozen without rules', { ...t.answer(), rules: null }],
+  ];
+  for (const [name, answer] of cases) {
+    const w = world({ ...v4, stepState: answer });
+    assert.deepEqual(await screeningState(w.fx, SET(5), { steps: true, root: t.root }), { kind: 'off' }, name);
+    assert.equal(await screeningStep(w.fx, SET(5), { steps: true, root: t.root }), 'none', name);
+    assert.deepEqual(w.calls.filter((c) => c !== 'stepState'), [], `${name}: ${w.calls.join(',')}`);
+    assert.deepEqual([w.starts, w.events, w.logs], [[], [], []], name);
+    // the pairing still opens a v4 set with its version-4 reserve
+    const p = world({ ...v4, stepState: answer });
+    assert.deepEqual(await screeningState(p.fx, SET(4), { steps: true, root: t.root }), { kind: 'open', base: RBASE, chunk: RIDS.slice(0, 8), k: 0, n: 34, seconds: 0 }, name);
+  }
+  // a frozen step, but no steps in the config: step-state is never asked (an older image), the v5 set stays off
+  const o = world({ ...v4, stepState: t.answer() });
+  assert.deepEqual(await screeningState(o.fx, SET(5)), { kind: 'off' });
+  assert.equal(await screeningStep(o.fx, SET(5)), 'none');
+  assert.deepEqual(o.calls, []);
+});
+
+test('S15-R4: a governing step\'s unreadable state is none with the fixed unread line (no error text)', async () => {
+  const t = stepTree();
+  const w = world({ reserve: STEP_RESERVE(), stepState: t.answer(), countsThrows: 'bench-task-counts failed: t905' });
+  assert.equal(await screeningStep(w.fx, SET(5), { steps: true, root: t.root }), 'none');
+  assert.deepEqual(w.logs, [SCREENING_TEXTS.unread]);
+  // rules that do not parse
+  const bad = world({ reserve: STEP_RESERVE(), stepState: t.answer({ rules: { ...t.rules, screening: { ...t.rules.screening, maxResults: 99 } } }) });
+  assert.equal(await screeningStep(bad.fx, SET(5), { steps: true, root: t.root }), 'none');
+  assert.deepEqual([bad.logs, bad.starts], [[SCREENING_TEXTS.unread], []]);
+  for (const x of [w, bad]) stepIdsAbsent(x);
+  for (const v of [...Object.values(SCREENING_TEXTS), ...Object.values(STEP_SCREENING_REASONS)]) assert.ok(!/t\d{3}/.test(v), v);
 });

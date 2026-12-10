@@ -1775,6 +1775,21 @@ test('mission CLI step 13 (S13-R2): bench-task-counts sends {benchBase, purpose}
   await assert.rejects(w.fx.missions.benchTaskCounts({ benchBase: B8, purpose: 'screen' }), /bench-task-counts/);
 });
 
+test('mission CLI step 15 (S15-R4, R10): bench-task-counts with a step sends the filter and requires secondsToday; without it the body and answer stay step 13\'s', async () => {
+  const answers: Record<string, { code: number; stdout: string }> = { 'bench-task-counts': { code: 0, stdout: '{"tasks":[{"taskId":"t901","solved":1,"of":3}],"seconds":120,"secondsToday":60}\n' } };
+  const { w, last } = cliWorld(answers);
+  const step = { number: 901, batch: 'A' as const, includeUnstamped: true };
+  assert.deepEqual(await w.fx.missions.benchTaskCounts({ benchBase: B8, purpose: 'screen', step }), { tasks: [{ taskId: 't901', solved: 1, of: 3 }], seconds: 120, secondsToday: 60 });
+  assert.deepEqual(last(), { argv: ['bench-task-counts'], body: { benchBase: B8, purpose: 'screen', step } });
+  // without a step: no step in the body, no secondsToday in the answer (even when the CLI sends one)
+  assert.deepEqual(await w.fx.missions.benchTaskCounts({ benchBase: B8, purpose: 'screen' }), { tasks: [{ taskId: 't901', solved: 1, of: 3 }], seconds: 120 });
+  assert.deepEqual(last(), { argv: ['bench-task-counts'], body: { benchBase: B8, purpose: 'screen' } });
+  for (const bad of ['{"tasks":[],"seconds":5}\n', '{"tasks":[],"seconds":5,"secondsToday":-1}\n', '{"tasks":[],"seconds":5,"secondsToday":1.5}\n', '{"tasks":[],"seconds":5,"secondsToday":"1"}\n']) {
+    answers['bench-task-counts'] = { code: 0, stdout: bad };
+    await assert.rejects(w.fx.missions.benchTaskCounts({ benchBase: B8, purpose: 'screen', step: { number: 901, batch: 'B', includeUnstamped: false } }), /bench-task-counts/, bad);
+  }
+});
+
 test('mission CLI step 13 (S13-R2): config passes screening: true only when the CLI says so', async () => {
   const answers: Record<string, { code: number; stdout: string }> = { config: { code: 0, stdout: '{"settings":null,"revertRequests":[],"queuedIdeas":0,"population":true,"screening":true}\n' } };
   const { w } = cliWorld(answers);
