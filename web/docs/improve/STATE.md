@@ -1,5 +1,24 @@
 # Improvement loop state (resume from here)
 
+## Evolution step 14 (power with headroom): live 2026-12-07 12:36Z (`88cc7774`, schema 74), report `web/docs/evolve/step14-report.md`, `release_1.11.0`
+- Build (S14-R1..R3): a trial Guard build from T14 (`d429e464`) gave 55 qualifying tasks, 38 new. Reserve v2 =
+  `evolve/bench/reserve.json` (base R14 `fe690691`); v1 in `reserve-v1.json`. Screening (go-live 1 `97d372f4`): 114 of 114
+  results (3 per task) in 193.8 of 200 min.
+- `evolve/bench/tasks.json` = v5 (go-live 2; base B14 `ca2daf17`, T14's tree merged `-s ours`): 16 train, all observed varying
+  on screening counts, 8 holdout (5 filled). v4 is in `tasks-v4.json`; v1..v4 and both reserves are forbidden to strategies.
+- Budget (S14-R7): weekly bench minimum 120 (0 = no limit; migration 0074), cycle reserve 110.
+- Bars unchanged: set (a). `calibration.json` = v5's first 16 complete train runs on B14 (S14-R6). Its test asserts that the
+  error bounds hold and pins the failing "+0.30" and power figures.
+- Exit checks: 1-5, 7 and 8 pass; **6 fails**. At (a), +0.15 passes 13.4% / 11.0% and +0.30 passes 28.4% / 26.6%; no set of the
+  list meets them. Measured: 10 of 16 train tasks always solved. Cause: selecting on 3 screening runs per task picked lucky
+  misses.
+- Ledger `web/docs/evolve/ledgers/2026-12-06-step14-plan/`. README.md and VERSION.md at the repo root are kept current at every
+  release.
+- Next (step 15, owner's roadmap 2026-12-10, run over Remote Control): the six parts of a step move into AXION itself (design
+  with rules fixed before data, trial-Guard build and screening, calibration math, code review, go-live preparation with the
+  root command left to the owner, release writing). The power fix (many more screening runs per task) is the first job. The
+  steps after that: steps continue from the website, then AXION runs its own steps; the owner is notified when that is ready.
+
 ## Evolution step 13 (an informative train set): live 2026-12-06 15:23Z (`32c80e9d`, schema 73), report `web/docs/evolve/step13-report.md`, `release_1.10.0`
 - Screening (S13-R1/R2, go-live 1 `455bba4a`): purpose `screen` (migration 0073) ran each of the 34 reserve tasks
   (`evolve/bench/reserve.json`, base R `5630c7c9`) 3 times in idle ticks: 102 of 102 results in 168 of 200 min.

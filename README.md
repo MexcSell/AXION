@@ -4,7 +4,7 @@ AXION runs a company of AI agents. You give it missions; a GM agent staffs them 
 the agents plan and work in conversations, and you approve the decisions that matter. AXION also improves itself: its
 agents propose, build and test changes to AXION's own code, and a Guard decides what goes live.
 
-**Version:** 1.10.0 (2026-12-06); 1.11.0 in progress. See [VERSION.md](VERSION.md) for the release history.
+**Version:** 1.11.0 (2026-12-10); 1.12.0 in progress. See [VERSION.md](VERSION.md) for the release history.
 
 ## What it does
 

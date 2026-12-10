@@ -1,7 +1,7 @@
 # AXION versions
 
-**Current release:** 1.10.0 (2026-12-06, tag `release_1.10.0`)
-**In progress:** 1.11.0, evolution step 14 (see [Unreleased](#unreleased-1110))
+**Current release:** 1.11.0 (2026-12-10, tag `release_1.11.0`)
+**In progress:** 1.12.0, evolution step 15 (see [Unreleased](#unreleased-1120))
 
 ## How versions work
 
@@ -15,30 +15,41 @@
 
 ### At every release
 
-1. Move the [Unreleased](#unreleased-1110) section below to a new dated entry, and start a new empty Unreleased section.
+1. Move the [Unreleased](#unreleased-1120) section below to a new dated entry, and start a new empty Unreleased section.
 2. Update **Current release** above and the version line in [README.md](README.md).
 3. Update anything in [README.md](README.md) that the release changed (features, layout, how to run).
 4. Push `main`, tag `release_<version>`, and publish the GitHub release with the same notes.
 
-## Unreleased (1.11.0)
+## Unreleased (1.12.0)
 
-**Evolution step 14: power with headroom.** In progress: go-live 1 and go-live 2 are live; the binding check on 16 runs is
-pending. Design: `web/docs/evolve/2026-12-06-step14-design.md`.
+**Evolution step 15: the parts of a step move into AXION.** Not started. Planned: a design whose rules are fixed before any data
+comes in, building and screening benchmark tasks on a trial Guard, the calibration math, code review, preparing a go-live
+(the root command stays the owner's), and writing the release. The power problem step 14 found is its first job.
+
+## 1.11.0 (2026-12-10)
+
+**Evolution step 14: power with headroom.** Seven of the eight exit checks pass. The power check fails, and the report says
+so plainly. Report: `web/docs/evolve/step14-report.md`. Design: `web/docs/evolve/2026-12-06-step14-design.md`.
 
 - **Fresh benchmark tasks:** a build on a separate trial Guard turned recent live changes into new candidate tasks. 38 of
   them form reserve v2 (`evolve/bench/reserve.json`); step 13's reserve is kept as `reserve-v1.json`.
 - **Screening:** the runner ran each reserve task 3 times in idle time, under its own 200-minute cap (114 of 114 results).
-- **Task set v5** (`evolve/bench/tasks.json`): 16 train tasks chosen by the step 13 rule, fixed in advance. All 16 were observed
-  to vary between runs (v4: 13). v4 is kept as `tasks-v4.json`, and every older set stays off-limits to strategies.
+- **Task set v5** (`evolve/bench/tasks.json`): 16 train tasks chosen by the step 13 rule, fixed in advance. All 16 had varied in
+  the counts used to choose them (v4: 13); on v5's own runs most did not (see below). v4 is kept as `tasks-v4.json`, and every older set stays off-limits to strategies.
 - **Budget fixes:** the weekly bench minimum is now 120 minutes (0 still means no limit; migration 0074), and a cycle reserves
   110 minutes, enough for a full 16-task cycle.
-- **Runner-built improvements** since 1.10.0: stale and loading states, filters, undo and focus fixes on several pages, each
-  measured after it went live.
+- **The binding calibration** (`evolve/bench/calibration.json`): v5's first 16 train runs. A worse or an equal strategy
+  almost never passes, but on these runs most tasks are solved every time. A better strategy therefore rarely passes either,
+  below both the power target and the "+0.30" bound. The installed judge bars stay as they are. The cause, too few
+  screening runs per task, is step 15's first job.
+- **Runner-built improvements** since 1.10.0: 45 changes, all measured as kept after they went live. They include stale and
+  loading states, filters, undo and focus fixes on several pages, and Job Search filters that live in the address bar.
 
 ## Released
 
 | Version | Date | What it brought |
 | --- | --- | --- |
+| [1.11.0](https://github.com/MexcSell/AXION/releases/tag/release_1.11.0) | 2026-12-10 | Evolution step 14: fresh benchmark tasks (reserve v2), screening, task set v5, budget fixes; the power check failed and is reported |
 | [1.10.0](https://github.com/MexcSell/AXION/releases/tag/release_1.10.0) | 2026-12-06 | Evolution step 13: an informative train set (v4), screening of reserve tasks, a re-judge budget sized for 16 tasks, power as a stated goal |
 | [1.9.0](https://github.com/MexcSell/AXION/releases/tag/release_1.9.0) | 2026-12-05 | Evolution step 12: task set v3 (16 train, 8 holdout), every older set off-limits, stricter judge bars |
 | [1.8.0](https://github.com/MexcSell/AXION/releases/tag/release_1.8.0) | 2026-12-04 | Evolution step 11: approvals and go-lives at 20 cycles a day; `approve --wait`; a go-live can be rerun after a failure |
