@@ -1,10 +1,14 @@
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
+import { readFileSync } from 'node:fs';
+import { join, dirname } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { makeTestApp, withAdmin, type TestApp } from './helpers.ts';
 import { tx } from '../src/db.ts';
 import { runCli, readsStdin } from '../src/cli/evolve-missions.ts';
 import { seedStrategy } from '../src/evolve-loop/store.ts';
 import { rulesSha256 } from '../src/evolve-loop/steps.ts';
-import type { StepRules } from '../../shared/contracts/src/evolve-steps.ts';
+import { parseStepSummary, STEP_FUNCTIONS, STEP_STATES, STEP_DESIGN_STATES, STEP_SUMMARY_LIMITS, type StepRules } from '../../shared/contracts/src/evolve-steps.ts';
+import { checkStepSummary, STEP_FUNCTION_NAMES, STEP_STATE_NAMES, STEP_DESIGN_STATE_NAMES, STEP_SUMMARY_BOUNDS } from '../../evolve/runner/stepcli.ts';
 
 // Evolution step 15, task 2 (S15-R1, R2, R11): the mission CLI's step-* commands and bench-start's stamp (the runner's wrappers are pinned in
 // evolve/runner/effects.test.ts). Fixtures are synthetic: made-up shas and 9xx task ids; nothing real is named.
@@ -41,6 +45,32 @@ const freeze = (n: number, rules: StepRules = RULES, o: Record<string, unknown> 
 /** an F3 request as the route stores it (the function apart, the typed params) */
 const request = (id: string, n: number, fn: string, params: Record<string, unknown>, by = A.adminId, at = '2026-12-10T10:00:00Z') =>
   q(`insert into evolve_step_requests (id, tenant_id, step_number, fn, params, requested_by, created_at) values ($1, $2, $3, $4, $5::jsonb, $6, $7)`, [id, TENANT, n, fn, JSON.stringify(params), by, at]);
+
+describe('the runner\'s host copies (the installed runner has no shared/ next to it)', () => {
+  const RUNNER = join(dirname(fileURLToPath(import.meta.url)), '..', '..', 'evolve', 'runner');
+
+  it('the runner\'s step files import nothing but types from shared/ (git archive evolve ships no shared/)', () => {
+    for (const f of ['effects.ts', 'stepcli.ts', 'loop.ts', 'bench.ts']) {
+      const bad = readFileSync(join(RUNNER, f), 'utf8').split('\n').filter((l) => /^(import|export)\b(?!\s+type\b).*\bfrom\s+'[^']*shared\//.test(l));
+      expect(bad, f).toEqual([]);
+    }
+  });
+
+  it('the host copies equal the contract: the names, the summary bounds and the summary check (same copies, same refusals)', () => {
+    expect([...STEP_FUNCTION_NAMES]).toEqual([...STEP_FUNCTIONS]);
+    expect([...STEP_STATE_NAMES]).toEqual([...STEP_STATES]);
+    expect([...STEP_DESIGN_STATE_NAMES]).toEqual([...STEP_DESIGN_STATES]);
+    expect(STEP_SUMMARY_BOUNDS).toEqual(STEP_SUMMARY_LIMITS);
+    const samples: unknown[] = [{}, { a: 1, b: true, c: 'x', d: [1, 2] }, { s: 'x'.repeat(80) }, { s: 'x'.repeat(81) }, { o: { a: 1 } }, { n: null }, { m: [1, 'a'] }, { u: undefined }, { 'bad key': 1 }, { '1a': 1 },
+      { k: Number.NaN }, { k: Infinity }, { l: Array.from({ length: 500 }, () => 1) }, { l: Array.from({ length: 501 }, () => 1) }, Object.fromEntries(Array.from({ length: 40 }, (_, i) => [`k${i}`, i])),
+      Object.fromEntries(Array.from({ length: 41 }, (_, i) => [`k${i}`, i])), { ['k'.repeat(40)]: 1 }, { ['k'.repeat(41)]: 1 }, [], null, 'text', 5];
+    for (const x of samples) {
+      const a = (() => { try { return { ok: parseStepSummary(x) }; } catch { return null; } })();
+      const b = (() => { try { return { ok: checkStepSummary(x) }; } catch { return null; } })();
+      expect(b, JSON.stringify(x)?.slice(0, 60)).toEqual(a);
+    }
+  });
+});
 
 describe('config and stdin', () => {
   it('config answers steps: true; the step commands (except step-state) read stdin', async () => {

@@ -1821,7 +1821,7 @@ test('mission CLI step 15: bench-start carries the step stamp on stdin only when
   assert.deepEqual(await w.fx.missions.benchStart({ ...b, step: { number: 915, rulesSha256: 'f'.repeat(64), batch: 'B' } }), { ok: false, refusal: { error: 'bad_stamp' } });
 });
 
-test('mission CLI step 15: step-state is re-checked (rules, pins, requests re-parsed), and a bad shape throws without a value', async () => {
+test('mission CLI step 15: step-state is shape-checked (step, rules with their pins, requests), and a bad shape throws without a value', async () => {
   const state = {
     step: { number: 915, state: 'frozen', title: 'A step', goal: 'A goal', designMd: '# D', designState: 'published', golive: { gitDir: '/srv/x/repo.git', incomingRef: 'evolve-step915' } },
     rules: { version: 2, rules: STEP_RULES, sha256: STEP_SHA, codePins: STEP_PINS },
@@ -1838,15 +1838,15 @@ test('mission CLI step 15: step-state is re-checked (rules, pins, requests re-pa
   assert.equal(r.step?.number, 915);
   assert.deepEqual(r.step?.golive, { gitDir: '/srv/x/repo.git', incomingRef: 'evolve-step915' });
   assert.deepEqual(r.rules, { version: 2, rules: STEP_RULES, sha256: STEP_SHA, codePins: STEP_PINS });
-  assert.deepEqual(r.requests.map((q) => [q.id, q.fn, q.requestedBy, q.request === null]), [['q1', 'F3', 'u-1', false], ['q2', 'F3', 'u-1', true], ['q3', 'F1', 'u-owner', false]]);
-  assert.deepEqual(r.requests[0].request, { fn: 'F3', base: B8, n: 16 }); // the allow-list parser re-checks the stored params
+  assert.deepEqual(r.requests.map((q) => [q.id, q.fn, q.requestedBy, q.at]), [['q1', 'F3', 'u-1', '2026-12-10T10:00:00.000Z'], ['q2', 'F3', 'u-1', '2026-12-10T11:00:00.000Z'], ['q3', 'F1', 'u-owner', '2026-12-10T12:00:00.000Z']]);
+  assert.deepEqual(r.requests[0].params, { base: B8, n: 16 }); // the stored params as they are (the step functions check them against the allow-list)
   // no step: empty
   answers['step-state'] = ok1({ step: null, rules: null, requests: [] });
   assert.deepEqual(await w.fx.missions.stepState(), { step: null, rules: null, requests: [] });
   // bad shapes throw
   const bads: unknown[] = [
     { ...state, step: { ...state.step, state: 'open' } }, { ...state, step: { ...state.step, designState: 'x' } }, { ...state, step: { ...state.step, golive: { gitDir: 1 } } },
-    { ...state, rules: { ...state.rules, sha256: 'xyz' } }, { ...state, rules: { ...state.rules, codePins: {} } }, { ...state, rules: { ...state.rules, rules: { schema: 1 } } },
+    { ...state, rules: { ...state.rules, sha256: 'xyz' } }, { ...state, rules: { ...state.rules, codePins: {} } }, { ...state, rules: { ...state.rules, codePins: { 'a.ts': 'xyz' } } }, { ...state, rules: { ...state.rules, rules: 'x' } },
     { ...state, requests: {} }, { ...state, requests: [{ ...state.requests[0], fn: 'F9' }] }, { ...state, requests: [{ ...state.requests[0], requestedBy: 5 }] },
     { step: null, rules: state.rules, requests: [] }, { step: null, rules: null, requests: [state.requests[0]] },
   ];

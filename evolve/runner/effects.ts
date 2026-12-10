@@ -44,9 +44,9 @@ import type { BenchCli, BenchPurpose, BenchRunRow, CliStrategyRow } from './benc
 import { proposerDrops, scrubber } from './selfimprove.ts';
 import type { EvidenceMission, SelfImproveCli } from './selfimprove.ts';
 import type { PopulationCli, PopulationMember } from './oneoff.ts';
+import { checkStepSummary, STEP_DESIGN_STATE_NAMES, STEP_FUNCTION_NAMES, STEP_STATE_NAMES } from './stepcli.ts';
 import type { StepCli, StepPendingRequest, StepStateAnswer } from './stepcli.ts';
-import { parseCodePins, parseStepRequest, parseStepRules, parseStepSummary, STEP_FUNCTIONS, STEP_DESIGN_STATES, STEP_STATES } from '../../shared/contracts/src/evolve-steps.ts';
-import type { StepFunction } from '../../shared/contracts/src/evolve-steps.ts';
+import type { StepFunction, StepRules } from '../../shared/contracts/src/evolve-steps.ts'; // types only: shared/ is not installed with the runner
 import { parseMeasureEnd } from './outcome.ts';
 import type { OutcomeRecord } from './outcome.ts';
 import type { MeasureAnswer } from './outcome-tick.ts';
@@ -897,22 +897,23 @@ export function makeEffects(o: EffectsOptions): RunnerEffects {
       const s = out.step, r = out.rules;
       let step: StepStateAnswer['step'] = null;
       if (s !== null) {
-        if (!isRec(s) || !natural(s.number) || !STEP_STATES.includes(s.state as never) || !isStr(s.title) || !isStr(s.goal) || !(s.designMd === null || isStr(s.designMd))
-          || !STEP_DESIGN_STATES.includes(s.designState as never) || !(s.golive === null || (isRec(s.golive) && isStr(s.golive.gitDir) && isStr(s.golive.incomingRef)))) throw bad('step has an unexpected shape');
+        if (!isRec(s) || !natural(s.number) || !STEP_STATE_NAMES.includes(s.state as never) || !isStr(s.title) || !isStr(s.goal) || !(s.designMd === null || isStr(s.designMd))
+          || !STEP_DESIGN_STATE_NAMES.includes(s.designState as never) || !(s.golive === null || (isRec(s.golive) && isStr(s.golive.gitDir) && isStr(s.golive.incomingRef)))) throw bad('step has an unexpected shape');
         step = { number: s.number, state: s.state as never, title: s.title, goal: s.goal, designMd: s.designMd as string | null, designState: s.designState as never,
           golive: s.golive === null ? null : { gitDir: (s.golive as Record<string, string>).gitDir, incomingRef: (s.golive as Record<string, string>).incomingRef } };
       }
       let rules: StepStateAnswer['rules'] = null;
       if (r !== null) {
         if (!isRec(r) || !natural(r.version) || r.version < 1 || !isStr(r.sha256) || !/^[0-9a-f]{64}$/.test(r.sha256)) throw bad('rules has an unexpected shape');
-        try { rules = { version: r.version, rules: parseStepRules(r.rules), sha256: r.sha256, codePins: parseCodePins(r.codePins) }; } catch { throw bad('rules or code pins are not valid'); }
+        // the CLI validated the rules when they were frozen (parseStepRules, parseCodePins); here only the shape of what the step functions read
+        const pins = r.codePins;
+        if (!isRec(r.rules) || !isRec(pins) || Object.keys(pins).length === 0 || Object.values(pins).some((v) => !isStr(v) || !/^[0-9a-f]{40}$/.test(v))) throw bad('rules or code pins are not valid');
+        rules = { version: r.version, rules: r.rules as unknown as StepRules, sha256: r.sha256, codePins: pins as Record<string, string> };
       }
       if (!Array.isArray(out.requests)) throw bad('requests is not a list');
       const requests = out.requests.map((q): StepPendingRequest => {
-        if (!isRec(q) || !isStr(q.id) || !STEP_FUNCTIONS.includes(q.fn as never) || !isRec(q.params) || !isStr(q.requestedBy) || !isStr(q.at)) throw bad('a request has an unexpected shape');
-        let request: StepPendingRequest['request'] = null;
-        try { request = parseStepRequest({ fn: q.fn, ...q.params }); } catch { /* the runner refuses it */ }
-        return { id: q.id, fn: q.fn as StepFunction, params: q.params, request, requestedBy: q.requestedBy, at: q.at };
+        if (!isRec(q) || !isStr(q.id) || !STEP_FUNCTION_NAMES.includes(q.fn as never) || !isRec(q.params) || !isStr(q.requestedBy) || !isStr(q.at)) throw bad('a request has an unexpected shape');
+        return { id: q.id, fn: q.fn as StepFunction, params: q.params, requestedBy: q.requestedBy, at: q.at };
       });
       if (step === null && (rules !== null || requests.length > 0)) throw bad('no step, but rules or requests');
       return { step, rules, requests };
@@ -937,14 +938,14 @@ export function makeEffects(o: EffectsOptions): RunnerEffects {
       return r.ok ? { ok: true } : r;
     },
     async stepEvent(b) {
-      const r = await stepCall('step-event', { number: b.number, fn: b.fn, actor: b.actor, summary: parseStepSummary(b.summary), textMd: b.textMd });
+      const r = await stepCall('step-event', { number: b.number, fn: b.fn, actor: b.actor, summary: checkStepSummary(b.summary), textMd: b.textMd });
       return r.ok ? { ok: true } : r;
     },
     async stepRequest(b) {
       const r = await stepCall('step-request', { id: b.id, state: b.state, ...(b.reason !== undefined ? { reason: b.reason } : {}) });
       if (!r.ok) return r;
       const o = r.out;
-      if (!isStr(o.id) || !isStr(o.state) || !STEP_FUNCTIONS.includes(o.fn as never) || !isRec(o.params) || !isStr(o.requestedBy)) throw new Error('evolve-missions step-request: unexpected answer');
+      if (!isStr(o.id) || !isStr(o.state) || !STEP_FUNCTION_NAMES.includes(o.fn as never) || !isRec(o.params) || !isStr(o.requestedBy)) throw new Error('evolve-missions step-request: unexpected answer');
       return { ok: true, id: o.id, state: o.state, fn: o.fn as StepFunction, params: o.params, requestedBy: o.requestedBy };
     },
     async stepTrainRuns(q) {
