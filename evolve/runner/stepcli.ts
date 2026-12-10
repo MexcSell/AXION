@@ -41,12 +41,25 @@ export type StepGoliveRecord = { gitDir: string; incomingRef: string };
  * contract's parseStepRequest, S15-R1; it needs a host copy, as shared/ is not installed) before they act, and refuse a request that does not pass
  */
 export type StepPendingRequest = { id: string; fn: StepFunction; params: Record<string, unknown>; requestedBy: string; at: string };
-/** `step-state`: the newest step that is a draft or frozen, its highest rules version (with the code pins) and its pending requests, oldest first */
+/** ruling R9: a claimed request (no params, no text): the tick refuses one claimed too long ago (a restart left it behind) */
+export type StepClaimedRequest = { id: string; fn: StepFunction; claimedAt: string };
+/**
+ * `step-state`: the newest step that is a draft or frozen, its highest rules version (with the code pins), its pending requests, oldest first, and
+ * its claimed requests, oldest claim first (an answer without `claimed`, an image before ruling R9, reads as none)
+ */
 export type StepStateAnswer = {
   step: { number: number; state: StepState; title: string; goal: string; designMd: string | null; designState: StepDesignState; golive: StepGoliveRecord | null } | null;
   rules: { version: number; rules: StepRules; sha256: string; codePins: Record<string, string> } | null;
   requests: StepPendingRequest[];
+  claimed: StepClaimedRequest[];
 };
+/** the actors of an event (STEP_ACTORS) and the kinds (STEP_EVENT_FNS) */
+export const STEP_ACTOR_NAMES = ['runner', 'owner', 'controller'] as const;
+export const STEP_EVENT_FN_NAMES = [...STEP_FUNCTION_NAMES, 'note'] as const;
+/** `step-events`: one event as the read answers it (the summary is aggregates; no text body is ever returned); id is the row's number as a string */
+export type StepEventRow = { id: string; kind: StepEventFn; at: string; actor: StepActor; summary: StepSummary };
+/** `step-events`: at most this many events, newest first */
+export const STEP_EVENTS_MAX = 500;
 export type StepOk<T extends object = object> = ({ ok: true } & T) | { ok: false; refusal: Refusal };
 
 export interface StepCli {
@@ -72,6 +85,11 @@ export interface StepCli {
   stepRequestsText(q: { missions: string[] }): Promise<Record<string, string>>;
   /** S15-R11: one owner-only notification per `key` (route /evolve?tab=steps); `created` false = this key was sent before */
   stepNotify(n: { key: string; title: string; body: string }): Promise<{ created: boolean; id: string | null }>;
+  /**
+   * read only: the step's events of `kind` (all when left out) at or after `since`, newest first, at most STEP_EVENTS_MAX; `firstAt` is the time of the
+   * step's first event of any kind (null: none). A refusal (no_such_step) or a bad answer throws (the F4 cap then fails closed)
+   */
+  stepEvents(q: { number: number; kind?: StepEventFn; since?: string }): Promise<{ events: StepEventRow[]; firstAt: string | null }>;
 }
 
 // ---- host copies of the contract's rules and request checks, and the canonical JSON (S15-R2; the runner's step modules need them at run time, and

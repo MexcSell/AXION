@@ -2,8 +2,8 @@
 // Unreleased section, the README version line, the GitHub release notes and the commands to paste, into <stepsDir>/<n>/release/ (dir 700, files 600),
 // scrubbed with the step scrubber, and records one F6 event. The runner holds no GitHub credentials: the commands are only ever text (the tag command's
 // <sha> stays a placeholder for the controller). `--fixture <file>` reads the facts from a file (step 14's, committed) and writes no event: that step
-// is not in the live tables (no backfill). Live, the runner has no reader for a step's events, so the facts come from flags, the step's number and title
-// from `step-state`, and the change counts from outcomes.jsonl since `--since`. Anti-gaming: no id, task text or per-task number is read or written here.
+// is not in the live tables (no backfill). Live, the facts come from flags, the step's number and title from `step-state`, and the change counts from
+// outcomes.jsonl since `--since` (by default the step's first event, step-events firstAt). Anti-gaming: no id, task text or per-task number is read or written here.
 
 import { chmod, mkdir, readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
@@ -18,7 +18,7 @@ export type ReleaseFacts = { version: string; next: string; date: string; step: 
   failed: string[]; items: string[]; changes: { total: number; kept: number } };
 
 export const F6_USAGE = 'usage: axion-evolve step run F6 --fixture <file>\n'
-  + '       axion-evolve step run F6 --version <v> --next <v> --checks <passed>/<total> --since <ISO time> [--date <YYYY-MM-DD>] [--failed <text>]... [--item <text>]...';
+  + '       axion-evolve step run F6 --version <v> --next <v> --checks <passed>/<total> [--since <ISO time>] [--date <YYYY-MM-DD>] [--failed <text>]... [--item <text>]...';
 export const F6_FACTS_INVALID = 'the release facts are not valid';
 
 const VERSION = /^\d{1,3}\.\d{1,3}\.\d{1,3}$/;
@@ -118,8 +118,8 @@ export async function runWith(fx: RunnerEffects, args: string[], out: (s: string
   } else {
     const { version, next, checks, since } = p.once;
     const m = /^(\d{1,2})\/(\d{1,2})$/.exec(checks ?? '');
-    const sinceMs = since === undefined ? NaN : Date.parse(since);
-    if (!version || !next || !m || Number.isNaN(sinceMs)) return usage('--version, --next, --checks and --since are needed');
+    let sinceMs = since === undefined ? NaN : Date.parse(since);
+    if (!version || !next || !m || (since !== undefined && Number.isNaN(sinceMs))) return usage('--version, --next and --checks are needed (and --since, when given, is a time)');
     const failedN = p.failed.length;
     if (Number(m[1]) > Number(m[2]) || Number(m[2]) < 1) return usage('--checks is passed/total with passed at most total');
     if (Number(m[1]) === Number(m[2]) && failedN > 0) return usage('--failed is refused when every check passes');
@@ -128,6 +128,13 @@ export async function runWith(fx: RunnerEffects, args: string[], out: (s: string
     if ((await fx.missions.config()).steps !== true) { err('axion-evolve step run F6: the live image has no step commands yet (its config does not report steps); nothing changed'); return 1; }
     const st = (await fx.missions.stepState()).step;
     if (!st) { err('axion-evolve step run F6: no step is a draft or frozen'); return 1; }
+    // without --since: from the step's first event (step-events firstAt; the flag overrides it)
+    if (since === undefined) {
+      let first: string | null;
+      try { first = (await fx.missions.stepEvents({ number: st.number })).firstAt; } catch { err('axion-evolve step run F6: refused: the step\'s first event cannot be read: pass --since'); return 1; }
+      if (first === null) { err('axion-evolve step run F6: refused: the step has no event yet: pass --since'); return 1; }
+      sinceMs = Date.parse(first);
+    }
     // the step's changes: the outcome check's records of live changes since the step's first event (a demo or an injected record is no change)
     const recs = (await fx.readOutcomes()).filter((r) => r.kind === 'change' && r.demo === undefined && r.injected !== true && r.uncounted !== true && Date.parse(r.at) >= sinceMs);
     facts = parseReleaseFacts({ version, next, date: p.once.date ?? new Date(fx.now()).toISOString().slice(0, 10), step: st.number, title: st.title,

@@ -1862,7 +1862,9 @@ test('mission CLI step 15: step-state is shape-checked (step, rules with their p
   assert.deepEqual(r.requests[0].params, { base: B8, n: 16 }); // the stored params as they are (the step functions check them against the allow-list)
   // no step: empty
   answers['step-state'] = ok1({ step: null, rules: null, requests: [] });
-  assert.deepEqual(await w.fx.missions.stepState(), { step: null, rules: null, requests: [] });
+  assert.deepEqual(await w.fx.missions.stepState(), { step: null, rules: null, requests: [], claimed: [] }, 'an answer without claimed reads as none claimed');
+  answers['step-state'] = ok1({ step: null, rules: null, requests: [], claimed: [] });
+  assert.deepEqual(await w.fx.missions.stepState(), { step: null, rules: null, requests: [], claimed: [] });
   // bad shapes throw
   const bads: unknown[] = [
     { ...state, step: { ...state.step, state: 'open' } }, { ...state, step: { ...state.step, designState: 'x' } }, { ...state, step: { ...state.step, golive: { gitDir: 1 } } },
@@ -1876,6 +1878,46 @@ test('mission CLI step 15: step-state is shape-checked (step, rules with their p
   }
   answers['step-state'] = { code: 2, stdout: '{"error":"usage"}\n' };
   await assert.rejects(w.fx.missions.stepState(), /step-state/);
+});
+
+test('mission CLI step 15 (ruling R9): step-state\'s claimed requests are read as id, fn and claimedAt; a bad one throws without a value', async () => {
+  const state = { step: { number: 915, state: 'frozen', title: 'A step', goal: 'A goal', designMd: null, designState: 'published', golive: null }, rules: null, requests: [],
+    claimed: [{ id: 'q7', fn: 'F4', claimedAt: '2026-12-10T09:00:00.000Z' }, { id: 'q8', fn: 'F1', claimedAt: '2026-12-10T09:30:00.000Z' }] };
+  const answers: Record<string, { code: number; stdout: string }> = { 'step-state': ok1(state) };
+  const { w } = cliWorld(answers);
+  assert.deepEqual((await w.fx.missions.stepState()).claimed, state.claimed);
+  const bads: unknown[] = [
+    { ...state, claimed: {} }, { ...state, claimed: [{ id: 'q7', fn: 'F9', claimedAt: '2026-12-10T09:00:00.000Z' }] }, { ...state, claimed: [{ id: 5, fn: 'F4', claimedAt: '2026-12-10T09:00:00.000Z' }] },
+    { ...state, claimed: [{ id: 'q7', fn: 'F4', claimedAt: 'yesterday' }] }, { ...state, claimed: [{ id: 'q7', fn: 'F4' }] },
+    { step: null, rules: null, requests: [], claimed: state.claimed },
+  ];
+  for (const b of bads) {
+    answers['step-state'] = ok1(b);
+    await assert.rejects(w.fx.missions.stepState(), /step-state/, JSON.stringify(b).slice(0, 60));
+  }
+});
+
+test('mission CLI step 15: step-events sends {number, kind?, since?} and reads id, kind, at, actor and summary; a bad row throws without a value', async () => {
+  const ev = (id: string, o: Record<string, unknown> = {}) => ({ id, kind: 'F4', at: '2026-12-10T10:00:00.000Z', actor: 'runner', summary: { model: true, ok: true, part: 1 }, ...o });
+  const answers: Record<string, { code: number; stdout: string }> = { 'step-events': ok1({ events: [ev('12'), ev('11', { kind: 'note', actor: 'owner', summary: {} })], firstAt: '2026-12-09T09:00:00.000Z' }) };
+  const { w, last } = cliWorld(answers);
+  assert.deepEqual(await w.fx.missions.stepEvents({ number: 915 }), { events: [ev('12'), ev('11', { kind: 'note', actor: 'owner', summary: {} })], firstAt: '2026-12-09T09:00:00.000Z' });
+  assert.deepEqual(last(), { argv: ['step-events'], body: { number: 915 } });
+  await w.fx.missions.stepEvents({ number: 915, kind: 'F4', since: '2026-12-10T00:00:00.000Z' });
+  assert.deepEqual(last(), { argv: ['step-events'], body: { number: 915, kind: 'F4', since: '2026-12-10T00:00:00.000Z' } });
+  answers['step-events'] = ok1({ events: [], firstAt: null });
+  assert.deepEqual(await w.fx.missions.stepEvents({ number: 915 }), { events: [], firstAt: null });
+  for (const bad of [
+    { events: [ev('x1')], firstAt: null }, { events: [ev('1', { kind: 'F9' })], firstAt: null }, { events: [ev('1', { actor: 'anyone' })], firstAt: null },
+    { events: [ev('1', { at: 'nope' })], firstAt: null }, { events: [ev('1', { summary: { nested: { a: 1 } } })], firstAt: null }, { events: [ev('1', { summary: { s: 'x'.repeat(81) } })], firstAt: null },
+    { events: [ev('1', { textMd: 'a text body' })], firstAt: null }, { events: [ev('1')], firstAt: 'nope' }, { events: [ev('1')] }, { events: {}, firstAt: null }, {},
+    { events: Array.from({ length: 501 }, (_, i) => ev(String(i))), firstAt: null },
+  ]) {
+    answers['step-events'] = ok1(bad);
+    await assert.rejects(w.fx.missions.stepEvents({ number: 915 }), (e: Error) => /step-events/.test(e.message) && !/a text body|x{81}/.test(e.message), JSON.stringify(bad).slice(0, 80));
+  }
+  answers['step-events'] = refused('no_such_step');
+  await assert.rejects(w.fx.missions.stepEvents({ number: 915 }), /step-events/);
 });
 
 test('mission CLI step 15: step-create, -publish, -golive and -event send their bodies on stdin and map refusals; the event summary is checked before it is sent', async () => {

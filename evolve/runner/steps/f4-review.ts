@@ -2,8 +2,8 @@
 // (a Workshop call with no tools, one call per diff part). `axion-evolve step run F4 [--from <40-hex> --to <40-hex>] [--model]`.
 // The range is the two given commits, or by default refs/heads/evolve-step<n>..refs/heads/evolve/main in the agent repo (git is only read: rev-parse,
 // diff, rev-list; no ref is written). The report is stored as one F4 event (aggregates in the summary, the readable report in textMd). Model calls are
-// capped at rules.reviews.perDay (3) a UTC day, counted from the calls this function made today (a ledger next to the step directories, one line a
-// call, written before the call; the runner has no reader for past events); a refused review is an event too. Every text that is stored or shown
+// capped at rules.reviews.perDay (3) a UTC day, counted from the day's F4 model-review events (step-events; a count that cannot be read refuses), with
+// a ledger next to the step directories as a second floor (one line a call, written before the call); a refused review is an event too. Every text that is stored or shown
 // passes the step scrubber first. Exit codes: 0 done, 1 refused or failed, 2 usage.
 // Anti-gaming: no output quotes an added line, a task id or a file's content; only counts, the paths of protected hits, and the scrubbed review.
 
@@ -266,7 +266,25 @@ export async function runF4(deps: F4Deps, fx: RunnerEffects, args: string[], out
   const hashOf = (k: number): string => createHash('sha256').update(parts[k - 1]).digest('hex').slice(0, 16);
   const todo = (only !== undefined ? [only] : parts.map((_, i) => i + 1)).filter((k) => !reviewedToday(ledger, day, key, k, parts.length, hashOf(k)));
   for (const k of (only !== undefined ? [only] : parts.map((_, i) => i + 1))) if (!todo.includes(k)) out(`F4: part ${k} of ${parts.length} was already reviewed today for this range; skipped, not counted`);
-  const used = ledgerUsed(ledger, day);
+  if (todo.length === 0) return 0;
+  // the day's count: the F4 model-review events of the UTC day (step-events), with the local ledger as a second floor (a call charged whose event was
+  // never stored); a count that cannot be read refuses (fail closed). Read again before each charge.
+  const since = `${day}T00:00:00.000Z`;
+  const eventsUsed = async (): Promise<number | null> => {
+    try {
+      const r = await fx.missions.stepEvents({ number: n, kind: 'F4', since });
+      return r.events.filter((e) => e.kind === 'F4' && e.summary.model === true && Date.parse(e.at) >= Date.parse(since)).length;
+    } catch { return null; }
+  };
+  const unread = async (): Promise<number> => {
+    const s = scrubSummary({ model: false, refused: 'count', parts: todo.length, limit: perDay }, scrub);
+    if (s !== null) await ev(s, null);
+    err('axion-evolve step run F4: refused: the model reviews of today cannot be counted (step-events failed); no call');
+    return 1;
+  };
+  const counted = await eventsUsed();
+  if (counted === null) return unread();
+  const used = Math.max(ledgerUsed(ledger, day), counted);
   if (todo.length > 0 && used + todo.length > perDay) {
     if (only === undefined && todo.length > 1 && used < perDay) return usage(`the diff has ${parts.length} parts and ${perDay - used} model review${perDay - used === 1 ? '' : 's'} left today: review one part with --part <1..${parts.length}>`);
     const s = scrubSummary({ model: false, refused: 'perDay', used, parts: todo.length, limit: perDay }, scrub);
@@ -274,7 +292,6 @@ export async function runF4(deps: F4Deps, fx: RunnerEffects, args: string[], out
     err(`axion-evolve step run F4: refused: ${used} model reviews today, ${todo.length} needed, at most ${perDay} a UTC day`);
     return 1;
   }
-  if (todo.length === 0) return 0;
   if (typeof fx.stepReview !== 'function') { err('axion-evolve step run F4: this runner has no step reviewer'); return 1; }
   const template = readFileSync(new URL('./review-prompt.md', import.meta.url), 'utf8');
   const design = scrub(state.step.designMd ?? '');
@@ -285,10 +302,12 @@ export async function runF4(deps: F4Deps, fx: RunnerEffects, args: string[], out
     const subst: Record<string, string> = { PART: String(k), PARTS: String(parts.length), DESIGN: design, DIFF: body };
     // one pass: a placeholder inside the design or the diff is not expanded
     const prompt = template.replace(/\{\{(PARTS|PART|DESIGN|DIFF)\}\}/g, (_m, q: string) => subst[q]);
-    // the call is counted before it is made (a call that dies still cost the quota), checked and written under the ledger lock
-    const charge = await chargeCall(ledger, day, key, k, parts.length, hashOf(k), perDay, deps.lockWaitMs ?? 5000);
+    // the call is counted before it is made (a call that dies still cost the quota), checked and written under the ledger lock; the events are read again
+    const floor = await eventsUsed();
+    if (floor === null) return unread();
+    const charge = await chargeCall(ledger, day, key, k, parts.length, hashOf(k), perDay, deps.lockWaitMs ?? 5000, floor);
     if (charge !== 'ok') {
-      const s = scrubSummary({ model: false, refused: charge === 'busy' ? 'lock' : 'perDay', used: ledgerUsed(ledger, day), parts: 1, limit: perDay }, scrub);
+      const s = scrubSummary({ model: false, refused: charge === 'busy' ? 'lock' : 'perDay', used: Math.max(ledgerUsed(ledger, day), floor), parts: 1, limit: perDay }, scrub);
       if (s !== null) await ev(s, null);
       err(charge === 'busy' ? 'axion-evolve step run F4: refused: the model review ledger is busy (another run holds its lock)' : 'axion-evolve step run F4: refused: the model review count of today is full');
       return 1;
@@ -316,7 +335,7 @@ export async function runF4(deps: F4Deps, fx: RunnerEffects, args: string[], out
   return 0;
 }
 
-// ---- the ledger of model calls (until the runner can read step events): one JSON line a call, `kind: 'call'` (or none, the first form) when
+// ---- the ledger of model calls (a second floor under the day's model events, which step-events answers): one JSON line a call, `kind: 'call'` (or none, the first form) when
 // charged, `kind: 'ok'` when the part's review was stored; a line that does not parse counts as a call (fail closed) ----
 
 type LedgerKey = { from: string; to: string };
@@ -361,12 +380,15 @@ async function takeLock(lock: string, waitMs: number): Promise<boolean> {
   }
 }
 
-/** check the cap and charge one call, under the lock: 'ok', 'full' (the day's count is reached) or 'busy' (the lock was not taken in time) */
-async function chargeCall(file: string, day: string, key: LedgerKey, part: number, parts: number, h: string, perDay: number, waitMs: number): Promise<'ok' | 'full' | 'busy'> {
+/**
+ * check the cap and charge one call, under the lock: 'ok', 'full' (the day's count is reached: the ledger's, or `floor`, the model events of the day
+ * read just before) or 'busy' (the lock was not taken in time)
+ */
+async function chargeCall(file: string, day: string, key: LedgerKey, part: number, parts: number, h: string, perDay: number, waitMs: number, floor: number): Promise<'ok' | 'full' | 'busy'> {
   const lock = `${file}.lock`;
   if (!(await takeLock(lock, waitMs))) return 'busy';
   try {
-    if (ledgerUsed(file, day) >= perDay) return 'full';
+    if (Math.max(ledgerUsed(file, day), floor) >= perDay) return 'full';
     appendFileSync(file, `${JSON.stringify({ day, kind: 'call', ...key, part, parts, h })}\n`, { mode: 0o600 });
     return 'ok';
   } finally { rmSync(lock, { force: true }); }

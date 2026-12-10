@@ -64,15 +64,15 @@ describe('the runner\'s host copies (the installed runner has no shared/ next to
 describe('config and stdin', () => {
   it('config answers steps: true; the step commands (except step-state) read stdin', async () => {
     expect(ok(await cli(['config'])).steps).toBe(true);
-    for (const c of ['step-create', 'step-freeze', 'step-publish', 'step-golive', 'step-event', 'step-request', 'step-train-runs', 'step-requests-text', 'step-notify']) expect(readsStdin([c]), c).toBe(true);
+    for (const c of ['step-create', 'step-freeze', 'step-publish', 'step-golive', 'step-event', 'step-request', 'step-train-runs', 'step-requests-text', 'step-notify', 'step-events']) expect(readsStdin([c]), c).toBe(true);
     expect(readsStdin(['step-state'])).toBe(false);
     expect((await cli(['no-such-command'])).out.detail).toMatch(/step-state \| step-create \| step-freeze/);
   });
 });
 
 describe('step-create and step-state', () => {
-  it('no step: {step: null, rules: null, requests: []}', async () => {
-    expect(ok(await cli(['step-state']))).toEqual({ step: null, rules: null, requests: [] });
+  it('no step: {step: null, rules: null, requests: [], claimed: []}', async () => {
+    expect(ok(await cli(['step-state']))).toEqual({ step: null, rules: null, requests: [], claimed: [] });
   });
 
   it('creates a published draft (ruling R7) that step-state returns; a second create is refused; bad input is exit 2', async () => {
@@ -80,7 +80,7 @@ describe('step-create and step-state', () => {
     const row = (await q(`select design_state, design_by, state, title, goal, design_md from evolve_steps where number = 901`)).rows[0];
     expect(row).toMatchObject({ design_state: 'published', state: 'draft', title: 'A step', goal: 'A goal', design_md: '# Design' });
     expect(ok(await cli(['step-state']))).toEqual({
-      step: { number: 901, state: 'draft', title: 'A step', goal: 'A goal', designMd: '# Design', designState: 'published', golive: null }, rules: null, requests: [],
+      step: { number: 901, state: 'draft', title: 'A step', goal: 'A goal', designMd: '# Design', designState: 'published', golive: null }, rules: null, requests: [], claimed: [],
     });
     const again = await create(901, { title: 'Other' });
     expect([again.code, again.out]).toEqual([1, { error: 'step_exists' }]);

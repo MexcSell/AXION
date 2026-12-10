@@ -14,7 +14,7 @@ const FIXTURE = fileURLToPath(new URL('./fixtures/step14-events.json', import.me
 const facts = (): ReleaseFacts => parseReleaseFacts(JSON.parse(readFileSync(FIXTURE, 'utf8')))!;
 const task = (id: string, mission: string) => ({ id, split: 'train', missions: [mission], request: 'r', revertPatch: 'p', judgeTests: [], judgeFiles: {}, hiddenTests: [] });
 
-function setup(outcomes: unknown[] = []) {
+function setup(outcomes: unknown[] = [], firstAt: string | null | 'throws' = null) {
   const dir = mkdtempSync(join(tmpdir(), 'f6-test-'));
   const root = join(dir, 'tree');
   mkdirSync(join(root, 'evolve', 'bench'), { recursive: true });
@@ -22,6 +22,7 @@ function setup(outcomes: unknown[] = []) {
   const stepsDir = join(dir, 'steps');
   mkdirSync(stepsDir);
   const events: unknown[] = [];
+  const eventQueries: unknown[] = [];
   let refuse = false;
   const fx = {
     now: () => Date.parse('2026-12-20T10:00:00Z'),
@@ -31,11 +32,12 @@ function setup(outcomes: unknown[] = []) {
       config: async () => ({ settings: null, revertRequests: [], queuedIdeas: 0, steps: true }),
       stepState: async () => ({ step: { number: 901, state: 'frozen', title: 'synthetic step', goal: 'g', designMd: null, designState: 'published', golive: null }, rules: null, requests: [] }),
       stepEvent: async (b: unknown) => { events.push(b); return refuse ? { ok: false as const, refusal: { error: 'no_such_step' } } : { ok: true as const }; },
+      stepEvents: async (q: unknown) => { eventQueries.push(q); if (firstAt === 'throws') throw new Error('evolve-missions step-events: failed'); return { events: [], firstAt }; },
     },
   } as unknown as RunnerEffects;
   const out: string[] = [], err: string[] = [];
   const go = (args: string[]) => runWith(fx, args, (s) => out.push(s), (s) => err.push(s), { root, stepsDir });
-  return { dir, root, stepsDir, events, out, err, go, refuse: () => { refuse = true; }, done: () => rmSync(dir, { recursive: true, force: true }) };
+  return { dir, root, stepsDir, events, eventQueries, out, err, go, refuse: () => { refuse = true; }, done: () => rmSync(dir, { recursive: true, force: true }) };
 }
 
 test('the fixture parses and its notes state step 14\'s facts', () => {
@@ -150,6 +152,30 @@ test('live: the changes come from outcomes since --since, one F6 event with aggr
     const v = readFileSync(join(t.stepsDir, '901', 'release', 'versionSection.md'), 'utf8');
     assert.ok(v.startsWith('## 1.12.0 (2026-12-20)\n'));
   } finally { t.done(); }
+});
+
+test('live: without --since the changes count from the step\'s first event (step-events firstAt); --since overrides it and reads no events', async () => {
+  const rec = (at: string, verdict: string) => ({ at, kind: 'change', mission: 'M-1', commit: 'c'.repeat(40), verdict });
+  const outcomes = [rec('2026-12-01T00:00:00Z', 'kept'), rec('2026-12-11T00:00:00Z', 'kept'), rec('2026-12-12T00:00:00Z', 'reverted')];
+  const t = setup(outcomes, '2026-12-10T12:00:00.000Z');
+  try {
+    assert.equal(await t.go(['--version', '1.12.0', '--next', '1.13.0', '--checks', '8/8']), 0, t.err.join('\n'));
+    assert.deepEqual(t.eventQueries, [{ number: 901 }]);
+    assert.deepEqual((t.events[0] as { summary: Record<string, unknown> }).summary, { version: '1.12.0', checksPassed: 8, checksTotal: 8, changesTotal: 2, changesKept: 1 });
+    assert.equal(await t.go(['--version', '1.12.0', '--next', '1.13.0', '--checks', '8/8', '--since', '2026-11-01T00:00:00Z']), 0);
+    assert.equal(t.eventQueries.length, 1, '--since given: no events read');
+    assert.equal((t.events[1] as { summary: Record<string, unknown> }).summary.changesTotal, 3);
+  } finally { t.done(); }
+  // no event yet, or the events cannot be read: refused (exit 1), nothing written or sent
+  for (const first of [null, 'throws'] as const) {
+    const u = setup(outcomes, first);
+    try {
+      assert.equal(await u.go(['--version', '1.12.0', '--next', '1.13.0', '--checks', '8/8']), 1);
+      assert.match(u.err.join('\n'), first === null ? /the step has no event yet: pass --since/ : /the step's first event cannot be read: pass --since/);
+      assert.deepEqual(u.events, []);
+      assert.equal(readdirSync(u.stepsDir).length, 0);
+    } finally { u.done(); }
+  }
 });
 
 test('live: a refused event exits 1 and the files stay; no step or missing flags refuse', async () => {

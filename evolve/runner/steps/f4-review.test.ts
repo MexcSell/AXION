@@ -66,7 +66,11 @@ test('splitDiff keeps each file whole and splits at the limit; a file over the l
 
 const git = (dir: string, ...a: string[]) => execFileSync('git', [...GIT_ID, '-C', dir, ...a], { encoding: 'utf8', env: { ...process.env, GIT_CONFIG_GLOBAL: '/dev/null' } }).trim();
 
-function setup(opts: { files?: Record<string, string>; used?: number; baseFiles?: Record<string, string>; modify?: Record<string, string>; judgeTests?: string[]; lockWaitMs?: number } = {}) {
+/** an F4 event as step-events answers it (the fake's store): kind, time and summary */
+type StoredEvent = { kind: string; at: string; summary: Record<string, unknown> };
+function setup(opts: { files?: Record<string, string>; used?: number; baseFiles?: Record<string, string>; modify?: Record<string, string>; judgeTests?: string[]; lockWaitMs?: number;
+  /** events already stored before the run (step-events answers them with the run's own) */
+  stored?: StoredEvent[] } = {}) {
   const dir = mkdtempSync(join(tmpdir(), 'f4-test-'));
   const work = join(dir, 'work');
   mkdirSync(work);
@@ -93,6 +97,9 @@ function setup(opts: { files?: Record<string, string>; used?: number; baseFiles?
   mkdirSync(join(root, 'evolve', 'bench'), { recursive: true });
   writeFileSync(join(root, 'evolve', 'bench', 'tasks.json'), JSON.stringify({ tasks: [{ id: 't951', missions: ['M-9951'], judgeTests: opts.judgeTests ?? [], hiddenTests: [] }] }));
   const events: { fn: string; summary: Record<string, unknown>; textMd: string | null }[] = [];
+  const stored: StoredEvent[] = [...(opts.stored ?? [])];
+  const eventQueries: { number: number; kind?: string; since?: string }[] = [];
+  let eventsFail = false;
   const prompts: string[] = [];
   let reply: WorkshopRun = { ok: true, text: '## Critical\nNone. See t951.\n## Important\nNone.\n## Minor\nNone.\n', timedOut: false };
   const fx = {
@@ -101,14 +108,25 @@ function setup(opts: { files?: Record<string, string>; used?: number; baseFiles?
       async stepState() {
         return { step: { number: 901, state: 'frozen', title: 'T', goal: 'G', designMd: 'The design mentions t951.', designState: 'published', golive: null }, rules: { version: 1, rules: { reviews: { perDay: 3 } }, sha256: 'a'.repeat(64), codePins: {} }, requests: [] };
       },
-      async stepEvent(b: { fn: string; summary: Record<string, unknown>; textMd: string | null }) { events.push({ fn: b.fn, summary: b.summary, textMd: b.textMd }); return { ok: true }; },
+      async stepEvent(b: { fn: string; summary: Record<string, unknown>; textMd: string | null }) {
+        events.push({ fn: b.fn, summary: b.summary, textMd: b.textMd }); stored.push({ kind: b.fn, at: '2026-12-10T12:00:00.000Z', summary: b.summary }); return { ok: true };
+      },
+      // as the CLI: newest first, by kind and since (at or after); summaries only
+      async stepEvents(q: { number: number; kind?: string; since?: string }) {
+        eventQueries.push(q);
+        if (eventsFail) throw new Error('evolve-missions step-events: failed or refused (exit 1 ["error"])');
+        const rows = stored.map((e, i) => ({ id: String(i + 1), kind: e.kind, at: e.at, actor: 'runner', summary: e.summary }))
+          .filter((e) => (q.kind === undefined || e.kind === q.kind) && (q.since === undefined || Date.parse(e.at) >= Date.parse(q.since))).reverse();
+        return { events: rows, firstAt: stored.length ? [...stored].sort((a, b) => Date.parse(a.at) - Date.parse(b.at))[0].at : null };
+      },
     },
     async stepReview(p: string) { prompts.push(p); return reply; },
   } as unknown as RunnerEffects;
   const out: string[] = [], err: string[] = [];
   const deps = { repo, stepsDir, root, now: () => new Date('2026-12-10T12:00:00Z'), ...(opts.lockWaitMs !== undefined ? { lockWaitMs: opts.lockWaitMs } : {}) };
   return {
-    dir, base, head, events, prompts, out, err, fx, repo, stepsDir, setReply(r: WorkshopRun) { reply = r; },
+    dir, base, head, events, prompts, out, err, fx, repo, stepsDir, setReply(r: WorkshopRun) { reply = r; }, eventQueries, failEvents() { eventsFail = true; },
+    clearLedger: () => rmSync(join(stepsDir, 'f4-model-calls.jsonl'), { force: true }),
     run: (args: string[]) => runF4(deps, fx, args, (s) => out.push(s), (s) => err.push(s)),
     done: () => rmSync(dir, { recursive: true, force: true }),
   };
@@ -194,6 +212,50 @@ test('a fourth model review in a UTC day is refused with an event and no call; a
     assert.equal(await u.run(['--model']), 0);
     assert.equal(u.prompts.length, 1);
   } finally { u.done(); }
+});
+
+test('the day\'s model-review cap also counts the F4 model events of the UTC day (step-events): the ledger is only a second floor', async () => {
+  const today = (h: string, summary: Record<string, unknown>) => ({ kind: 'F4', at: `2026-12-10T${h}:00:00.000Z`, summary });
+  // three model calls recorded as events today (one failed), the ledger empty (lost): the fourth is refused, no call; a scope event, an F4 event of
+  // yesterday and an event of another kind do not count
+  const t = setup({ stored: [today('01', { model: true, ok: true, part: 1 }), today('02', { model: true, ok: false, timedOut: true }), today('03', { model: true, ok: true, part: 1 }),
+    today('04', { model: false, commits: 1 }), { kind: 'F4', at: '2026-12-09T23:00:00.000Z', summary: { model: true, ok: true } }, { kind: 'F5', at: '2026-12-10T05:00:00.000Z', summary: { model: true } }] });
+  try {
+    assert.equal(await t.run(['--model']), 1);
+    assert.deepEqual(t.prompts, []);
+    const last = t.events.at(-1)!;
+    assert.deepEqual([last.summary.model, last.summary.refused, last.summary.used, last.summary.limit], [false, 'perDay', 3, 3]);
+    assert.deepEqual(t.eventQueries.at(-1), { number: 901, kind: 'F4', since: '2026-12-10T00:00:00.000Z' }, 'today\'s F4 events, from 00:00 UTC');
+  } finally { t.done(); }
+  // two model events today, an empty ledger: one call is left; it is made, and once the ledger is lost its event still counts
+  const u = setup({ stored: [today('01', { model: true, ok: true, part: 1 }), today('02', { model: true, ok: true, part: 1 })] });
+  try {
+    assert.equal(await u.run(['--model']), 0);
+    assert.equal(u.prompts.length, 1);
+    u.clearLedger();
+    assert.equal(await u.run(['--model']), 1, 'three model events today: refused although the ledger is empty');
+    assert.equal(u.prompts.length, 1);
+    assert.deepEqual([u.events.at(-1)!.summary.refused, u.events.at(-1)!.summary.used], ['perDay', 3]);
+  } finally { u.done(); }
+  // the ledger above the events (a call whose event was never stored) still counts: max of both
+  const v = setup({ used: 3, stored: [today('01', { model: true, ok: true, part: 1 })] });
+  try {
+    assert.equal(await v.run(['--model']), 1);
+    assert.equal(v.events.at(-1)!.summary.used, 3);
+  } finally { v.done(); }
+});
+
+test('the cap fails closed: when step-events fails, a model review is refused (exit 1, no call); a run without --model never reads it', async () => {
+  const t = setup();
+  try {
+    t.failEvents();
+    assert.equal(await t.run([]), 0, 'the scope report alone needs no count');
+    assert.equal(t.eventQueries.length, 0);
+    assert.equal(await t.run(['--model']), 1);
+    assert.deepEqual(t.prompts, []);
+    assert.match(t.err.join('\n'), /model reviews of today cannot be counted/);
+    assert.ok(!existsSync(join(t.stepsDir, 'f4-model-calls.jsonl')), 'nothing charged');
+  } finally { t.done(); }
 });
 
 test('a failed review call is counted, leaves an event and exits 1 without quoting the error', async () => {

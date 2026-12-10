@@ -44,8 +44,8 @@ import type { BenchCli, BenchPurpose, BenchRunRow, CliStrategyRow } from './benc
 import { proposerDrops, scrubber } from './selfimprove.ts';
 import type { EvidenceMission, SelfImproveCli } from './selfimprove.ts';
 import type { PopulationCli, PopulationMember } from './oneoff.ts';
-import { checkStepSummary, STEP_DESIGN_STATE_NAMES, STEP_FUNCTION_NAMES, STEP_STATE_NAMES } from './stepcli.ts';
-import type { StepCli, StepPendingRequest, StepStateAnswer } from './stepcli.ts';
+import { checkStepSummary, STEP_ACTOR_NAMES, STEP_DESIGN_STATE_NAMES, STEP_EVENT_FN_NAMES, STEP_EVENTS_MAX, STEP_FUNCTION_NAMES, STEP_STATE_NAMES } from './stepcli.ts';
+import type { StepCli, StepClaimedRequest, StepEventRow, StepPendingRequest, StepStateAnswer } from './stepcli.ts';
 import type { StepFunction, StepRules } from '../../shared/contracts/src/evolve-steps.ts'; // types only: shared/ is not installed with the runner
 import { parseMeasureEnd } from './outcome.ts';
 import type { OutcomeRecord } from './outcome.ts';
@@ -150,6 +150,7 @@ function revertOfOf(v: unknown): { mission: string; commit: string } | undefined
 
 /** step 3 (Task 6): the CLI's `signals`, field by field (no mission text can pass even if the CLI ever sent one); bad rows dropped */
 const isRec = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v);
+const isIsoTime = (v: unknown): v is string => typeof v === 'string' && /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z$/.test(v) && Number.isFinite(Date.parse(v));
 
 /**
  * step 4 (Task 3): `strategy-active`'s answer, StrategyDto | null, as {strategy: …} (the CLI prints one JSON object) or as the
@@ -915,8 +916,14 @@ export function makeEffects(o: EffectsOptions): RunnerEffects {
         if (!isRec(q) || !isStr(q.id) || !STEP_FUNCTION_NAMES.includes(q.fn as never) || !isRec(q.params) || !isStr(q.requestedBy) || !isStr(q.at)) throw bad('a request has an unexpected shape');
         return { id: q.id, fn: q.fn as StepFunction, params: q.params, requestedBy: q.requestedBy, at: q.at };
       });
-      if (step === null && (rules !== null || requests.length > 0)) throw bad('no step, but rules or requests');
-      return { step, rules, requests };
+      // ruling R9: the claimed requests (absent from an image before it: none)
+      if (out.claimed !== undefined && !Array.isArray(out.claimed)) throw bad('claimed is not a list');
+      const claimed = ((out.claimed ?? []) as unknown[]).map((q): StepClaimedRequest => {
+        if (!isRec(q) || !isStr(q.id) || !STEP_FUNCTION_NAMES.includes(q.fn as never) || !isIsoTime(q.claimedAt)) throw bad('a claimed request has an unexpected shape');
+        return { id: q.id, fn: q.fn as StepFunction, claimedAt: q.claimedAt };
+      });
+      if (step === null && (rules !== null || requests.length > 0 || claimed.length > 0)) throw bad('no step, but rules or requests');
+      return { step, rules, requests, claimed };
     },
     async stepCreate(b) {
       const r = await stepCall('step-create', { number: b.number, title: b.title, goal: b.goal, designMd: b.designMd });
@@ -970,6 +977,21 @@ export function makeEffects(o: EffectsOptions): RunnerEffects {
         texts[id] = t;
       }
       return texts;
+    },
+    async stepEvents(q) {
+      const { code, out } = await cli('step-events', [], JSON.stringify({ number: q.number, ...(q.kind !== undefined ? { kind: q.kind } : {}), ...(q.since !== undefined ? { since: q.since } : {}) }));
+      // the text names the command and the keys, never a value (a summary is aggregates, but a bad answer is not trusted)
+      const bad = (why: string) => new Error(`evolve-missions step-events: ${why} (exit ${code} ${JSON.stringify(Object.keys(out)).slice(0, 200)})`);
+      if (code !== 0) throw bad('failed or refused');
+      if (!Array.isArray(out.events) || out.events.length > STEP_EVENTS_MAX || !(out.firstAt === null || isIsoTime(out.firstAt))) throw bad('unexpected answer');
+      const events = out.events.map((e): StepEventRow => {
+        if (!isRec(e) || !isStr(e.id) || !/^\d{1,19}$/.test(e.id) || !STEP_EVENT_FN_NAMES.includes(e.kind as never) || !isIsoTime(e.at) || !STEP_ACTOR_NAMES.includes(e.actor as never)
+          || Object.keys(e).some((k) => !['id', 'kind', 'at', 'actor', 'summary'].includes(k))) throw bad('an event has an unexpected shape');
+        let summary: StepEventRow['summary'];
+        try { summary = checkStepSummary(e.summary); } catch { throw bad('an event summary is not valid'); }
+        return { id: e.id, kind: e.kind as StepEventRow['kind'], at: e.at, actor: e.actor as StepEventRow['actor'], summary };
+      });
+      return { events, firstAt: out.firstAt as string | null };
     },
     async stepNotify(n) {
       const r = await stepCall('step-notify', { key: n.key, title: n.title, body: n.body });

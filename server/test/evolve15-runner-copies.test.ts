@@ -1,8 +1,8 @@
 import { describe, it, expect } from 'vitest';
 import { canonicalJson as contractCanonical, parseStepRequest as contractRequest, parseStepRules as contractRules, STEP_NUMBER, STEP_TEXT_LIMITS, STEP_RULE_RANGES,
-  STEP_RULES_INVALID, STEP_REQUEST_INVALID } from '../../shared/contracts/src/evolve-steps.ts';
+  STEP_RULES_INVALID, STEP_REQUEST_INVALID, STEP_ACTORS, STEP_EVENT_FNS } from '../../shared/contracts/src/evolve-steps.ts';
 import { canonicalJson, parseStepRequest, parseStepRules, STEP_NUMBER_BOUNDS, STEP_TEXT_BOUNDS, STEP_RULE_RANGES as HOST_RANGES, STEP_RULES_INVALID as HOST_RULES_INVALID,
-  STEP_REQUEST_INVALID as HOST_REQUEST_INVALID } from '../../evolve/runner/stepcli.ts';
+  STEP_REQUEST_INVALID as HOST_REQUEST_INVALID, STEP_ACTOR_NAMES, STEP_EVENT_FN_NAMES } from '../../evolve/runner/stepcli.ts';
 
 // Evolution step 15, task 3 (S15-R2): the runner's host copies of parseStepRules, parseStepRequest and canonicalJson (the installed runner has no shared/)
 // give the same answers and the same refusals as the contract. No database. Fixtures are synthetic.
@@ -25,6 +25,9 @@ describe('the runner\'s host copies of the rules checks equal the contract', () 
     expect(STEP_TEXT_BOUNDS).toEqual(STEP_TEXT_LIMITS);
     expect(HOST_RULES_INVALID).toBe(STEP_RULES_INVALID);
     expect(HOST_REQUEST_INVALID).toBe(STEP_REQUEST_INVALID);
+    // task 10: the event kinds and actors step-events answers
+    expect([...STEP_ACTOR_NAMES]).toEqual([...STEP_ACTORS]);
+    expect([...STEP_EVENT_FN_NAMES]).toEqual([...STEP_EVENT_FNS]);
   });
 
   it('parseStepRules: the same copy or the same refusal (and field) on valid, mutated and malformed input', () => {

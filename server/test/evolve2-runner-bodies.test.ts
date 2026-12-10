@@ -206,8 +206,8 @@ function realMissions(bodies: { cmd: string; body: unknown; code: number; out: u
     // step 13 (S13-R2): not exercised here (the screening step is not run by these stubs)
     async benchTaskCounts() { return { tasks: [], seconds: 0 }; },
     // step 15: not exercised here (the step commands have their own test: evolve15-step-cli.test.ts)
-    ...Object.fromEntries(['stepState', 'stepCreate', 'stepFreeze', 'stepPublish', 'stepGolive', 'stepEvent', 'stepRequest', 'stepTrainRuns', 'stepRequestsText', 'stepNotify']
-      .map((k) => [k, async () => { throw new Error(`${k} is not used by these tests`); }])) as unknown as Pick<MissionCli, 'stepState' | 'stepCreate' | 'stepFreeze' | 'stepPublish' | 'stepGolive' | 'stepEvent' | 'stepRequest' | 'stepTrainRuns' | 'stepRequestsText' | 'stepNotify'>,
+    ...Object.fromEntries(['stepState', 'stepCreate', 'stepFreeze', 'stepPublish', 'stepGolive', 'stepEvent', 'stepRequest', 'stepTrainRuns', 'stepRequestsText', 'stepNotify', 'stepEvents']
+      .map((k) => [k, async () => { throw new Error(`${k} is not used by these tests`); }])) as unknown as Pick<MissionCli, 'stepState' | 'stepCreate' | 'stepFreeze' | 'stepPublish' | 'stepGolive' | 'stepEvent' | 'stepRequest' | 'stepTrainRuns' | 'stepRequestsText' | 'stepNotify' | 'stepEvents'>,
     async benchMargin(q) {
       const r = await call(['bench-margin'], q);
       if (r.code !== 0 || typeof r.out.flips !== 'number') throw new Error(`evolve-missions bench-margin: exit ${r.code} ${JSON.stringify(r.out)}`);

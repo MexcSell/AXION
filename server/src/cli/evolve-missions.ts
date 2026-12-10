@@ -137,8 +137,12 @@
  * answers `steps: true`. Every refusal text is fixed (never the input; anti-gaming); a contract refusal (rules, pins, summary) is exit 2:
  *   config                          also answers steps: true
  *   step-state                      → {step: {number, state, title, goal, designMd, designState, golive} | null, rules: {version, rules, sha256, codePins} | null,
- *                                    requests: [{id, fn, params, requestedBy, at}]}   the newest step that is draft or frozen (not closed or abandoned), its
- *                                    highest rules version and its PENDING requests, oldest first (the draft is unscrubbed text: for the runner only)
+ *                                    requests: [{id, fn, params, requestedBy, at}], claimed: [{id, fn, claimedAt}]}   the newest step that is draft or frozen
+ *                                    (not closed or abandoned), its highest rules version, its PENDING requests, oldest first (the draft is unscrubbed text: for
+ *                                    the runner only), and its CLAIMED requests, oldest claim first (ruling R9: claimedAt is the claim's time; no params, no text)
+ *   step-events     stdin {number, kind?: F1..F6|note, since?: ISO} → {events: [{id, kind, at, actor, summary}], firstAt: ISO | null} | exit 1 {error:'no_such_step'}
+ *                                    read only: the step's events of that kind (all kinds when left out) at or after `since`, newest first, at most 500; the
+ *                                    summaries are aggregates already (no text body is returned); firstAt is the time of the step's first event of any kind
  *   step-create     stdin {number, title (1..120), goal (1..600), designMd (1..100000)} → {ok:true, number} | exit 1 {error:'step_exists'}
  *                                    the controller's path (the runner scrubs the text locally first): the draft is stored `published`
  *   step-freeze     stdin {number, rules: StepRules, codePins: {path: 40-hex blob sha} (1..50), by?: <user id>} → {ok:true, version, sha256, previous} |
@@ -998,21 +1002,43 @@ const StepRequestIn = z.object({ id: z.string().min(1).max(80).refine(storable, 
 const TrainRunsIn = z.object({ base: benchBase, n: z.number().int().min(1).max(STEP_RULE_RANGES.trainRuns[1]) }).strict();
 const RequestsTextIn = z.object({ missions: z.array(z.string().regex(/^M-\d{1,9}$/)).max(CAPS.list) }).strict();
 const NotifyIn = z.object({ key: z.string().regex(/^[A-Za-z0-9_.:-]{1,80}$/, 'a key'), title: plain(120), body: plain(600) }).strict();
+const StepEventsIn = z.object({ number: stepNumber, kind: z.enum(STEP_EVENT_FNS).optional(), since: z.string().max(40).refine((x) => Number.isFinite(Date.parse(x)), 'an ISO time').optional() }).strict();
+/** step-events answers at most this many events (newest first) */
+const STEP_EVENTS_MAX = 500;
 
 const isoOf = (v: unknown) => new Date(v as string).toISOString();
 
 async function stepState(io: CliIo) {
   const s = (await io.pool.query(`select number, state, title, goal, design_md, design_state, golive from evolve_steps where tenant_id = $1 and state in ('draft', 'frozen')
       order by number desc limit 1`, [TENANT])).rows[0];
-  if (!s) return { step: null, rules: null, requests: [] };
+  if (!s) return { step: null, rules: null, requests: [], claimed: [] };
   const r = (await io.pool.query(`select version, rules, rules_sha256, code_pins from evolve_step_rules where tenant_id = $1 and step_number = $2 order by version desc limit 1`, [TENANT, s.number])).rows[0];
   const q = (await io.pool.query(`select id, fn, params, requested_by, created_at from evolve_step_requests where tenant_id = $1 and step_number = $2 and state = 'pending'
       order by created_at, id`, [TENANT, s.number])).rows;
+  // ruling R9: the claimed requests (a claim sets updated_at), so the runner can refuse one a restart left behind; no params, no reason
+  const cl = (await io.pool.query(`select id, fn, updated_at from evolve_step_requests where tenant_id = $1 and step_number = $2 and state = 'claimed'
+      order by updated_at, id`, [TENANT, s.number])).rows;
   return {
     step: { number: s.number as number, state: s.state as string, title: s.title as string, goal: s.goal as string, designMd: (s.design_md ?? null) as string | null,
       designState: s.design_state as string, golive: (s.golive ?? null) as Record<string, unknown> | null },
     rules: r ? { version: r.version as number, rules: r.rules as StepRules, sha256: r.rules_sha256 as string, codePins: r.code_pins as Record<string, string> } : null,
     requests: q.map((x) => ({ id: x.id as string, fn: x.fn as string, params: x.params as Record<string, unknown>, requestedBy: x.requested_by as string, at: isoOf(x.created_at) })),
+    claimed: cl.map((x) => ({ id: x.id as string, fn: x.fn as string, claimedAt: isoOf(x.updated_at) })),
+  };
+}
+
+/** Read only (the F4 model-review cap, F6's default --since): a step's events, newest first, at most STEP_EVENTS_MAX; summaries only, never a text body. */
+async function stepEvents(io: CliIo) {
+  const b = await readJson(io, StepEventsIn);
+  if (!(await io.pool.query(`select 1 from evolve_steps where tenant_id = $1 and number = $2`, [TENANT, b.number])).rowCount) throw refuse({ error: 'no_such_step' });
+  const since = b.since === undefined ? null : new Date(b.since).toISOString();
+  const rows = (await io.pool.query(`select id::text as id, fn, actor, at, summary from evolve_step_events
+      where tenant_id = $1 and step_number = $2 and ($3::text is null or fn = $3) and ($4::timestamptz is null or at >= $4::timestamptz)
+      order by at desc, id desc limit $5`, [TENANT, b.number, b.kind ?? null, since, STEP_EVENTS_MAX])).rows;
+  const first = (await io.pool.query(`select min(at) as at from evolve_step_events where tenant_id = $1 and step_number = $2`, [TENANT, b.number])).rows[0];
+  return {
+    events: rows.map((r) => ({ id: r.id as string, kind: r.fn as string, at: isoOf(r.at), actor: r.actor as string, summary: r.summary as Record<string, unknown> })),
+    firstAt: first?.at ? isoOf(first.at) : null,
   };
 }
 
@@ -1173,13 +1199,13 @@ const COMMANDS = 'halted | recover | next | progress <id> | finish <id> | approv
   + 'claimable | strategy-active | strategy-list | strategy-seed | strategy-candidate | strategy-decide | strategy-activate | bench-start | bench-result | bench-end | '
   + 'bench-cached | bench-count-today | strategy-evidence | outcome <id> | chat-alert | '
   + 'bench-results | bench-usage | population-list | population-set | selection-record | bench-margin | strategy-rejudge | bench-task-counts | '
-  + 'step-state | step-create | step-freeze | step-publish | step-golive | step-event | step-request | step-train-runs | step-requests-text | step-notify';
+  + 'step-state | step-create | step-freeze | step-publish | step-golive | step-event | step-request | step-train-runs | step-requests-text | step-notify | step-events';
 /** step 4: the commands that read one JSON object on stdin */
 const STEP4_STDIN = ['strategy-seed', 'strategy-candidate', 'strategy-decide', 'strategy-activate', 'bench-start', 'bench-result', 'bench-end', 'bench-cached',
   'bench-count-today', 'strategy-evidence', 'outcome', 'chat-alert', 'bench-results', 'bench-usage', 'population-list', 'population-set', 'selection-record', 'bench-margin',
   'strategy-rejudge', 'bench-task-counts',
   // step 15
-  'step-create', 'step-freeze', 'step-publish', 'step-golive', 'step-event', 'step-request', 'step-train-runs', 'step-requests-text', 'step-notify'];
+  'step-create', 'step-freeze', 'step-publish', 'step-golive', 'step-event', 'step-request', 'step-train-runs', 'step-requests-text', 'step-notify', 'step-events'];
 /** the commands that read one JSON object on stdin */
 export const readsStdin = (argv: string[]) => ['progress', 'finish', 'sync', 'settings-pause', 'settings-set', ...STEP4_STDIN].includes(argv[0])
   || (argv[0] === 'file' && flag(argv, '--origin') === 'idea');
@@ -1235,6 +1261,7 @@ export async function runCli(argv: string[], io: CliIo): Promise<CliResult> {
     else if (cmd === 'step-train-runs') out = await stepTrainRuns(io);
     else if (cmd === 'step-requests-text') out = await stepRequestsText(io);
     else if (cmd === 'step-notify') out = await stepNotify(io);
+    else if (cmd === 'step-events') out = await stepEvents(io);
     else throw usage(`commands: ${COMMANDS}`);
     return { code: 0, out };
   } catch (e) {
