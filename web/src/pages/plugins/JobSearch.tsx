@@ -68,7 +68,7 @@ export default function JobSearchPage() {
   const openJobs = (status: JobFilter) => setSp((p) => {
     const n = new URLSearchParams(p); n.set('tab', slug('Jobs'));
     if (status === 'all') n.delete('status'); else n.set('status', status);
-    n.delete('jobsite'); n.delete('jobq');
+    n.delete('jobsite'); n.delete('jobq'); n.delete('job');
     return n;
   });
   return (
@@ -100,7 +100,7 @@ function Investigate() {
   const setSel = (id: string) => setSp((p) => { const n = new URLSearchParams(p); n.set('site', id); return n; }, { replace: true });
   // "View N jobs" opens the Jobs tab filtered to this site (?jobsite=, apart from Investigate's ?site=), in one URL update;
   // N counts every job of the site, so a leftover status (?status=) or search (?jobq=) is cleared too
-  const viewJobs = (id: string) => setSp((p) => { const n = new URLSearchParams(p); n.set('tab', slug('Jobs')); n.set('jobsite', id); n.delete('status'); n.delete('jobq'); return n; });
+  const viewJobs = (id: string) => setSp((p) => { const n = new URLSearchParams(p); n.set('tab', slug('Jobs')); n.set('jobsite', id); n.delete('status'); n.delete('jobq'); n.delete('job'); return n; });
   const [leftW, setLeftW, resetLeft] = usePaneWidth('jobs.sites', 270);
   const [rightW, setRightW, resetRight] = usePaneWidth('jobs.agents', 380);
   return (
@@ -320,7 +320,9 @@ export function JobsTab() {
   };
   // the URL changed elsewhere (back/forward, a shared link, Clear filters): follow it unless the input already matches
   useEffect(() => { setQ((cur) => (cur.trim() === urlQ ? cur : urlQ)); }, [urlQ]);
-  const [sel, setSel] = useState<string | null>(null);
+  // the selected job lives in ?job= so a reload or shared link reopens it; an unknown or filtered-out id falls back to the first row
+  const sel = sp.get('job');
+  const setSel = (id: string) => setSp((p) => { const n = new URLSearchParams(p); n.set('job', id); return n; }, { replace: true });
   // match the query inside one field (title, company or a single skill), never across their joined text;
   // the trimmed query is used, so outer spaces don't hide matches and a spaces-only query filters nothing
   const query = q.trim().toLowerCase();
