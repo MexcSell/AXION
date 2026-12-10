@@ -10,7 +10,7 @@ import { SCREENING, screeningKnown, screeningState, screeningStep, SCREENING_TEX
 import { codePins, PINNED, resolvePool, rulesSha256 } from './steps/rules.ts';
 import type { StepRules } from '../../shared/contracts/src/evolve-steps.ts';
 import { REJUDGE_QUIET_MS } from './rejudge.ts';
-import { MISSION_CLAIMABLE, parseTaskSet } from './bench.ts';
+import { MISSION_CLAIMABLE, parseTaskSet, STEP_CHUNK_TASKS_MAX, STEP_TASK_CEILING_SECONDS } from './bench.ts';
 import type { BenchTask, BenchTaskSet } from './bench.ts';
 import type { HistoryEntry, RunnerEffects } from './loop.ts';
 import { POPULATION } from './population.ts';
@@ -44,8 +44,8 @@ type Plan = {
   history?: HistoryEntry[];
   active?: typeof ACTIVE | null;
   secrets?: string[];
-  /** the Guard's answer: 'error' (a Guard fault: the run ends error), else every judge test passes */
-  guard?: 'error';
+  /** the Guard's answer: 'error' (a Guard fault: the run ends error), 'busy' (always busy: waited for), else every judge test passes */
+  guard?: 'error' | 'busy';
   /** before the n-th claimable check */
   claimable?: (n: number) => boolean;
   /** bench-end throws (the run's end line is never written; the server row stays running) */
@@ -58,6 +58,14 @@ type Plan = {
   stepEventThrows?: boolean;
   /** step 15: each engineer call takes this long (default 60 s); `hang` resolves `crashed` at that engineer call (1-based) and never returns (a restart) */
   engineerMs?: number;
+  /** step 15 (fix round 2): SIGTERM arrives during this engineer call (1-based): it returns early, cut off, and the runner is stopping */
+  sigtermAt?: number;
+  /** step 15 (fix round 2): the commit of the engineer's tree throws */
+  commitThrows?: boolean;
+  /** step 15 (fix round 2): bench-end refuses (the run is not running any more) */
+  benchEndRefuses?: boolean;
+  /** step 15 (fix round 2): settings over SETTINGS */
+  settings?: Record<string, unknown>;
   hang?: { at: number; crashed: () => void };
 };
 /**
@@ -76,10 +84,12 @@ function world(plan: Plan = {}) {
   let now = NOW;
   let checks = 0;
   let engineerCalls = 0;
+  let stopping = false;
+  const ends: { runId: string; state: string; engineerSeconds: number }[] = [];
   const reserveTasks = (): BenchTask[] => { try { return parseTaskSet(plan.reserve === undefined ? RESERVE() : plan.reserve).tasks; } catch { return []; } };
   const missions = {
     async halted() { return { halted: false }; },
-    async config() { calls.push('config'); return { settings: SETTINGS, revertRequests: [], queuedIdeas: 0, population: true, sequential: true, ...(plan.screening === false ? {} : { screening: true }) }; },
+    async config() { calls.push('config'); return { settings: { ...SETTINGS, ...(plan.settings ?? {}) }, revertRequests: [], queuedIdeas: 0, population: true, sequential: true, ...(plan.screening === false ? {} : { screening: true }) }; },
     async claimable() { return { claimable: plan.claimable?.(checks++) ?? (checks++, false) }; },
     async strategyActive() { calls.push('strategyActive'); return plan.active === undefined ? ACTIVE : plan.active; },
     async benchTaskCounts(q: { benchBase: string; purpose: string; step?: { number: number; batch: 'A' | 'B'; includeUnstamped: boolean } }) {
@@ -132,6 +142,8 @@ function world(plan: Plan = {}) {
     },
     async benchEnd(e: { runId: string; state: 'done' | 'stopped' | 'error'; engineerSeconds: number }) {
       calls.push('benchEnd'); if (plan.benchEndThrows) throw new Error('bench-end failed: t503');
+      ends.push({ runId: e.runId, state: e.state, engineerSeconds: e.engineerSeconds });
+      if (plan.benchEndRefuses) return { ok: false, refusal: { error: 'run_not_running' } };
       const row = plan.stepRuns?.find((x) => x.id === e.runId);
       if (row) { row.state = e.state === 'done' ? 'done' : e.state === 'stopped' ? 'stopped' : 'error'; row.secs = e.engineerSeconds; }
       return { ok: true };
@@ -144,7 +156,7 @@ function world(plan: Plan = {}) {
     async benchTasksOld(k: number) { return k === 1 ? { ...SET(), version: undefined } : { ...SET(k as 2 | 3 | 4), benchBase: 'c'.repeat(40) }; },
     async benchReserve() { return plan.reserve === undefined ? RESERVE() : plan.reserve; },
     async benchReserveOld(k: number) { return plan.oldReserves?.[k] ?? null; },
-    stopping: () => false,
+    stopping: () => stopping,
     async paused() { return null; },
     async approveWaiting() { return null; },
     async quotaPause() { return null; },
@@ -159,10 +171,11 @@ function world(plan: Plan = {}) {
     async engineer() {
       engineerCalls++;
       if (plan.hang && engineerCalls === plan.hang.at) { plan.hang.crashed(); return new Promise(() => {}); }
+      if (plan.sigtermAt === engineerCalls) { now += 5_000; stopping = true; return { ok: false, report: null, timedOut: false, error: 'killed' }; }
       now += plan.engineerMs ?? 60_000;
       return { ok: true, report: '{"goal":"x"}', timedOut: false };
     },
-    async commit() { return 'c'.repeat(40); },
+    async commit() { if (plan.commitThrows) throw new Error('git commit failed: t905'); return 'c'.repeat(40); },
     async diff() { return { text: 'diff --git a/web/src/x.ts b/web/src/x.ts\n--- a/web/src/x.ts\n+++ b/web/src/x.ts\n@@ -1 +1,2 @@\n x\n+export const y = 1;\n', files: [{ path: 'web/src/x.ts', status: 'M' as const }], stat: '' }; },
     async importObjects() {},
     async typecheck() { return { ok: true, ran: true, log: '' }; },
@@ -171,12 +184,13 @@ function world(plan: Plan = {}) {
     async deleteRef() {},
     async guardTest(ref: string) {
       if (plan.guard === 'error') return { kind: 'error' as const, text: 'the Guard is down' };
+      if (plan.guard === 'busy') return { kind: 'busy' as const };
       const t = /-(t\d+)$/.exec(ref)![1];
       return { kind: 'ok' as const, results: new Map(reserveTasks().find((x) => x.id === t)!.judgeTests.map((p) => [p, true])) };
     },
     async benchRemove() {},
   } as unknown as RunnerEffects;
-  return { fx, history, logs, calls, prepared, starts, events, advance: (ms: number) => { now += ms; }, now: () => now, engineerCalls: () => engineerCalls };
+  return { fx, history, logs, calls, prepared, starts, events, ends, advance: (ms: number) => { now += ms; }, now: () => now, engineerCalls: () => engineerCalls };
 }
 
 /** no reserve id or judge path in any log line or history line but the bench's own (bench.ts writes those: `bench run …`, event bench) */
@@ -827,4 +841,142 @@ test('S15-R4: a governing step\'s unreadable state is none with the fixed unread
   assert.deepEqual([bad.logs, bad.starts], [[SCREENING_TEXTS.unread], []]);
   for (const x of [w, bad]) stepIdsAbsent(x);
   for (const v of [...Object.values(SCREENING_TEXTS), ...Object.values(STEP_SCREENING_REASONS)]) assert.ok(!/t\d{3}/.test(v), v);
+});
+
+// ---- fix round 2 (N1, N2, N3, N5): a stamped run's task in flight is charged on every exit; the host ceiling sizes and bounds ----
+
+test('fix round 2: the host constants: a chunk holds at most 8 tasks (screen and bench agree), the ceiling is 30 engineer-minutes', () => {
+  assert.equal(STEP_CHUNK_TASKS_MAX, SCREENING.chunkMax);
+  assert.equal(STEP_TASK_CEILING_SECONDS, PER);
+});
+
+test('fix round 2 (N1): a Guard error after a full engineer call charges the measured seconds to a stamped run (bench-end and the end line); a run without step charges nothing (step 14)', async () => {
+  const t = stepTree();
+  const db: StepRun[] = [];
+  const w = world({ reserve: STEP_RESERVE(), stepState: t.answer(), stepRuns: db, guard: 'error', engineerMs: 25 * 60_000 });
+  assert.equal(await screeningStep(w.fx, SET(5), t.opts), 'error');
+  assert.deepEqual([db[0].state, db[0].secs], ['error', 1500]);
+  assert.deepEqual(w.ends.map((e) => [e.state, e.engineerSeconds]), [['error', 1500]]);
+  const end = w.history.filter((e) => e.event === 'bench' && e.outcome === 'error' && e.task === undefined);
+  assert.deepEqual(end.map((e) => e.seconds), [1500]);
+  // the same failure on step 14's unstamped path: nothing charged, as before
+  const old = world({ guard: 'error', engineerMs: 25 * 60_000 });
+  assert.equal(await screeningStep(old.fx, SET()), 'error');
+  assert.deepEqual(old.ends.map((e) => [e.state, e.engineerSeconds]), [['error', 0]]);
+});
+
+test('fix round 2 (N1): a stop for a claimable mission while waiting for a busy Guard (exempt from S7-R12) still charges the task\'s measured seconds', async () => {
+  const t = stepTree();
+  const db: StepRun[] = [];
+  // claimable checks: before the run and before task 1 (no), then between the busy Guard's waits (yes)
+  const w = world({ reserve: STEP_RESERVE(), stepState: t.answer(), stepRuns: db, guard: 'busy', claimable: (n) => n >= 2, engineerMs: 20 * 60_000 });
+  assert.equal(await screeningStep(w.fx, SET(5), t.opts), 'stopped');
+  assert.deepEqual([db[0].state, db[0].secs], ['stopped', 1200]);
+  assert.ok(String(w.history.at(-1)?.reason).includes(MISSION_CLAIMABLE), 'the stop S7-R12 exempts');
+  // the next chunk sees the charge: 20 of 240 minutes today
+  w.advance(REJUDGE_QUIET_MS);
+  assert.deepEqual([(await screeningOf(w, t)).secondsToday], [1200]);
+});
+
+test('fix round 2 (N1): SIGTERM during the engineer call charges the host ceiling; a commit that throws after a full call charges the measured seconds', async () => {
+  const t = stepTree();
+  const db: StepRun[] = [];
+  const w = world({ reserve: STEP_RESERVE(), stepState: t.answer(), stepRuns: db, sigtermAt: 1 });
+  assert.equal(await screeningStep(w.fx, SET(5), t.opts), 'stopped');
+  assert.deepEqual([db[0].state, db[0].secs], ['stopped', STEP_TASK_CEILING_SECONDS]);
+  // without step: as before
+  const old = world({ sigtermAt: 1 });
+  assert.equal(await screeningStep(old.fx, SET()), 'stopped');
+  assert.deepEqual(old.ends.map((e) => e.engineerSeconds), [0]);
+  // the second task's commit throws after the first task's result: the first counts once, the second at its measured seconds
+  const db2: StepRun[] = [];
+  let commits = 0;
+  const c = world({ reserve: STEP_RESERVE(), stepState: t.answer(), stepRuns: db2, engineerMs: 10 * 60_000 });
+  (c.fx as unknown as { commit: () => Promise<string> }).commit = async () => { if (++commits === 2) throw new Error('git commit failed: t906'); return 'c'.repeat(40); };
+  assert.equal(await screeningStep(c.fx, SET(5), t.opts), 'error');
+  assert.deepEqual([db2[0].state, db2[0].secs, db2[0].results.length], ['error', 1200, 1]);
+  for (const x of [w, c]) stepIdsAbsent(x);
+});
+
+test('fix round 2 (N2): the chunk is sized at the host ceiling, not at a lower engineer-minutes setting', async () => {
+  const t = stepTree();
+  // 10 engineer-minutes in the settings: room 239 would hold 23 tasks at 10 minutes; at the ceiling it holds 7
+  const w = world({ reserve: STEP_RESERVE(), stepState: t.answer(), stepRuns: [{ batch: 'A', secs: 60, results: [] }], settings: { engineerMinutes: 10 } });
+  assert.deepEqual((await screeningOf(w, t)).screening, { kind: 'open', batch: 'A', chunk: POOL.slice(0, 7) });
+  assert.ok(!w.calls.includes('config'), 'the step state reads no settings');
+});
+
+test('fix round 2 (N3): a malformed start line is charged at 8 tasks at the ceiling and ended (screening and the startup sweep)', async () => {
+  const { closeLeftoverBenchRuns } = await import('./bench.ts');
+  const t = stepTree();
+  for (const bad of [{ number: STEP_N, batch: 'A', tasks: 'five', capSeconds: PER }, { number: STEP_N, batch: 'A', tasks: 3, capSeconds: Number.NaN },
+    { number: STEP_N, batch: 'A', tasks: 0, capSeconds: PER }, { number: STEP_N, batch: 'A', tasks: 3, capSeconds: 99_999 }, { number: STEP_N, batch: 'A', tasks: 9, capSeconds: PER }, null]) {
+    const RUN = 'b20261205080000-eeeeee';
+    const start = { at: '2026-12-05T08:00:00.000Z', event: 'bench' as const, run: RUN, outcome: 'start', purpose: 'screen', split: 'train', reason: 'x', stepRun: bad as never };
+    const db: StepRun[] = [{ id: RUN, batch: 'A', state: 'running', secs: 0, startedAt: Date.parse('2026-12-05T08:00:00Z'), results: [] }];
+    const w = world({ reserve: STEP_RESERVE(), stepState: t.answer(), stepRuns: db, history: [start] });
+    const s = await screeningOf(w, t);
+    assert.deepEqual([s.screening.kind, s.seconds, s.orphans.map((o) => o.budget)], ['busy', 8 * PER, [8 * PER]], JSON.stringify(bad));
+    assert.equal(await screeningStep(w.fx, SET(5), t.opts), 'none');
+    assert.deepEqual([db[0].state, db[0].secs], ['stopped', 8 * PER], JSON.stringify(bad));
+    // the sweep finds it first
+    const db2: StepRun[] = [{ ...db[0], state: 'running', secs: 0 }];
+    const sw = world({ stepRuns: db2, history: [start] });
+    await closeLeftoverBenchRuns(sw.fx);
+    assert.deepEqual([db2[0].state, db2[0].secs], ['stopped', 8 * PER], JSON.stringify(bad));
+  }
+});
+
+test('fix round 2 (N5): an orphan whose bench-end is refused and whose end line exists gets no second end line', async () => {
+  const t = stepTree();
+  const RUN = 'b20261205080000-ffffff';
+  const db: StepRun[] = [{ id: RUN, batch: 'A', state: 'running', secs: 0, startedAt: Date.parse('2026-12-05T08:00:00Z'), results: [] }];
+  const w = world({ reserve: STEP_RESERVE(), stepState: t.answer(), stepRuns: db, benchEndRefuses: true, history: [
+    { at: '2026-12-05T08:00:00.000Z', event: 'bench', run: RUN, outcome: 'start', purpose: 'screen', split: 'train', reason: 'x', stepRun: { number: STEP_N, batch: 'A', tasks: 2, capSeconds: PER } },
+  ] });
+  assert.equal(await screeningStep(w.fx, SET(5), t.opts), 'none');
+  w.advance(REJUDGE_QUIET_MS);
+  assert.equal(await screeningStep(w.fx, SET(5), t.opts), 'none');
+  w.advance(REJUDGE_QUIET_MS);
+  assert.equal(await screeningStep(w.fx, SET(5), t.opts), 'none');
+  assert.equal(w.ends.length, 3, 'bench-end tried at every busy read');
+  assert.equal(w.history.filter((e) => e.run === RUN && e.outcome === 'stopped').length, 1, 'one end line');
+  assert.deepEqual(w.starts, []);
+});
+
+test('fix round 2 (N1): a loop of restarts and failures (a hang, a Guard error, a SIGTERM; with and without the sweep) never goes past 600 in total or 240 a UTC day', async () => {
+  const { closeLeftoverBenchRuns } = await import('./bench.ts');
+  const t = stepTree();
+  const db: StepRun[] = [];
+  let history: HistoryEntry[] = [];
+  let spent = 0; // an upper bound of the engineer seconds really used: every engineer call at its full cap
+  for (let i = 0; i < 90; i++) {
+    let crashed!: () => void;
+    const crash = new Promise<'crashed'>((r) => { crashed = () => r('crashed'); });
+    const mode = [1, 2, 1, 2, 0][i % 5]; // 0 a hang (a restart), 1 a Guard error after a full call, 2 a SIGTERM during the call
+    const w = world({ reserve: STEP_RESERVE(), stepState: t.answer(), stepRuns: db, history, engineerMs: PER * 1000,
+      ...(mode === 0 ? { hang: { at: 2, crashed } } : mode === 1 ? { guard: 'error' as const } : { sigtermAt: 1 }) });
+    w.advance(i * 5 * HOUR);
+    if (i % 2 === 0) await closeLeftoverBenchRuns(w.fx);
+    for (let k = 0; k < 3; k++) {
+      const r = await Promise.race([screeningStep(w.fx, SET(5), t.opts), crash]);
+      if (r === 'crashed') break;
+      w.advance(REJUDGE_QUIET_MS);
+    }
+    spent += w.engineerCalls() * PER;
+    history = w.history;
+  }
+  const secsOf = (r: StepRun) => Math.max(r.secs, r.results.reduce((n, x) => n + (x[2] ?? 0), 0));
+  const charged = db.reduce((n, r) => n + secsOf(r), 0);
+  const perDay = new Map<string, number>();
+  for (const r of db) { const d = new Date(r.startedAt!).toISOString().slice(0, 10); perDay.set(d, (perDay.get(d) ?? 0) + secsOf(r)); }
+  // every mode really ran: a Guard error (error, its task at 30 minutes), a SIGTERM (stopped, no result, the ceiling) and a restart (its budget)
+  assert.ok(db.some((r) => r.state === 'error' && r.secs === PER), JSON.stringify(db.map((r) => [r.state, r.secs])));
+  assert.ok(db.some((r) => r.state === 'stopped' && r.results.length === 0 && r.secs === PER), JSON.stringify(db.map((r) => [r.state, r.secs])));
+  assert.ok(db.some((r) => r.state === 'stopped' && r.secs > PER), JSON.stringify(db.map((r) => [r.state, r.secs])));
+  assert.ok(db.every((r) => r.state !== 'running'), 'every run was ended');
+  assert.ok(spent <= charged, `spent ${spent} > charged ${charged}`);
+  assert.ok(charged <= 600 * 60, `charged ${charged}`);
+  for (const [d, n] of perDay) assert.ok(n <= 240 * 60, `${d}: ${n}`);
+  assert.equal(charged, 600 * 60, 'the loop reached the total cap and stopped there');
 });

@@ -23,18 +23,20 @@
 // <stepsDir>/<n>/, so a restart writes no second one). Without a governing step the path below is step 14's, unchanged. The same anti-gaming rules
 // hold: fixed log texts, counts only, no error text in any log or event.
 // Fix round 1 (C1, I1): the caps are "at most". Each stamped run counts as the greater of its row's and its results' engineer seconds (the server). A
-// stamped run still `running` counts as its full budget (its chunk's tasks x its per-task cap, from its start line in runner-history; else 8 tasks at
-// today's cap) and blocks every new chunk; one a restart left (started before this process first screened, or older than twice its budget) is ended
-// `stopped` at that budget through bench-end (the startup sweep, bench.ts closeLeftoverBenchRuns, does the same for a run it finds first). A chunk
-// takes at most floor(room / per-task cap) tasks, room = the smaller of what is left of the total and of the day's cap, so even a chunk whose every task
-// runs to its cap stays within both. A run counts to the UTC day it started, even when it ends after 00:00 UTC.
+// stamped run still `running` counts as its full budget (its chunk's tasks x its per-task cap, from its start line in runner-history; a missing or
+// malformed one: 8 tasks at the host ceiling) and blocks every new chunk; one a restart left (started before this process first screened, or older than
+// twice its budget) is ended `stopped` at that budget through bench-end (the startup sweep, bench.ts closeLeftoverBenchRuns, does the same for a run it
+// finds first). A chunk takes at most floor(room / host ceiling) tasks (fix round 2, N2: the host 30 minutes, not the settings), room = the smaller of
+// what is left of the total and of the day's cap, so even a chunk whose every task runs to its cap stays within both. A run counts to the UTC day it
+// started, even when it ends after 00:00 UTC. Fix round 2 (N1): a stamped run that ends on a stop, an error or a throw charges its task in flight
+// (bench.ts benchRun: the measured engineer seconds, or the host ceiling when the engineer call did not return normally). Accepted margin (N4): a task's
+// recorded seconds are the engineer call's wall time, which can pass the cap by the container's kill overhead (about a minute); the next read refuses.
 
 import { mkdir, readFile, writeFile, chmod } from 'node:fs/promises';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { benchCapMs, parseTaskSet, runBench, stepRunBudget } from './bench.ts';
+import { parseTaskSet, runBench, STEP_TASK_CEILING_SECONDS, stepRunBudget } from './bench.ts';
 import { runnerPaths } from './config.ts';
-import { effectiveLimits } from './limits.ts';
 import type { BenchStepStamp, BenchTaskSet } from './bench.ts';
 import type { RunnerEffects } from './loop.ts';
 import { onceADay, stoppedToday } from './oneoff.ts';
@@ -150,8 +152,9 @@ async function stepReadState(fx: RunnerEffects, g: GoverningStep, root: string):
   try { reserve = parseTaskSet(await fx.benchReserve()); } catch { return refused('pool'); }
   const train = new Set(reserve.tasks.filter((t) => t.split === 'train').map((t) => t.id));
   if (reserve.version !== g.rules.pool.reserveVersion || reserve.benchBase !== base || ids.some((id) => !train.has(id))) return refused('pool');
-  // I1: the per-task engineer cap a chunk's tasks run under (bench.ts benchCapMs, from the settings in force)
-  const per = Math.round(benchCapMs(effectiveLimits((await fx.missions.config()).settings)) / 1000);
+  // I1, fix round 2 (N2): a chunk is sized at the host ceiling of a task's engineer seconds (bench.ts benchCapMs never exceeds it, whatever the
+  // settings say when runBench reads them)
+  const per = STEP_TASK_CEILING_SECONDS;
   const index = new Map(ids.map((id, i) => [id, i]));
   type Read = { counts: TaskCounts; seconds: number; secondsToday: number; running: { id: string; startedAt: string; seconds: number; solved: number; total: number }[] };
   const read = async (batch: StepBatch, includeUnstamped: boolean): Promise<Read> => {
@@ -169,10 +172,11 @@ async function stepReadState(fx: RunnerEffects, g: GoverningStep, root: string):
   let seconds = a.seconds, secondsToday = a.secondsToday;
   const orphans: StepOrphan[] = [];
   if (a.running.length > 0) {
-    const starts = new Map<string, { tasks: number; capSeconds: number }>();
-    for (const e of await fx.readHistory()) if (e.event === 'bench' && e.outcome === 'start' && typeof e.run === 'string' && e.stepRun) starts.set(e.run, e.stepRun);
+    // fix round 2 (N3): a missing, unreadable or malformed start line is charged at 8 tasks at the host ceiling (stepRunBudget)
+    const starts = new Map<string, unknown>();
+    for (const e of await fx.readHistory()) if (e.event === 'bench' && e.outcome === 'start' && typeof e.run === 'string' && e.stepRun !== undefined) starts.set(e.run, e.stepRun);
     for (const r of a.running) {
-      const st = starts.get(r.id) ?? { tasks: SCREENING.chunkMax, capSeconds: per };
+      const st = starts.get(r.id);
       const budget = Math.max(r.seconds, stepRunBudget(st));
       const at = Date.parse(r.startedAt);
       seconds += budget - r.seconds;
@@ -323,13 +327,17 @@ async function refusalEvent(fx: RunnerEffects, number: number, what: 'pins' | 'p
   } catch { /* the in-memory marker holds for this process */ }
 }
 
-/** C1: end each run a restart left running, `stopped` at its full budget (bench-end), with its end line (S7-R12 counts it); never throws */
+/**
+ * C1: end each run a restart left running, `stopped` at its full budget (bench-end), with its end line (S7-R12 counts it); never throws. Fix round 2
+ * (N5): a run whose end line is already in runner-history gets no second one (a bench-end refused for a run already ended, or listed again)
+ */
 async function endOrphans(fx: RunnerEffects, orphans: StepOrphan[]): Promise<void> {
   for (const r of orphans) {
     try {
       const e = await fx.missions.benchEnd({ runId: r.id, state: 'stopped', solved: r.solved, total: r.total, engineerSeconds: r.budget });
       const how = e.ok ? 'ended stopped by the step\'s screening (counted at its step budget)' : `bench-end refused (${e.refusal.error}): nothing left to end`;
-      await fx.appendHistory({ event: 'bench', run: r.id, outcome: 'stopped', solved: r.solved, total: r.total, seconds: r.budget, reason: `left running by an earlier runner; ${how}` });
+      const ended = (await fx.readHistory()).some((h) => h.event === 'bench' && h.run === r.id && h.task === undefined && h.outcome !== 'start' && h.outcome !== 'progress');
+      if (!ended) await fx.appendHistory({ event: 'bench', run: r.id, outcome: 'stopped', solved: r.solved, total: r.total, seconds: r.budget, reason: `left running by an earlier runner; ${how}` });
       fx.log(`bench run ${r.id}: left running by an earlier runner; ${how}`);
     } catch {
       onceADay(fx, 'screening-step-orphan', SCREENING_TEXTS.stepOrphanFailed);

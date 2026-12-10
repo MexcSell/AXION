@@ -313,8 +313,22 @@ export async function benchStopReason(fx: RunnerEffects, purpose?: BenchPurpose)
   return null;
 }
 
-/** step 15 (fix round 1, C1): a stamped run's full budget in engineer seconds: its chunk's tasks x its per-task cap */
-export const stepRunBudget = (s: { tasks: number; capSeconds: number }): number => Math.max(0, Math.round(s.tasks)) * Math.max(0, Math.round(s.capSeconds));
+/** step 15: the most tasks a step's screening chunk holds (screen.ts SCREENING.chunkMax; a test pins the two together) */
+export const STEP_CHUNK_TASKS_MAX = 8;
+/** step 15 (fix round 2, N1, N2, N3): the host ceiling of a task's engineer seconds (benchCapMs never exceeds it) */
+export const STEP_TASK_CEILING_SECONDS = Math.round(CAPS.engineerMs / 1000);
+
+/**
+ * step 15 (fix round 1, C1; fix round 2, N3): a stamped run's full budget in engineer seconds: its chunk's tasks x its per-task cap, from the start
+ * line's `stepRun`. A missing or malformed one (not 1..8 tasks and 1..ceiling seconds, integers) is charged at the most a chunk can cost: 8 tasks at
+ * the host ceiling (fail closed: a run a restart left is then ended, never left blocking)
+ */
+export function stepRunBudget(s: unknown): number {
+  const r = s !== null && typeof s === 'object' && !Array.isArray(s) ? s as Record<string, unknown> : null;
+  const int = (v: unknown, hi: number): v is number => typeof v === 'number' && Number.isInteger(v) && v >= 1 && v <= hi;
+  if (r !== null && int(r.tasks, STEP_CHUNK_TASKS_MAX) && int(r.capSeconds, STEP_TASK_CEILING_SECONDS)) return r.tasks * r.capSeconds;
+  return STEP_CHUNK_TASKS_MAX * STEP_TASK_CEILING_SECONDS;
+}
 
 /**
  * M14: every bench run of runner-history whose start line has no end line (the runner died during it, its tree may be gone)
@@ -329,7 +343,7 @@ export async function closeLeftoverBenchRuns(fx: RunnerEffects): Promise<string[
       if (e.event !== 'bench' || typeof e.run !== 'string') continue;
       // step 15 (fix round 1, C1): a step-stamped run is ended at its full budget (tasks x per-task cap): the task the restart cut off spent engineer
       // time no task line recorded, and the step's caps must see it
-      if (e.outcome === 'start') open.set(e.run, { solved: 0, total: 0, seconds: 0, ...(e.stepRun ? { budget: stepRunBudget(e.stepRun) } : {}) });
+      if (e.outcome === 'start') open.set(e.run, { solved: 0, total: 0, seconds: 0, ...(e.stepRun !== undefined ? { budget: stepRunBudget(e.stepRun) } : {}) });
       else if (e.outcome === 'progress') {
         // m5: a holdout run writes aggregate lines only
         const o = open.get(e.run);
@@ -450,6 +464,16 @@ async function benchRun(fx: RunnerEffects, o: BenchRunOptions): Promise<BenchOut
   const run = runIdAt(fx.now());
   const totals = { solved: 0, total: 0, seconds: 0 };
   const perTask = new Map<string, boolean>();
+  /**
+   * step 15 (fix round 2, N1): the task in flight of a step-stamped run. Every exit that ends the run without its result (a stop, an error, a throw)
+   * charges it first: its measured engineer seconds when the engineer call returned normally, else the host ceiling (a cut-off call, a quota, a
+   * container not confirmed gone, an infra failure, a stop before the engineer). A run without `step` charges nothing here (step 14, unchanged).
+   */
+  const inflight: { m: { seconds: number | null } | null } = { m: null };
+  const chargeInflight = () => {
+    if (o.step && inflight.m) totals.seconds += inflight.m.seconds ?? STEP_TASK_CEILING_SECONDS;
+    inflight.m = null;
+  };
   const hist = (e: Omit<HistoryEntry, 'at' | 'event' | 'run'>) => fx.appendHistory({ event: 'bench', run, ...e });
   /** the end: bench-end first, then the end line (a bench-end that throws leaves the run open for the next start's sweep) */
   const end = async (state: 'done' | 'stopped' | 'error' | 'raced-out', reason: string): Promise<boolean> => {
@@ -491,16 +515,18 @@ async function benchRun(fx: RunnerEffects, o: BenchRunOptions): Promise<BenchOut
       const why = await benchStopReason(fx, o.purpose);
       if (why !== null) { await end('stopped', `stopped before task ${i + 1} of ${tasks.length}: ${why}`); return { kind: 'stopped' }; }
       let a: TaskAnswer;
+      inflight.m = { seconds: null };
       try {
-        a = await runTask(fx, { run, task: t, base: set.benchBase, drop, guidance, secrets, capMs: benchCapMs(lim) });
+        a = await runTask(fx, { run, task: t, base: set.benchBase, drop, guidance, secrets, capMs: benchCapMs(lim), meter: inflight.m });
       } finally {
         await fx.benchRemove({ run, task: t.id }).catch((e: unknown) => fx.log(`bench run ${run}: removing the tree of ${t.id} failed (${red(msg(e)).slice(0, 160)})`));
       }
-      if (a.kind === 'stop') { await end('stopped', `stopped in task ${i + 1} of ${tasks.length}: ${a.why}`); return { kind: 'stopped' }; }
-      if (a.kind === 'error') { await end('error', `task ${i + 1} of ${tasks.length}: ${a.text}`); return { kind: 'error', text: red(`task ${i + 1} of ${tasks.length}: ${a.text}`).slice(0, 600) }; }
+      if (a.kind === 'stop') { chargeInflight(); await end('stopped', `stopped in task ${i + 1} of ${tasks.length}: ${a.why}`); return { kind: 'stopped' }; }
+      if (a.kind === 'error') { chargeInflight(); await end('error', `task ${i + 1} of ${tasks.length}: ${a.text}`); return { kind: 'error', text: red(`task ${i + 1} of ${tasks.length}: ${a.text}`).slice(0, 600) }; }
       const r = a.r;
       const w = await fx.missions.benchResult({ runId: run, taskId: t.id, ...r });
-      if (!w.ok) { await end('error', `bench-result refused (${w.refusal.error})`); return { kind: 'error', text: `bench-result for task ${i + 1} of ${tasks.length} refused: ${w.refusal.error}` }; }
+      if (!w.ok) { chargeInflight(); await end('error', `bench-result refused (${w.refusal.error})`); return { kind: 'error', text: `bench-result for task ${i + 1} of ${tasks.length} refused: ${w.refusal.error}` }; }
+      inflight.m = null;
       totals.total++;
       totals.seconds += r.engineerSeconds;
       if (r.solved) totals.solved++;
@@ -522,6 +548,7 @@ async function benchRun(fx: RunnerEffects, o: BenchRunOptions): Promise<BenchOut
     return { kind: 'done', solved: totals.solved, total: totals.total, engineerSeconds: Math.round(totals.seconds), perTask, run };
   } catch (e) {
     const text = `the runner failed during the bench: ${red(msg(e)).slice(0, 300)}`;
+    chargeInflight();
     await end('error', text);
     return { kind: 'error', text };
   } finally {
@@ -542,7 +569,9 @@ export function benchCapMs(lim: Limits): number {
   return Math.max(60_000, Math.min(lim.engineerMs ?? CAPS.engineerMs, lim.wallMs ?? CAPS.engineerMs, CAPS.engineerMs));
 }
 
-async function runTask(fx: RunnerEffects, c: { run: string; task: BenchTask; base: string; drop: string[]; guidance: string; secrets: string[]; capMs: number }): Promise<TaskAnswer> {
+async function runTask(fx: RunnerEffects, c: { run: string; task: BenchTask; base: string; drop: string[]; guidance: string; secrets: string[]; capMs: number;
+  /** step 15 (fix round 2, N1): set to the measured engineer seconds once the engineer call has returned normally (benchRun charges it on a stop or error) */
+  meter?: { seconds: number | null } }): Promise<TaskAnswer> {
   const t = c.task;
   const { changeDir, sha: prepared } = await fx.benchPrepare({ run: c.run, task: t.id, base: c.base, revertPatch: t.revertPatch, drop: c.drop });
   const title = t.request.replace(/\s+/g, ' ').trim().slice(0, 120);
@@ -559,6 +588,7 @@ async function runTask(fx: RunnerEffects, c: { run: string; task: BenchTask; bas
   if (fx.stopping()) return { kind: 'stop', why: 'the runner is stopping' };
   // S4-R27: docker, the CLI or the API failing is no score (the run ends error); a timeout or a missing report is the engineer's
   if (!eng.ok && eng.infra) return { kind: 'error', text: `the engineer's run did not happen properly (${eng.error ?? 'no detail'})` };
+  if (c.meter) c.meter.seconds = secs;
   if (!eng.ok) return unsolved('engineer', secs, 0);
 
   // ---- commit + gates (the same gates as a real change; any hit fails the task: nothing is held for the owner) ----
