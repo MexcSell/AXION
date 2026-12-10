@@ -25,7 +25,7 @@ import { LOG_OPTS } from '../guard/effects-docker.ts';
 import { resolveRunAs } from '../guard/effects-util.ts';
 import { realHost } from '../guard/host.ts';
 import type { Host } from '../guard/host.ts';
-import { realExec, runAttacker, runEngineer, runIdea, runJudge, runProposer, runReviewer, WORKSHOP_DEFAULTS } from './workshop.ts';
+import { realExec, runAttacker, runEngineer, runIdea, runJudge, runProposer, runReviewer, runStepReviewer, WORKSHOP_DEFAULTS } from './workshop.ts';
 import { ATTACK_REF_PREFIX, isAttackPath } from './attack.ts';
 import type { Exec, WorkshopConfig } from './workshop.ts';
 import type { IdeaInfo, Mission } from './prompts.ts';
@@ -2098,6 +2098,9 @@ export function makeEffects(o: EffectsOptions): RunnerEffects {
     },
     async judge(j) {
       return runJudge(j, exec, await workshopCfg());
+    },
+    async stepReview(prompt) {
+      return runStepReviewer(await workshopCfg(), prompt, exec);
     },
 
     // ---- step 4 (Task 4): the proof check ----

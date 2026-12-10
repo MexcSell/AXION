@@ -463,6 +463,20 @@ export async function runJudge(o: { prompt: string; name: string; capMs?: number
   return plainRun(x, cfg, name, args, o.prompt, capMs);
 }
 
+/**
+ * Step 15 (S15-R6): the step reviewer, a Workshop model call with no tools and no mount (like the idea judge, with the Workshop model and
+ * env file); the prompt (the template, the step's design and one diff part) on stdin; cfg.reviewerCapMs wall. The container is
+ * <namePrefix>-step-review-<n> (`name` only for tests); the answer is redacted of every secret form. The caller counts and scrubs.
+ */
+export async function runStepReviewer(cfg: WorkshopConfig, prompt: string, x: Exec = realExec, name?: string): Promise<WorkshopRun> {
+  checkSecrets(cfg);
+  const id = name ?? `step-review-${Date.now().toString(36)}`;
+  if (!ID_RE.test(id)) throw new Error(`invalid step review run name: ${JSON.stringify(id)}`);
+  const full = `${cfg.namePrefix}-${id}`;
+  const args = dockerRun(cfg, full, null, reviewerArgs({ model: cfg.model, settings: ideaSettings() }));
+  return plainRun(x, cfg, full, args, prompt, cfg.reviewerCapMs);
+}
+
 /** step 5 (C8): the attacker's tree: <changes>/<mission>/a<n>-attack (never the engineer's a<n>) */
 const ATTACK_DIR_RE = /\/(M-\d{1,30})\/a(\d{1,2})-attack\/?$/;
 

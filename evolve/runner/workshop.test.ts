@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { mkdirSync, mkdtempSync, writeFileSync, symlinkSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { attackerArgs, attackerSettings, cliSettings, engineerArgs, ideaArgs, ideaSettings, reviewerArgs, runAttacker, runEngineer, runIdea, runJudge, runProposer, runReviewer, WORKSHOP_DEFAULTS, ENGINEER_TOOLS, existingModifyFiles } from './workshop.ts';
+import { attackerArgs, attackerSettings, cliSettings, engineerArgs, ideaArgs, ideaSettings, reviewerArgs, runAttacker, runEngineer, runIdea, runJudge, runProposer, runReviewer, runStepReviewer, WORKSHOP_DEFAULTS, ENGINEER_TOOLS, existingModifyFiles } from './workshop.ts';
 import type { Exec, ExecOpts, RunResult } from './workshop.ts';
 import { loadRules } from './gates.ts';
 import { HANG_GUARD_MS } from './limits.ts';
@@ -483,6 +483,20 @@ test('runIdea: read-only mount, tools Read,Glob,Grep, no Edit/Write allowed, exa
   const alive = await runJudge({ prompt: 'p', name: 'idea-20261127120000-judge' }, fakeExec({ hang: true, alive: true }).exec, cfg);
   assert.equal(alive.containerAlive, true);
   await assert.rejects(runIdea({ changeDir: ideaDir, prompt: 'p' }, fakeExec().exec, { ...cfg, secrets: [] }), /secrets/);
+});
+
+test('runStepReviewer: no tools, no mount, the prompt on stdin, the reviewer wall, the answer redacted; secrets are required', async () => {
+  const { exec, calls, sleeps } = fakeExec({ runAnswer: { stdout: envelope(`## Critical\nNone. ${FAKE_SECRET}`) } });
+  const r = await runStepReviewer(cfg, 'review this diff', exec, 'step-review-x1');
+  assert.deepEqual(r, { ok: true, text: '## Critical\nNone. [redacted]', timedOut: false });
+  const run = calls.find((c) => c.args[0] === 'run')!;
+  assert.ok(!run.args.includes('-v'), 'no mount');
+  assert.equal(run.args[run.args.indexOf('--name') + 1], 'axion-workshop-step-review-x1');
+  assert.deepEqual(run.args.slice(run.args.indexOf('claude') + 1), [...CONSTRAINT_FLAGS, '--settings', JSON.stringify(ideaSettings()), '--tools', '']);
+  assert.equal(run.opts?.input, 'review this diff');
+  assert.ok(sleeps.includes(5 * 60_000), `the reviewer's cap is 5 min: ${sleeps}`);
+  await assert.rejects(runStepReviewer(cfg, 'p', fakeExec().exec, '../x'), /name/);
+  await assert.rejects(runStepReviewer({ ...cfg, secrets: [] }, 'p', fakeExec().exec), /secrets/);
 });
 
 test('runReviewer: an idea mission\'s prompt carries the idea rule and the idea (the reviewer judges the idea too, C1)', async () => {

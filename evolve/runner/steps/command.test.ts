@@ -50,7 +50,7 @@ function setup() {
   return { dir, root, stepsDir, calls, out, err, run, fx, setState: (s: unknown) => { state = s; }, noSteps: () => { steps = undefined; }, done: () => rmSync(dir, { recursive: true, force: true }) };
 }
 
-test('run F9 exits 2 with a usage line; run F4 reaches its stub (not built, 2); an unknown subcommand and none exit 2', async () => {
+test('run F9 exits 2 with a usage line; run F3 and F4 with bad arguments exit 2; an unknown subcommand and none exit 2', async () => {
   const t = setup();
   try {
     assert.equal(await t.run(['run', 'F9']), 2);
@@ -60,8 +60,11 @@ test('run F9 exits 2 with a usage line; run F4 reaches its stub (not built, 2); 
     assert.equal(await t.run(['bogus']), 2);
     assert.equal(await t.run([]), 2);
     t.err.length = 0;
-    for (const f of ['F4']) { assert.equal(await t.run(['run', f, 'x']), 2, f); assert.deepEqual(t.err, ['not built']); t.err.length = 0; }
     assert.equal(await t.run(['run', 'F3', 'x']), 2, 'F3 with bad arguments is a usage error');
+    t.err.length = 0;
+    assert.equal(await t.run(['run', 'F4', 'x']), 2, 'F4 with bad arguments is a usage error');
+    assert.deepEqual(t.err.slice(0, 1), ['axion-evolve step run F4: unknown or repeated argument']);
+    t.err.length = 0;
     assert.deepEqual(t.calls, [], 'no CLI call for a usage error or a stub');
   } finally { t.done(); }
 });
