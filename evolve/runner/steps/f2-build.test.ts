@@ -50,7 +50,14 @@ function setup(o: { state?: string; texts?: Record<string, string>; history?: un
     if (args[0] === 'ps') return { code: 0, stdout: `${[...state.containers].join('\n')}\n` };
     if (args[0] === 'images') return { code: 0, stdout: `${[...state.images].map(([n, id]) => `${n} ${id}`).join('\n')}\n` };
     if (args[0] === 'rm') { if (!state.keepContainers) state.containers.delete(args.at(-1)!); return { code: state.keepContainers ? 1 : 0, stdout: '' }; }
-    if (args[0] === 'rmi') { for (const [n, id] of [...state.images]) if (n === args.at(-1) || id === args.at(-1)) state.images.delete(n); return { code: 0, stdout: '' }; }
+    if (args[0] === 'rmi') {
+      const ref = args.at(-1)!, force = args.includes('-f');
+      // by id: docker refuses without -f when another tag shares the id; with -f it untags them all
+      const hit = [...state.images].filter(([n, id]) => n === ref || id === ref);
+      if (!force && hit.length > 0 && !state.images.has(ref) && [...state.images].filter(([, id]) => id === ref).length > 1) return { code: 1, stdout: '' };
+      for (const [n] of hit) state.images.delete(n);
+      return { code: 0, stdout: '' };
+    }
     return { code: 0, stdout: '' };
   };
   const out: string[] = [], err: string[] = [];
@@ -79,7 +86,7 @@ test('cleanupTrial removes only names that start with the trial prefix (containe
     const r = await cleanupTrial(t.fx, 'axion-t915t', t.docker);
     assert.deepEqual(r, { images: 2, containers: 2, imagesLeft: 0, containersLeft: 0, ok: true });
     const rm = t.dockerCalls.filter((c) => c[0] === 'rm' || c[0] === 'rmi').map((c) => c.join(' '));
-    assert.deepEqual(rm, ['rm -f -v axion-t915t-web', 'rm -f -v axion-t915t-db', 'rmi -f axion-t915t-img:latest', 'rmi -f id3']);
+    assert.deepEqual(rm, ['rm -f -v axion-t915t-web', 'rm -f -v axion-t915t-db', 'rmi -f axion-t915t-img:latest', 'rmi id3']);
     assert.deepEqual([...t.state.containers].sort(), ['axion-t91t-z', 'axion-x']);
     assert.deepEqual([...t.state.images.keys()], ['axion:live']);
     for (const bad of ['axion', 'axion-', 'axion-t', 'axion-t915', 'axion-t915t-x', '', 'axion-t15t;ls']) await assert.rejects(() => cleanupTrial(t.fx, bad, t.docker), bad);
@@ -293,5 +300,66 @@ test('a second F2 on the same step is refused while the lock is held; a lock of 
     writeFileSync(join(t.outDir, 'f2.lock'), '999999999\n');
     assert.equal(await t.go(ARGS), 0, t.err.join('\n'));
     assert.ok(!existsSync(join(t.outDir, 'f2.lock')));
+  } finally { t.done(); }
+});
+
+test('an untagged trial image that shares its id with a live tag is removed without -f, so it stays and is reported', async () => {
+  const t = setup();
+  try {
+    t.state.images.set('axion:live2', 'id3');
+    const r = await cleanupTrial(t.fx, 'axion-t915t', t.docker);
+    assert.equal(r.ok, false);
+    assert.equal(r.imagesLeft, 1);
+    assert.ok(t.dockerCalls.filter((c) => c[0] === 'rmi').every((c) => c.includes('-f') === (c.at(-1) === 'axion-t915t-img:latest')), 'only the tagged name is forced');
+    assert.ok(t.state.images.has('axion:live2'), 'the live tag is untouched');
+  } finally { t.done(); }
+});
+
+function fakeSignals() {
+  const fns = new Map<string, Set<() => void>>();
+  return {
+    on: (sig: string, fn: () => void) => { (fns.get(sig) ?? fns.set(sig, new Set()).get(sig)!).add(fn); },
+    off: (sig: string, fn: () => void) => { fns.get(sig)?.delete(fn); },
+    fire: (sig: string) => { for (const f of [...(fns.get(sig) ?? [])]) f(); },
+    count: () => [...fns.values()].reduce((a, b) => a + b.size, 0),
+  };
+}
+
+test('a signal stops the child, the one cleanup runs, the lock goes and the run returns 143; a second signal does nothing', async () => {
+  for (const second of [false, true]) {
+    const t = setup();
+    try {
+      const sig = fakeSignals();
+      let killed = 0;
+      const spawn: Spawner = (_c, _a, so) => new Promise((done) => {
+        so.onKill(() => { killed++; done(143); });
+        setImmediate(() => { sig.fire('SIGTERM'); if (second) { sig.fire('SIGINT'); sig.fire('SIGTERM'); } });
+      });
+      assert.equal(await t.go(ARGS, { spawn, signals: sig }), 143);
+      assert.equal(killed, 1);
+      assert.equal(t.events.filter((e) => e.summary.stage === 'cleanup' && e.summary.phase === 'after').length, 1, 'one cleanup');
+      assert.equal(t.dockerCalls.filter((c) => c[0] === 'ps').length, 6, 'the pre-clean and one cleanup, three listings each');
+      assert.ok(!existsSync(join(t.outDir, 'f2.lock')));
+      assert.equal(sig.count(), 0, 'the handlers are removed');
+    } finally { t.done(); }
+  }
+  const t = setup();
+  try {
+    const sig = fakeSignals();
+    const spawn: Spawner = (_c, _a, so) => new Promise((done) => { so.onKill(() => done(130)); setImmediate(() => sig.fire('SIGINT')); });
+    assert.equal(await t.go(ARGS, { spawn, signals: sig }), 130);
+  } finally { t.done(); }
+});
+
+test('two runs reclaiming one stale lock: the one that loses the create refuses and the winner keeps its lock', async () => {
+  const t = setup();
+  try {
+    mkdirSync(t.outDir, { recursive: true });
+    writeFileSync(join(t.outDir, 'f2.lock'), '999999999\n');
+    const winner = () => writeFileSync(join(t.outDir, 'f2.lock'), `${process.pid}\n`, { flag: 'wx' });
+    assert.equal(await t.go(ARGS, { afterStaleLock: winner }), 1);
+    assert.match(t.err.join('\n'), /another F2 run/);
+    assert.equal(t.spawned.length, 0);
+    assert.equal(readFileSync(join(t.outDir, 'f2.lock'), 'utf8').trim(), String(process.pid), 'the winner\'s lock is not removed');
   } finally { t.done(); }
 });

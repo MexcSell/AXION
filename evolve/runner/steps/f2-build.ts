@@ -57,10 +57,12 @@ export function trialPaths(n: number): { root: string; prefix: string; out: stri
 /** `docker <args>`: the exit code and stdout (stderr is dropped) */
 export type Docker = (args: string[]) => Promise<{ code: number; stdout: string }>;
 /** a child: the program, its argv, env and cwd; its stdout and stderr go to the file `log` (mode 0600); the exit code */
-export type Spawner = (cmd: string, args: string[], o: { env: Record<string, string>; cwd: string; log: string }) => Promise<number>;
+export type Spawner = (cmd: string, args: string[], o: { env: Record<string, string>; cwd: string; log: string; onKill: (kill: () => void) => void }) => Promise<number>;
+/** where SIGINT and SIGTERM come from (the process; a test passes its own) */
+export type Signals = { on(sig: 'SIGINT' | 'SIGTERM', fn: () => void): void; off(sig: 'SIGINT' | 'SIGTERM', fn: () => void): void };
 
 /** everything a test replaces: the defaults are the real thing */
-export type F2Deps = { uid?: () => number; spawn?: Spawner; docker?: Docker; trialRoot?: string; outDir?: string; installedRoot?: string };
+export type F2Deps = { uid?: () => number; spawn?: Spawner; docker?: Docker; trialRoot?: string; outDir?: string; installedRoot?: string; signals?: Signals; afterStaleLock?: () => void };
 
 const defaultDocker: Docker = (args) => new Promise((done) => {
   const c = spawn('docker', args, { stdio: ['ignore', 'pipe', 'ignore'] });
@@ -74,7 +76,10 @@ const defaultSpawn: Spawner = (cmd, args, o) => new Promise((done) => {
   const fd = openSync(o.log, 'a', 0o600);
   chmodSync(o.log, 0o600);
   const c = spawn(cmd, args, { env: o.env, cwd: o.cwd, stdio: ['ignore', fd, fd] });
-  const end = (code: number) => { try { closeSync(fd); } catch { /* closed already */ } done(code); };
+  let timer: NodeJS.Timeout | undefined;
+  const end = (code: number) => { clearTimeout(timer); try { closeSync(fd); } catch { /* closed already */ } done(code); };
+  // SIGTERM to the child, SIGKILL when it is still there after 10 s
+  o.onKill(() => { c.kill('SIGTERM'); timer = setTimeout(() => { c.kill('SIGKILL'); }, 10_000); timer.unref(); });
   c.on('error', () => end(1));
   c.on('close', (code) => end(code ?? 1));
 });
@@ -107,7 +112,7 @@ export async function cleanupTrial(fx: RunnerEffects, prefix: string, docker: Do
     const before = await list(kind);
     if (before === null) return { removed: 0, ok: false };
     let removed = 0;
-    for (const [, ref] of before) if ((await docker(kind === 'containers' ? ['rm', '-f', '-v', ref] : ['rmi', '-f', ref])).code === 0) removed++;
+    for (const [name, ref] of before) if ((await docker(kind === 'containers' ? ['rm', '-f', '-v', ref] : ['rmi', ...(ref === name ? ['-f'] : []), ref])).code === 0) removed++;
     const after = await list(kind);
     return { removed, ok: after !== null && after.length === 0 };
   };
@@ -244,7 +249,11 @@ export async function runF2(fx: RunnerEffects, args: string[], out: (s: string) 
     let dead = false;
     if (Number.isInteger(pid) && pid > 0) { try { process.kill(pid, 0); } catch (e) { dead = (e as NodeJS.ErrnoException).code === 'ESRCH'; } }
     if (!dead) return refuse('another F2 run holds this step (its f2.lock exists)');
-    try { unlinkSync(lock); } catch { /* the other check races it */ }
+    // unlink only the lock that was seen dead (a run that took it over meanwhile has its own pid in it); the loser of the create below refuses
+    let again = NaN;
+    try { again = Number(readFileSync(lock, 'utf8').trim()); } catch { /* gone */ }
+    if (again === pid) { try { unlinkSync(lock); } catch { /* the other run removed it */ } }
+    deps.afterStaleLock?.();
     if (!take()) return refuse('another F2 run holds this step (its f2.lock exists)');
   }
   const go = async (): Promise<number> => {
@@ -302,18 +311,23 @@ export async function runF2(fx: RunnerEffects, args: string[], out: (s: string) 
   const cleanup = async (): Promise<CleanupResult> => {
     try { return await cleanupTrial(fx, tp.prefix, deps.docker); } catch { return { images: 0, containers: 0, imagesLeft: 0, containersLeft: 0, ok: false }; }
   };
+  // Ctrl-C or a kill: the first signal is remembered and the child is stopped; the one `finally` below then cleans up once, and the run returns 130 or 143.
+  // A second signal does nothing. The handler itself never cleans.
+  const sigs: Signals = deps.signals ?? process;
+  let stopping = 0, killChild: (() => void) | null = null;
+  const onSignal = (code: number) => () => { if (stopping) return; stopping = code; killChild?.(); };
+  const onInt = onSignal(130), onTerm = onSignal(143);
+  sigs.on('SIGINT', onInt);
+  sigs.on('SIGTERM', onTerm);
+  const release = (): void => { sigs.off('SIGINT', onInt); sigs.off('SIGTERM', onTerm); };
   // a run that was killed left its containers and images: remove them first, and stop when that cannot be done
   const pre = await cleanup();
   if (!pre.ok) {
+    release();
     await emit({ stage: 'cleanup', phase: 'before', images: pre.images, containers: pre.containers, imagesLeft: pre.imagesLeft, containersLeft: pre.containersLeft, cleanupOk: false }, 'F2 build stopped: the trial images and containers could not be cleared before the build.');
     err('axion-evolve step run F2 build: refused (the trial images and containers cannot be cleared first; counts are in the event)');
     return 1;
   }
-  // Ctrl-C or a kill in tmux: clean up, then leave (the child is in the same process group and ends with us)
-  const onSignal = (code: number) => () => { void cleanup().then(() => { try { unlinkSync(lock); } catch { /* gone */ } process.exit(code); }); };
-  const onInt = onSignal(130), onTerm = onSignal(143);
-  process.once('SIGINT', onInt);
-  process.once('SIGTERM', onTerm);
 
   let cleaned: CleanupResult = { images: 0, containers: 0, imagesLeft: 0, containersLeft: 0, ok: false }, ok = false;
   try {
@@ -322,9 +336,11 @@ export async function runF2(fx: RunnerEffects, args: string[], out: (s: string) 
     for (const [k, v] of Object.entries(process.env)) if (v !== undefined && !k.startsWith('AXION_GUARD_')) env[k] = v;
     env.AXION_GUARD_ROOT = trialRoot;
     env.AXION_GUARD_PREFIX = tp.prefix;
-    const code = await (deps.spawn ?? defaultSpawn)(process.execPath, argv, { env, cwd: tree, log });
+    const code = stopping ? null : await (deps.spawn ?? defaultSpawn)(process.execPath, argv, { env, cwd: tree, log, onKill: (k) => { killChild = k; if (stopping) k(); } });
     for (const f of ['tasks.json', 'qualified.json']) { try { chmodSync(join(outDir, f), 0o600); } catch { /* not written */ } }
-    if (code !== 0) {
+    if (code === null) {
+      /* a signal came before the build started: nothing was built */
+    } else if (code !== 0) {
       await emit({ stage: 'build', exitCode: code, candidates: have.length }, BUILD_FAILED);
       err(`axion-evolve step run F2 build: ${BUILD_FAILED}`);
     } else {
@@ -346,14 +362,13 @@ export async function runF2(fx: RunnerEffects, args: string[], out: (s: string) 
       }
     }
   } catch { err('axion-evolve step run F2 build: the build could not be run'); } finally {
-    process.off('SIGINT', onInt);
-    process.off('SIGTERM', onTerm);
     cleaned = await cleanup();
     await emit({ stage: 'cleanup', phase: 'after', images: cleaned.images, containers: cleaned.containers, imagesLeft: cleaned.imagesLeft, containersLeft: cleaned.containersLeft, cleanupOk: cleaned.ok },
       `F2 build cleanup: ${cleaned.images} images and ${cleaned.containers} containers removed; ${cleaned.imagesLeft} images and ${cleaned.containersLeft} containers left.`);
     if (!cleaned.ok) err('axion-evolve step run F2 build: the trial images or containers could not be fully removed (counts are in the event)');
+    release();
   }
-  return ok && cleaned.ok ? 0 : 1;
+  return stopping || (ok && cleaned.ok ? 0 : 1);
   };
   try { return await go(); } finally { try { unlinkSync(lock); } catch { /* gone */ } }
 }
