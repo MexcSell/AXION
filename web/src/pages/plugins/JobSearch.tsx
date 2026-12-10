@@ -415,7 +415,8 @@ function JobDetail({ j, onSkip }: { j: Job; onSkip: (j: Job) => void }) {
         </> : <div className="dim" style={{ fontSize: 12.5 }}>No bid yet. When the agent bids, it tailors your profile to this job and shows the changes here.</div>}
       </div>
       <div className="row wrap" style={{ gap: 6, marginTop: 'auto', paddingTop: 10 }}>
-        {(j.status === 'found' || j.status === 'skipped') && <button className="btn primary sm" onClick={() => { setStatus(j.id, 'bid'); toast({ tone: 'success', title: 'Bid sent (demo)', body: `${ag?.name} tailored your profile to “${j.title}”.` }); }}><Send size={13} />Bid now</button>}
+        {/* drafting too: only a scanning site's tick submits a drafted bid, so on an idle or paused site it would stay in Drafting */}
+        {(j.status === 'found' || j.status === 'skipped' || j.status === 'drafting') && <button className="btn primary sm" onClick={() => { setStatus(j.id, 'bid'); toast({ tone: 'success', title: 'Bid sent (demo)', body: `${ag?.name} tailored your profile to “${j.title}”.` }); }}><Send size={13} />Bid now</button>}
         {j.status === 'found' && <button className="btn sm" onClick={() => onSkip(j)}><SkipForward size={13} />Skip</button>}
         <button className="btn ghost sm" onClick={() => openDialog('mission-create', { text: `Prepare a stronger application for “${j.title}” at ${j.company} (${j.url}).` })}><Target size={13} />Make a mission</button>
       </div>
