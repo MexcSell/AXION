@@ -215,7 +215,7 @@ try {
   await goto('/evolve?tab=chat-quality');
   const cq = p.locator('[data-chat-quality]');
   check('Chat quality: the tab renders', await until(async () => (await cq.count()) === 1, 15000));
-  check('Chat quality: the tab is the third tab of the Evolution page', (await p.getByRole('tab', { name: 'Chat quality' }).count()) === 1 && (await p.getByRole('tab').allTextContents()).map((t) => t.trim()).join() === 'Scorecard,Changes,Chat quality');
+  check('Chat quality: the tab is the third tab of the Evolution page (Steps follows it since step 15)', (await p.getByRole('tab', { name: 'Chat quality' }).count()) === 1 && (await p.getByRole('tab').allTextContents()).map((t) => t.trim()).join() === 'Scorecard,Changes,Chat quality,Steps');
   check('Chat quality: the trend shows the 14 days of the series', (await cq.locator('[data-chat-series] [data-chat-day]').count()) === 14, String(await cq.locator('[data-chat-series] [data-chat-day]').count()));
   const scored = series.filter((s) => s.score !== null);
   check('Chat quality: a day without a score is a gap (one point per scored day)', (await cq.locator('[data-chat-series] [data-chat-point]').count()) === scored.length, `${await cq.locator('[data-chat-series] [data-chat-point]').count()} vs ${scored.length}`);
