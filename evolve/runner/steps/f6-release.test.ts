@@ -8,6 +8,7 @@ import { fileURLToPath } from 'node:url';
 import { parseReleaseFacts, releaseTexts, runWith, run } from './f6-release.ts';
 import type { ReleaseFacts } from './f6-release.ts';
 import type { RunnerEffects } from '../loop.ts';
+import { stepScrubber } from './scrub.ts';
 
 const FIXTURE = fileURLToPath(new URL('./fixtures/step14-events.json', import.meta.url));
 const facts = (): ReleaseFacts => parseReleaseFacts(JSON.parse(readFileSync(FIXTURE, 'utf8')))!;
@@ -25,6 +26,7 @@ function setup(outcomes: unknown[] = []) {
   const fx = {
     now: () => Date.parse('2026-12-20T10:00:00Z'),
     readOutcomes: async () => outcomes,
+    secrets: async () => ['sk-live-9xx-secret-value'],
     missions: {
       config: async () => ({ settings: null, revertRequests: [], queuedIdeas: 0, steps: true }),
       stepState: async () => ({ step: { number: 901, state: 'frozen', title: 'synthetic step', goal: 'g', designMd: null, designState: 'published', golive: null }, rules: null, requests: [] }),
@@ -157,8 +159,72 @@ test('live: a refused event exits 1 and the files stay; no step or missing flags
     assert.equal(await t.go(['--version', '1.12.0', '--next', '1.13.0', '--checks', '8/8', '--since', '2026-12-10T12:00:00Z']), 1);
     assert.ok(readdirSync(join(t.stepsDir, '901', 'release')).includes('notes.md'));
     assert.equal(await t.go(['--version', '1.12.0']), 2);
-    assert.equal(await t.go(['--version', '1.12.0', '--next', '1.13.0', '--checks', '9/8', '--since', '2026-12-10T12:00:00Z']), 1);
+    assert.equal(await t.go(['--version', '1.12.0', '--next', '1.13.0', '--checks', '9/8', '--since', '2026-12-10T12:00:00Z']), 2);
   } finally { t.done(); }
 });
 
 test('the exported run keeps the function signature', () => { assert.equal(typeof run, 'function'); assert.equal(run.length, 4); });
+
+test('a title with <notes> or <sha> cannot hijack the placeholders', async () => {
+  const t = releaseTexts({ ...facts(), title: 'a <notes> b <sha>' });
+  assert.ok(t.commands[1].endsWith('(a notes b sha)" <sha>'), t.commands[1]);
+  assert.ok(t.commands[3].endsWith('--notes-file <notes>'));
+  const d = setup();
+  try {
+    const f = JSON.parse(readFileSync(FIXTURE, 'utf8'));
+    f.title = 'a <notes> b <sha>';
+    const file = join(d.dir, 'f.json');
+    writeFileSync(file, JSON.stringify(f));
+    assert.equal(await d.go(['--fixture', file]), 0, d.err.join('\n'));
+    const dir = join(d.stepsDir, '14', 'release');
+    const cmds = readFileSync(join(dir, 'commands.txt'), 'utf8').trim().split('\n');
+    assert.ok(cmds[3].endsWith(`--notes-file ${join(dir, 'notes.md')}`) && !cmds[3].includes('<notes>'));
+    assert.equal(cmds.join('\n').match(/<sha>/g)?.length, 1);
+  } finally { d.done(); }
+});
+
+test('dates, versions and the checks/failed pair are checked (live: exit 2, nothing written or sent)', async () => {
+  const t = setup();
+  try {
+    const base = ['--since', '2026-12-10T12:00:00Z'];
+    const live = (v: string, n: string, c: string, more: string[] = []) => t.go(['--version', v, '--next', n, '--checks', c, ...base, ...more]);
+    assert.equal(await live('1.12.0', '1.13.0', '8/8', ['--date', '2026-99-99']), 2);
+    assert.equal(await live('1.12.0', '1.13.0', '8/8', ['--date', '2026-02-30']), 2);
+    assert.equal(await live('1.12.0', '1.12.0', '8/8'), 2);
+    assert.equal(await live('1.12.0', '1.11.9', '8/8'), 2);
+    assert.equal(await live('1.9.0', '1.10.0', '8/8'), 0, 'compared numerically, not as text');
+    assert.equal(await live('1.12.0', '1.13.0', '8/8', ['--failed', 'something failed']), 2);
+    assert.equal(await live('1.12.0', '1.13.0', '9/8'), 2);
+    assert.equal(await live('1.12.0', '1.13.0', '7/8', ['--failed', 'one failed', '--date', '2024-02-29']), 0, t.err.join('\n'));
+    assert.equal(t.events.length, 2);
+    // the same rules hold for a fixture
+    const f = JSON.parse(readFileSync(FIXTURE, 'utf8'));
+    for (const bad of [{ ...f, date: '2026-13-01' }, { ...f, next: '1.11.0' }, { ...f, checksPassed: 8 }]) {
+      const file = join(t.dir, 'bad.json');
+      writeFileSync(file, JSON.stringify(bad));
+      assert.equal(await t.go(['--fixture', file]), 1);
+    }
+  } finally { t.done(); }
+});
+
+test('the committed fixture\'s five texts are unchanged by the scrubber built on the real tree', () => {
+  const root = fileURLToPath(new URL('../../..', import.meta.url));
+  const d = mkdtempSync(join(tmpdir(), 'f6-real-'));
+  try {
+    const scrub = stepScrubber(root, d);
+    const t = releaseTexts(facts());
+    for (const [name, text] of Object.entries({ ...t, commands: t.commands.join('\n') })) assert.equal(scrub(text), text, name);
+  } finally { rmSync(d, { recursive: true, force: true }); }
+});
+
+test('a secret value in an item or the title is redacted before it is written or stored', async () => {
+  const t = setup();
+  try {
+    const code = await t.go(['--version', '1.12.0', '--next', '1.13.0', '--checks', '8/8', '--since', '2026-12-10T12:00:00Z', '--item', '**Key:** sk-live-9xx-secret-value was pasted']);
+    assert.equal(code, 0, t.err.join('\n'));
+    const e = t.events[0] as { textMd: string };
+    assert.ok(!e.textMd.includes('sk-live-9xx-secret-value') && e.textMd.includes('[redacted] was pasted'));
+    const dir = join(t.stepsDir, '901', 'release');
+    for (const n of readdirSync(dir)) assert.ok(!readFileSync(join(dir, n), 'utf8').includes('sk-live-9xx-secret-value'), n);
+  } finally { t.done(); }
+});

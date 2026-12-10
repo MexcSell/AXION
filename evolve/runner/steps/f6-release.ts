@@ -11,6 +11,7 @@ import { fileURLToPath } from 'node:url';
 import type { RunnerEffects } from '../loop.ts';
 import { runnerPaths } from '../config.ts';
 import { STEP_NUMBER_BOUNDS, STEP_TEXT_BOUNDS } from '../stepcli.ts';
+import { redactSecrets } from '../gates.ts';
 import { scrubSummary, stepScrubber } from './scrub.ts';
 
 export type ReleaseFacts = { version: string; next: string; date: string; step: number; title: string; checksPassed: number; checksTotal: number;
@@ -26,6 +27,11 @@ const WORDS = ['zero', 'one', 'two', 'three', 'four', 'five', 'six', 'seven', 'e
 const word = (n: number): string => WORDS[n] ?? String(n);
 const cap = (s: string): string => (s === '' ? s : s[0].toUpperCase() + s.slice(1));
 const sentence = (s: string): string => { const t = s.trim(); return /[.!?]$/.test(t) ? t : `${t}.`; };
+/** a real calendar date (the round trip through UTC refuses 2026-99-99 and 2026-02-30) */
+const realDate = (d: string): boolean => { const t = Date.parse(`${d}T00:00:00Z`); return !Number.isNaN(t) && new Date(t).toISOString().slice(0, 10) === d; };
+const parts = (v: string): number[] => v.split('.').map(Number);
+/** whether version `a` is greater than `b` (MAJOR.MINOR.PATCH, numerically) */
+const greater = (a: string, b: string): boolean => { const x = parts(a), y = parts(b); for (let i = 0; i < 3; i++) if (x[i] !== y[i]) return x[i] > y[i]; return false; };
 const isInt = (n: unknown, lo: number, hi: number): n is number => typeof n === 'number' && Number.isInteger(n) && n >= lo && n <= hi;
 const oneLine = (s: unknown, max: number): s is string => typeof s === 'string' && s.trim() !== '' && s.length <= max && !/[\p{Cc}]/u.test(s);
 
@@ -34,10 +40,11 @@ export function parseReleaseFacts(x: unknown): ReleaseFacts | null {
   if (Object.prototype.toString.call(x) !== '[object Object]') return null;
   const o = x as Record<string, unknown>;
   const c = o.changes as Record<string, unknown> | null;
-  if (typeof o.version !== 'string' || !VERSION.test(o.version) || typeof o.next !== 'string' || !VERSION.test(o.next) || typeof o.date !== 'string' || !DATE.test(o.date)) return null;
+  if (typeof o.version !== 'string' || !VERSION.test(o.version) || typeof o.next !== 'string' || !VERSION.test(o.next) || typeof o.date !== 'string' || !DATE.test(o.date) || !realDate(o.date) || !greater(o.next, o.version)) return null;
   if (!isInt(o.step, STEP_NUMBER_BOUNDS.min, STEP_NUMBER_BOUNDS.max) || !oneLine(o.title, STEP_TEXT_BOUNDS.title)) return null;
   if (!isInt(o.checksTotal, 1, 99) || !isInt(o.checksPassed, 0, o.checksTotal)) return null;
   if (!Array.isArray(o.failed) || o.failed.length > 20 || !o.failed.every((s) => oneLine(s, 600))) return null;
+  if (o.failed.length > 0 && o.checksPassed === o.checksTotal) return null; // every check passing and a failed check named contradict
   if (!Array.isArray(o.items) || o.items.length > 30 || !o.items.every((s) => oneLine(s, 1200))) return null;
   if (Object.prototype.toString.call(c) !== '[object Object]' || !isInt(c!.total, 0, 1_000_000) || !isInt(c!.kept, 0, c!.total as number)) return null;
   return { version: o.version, next: o.next, date: o.date, step: o.step, title: o.title, checksPassed: o.checksPassed, checksTotal: o.checksTotal,
@@ -63,7 +70,7 @@ export function releaseTexts(f: ReleaseFacts): { versionSection: string; unrelea
   const readmeLine = `**Version:** ${v} (${f.date}); ${f.next} in progress.`;
   const notes = `**AXION ${v} (${f.date}), evolution step ${f.step}: ${f.title}.**\n\n${[checks, failed].filter(Boolean).join(' ')} ${report}\n\n${bullets}\n\nThe full release history is in VERSION.md.\n`;
   // the title is free text from the step table: nothing that a shell reads inside double quotes survives in a command
-  const safe = f.title.replace(/["$`\\!\r\n]/g, ' ').replace(/\s+/g, ' ').trim();
+  const safe = f.title.replace(/["$`\\!<>\r\n]/g, ' ').replace(/\s+/g, ' ').trim();
   const commands = [
     'git push origin main',
     `git tag -a release_${v} -m "AXION ${v}: evolution step ${f.step} (${safe})" <sha>`,
@@ -113,6 +120,11 @@ export async function runWith(fx: RunnerEffects, args: string[], out: (s: string
     const m = /^(\d{1,2})\/(\d{1,2})$/.exec(checks ?? '');
     const sinceMs = since === undefined ? NaN : Date.parse(since);
     if (!version || !next || !m || Number.isNaN(sinceMs)) return usage('--version, --next, --checks and --since are needed');
+    const failedN = p.failed.length;
+    if (Number(m[1]) > Number(m[2]) || Number(m[2]) < 1) return usage('--checks is passed/total with passed at most total');
+    if (Number(m[1]) === Number(m[2]) && failedN > 0) return usage('--failed is refused when every check passes');
+    if (!VERSION.test(version) || !VERSION.test(next) || !greater(next, version)) return usage('--version and --next are MAJOR.MINOR.PATCH and --next is greater');
+    if (p.once.date !== undefined && !(DATE.test(p.once.date) && realDate(p.once.date))) return usage('--date is a real date, YYYY-MM-DD');
     if ((await fx.missions.config()).steps !== true) { err('axion-evolve step run F6: the live image has no step commands yet (its config does not report steps); nothing changed'); return 1; }
     const st = (await fx.missions.stepState()).step;
     if (!st) { err('axion-evolve step run F6: no step is a draft or frozen'); return 1; }
@@ -124,7 +136,10 @@ export async function runWith(fx: RunnerEffects, args: string[], out: (s: string
   }
   // every text passes the step scrubber before it is written or stored (fail closed: a scrubber that cannot be built stops the function)
   const scrub = stepScrubber(root, stepsDir);
-  const t = releaseTexts({ ...facts, title: scrub(facts.title), failed: facts.failed.map(scrub), items: facts.items.map(scrub) });
+  // free text also passes the runner's secret redaction (the values of secrets/*.env), as every other text the runner stores does
+  const secrets = await Promise.resolve().then(() => fx.secrets()).catch(() => [] as string[]);
+  const clean = (x: string): string => scrub(secrets.length ? redactSecrets(x, secrets) : x);
+  const t = releaseTexts({ ...facts, title: clean(facts.title), failed: facts.failed.map(clean), items: facts.items.map(clean) });
   const dir = join(stepsDir, String(facts.step), 'release');
   await mkdir(dir, { recursive: true, mode: 0o700 });
   await mode(join(stepsDir, String(facts.step)), 0o700);
@@ -132,7 +147,7 @@ export async function runWith(fx: RunnerEffects, args: string[], out: (s: string
   const notesPath = join(dir, 'notes.md');
   const files: [string, string][] = [
     ['versionSection.md', t.versionSection], ['unreleased.md', t.unreleased], ['readme-line.txt', `${t.readmeLine}\n`], ['notes.md', t.notes],
-    ['commands.txt', `${t.commands.map((c) => c.replace('<notes>', notesPath)).join('\n')}\n`],
+    ['commands.txt', `${t.commands.map((c) => c.replace(/ --notes-file <notes>$/, () => ` --notes-file ${notesPath}`)).join('\n')}\n`],
   ];
   for (const [name, text] of files) {
     const s = scrub(text);
