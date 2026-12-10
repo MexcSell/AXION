@@ -396,7 +396,8 @@ function JobDetail({ j, onSkip }: { j: Job; onSkip: (j: Job) => void }) {
   const timeline = [
     { t: j.foundAt, l: `Found by ${ag?.name}`, i: Eye, on: true },
     { t: j.bidAt, l: 'Bid sent with a tailored profile', i: Send, on: !!j.bidAt },
-    { t: j.decidedAt, l: j.status === 'won' ? 'Won — the client accepted' : j.status === 'lost' ? 'Not selected' : 'Waiting for the client', i: j.status === 'won' ? Trophy : j.status === 'lost' ? XCircle : Clock3, on: !!j.decidedAt },
+    // the last step follows the job's status: only a sent bid with no answer is waiting for the client
+    { t: j.decidedAt, l: j.status === 'won' ? 'Won — the client accepted' : j.status === 'lost' ? 'Not selected' : j.status === 'skipped' ? 'Skipped — no bid will be sent' : j.status === 'drafting' ? 'Drafting a tailored bid' : j.status === 'found' ? 'No bid sent yet' : 'Waiting for the client', i: j.status === 'won' ? Trophy : j.status === 'lost' ? XCircle : j.status === 'skipped' ? SkipForward : j.status === 'drafting' ? PenLine : Clock3, on: !!j.decidedAt },
   ];
   return (
     <motion.aside className="js-detail subpanel" initial={{ opacity: 0, x: 12 }} animate={{ opacity: 1, x: 0 }} exit={{ opacity: 0, x: -8 }} transition={{ duration: .2 }} aria-label="Job details">
