@@ -1002,7 +1002,8 @@ const StepRequestIn = z.object({ id: z.string().min(1).max(80).refine(storable, 
 const TrainRunsIn = z.object({ base: benchBase, n: z.number().int().min(1).max(STEP_RULE_RANGES.trainRuns[1]) }).strict();
 const RequestsTextIn = z.object({ missions: z.array(z.string().regex(/^M-\d{1,9}$/)).max(CAPS.list) }).strict();
 const NotifyIn = z.object({ key: z.string().regex(/^[A-Za-z0-9_.:-]{1,80}$/, 'a key'), title: plain(120), body: plain(600) }).strict();
-const StepEventsIn = z.object({ number: stepNumber, kind: z.enum(STEP_EVENT_FNS).optional(), since: z.string().max(40).refine((x) => Number.isFinite(Date.parse(x)), 'an ISO time').optional() }).strict();
+// review M10: `since` is a strict ISO-8601 UTC time with milliseconds (as the runner's wrapper checks; another form is bad input, exit 2)
+const StepEventsIn = z.object({ number: stepNumber, kind: z.enum(STEP_EVENT_FNS).optional(), since: isoTime.optional() }).strict();
 /** step-events answers at most this many events (newest first) */
 const STEP_EVENTS_MAX = 500;
 

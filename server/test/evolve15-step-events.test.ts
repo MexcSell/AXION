@@ -118,9 +118,12 @@ describe('step-events (read only)', () => {
     await create(901);
     expect(ok(await cli(['step-events'], { number: 901 }))).toEqual({ events: [], firstAt: null });
     expect(await cli(['step-events'], { number: 950 })).toEqual({ code: 1, out: { error: 'no_such_step' } });
-    for (const bad of [{ number: 0 }, { number: 901, kind: 'F9' }, { number: 901, since: 'yesterday' }, { number: 901, extra: 1 }, { number: '901' }, {}]) {
+    for (const bad of [{ number: 0 }, { number: 901, kind: 'F9' }, { number: 901, since: 'yesterday' }, { number: 901, since: '2026-12-10T00:00:00Z' }, { number: 901, since: '2026-12-10' },
+      { number: 901, since: '2026-12-10T00:00:00.000+01:00' }, { number: 901, since: '2026-02-30T00:00:00.000Z' }, { number: 901, since: 'Thu, 10 Dec 2026 00:00:00 GMT' }, { number: 901, extra: 1 }, { number: '901' }, {}]) {
       expect((await cli(['step-events'], bad)).code, JSON.stringify(bad)).toBe(2);
     }
+    // review M10: the strict form is accepted
+    expect(ok(await cli(['step-events'], { number: 901, since: '2026-12-10T00:00:00.000Z' }))).toEqual({ events: [], firstAt: null });
     // a refusal text never quotes the input
     const r = await cli(['step-events'], { number: 901, kind: 'M-9001 t901' });
     expect(JSON.stringify(r.out)).not.toMatch(/t901|M-9001/);
