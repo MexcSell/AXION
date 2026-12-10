@@ -43,7 +43,7 @@ export const ROUTE_TABS: Record<string, string[]> = {
   notifications: ['Inbox', 'Pending', 'Resolved'],
   settings: ['General', 'Users', 'AI Chat', 'Evolution', 'Forecasts', 'Navigation', 'Appearance', 'Avatars & Faces', 'Accessibility', 'Browser'],
   operations: ['Services', 'Agents', 'Models', 'Queues'],
-  evolve: ['Scorecard', 'Changes', 'Chat quality'],
+  evolve: ['Scorecard', 'Changes', 'Chat quality', 'Steps'],
   help: ['New Features', 'Guides', 'Context Help', 'Shortcuts', 'Troubleshooting', 'Glossary'],
 };
 

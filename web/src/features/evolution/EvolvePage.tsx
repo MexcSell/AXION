@@ -1,6 +1,6 @@
 import { useMemo, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { Sparkles, CircleCheck, Undo2, CircleX, Timer, Activity, ListChecks, RefreshCw, MessagesSquare } from 'lucide-react';
+import { Sparkles, CircleCheck, Undo2, CircleX, Timer, Activity, ListChecks, RefreshCw, MessagesSquare, Footprints } from 'lucide-react';
 import { TopBoard, FrameBody, type KpiItem } from '@/components/layout/PageFrame';
 import { Panel } from '@/components/ui/Panel';
 import { EmptyState } from '@/components/ui/EmptyState';
@@ -15,6 +15,7 @@ import { useEvolveScorecard, useEvolveSettings, useEvolveStrategy, vote } from '
 import { ScorecardView, ChangesList, fmtDuration } from './Scorecard';
 import { StrategyPanel } from './StrategyPanel';
 import { ChatQualityView } from './ChatQuality';
+import { StepsPanel } from './Steps';
 import '@/theme/pages/evolve.css';
 
 const DAYS = 14;
@@ -78,12 +79,14 @@ function EvolveBody() {
   return (
     <div className="page">
       <TopBoard icon={Sparkles} title="Evolution" help="evolve.page" sub="What AXION changed in itself: the last 14 days, the runner and every change with its thumbs." kpis={kpis}
-        tabs={{ tabs, value: tab, onChange: setTab, icons: [Activity, ListChecks, MessagesSquare], ariaLabel: 'Evolution sections' }}
-        toolbar={<span className="evo-help-tab">{tab === 'Changes' ? <HelpTrigger k="evolve.changes" /> : tab === 'Chat quality' ? <HelpTrigger k="evolve.chatquality" /> : <HelpTrigger k="evolve.scorecard" />}{tab === 'Changes' && <HelpTrigger k="evolve.thumbs" />}</span>} />
+        tabs={{ tabs, value: tab, onChange: setTab, icons: [Activity, ListChecks, MessagesSquare, Footprints], ariaLabel: 'Evolution sections' }}
+        toolbar={<span className="evo-help-tab">{tab === 'Changes' ? <HelpTrigger k="evolve.changes" /> : tab === 'Chat quality' ? <HelpTrigger k="evolve.chatquality" /> : tab === 'Steps' ? <HelpTrigger k="evolve.steps" /> : <HelpTrigger k="evolve.scorecard" />}{tab === 'Changes' && <HelpTrigger k="evolve.thumbs" />}</span>} />
       {/* step 5 final: the Changes tab is no scroller itself; the list scrolls in its own bounded region (focusable, labelled), so a
           long list never makes the page scroll */}
       <FrameBody tab={tab} panel={false} scroll={tab !== 'Changes'}>
-        {tab === 'Chat quality'
+        {tab === 'Steps'
+          ? <StepsPanel />
+          : tab === 'Chat quality'
           ? (!data
             ? (error ? scoreError : <LiveStatus className="dim">Loading…</LiveStatus>)
             : <ChatQualityView chat={data.runner?.chat} checkOn={chatCheckOn} />)

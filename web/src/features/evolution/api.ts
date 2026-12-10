@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from 'react';
-import type { BenchRunDto, EvolveChangeDto, EvolveScorecardDto, EvolveSettingsDto, EvolveSettingsPatch, EvolveVote, PopulationDto, StrategyActivateDto, StrategyDto } from '@contracts';
+import type { BenchRunDto, EvolveChangeDto, EvolveScorecardDto, EvolveSettingsDto, EvolveSettingsPatch, EvolveVote, PopulationDto, StepDto, StepRequestParams, StepRules, StrategyActivateDto, StrategyDto } from '@contracts';
 import { api, ApiFailure } from '@/api/client';
 import { plainError } from '@/lib/plainError';
 import { mergeVote } from './Scorecard';
@@ -93,4 +93,67 @@ export function useEvolvePopulation() {
     return () => { live = false; };
   }, [n]);
   return { ...st, refresh: useCallback(() => setN((x) => x + 1), []) };
+}
+
+/* Evolution step 15 (Task 11): the steps of the evolution process (/evolve/steps, administrators only; the shapes are the contract's). */
+
+/** PUT /evolve/steps/:n: creates or edits a draft (the design waits for the scrub; 409 once the step is past draft). */
+export const saveStepDraft = (n: number, d: { title: string; goal: string; designMd: string }) => api<StepDto>('PUT', `/evolve/steps/${encodeURIComponent(String(n))}`, d);
+/**
+ * POST /evolve/steps/:n/freeze: files the owner's F1 request (ruling R6); the runner records the rules and the code pins within a tick.
+ * 403 for anyone but the first administrator, 409 while the design waits for the scrub or the rules are final, 400 invalid rules.
+ */
+export const freezeStep = (n: number, rules: StepRules) => api<StepDto>('POST', `/evolve/steps/${encodeURIComponent(String(n))}/freeze`, { rules });
+/** POST /evolve/steps/:n/requests: a function request for the runner (F3..F6 only; F1 goes through freezeStep). Answers the step. */
+export const requestStepFunction = (n: number, p: Exclude<StepRequestParams, { fn: 'F1' }>) => api<StepDto>('POST', `/evolve/steps/${encodeURIComponent(String(n))}/requests`, p);
+
+/** GET /evolve/steps (newest first). `forbidden`: the server answered 403 (not an administrator). `apply` puts a step a write answered into the list. */
+export function useEvolveSteps() {
+  const [n, setN] = useState(0);
+  const [st, setSt] = useState<Loaded<StepDto[]> & { loading: boolean; forbidden: boolean }>({ data: null, error: null, loading: true, forbidden: false });
+  useEffect(() => {
+    let live = true;
+    setSt((x) => ({ ...x, error: null, loading: true }));
+    api<StepDto[]>('GET', '/evolve/steps')
+      .then((d) => { if (live) setSt({ data: Array.isArray(d) ? d : [], error: null, loading: false, forbidden: false }); })
+      .catch((e) => {
+        if (!live) return;
+        if (e instanceof ApiFailure && e.status === 403) setSt({ data: null, error: null, loading: false, forbidden: true });
+        else setSt((x) => ({ ...x, error: plainError(e), loading: false }));
+      });
+    return () => { live = false; };
+  }, [n]);
+  const apply = useCallback((s: StepDto) => setSt((x) => {
+    const rest = (x.data ?? []).filter((y) => y.number !== s.number);
+    return { ...x, data: [s, ...rest].sort((a, b) => b.number - a.number), error: null, forbidden: false };
+  }), []);
+  return { ...st, apply, refresh: useCallback(() => setN((x) => x + 1), []) };
+}
+
+/**
+ * GET /evolve/steps/:n: one step, read again while `poll` is true (the runner serves a request within a tick, so an open request is
+ * followed every 10 s). `apply` takes the step a write answered, so the page needs no second read.
+ */
+export function useEvolveStep(n: number | null, poll = false) {
+  const [k, setK] = useState(0);
+  const [st, setSt] = useState<Loaded<StepDto> & { loading: boolean }>({ data: null, error: null, loading: n != null });
+  useEffect(() => {
+    if (n == null) { setSt({ data: null, error: null, loading: false }); return; }
+    let live = true;
+    setSt((x) => ({ data: x.data && x.data.number === n ? x.data : null, error: null, loading: true }));
+    api<StepDto>('GET', `/evolve/steps/${encodeURIComponent(String(n))}`)
+      .then((d) => { if (live) setSt({ data: d, error: null, loading: false }); })
+      .catch((e) => { if (live) setSt((x) => ({ data: x.data, error: plainError(e), loading: false })); });
+    return () => { live = false; };
+  }, [n, k]);
+  useEffect(() => {
+    if (n == null || !poll) return;
+    let live = true;
+    const t = window.setInterval(() => {
+      api<StepDto>('GET', `/evolve/steps/${encodeURIComponent(String(n))}`).then((d) => { if (live) setSt({ data: d, error: null, loading: false }); }).catch(() => { /* the next tick tries again */ });
+    }, 10_000);
+    return () => { live = false; window.clearInterval(t); };
+  }, [n, poll]);
+  const apply = useCallback((s: StepDto) => setSt({ data: s, error: null, loading: false }), []);
+  return { ...st, apply, refresh: useCallback(() => setK((x) => x + 1), []) };
 }
