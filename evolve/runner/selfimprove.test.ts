@@ -30,6 +30,7 @@ import { secretForms } from './gates.ts';
 import { main, parseArgs, UsageError } from './cli.ts';
 import { REJUDGE_QUIET_MS, rejudgeKnown, rejudgeStarts, rejudgeStep } from './rejudge.ts';
 import { screeningKnown, screeningStep } from './screen.ts';
+import { STEP_TICK_QUIET_MS, stepTickKnown, TICK_REASONS } from './steps/tick.ts';
 import { parseTaskSet } from './bench.ts';
 import { loadPopulation, rewriteStored } from './popcycle.ts';
 import { SEQUENTIAL, barText } from './calibrate.ts';
@@ -3779,4 +3780,78 @@ test('step 13 (S13-R2): self-improve --now prints a screening tick: exit 0 when 
   assert.deepEqual([failed.code, JSON.parse(failed.out.at(-1)!)], [1, { kind: 'self-improve', outcome: 'screening', screening: 'error' }]);
   const stopped = await nowOf(rjFake({}, { ...SCR, rejudged: [1, 3], claimable: (n) => n >= 2 }));
   assert.deepEqual([stopped.code, JSON.parse(stopped.out.at(-1)!)], [0, { kind: 'self-improve', outcome: 'screening', screening: 'stopped' }], stopped.err.join('\n'));
+});
+
+// ---- step 15 (Task 10, S15-R1, R3): the step tick in the idle path (synthetic step 915; no real id) ----
+
+/** the image reports steps: true */
+const stepTickOf = (f: ReturnType<typeof fake>, s: DbSettings | null = settings()) => { f.popImage(); return selfImproveTick(f.fx, HOST_LIMITS, { ...popCfg(s), steps: true }); };
+/** a fake step-state with these pending requests (a published, frozen step without rules: screening keeps step 14's path) and a step-request that records */
+function withSteps(f: ReturnType<typeof fake>, requests: { id: string; fn: string; params: Record<string, unknown> }[] = []) {
+  const calls: string[] = [];
+  const marks: { id: string; state: string; reason?: string }[] = [];
+  const pending = requests.map((r) => ({ ...r, requestedBy: 'u-owner', at: new Date(NOW - 3_600_000).toISOString() }));
+  const m = f.fx.missions as unknown as Record<string, unknown>;
+  m.stepState = async () => {
+    calls.push('stepState');
+    return { step: { number: 915, state: 'frozen', title: 'A step', goal: 'A goal', designMd: '# D', designState: 'published', golive: null }, rules: null, requests: pending.map((r) => ({ ...r })), claimed: [] };
+  };
+  m.stepRequest = async (b: { id: string; state: string; reason?: string }) => {
+    calls.push(`stepRequest:${b.state}`); marks.push(b);
+    const i = pending.findIndex((r) => r.id === b.id);
+    if (i >= 0) pending.splice(i, 1);
+    return { ok: true, id: b.id, state: b.state, fn: 'F2', params: {}, requestedBy: 'u-owner' };
+  };
+  return { calls, marks, add: (r: { id: string; fn: string; params: Record<string, unknown> }) => pending.push({ ...r, requestedBy: 'u-owner', at: new Date(NOW).toISOString() }) };
+}
+
+test('step 15: with steps: true the step tick runs after the screening and before the re-judge; a served request ends the tick; without the flag no step call', async () => {
+  const f = rjFake({ 1: [T(2, 3, 4), T(2, 3, 4)] }, { ...SCR, runs: [...RJ_RUNS(), screenRun(12_000)] });
+  const w = withSteps(f, [{ id: 'q1', fn: 'F2', params: {} }]);
+  assert.deepEqual(await stepTickOf(f), { kind: 'self-improve', outcome: 'step', step: 'served' });
+  assert.deepEqual(w.marks, [{ id: 'q1', state: 'refused', reason: TICK_REASONS.f2 }]);
+  assert.deepEqual([f.rejudges, screenStarts(f), cycleLines(f.history)], [[], [], []], 'the re-judge waits; screening had nothing to run');
+  // nothing left for the step tick: the re-judge runs as before
+  assert.deepEqual(await stepTickOf(f), { kind: 'self-improve', outcome: 'rejudge', rejudge: 'decided' });
+  // an image without steps: true: no step call at all, the tick as before
+  const g = rjFake({ 1: [T(2, 3, 4), T(2, 3, 4)] }, { ...SCR, runs: [...RJ_RUNS(), screenRun(12_000)] });
+  const wg = withSteps(g, [{ id: 'q1', fn: 'F2', params: {} }]);
+  assert.deepEqual(await popTick(g), { kind: 'self-improve', outcome: 'rejudge', rejudge: 'decided' });
+  assert.deepEqual(wg.calls, []);
+});
+
+test('step 15: the day\'s cycles used, the re-judge and screening known none: the early returns wait for stepTickKnown too (a request is served within the quiet window\'s end)', async () => {
+  const used: HistoryEntry = { at: new Date(NOW - 3_600_000).toISOString(), event: 'self-improve', cycle: 's20261129090000', outcome: 'refused' };
+  const f = rjFake({}, { ...SCR, screening: false, rejudged: [1, 3], history: [used] });
+  const w = withSteps(f);
+  // the first idle tick reads the step state (nothing to do) and ends with the day's cycle used
+  assert.equal(await stepTickOf(f), null);
+  assert.ok(w.calls.includes('stepState'));
+  assert.equal(stepTickKnown(f.fx), 'none');
+  // within the step tick's quiet window: no CLI read at all
+  const [n, k] = [f.calls.length, w.calls.length];
+  f.advance(30_000);
+  assert.equal(await stepTickOf(f), null);
+  assert.deepEqual([f.calls.length, w.calls.length], [n, k], 'no CLI read within the quiet window');
+  // a request arrives; once the window is over the tick does not return early and serves it (the re-judge and screening still known none)
+  w.add({ id: 'q2', fn: 'F2', params: {} });
+  f.advance(STEP_TICK_QUIET_MS);
+  assert.deepEqual([rejudgeKnown(f.fx, BASE), screeningKnown(f.fx, BASE), stepTickKnown(f.fx)], ['none', 'none', null]);
+  assert.deepEqual(await stepTickOf(f), { kind: 'self-improve', outcome: 'step', step: 'served' });
+  assert.deepEqual(w.marks.map((x) => [x.id, x.state]), [['q2', 'refused']]);
+  // without steps: true the same idle tick returns early as before (the step memo is not consulted)
+  const g = rjFake({}, { ...SCR, screening: false, rejudged: [1, 3], history: [used] });
+  const wg = withSteps(g, [{ id: 'q3', fn: 'F2', params: {} }]);
+  assert.equal(await popTick(g), null);
+  assert.deepEqual(wg.calls, []);
+});
+
+test('step 15: self-improve --now reports a step tick that served as ran (exit 0)', async () => {
+  const f = rjFake({ 1: [T(2, 3, 4), T(2, 3, 4)] }, { ...SCR, runs: [...RJ_RUNS(), screenRun(12_000)] });
+  withSteps(f, [{ id: 'q1', fn: 'F2', params: {} }]);
+  const m = f.fx.missions as unknown as { config: () => Promise<CliConfig> };
+  const c0 = m.config.bind(m);
+  m.config = async () => ({ ...(await c0()), steps: true });
+  const r = await nowOf(f);
+  assert.deepEqual([r.code, JSON.parse(r.out.at(-1)!)], [0, { kind: 'self-improve', outcome: 'step', step: 'served' }], r.err.join('\n'));
 });

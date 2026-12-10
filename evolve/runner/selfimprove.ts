@@ -34,6 +34,9 @@ import type { Draw, PopCycleCtx } from './popcycle.ts';
 import { rejudgeKnown, rejudgeStep } from './rejudge.ts';
 import type { RejudgeResult } from './rejudge.ts';
 import { screeningKnown, screeningStep } from './screen.ts';
+// step 15 (S15-R1, R3): the step tick (steps/tick.ts; an import cycle through scrub.ts: no binding of it is used at the top level here)
+import { stepTick, stepTickKnown } from './steps/tick.ts';
+import type { StepTickResult } from './steps/tick.ts';
 import type { ScreeningResult } from './screen.ts';
 
 // step 7 (Task 4a): the one-off go-live work lives in oneoff.ts; these are its entry points
@@ -544,7 +547,9 @@ export type SelfImproveOutcome = 'promoted' | 'refused' | 'screened_out' | 'stop
   /** step 8 (§5.4): a tick spent on the re-judge of a pool member (rejudge.ts; never a `self-improve` line, never the day's cycle) */
   | 'rejudge'
   /** step 13 (S13-R2): a tick spent on a screening chunk of the reserve (screen.ts; never a `self-improve` line, never the day's cycle) */
-  | 'screening';
+  | 'screening'
+  /** step 15 (S15-R1, R3): a tick spent on the step tick (steps/tick.ts: a design published, a request served or the go-live line refreshed) */
+  | 'step';
 export type SelfImproveResult = { kind: 'self-improve'; outcome: SelfImproveOutcome; version?: number;
   /** step 7: why a tick was skipped (the quota courtesy) or refused (the budget) */
   reason?: string;
@@ -553,7 +558,9 @@ export type SelfImproveResult = { kind: 'self-improve'; outcome: SelfImproveOutc
   /** step 8: what the re-judge did in this tick */
   rejudge?: RejudgeResult;
   /** step 13: what the screening step did in this tick */
-  screening?: ScreeningResult };
+  screening?: ScreeningResult;
+  /** step 15: what the step tick did in this tick */
+  step?: StepTickResult };
 /** the aggregates of one strategy in a cycle (runner-history; never per-task results) */
 export type AggScore = { trainSolved: number; trainTotal: number; holdoutSolved: number | null; holdoutTotal: number | null; engineerSeconds: number; cached?: true;
   /** step 8: the train runs behind the score and their mean solved count */
@@ -783,7 +790,8 @@ async function failClosed(fx: RunnerEffects, h: HistoryEntry[], now: number, rea
  * that day write nothing and take no slot) → the cycle. An idle tick asks the CLI nothing when the one-off is known done, the day's
  * cycles are used and the re-judge and screening answered `none` within the hour. `perDay` null: no day cap (a stored 0). Never throws.
  */
-// step 15 (S15-R4): `steps` = the config reports steps: true; screening then asks step-state for a governing step (screen.ts)
+// step 15 (S15-R4): `steps` = the config reports steps: true; screening then asks step-state for a governing step (screen.ts), and the step tick
+// (steps/tick.ts) runs after the screening and before the re-judge; without it no step call is made
 async function populationTick(fx: RunnerEffects, st: DbSettings, perDay: number | null, h: HistoryEntry[], now: number, sequential: boolean, steps: boolean): Promise<SelfImproveResult | null> {
   if (!sequential) return failClosed(fx, h, now, JUDGE_SKIP_REASON);
   let set: BenchTaskSet;
@@ -811,11 +819,13 @@ async function populationTick(fx: RunnerEffects, st: DbSettings, perDay: number 
     known = oneOffKnown(fx, set.benchBase);
     if (known === 'waiting') return { kind: 'self-improve', outcome: 'one-off', oneOff: 'skipped' };
     // step 13 (S13-R2): and screening known `none` (its own cap: the day's cycles never gate it)
+    // step 15: and, on an image with steps, the step tick known `none` (its window is short and never covers a due go-live refresh)
     if (known === 'done' && !underLimit(Math.max(cyclesToday(h, now), mine0()), perDay) && rejudgeKnown(fx, set.benchBase) === 'none'
-      && screeningKnown(fx, set.benchBase) === 'none') return null;
+      && screeningKnown(fx, set.benchBase) === 'none' && (!steps || stepTickKnown(fx) === 'none')) return null;
     // step 9 (fix round 1, I2): over the weekly budget with day slots left (cycles 0 or 20), an idle tick within BUDGET_QUIET_MS of the
     // refusal (same base, same budget setting) asks the CLI nothing: no bench stop check, no population read, no bench-usage
-    if (known === 'done' && rejudgeKnown(fx, set.benchBase) === 'none' && screeningKnown(fx, set.benchBase) === 'none' && budgetKnown(fx, set.benchBase, weeklyMin, now)) return null;
+    if (known === 'done' && rejudgeKnown(fx, set.benchBase) === 'none' && screeningKnown(fx, set.benchBase) === 'none' && (!steps || stepTickKnown(fx) === 'none')
+      && budgetKnown(fx, set.benchBase, weeklyMin, now)) return null;
     if (coolingOff((st as Partial<DbSettings>).lastRollbackAt, now) !== null) return null;
     if ((await benchStopReason(fx)) !== null) return null;
   } catch (e) {
@@ -833,6 +843,11 @@ async function populationTick(fx: RunnerEffects, st: DbSettings, perDay: number 
   // step 13 (S13-R2): a screening chunk before the re-judge and any cycle (the day cap and the weekly budget do not gate it: its own cap)
   const screening = await screeningStep(fx, set, { steps });
   if (screening !== 'none') return { kind: 'self-improve', outcome: 'screening', screening };
+  // step 15 (S15-R1, R3, R7): the step tick (a pending design, the oldest request, the go-live refresh), only on an image with steps; never throws
+  if (steps) {
+    const step = await stepTick(fx, { steps: true });
+    if (step !== 'none') return { kind: 'self-improve', outcome: 'step', step };
+  }
   // step 8 (S8-R11): the re-judge before any cycle; it never takes the day's cycle slot
   const rejudge = await rejudgeStep(fx, set, { ownerStop: () => ownerStop(fx), weeklyMin });
   if (rejudge !== 'none') return { kind: 'self-improve', outcome: 'rejudge', rejudge };
