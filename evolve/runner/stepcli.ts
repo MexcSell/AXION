@@ -6,7 +6,7 @@
 // a refusal (exit 1 with an error code) comes back as { ok: false }, anything else throws. Anti-gaming: nothing here names a task id; `stepTrainRuns` answers 0/1
 // lists in one fixed order, and `stepRequestsText` is the only call that returns text (redacted by the CLI).
 
-import type { StepActor, StepDesignState, StepEventFn, StepFunction, StepRules, StepState, StepSummary } from '../../shared/contracts/src/evolve-steps.ts';
+import type { StepActor, StepDesignState, StepEventFn, StepFunction, StepRequestParams, StepRules, StepState, StepSummary } from '../../shared/contracts/src/evolve-steps.ts';
 import type { Refusal } from './loop.ts';
 
 // ---- host copies of the contract's constants and its summary check (no import from shared/ at run time; see the header) ----
@@ -72,4 +72,137 @@ export interface StepCli {
   stepRequestsText(q: { missions: string[] }): Promise<Record<string, string>>;
   /** S15-R11: one owner-only notification per `key` (route /evolve?tab=steps); `created` false = this key was sent before */
   stepNotify(n: { key: string; title: string; body: string }): Promise<{ created: boolean; id: string | null }>;
+}
+
+// ---- host copies of the contract's rules and request checks, and the canonical JSON (S15-R2; the runner's step modules need them at run time, and
+// shared/ is not installed). Copied verbatim; pinned to the contract by server/test/evolve15-runner-copies.test.ts (same results, same refusals). ----
+
+/** the step number's range and the text caps (STEP_NUMBER, STEP_TEXT_LIMITS) */
+export const STEP_NUMBER_BOUNDS = { min: 1, max: 9999 } as const;
+export const STEP_TEXT_BOUNDS = { title: 120, goal: 600, designMd: 100_000, textMd: 200_000, reason: 300 } as const;
+export const STEP_RULES_INVALID = 'The step rules are not valid.';
+export const STEP_REQUEST_INVALID = 'The step request is not valid.';
+export class StepInputError extends Error {
+  readonly field: string;
+  constructor(message: string, field: string) {
+    super(message);
+    this.name = 'StepInputError';
+    this.field = field;
+  }
+}
+export const STEP_RULE_RANGES = {
+  maxResults: [3, 20], earlyStopSame: [3, 20], batchBResults: [0, 12], capMin: [1, 2000], dailyCapMin: [1, 1440],
+  trainRuns: [8, 32], perDay: [0, 10], trainSize: [8, 24],
+} as const;
+/** The ranges of the fields STEP_RULE_RANGES does not name (versions and the pool's size). */
+const OTHER_RANGES = { reserveVersion: [1, 1000], excludeVersion: [1, 1000], poolCount: [1, 10_000] } as const;
+
+type Obj = Record<string, unknown>;
+const isObj = (x: unknown): x is Obj => Object.prototype.toString.call(x) === '[object Object]';
+const HEX = /^[0-9a-f]+$/;
+/** A lowercase hex string of exactly `len` characters (the length is checked first, so a huge string costs nothing). */
+export const isHex = (x: unknown, len: number): x is string => typeof x === 'string' && x.length === len && HEX.test(x);
+const isInt = (x: unknown, lo: number, hi: number): x is number => typeof x === 'number' && Number.isInteger(x) && x >= lo && x <= hi;
+const isNum = (x: unknown, lo: number, hi: number): x is number => typeof x === 'number' && Number.isFinite(x) && x >= lo && x <= hi;
+
+/** Exactly these keys (none missing, none extra), or throws `message` naming `field`. */
+function exact(o: unknown, keys: readonly string[], message: string, field: string): Obj {
+  if (!isObj(o)) throw new StepInputError(message, field);
+  const have = Object.keys(o);
+  if (have.length !== keys.length || have.some((k) => !keys.includes(k))) throw new StepInputError(message, field);
+  return o;
+}
+
+/** Validates a StepRules object and returns a fresh copy; throws a StepInputError (STEP_RULES_INVALID) on any violation. */
+export function parseStepRules(x: unknown): StepRules {
+  const M = STEP_RULES_INVALID, R = STEP_RULE_RANGES;
+  const bad = (field: string): never => { throw new StepInputError(M, field); };
+  const int = (v: unknown, [lo, hi]: readonly [number, number], field: string): number => (isInt(v, lo, hi) ? v : bad(field));
+  const top = exact(x, ['schema', 'pool', 'screening', 'select', 'calibration', 'reviews'], M, 'rules');
+  if (top.schema !== 1) bad('schema');
+  const pool = exact(top.pool, ['reserveFile', 'reserveVersion', 'benchBase', 'excludeSet', 'poolSha256', 'poolCount'], M, 'pool');
+  if (pool.reserveFile !== 'reserve.json') bad('pool.reserveFile');
+  const ex = exact(pool.excludeSet, ['file', 'version', 'splits'], M, 'pool.excludeSet');
+  if (ex.file !== 'tasks.json') bad('pool.excludeSet.file');
+  const splits = ex.splits;
+  if (!Array.isArray(splits) || splits.length < 1 || splits.length > 2 || splits.some((s) => s !== 'train' && s !== 'holdout') || new Set(splits).size !== splits.length) bad('pool.excludeSet.splits');
+  if (!isHex(pool.benchBase, 40)) bad('pool.benchBase');
+  if (!isHex(pool.poolSha256, 64)) bad('pool.poolSha256');
+  const scr = exact(top.screening, ['maxResults', 'earlyStopSame', 'countEarlierScreen', 'batchBResults', 'capMin', 'dailyCapMin'], M, 'screening');
+  const maxResults = int(scr.maxResults, R.maxResults, 'screening.maxResults');
+  const earlyStopSame = int(scr.earlyStopSame, R.earlyStopSame, 'screening.earlyStopSame');
+  if (earlyStopSame > maxResults) bad('screening.earlyStopSame');
+  if (typeof scr.countEarlierScreen !== 'boolean') bad('screening.countEarlierScreen');
+  const sel = exact(top.select, ['pickLow', 'pickHigh', 'trainSize', 'powerBound'], M, 'select');
+  if (!isNum(sel.pickLow, 0, 1)) bad('select.pickLow');
+  if (!isNum(sel.pickHigh, 0, 1) || (sel.pickHigh as number) < (sel.pickLow as number)) bad('select.pickHigh');
+  if (!isNum(sel.powerBound, 0, 1) || sel.powerBound === 0) bad('select.powerBound');
+  const cal = exact(top.calibration, ['trainRuns'], M, 'calibration');
+  const rev = exact(top.reviews, ['perDay'], M, 'reviews');
+  return {
+    schema: 1,
+    pool: {
+      reserveFile: 'reserve.json', reserveVersion: int(pool.reserveVersion, OTHER_RANGES.reserveVersion, 'pool.reserveVersion'), benchBase: pool.benchBase as string,
+      excludeSet: { file: 'tasks.json', version: int(ex.version, OTHER_RANGES.excludeVersion, 'pool.excludeSet.version'), splits: [...(splits as ('train' | 'holdout')[])] },
+      poolSha256: pool.poolSha256 as string, poolCount: int(pool.poolCount, OTHER_RANGES.poolCount, 'pool.poolCount'),
+    },
+    screening: {
+      maxResults, earlyStopSame, countEarlierScreen: scr.countEarlierScreen as boolean,
+      batchBResults: int(scr.batchBResults, R.batchBResults, 'screening.batchBResults'),
+      capMin: int(scr.capMin, R.capMin, 'screening.capMin'), dailyCapMin: int(scr.dailyCapMin, R.dailyCapMin, 'screening.dailyCapMin'),
+    },
+    select: { pickLow: sel.pickLow as number, pickHigh: sel.pickHigh as number, trainSize: int(sel.trainSize, R.trainSize, 'select.trainSize'), powerBound: sel.powerBound as number },
+    calibration: { trainRuns: int(cal.trainRuns, R.trainRuns, 'calibration.trainRuns') },
+    reviews: { perDay: int(rev.perDay, R.perDay, 'reviews.perDay') },
+  };
+}
+
+/** JSON with the keys of every object sorted (at every depth) and no spaces; arrays keep their order. The rules hash is sha256 of this text. */
+export function canonicalJson(x: unknown): string {
+  if (Array.isArray(x)) return '[' + x.map((e) => (e === undefined || typeof e === 'function' ? 'null' : canonicalJson(e))).join(',') + ']';
+  if (x !== null && typeof x === 'object') {
+    const o = x as Obj;
+    const keys = Object.keys(o).filter((k) => o[k] !== undefined && typeof o[k] !== 'function').sort();
+    return '{' + keys.map((k) => JSON.stringify(k) + ':' + canonicalJson(o[k])).join(',') + '}';
+  }
+  return JSON.stringify(x) ?? 'null';
+}
+
+/**
+ * The allow-list of requests (S15-R1): a function name plus typed parameters with ranges, nothing else. F1's rules pass parseStepRules; shas
+ * are 40 lowercase hex; F3's n lies within STEP_RULE_RANGES.trainRuns; F4's range is both shas or neither. Throws a StepInputError
+ * (STEP_REQUEST_INVALID) otherwise.
+ */
+export function parseStepRequest(x: unknown): StepRequestParams {
+  const M = STEP_REQUEST_INVALID;
+  const bad = (field: string): never => { throw new StepInputError(M, field); };
+  if (!isObj(x)) return bad('request');
+  switch (x.fn) {
+    case 'F1': {
+      const o = exact(x, ['fn', 'rules'], M, 'request');
+      let rules: StepRules;
+      try { rules = parseStepRules(o.rules); } catch { return bad('rules'); }
+      return { fn: 'F1', rules };
+    }
+    case 'F3': {
+      const o = exact(x, ['fn', 'base', 'n'], M, 'request');
+      if (!isHex(o.base, 40)) bad('base');
+      if (!isInt(o.n, STEP_RULE_RANGES.trainRuns[0], STEP_RULE_RANGES.trainRuns[1])) bad('n');
+      return { fn: 'F3', base: o.base as string, n: o.n as number };
+    }
+    case 'F4': {
+      const keys = Object.keys(x);
+      if (keys.some((k) => !['fn', 'from', 'to', 'model'].includes(k)) || !keys.includes('model')) bad('request');
+      if (typeof x.model !== 'boolean') bad('model');
+      const hasFrom = 'from' in x, hasTo = 'to' in x;
+      if (hasFrom !== hasTo) bad('from');
+      if (!hasFrom) return { fn: 'F4', model: x.model as boolean };
+      if (!isHex(x.from, 40)) bad('from');
+      if (!isHex(x.to, 40)) bad('to');
+      return { fn: 'F4', from: x.from as string, to: x.to as string, model: x.model as boolean };
+    }
+    case 'F5': exact(x, ['fn'], M, 'request'); return { fn: 'F5' };
+    case 'F6': exact(x, ['fn'], M, 'request'); return { fn: 'F6' };
+    default: return bad('fn');
+  }
 }

@@ -76,6 +76,11 @@
 //                                         version v on one split (default train) under runner.lock (at most 2 per UTC day); it
 //                                         stops between tasks when a mission is claimable or a pause is set. Prints one JSON line
 //                                         (a holdout run: aggregates only). Exit 0 done, 1 error or refused, 4 busy, 5 stopped
+//   axion-evolve step create|freeze|golive|status|run   step 15 (S15-R2, R3, R9): the controller's tool for a step's record; the rest of the line goes
+//                                         to steps/command.ts. create --number <n> --title <t> --goal <g> --design <file> (the text passes
+//                                         the step scrubber first); freeze --number <n> --rules <file> (the pool and the code pins are
+//                                         computed from the installed tree and must match the file); golive --number <n> --git-dir <absolute path>;
+//                                         status; run F2|F3|F4|F5|F6 [args...] (a function of the step; each takes its own arguments). Exit 0 done, 1 refused or failed, 2 usage
 // run, once and approve: the first SIGTERM/SIGINT stops after the current step and removes the Workshop and typecheck
 // containers at once (the Workshop holds TOKEN1; its 30 min wall lives in the runner); a second one exits now. A Guard
 // deploy runs detached in its own session and is never signalled.
@@ -84,6 +89,7 @@
 
 import { realpathSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
+import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { approve, claimsToday, once, quotaReason, rollbackStreak, runForever } from './loop.ts';
 import { ideasDryRun } from './ideas.ts';
@@ -108,6 +114,7 @@ import type { BenchOutcome, BenchSplit } from './bench.ts';
 import { chatCheckTick, manualMeasure, outcomeState, outcomeTick, personaRunsLeft } from './outcome-tick.ts';
 import type { OutcomeDemo } from './outcome-tick.ts';
 import { OUTCOME_LIMITS } from './config.ts';
+import { stepCommand } from './steps/command.ts';
 
 export const USAGE = `usage: axion-evolve <command>
   axion-evolve run                      (the service: loop forever, poll 30 s)
@@ -139,6 +146,10 @@ export const USAGE = `usage: axion-evolve <command>
   axion-evolve outcome --now            (the outcome check of the newest live change now, also while paused; claims nothing; prints one JSON line)
   axion-evolve measure <cand> [--base <sha>] [--personas]   (one outcome measurement; prints the verdict; never reverts)
   axion-evolve bench --strategy <v> [--split train|holdout]   (one manual replay-benchmark run; at most 2 per UTC day)
+  axion-evolve step create --number <n> --title <t> --goal <g> --design <file>   (step 15: a step's draft; the text is scrubbed first)
+  axion-evolve step freeze --number <n> --rules <file>   (step 15: freeze the rules with the pool and the code pins computed here)
+  axion-evolve step golive --number <n> --git-dir <absolute path>   (step 15: record the controller's git dir; the incoming ref is evolve-step<n>)
+  axion-evolve step status | step run F2|F3|F4|F5|F6 [args...]   (step 15: the current step; run a function of it)
 exit codes: 0 live/noop/done, 1 failed/refused/error, 2 usage, 3 needs the owner's approval, 4 busy, 5 nothing claimed (bench: stopped)`;
 
 export type Command =
@@ -150,7 +161,8 @@ export type Command =
   | { cmd: 'attacker'; on: boolean }
   | { cmd: 'outcomes'; on: boolean } | { cmd: 'chat-check'; mode: 'on' | 'off' | 'now' } | { cmd: 'outcome'; now: true }
   | { cmd: 'measure'; cand: string; base?: string; personas: boolean }
-  | { cmd: 'bench'; strategy: number; split: BenchSplit };
+  | { cmd: 'bench'; strategy: number; split: BenchSplit }
+  | { cmd: 'step'; argv: string[] };
 
 /** D9: the one pause-reason cap (EVOLVE_PAUSE_REASON_MAX) */
 export const PAUSE_REASON_MAX = 200;
@@ -273,6 +285,8 @@ export function parseArgs(argv: string[]): Command {
       if (split !== 'train' && split !== 'holdout') throw new UsageError('bench: --split is train or holdout');
       return { cmd: 'bench', strategy: Number(o.strategy), split };
     }
+    // step 15: the subcommands are parsed (and refused with exit 2) by steps/command.ts
+    case 'step': return { cmd: 'step', argv: rest };
     default: throw new UsageError(`unknown command ${JSON.stringify(cmd)}`);
   }
 }
@@ -681,6 +695,8 @@ export async function main(argv: string[], deps: MainDeps = {}): Promise<number>
         return 1;
       } finally { await release(); }
     }
+    // step 15 (S15-R2, R3, R9): the step command; its stepsDir is <root>/steps
+    case 'step': return stepCommand(fx, c.argv, out, err, { stepsDir: join(paths.root, 'steps') });
     case 'strategy': {
       if (c.action === 'propose') {
         const release = await fx.lock();
