@@ -7,7 +7,7 @@
 // stale: the previous run's (live, evolve/main, staged) triple is kept in <steps dir>/<n>/golive.state (JSON; not *.json, so the step scrubber's
 // union never reads it; written only after the event was stored). The new event is `stale` when the staged ref changed, or when live or evolve/main
 // moved and the pair is no longer both ancestors of the staged commit: the line the owner copied before is out of date and must be copied again.
-// Every external read (axion-guard status, git, tmux, the runner lock, the state file) goes through `GoliveIo`, so tests use fakes; nothing is run
+// Every external read (axion-guard status via GUARD_BIN, git, tmux, the runner lock, the state file) goes through `GoliveIo`, so tests use fakes; nothing is run
 // through a shell and no free text reaches a command line. Anti-gaming: no task data is read or written here.
 
 import { execFile } from 'node:child_process';
@@ -15,7 +15,7 @@ import { mkdir, readFile, rename, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { RunnerEffects } from '../loop.ts';
-import { runnerPaths } from '../config.ts';
+import { GUARD_BIN, runnerPaths } from '../config.ts';
 import { stepScrubber, scrubSummary } from './scrub.ts';
 
 export type GoliveCheck = { name: 'runner' | 'merged' | 'outcome' | 'sessions'; ok: boolean };
@@ -98,7 +98,7 @@ export function outcomeCheck(history: { event: string; mission?: string; outcome
 
 /** the external reads (every one injectable; the real ones below never use a shell) */
 export interface GoliveIo {
-  /** the runner lock is free (or this process is the runner and holds it) */
+  /** the runner lock is free (or this process is the runner and holds it); read from the lock file as `axion-evolve status` does, the lock is never taken */
   runnerFree(fx: RunnerEffects): Promise<boolean>;
   /** the live commit from axion-guard status; null when unreadable */
   liveCommit(): Promise<string | null>;
@@ -129,20 +129,20 @@ const isTriple = (x: unknown): x is Triple => {
   return o !== null && typeof o === 'object' && ['live', 'main', 'staged'].every((k) => typeof o[k] === 'string');
 };
 
-export function realIo(o: { stepsDir?: string; repo?: string; root?: string } = {}): GoliveIo {
+export function realIo(o: { stepsDir?: string; repo?: string; root?: string; lockFile?: string; guardBin?: string } = {}): GoliveIo {
   const stepsDir = o.stepsDir ?? join(runnerPaths().root, 'steps');
   const repo = o.repo ?? runnerPaths().repo;
+  const lockFile = o.lockFile ?? runnerPaths().lock;
   const stateFile = (n: number) => join(stepsDir, String(n), 'golive.state');
   return {
     async runnerFree(fx) {
+      // the probe `axion-evolve status` uses for its `runner lock:` line (cli.ts): a read of the lock file, never the lock itself
       if (fx.holdsLock()) return true;
-      const release = await fx.lock();
-      if (release === null) return false;
-      await release();
-      return true;
+      const holder = await readFile(lockFile, 'utf8').then((t) => t.split('\n')[0].trim(), () => '');
+      return holder === '';
     },
     async liveCommit() {
-      const r = await exec('axion-guard', ['status']);
+      const r = await exec(o.guardBin ?? GUARD_BIN, ['status']);
       return r.code === 0 ? parseLiveCommit(r.stdout) : null;
     },
     async staged(ref) {
@@ -174,12 +174,17 @@ export function realIo(o: { stepsDir?: string; repo?: string; root?: string } = 
 
 export const NO_GOLIVE = 'F5: the step has no golive record (the controller sets it with: axion-evolve step golive --number <n> --git-dir <path>); nothing done';
 
-export async function run(fx: RunnerEffects, args: string[], out: (s: string) => void, err: (s: string) => void, io?: GoliveIo): Promise<number> {
+export async function run(fx: RunnerEffects, args: string[], out: (s: string) => void, err: (s: string) => void): Promise<number> {
+  return runWith(fx, args, out, err, realIo());
+}
+
+/** F5 with its external reads passed in (tests pass fakes) */
+export async function runWith(fx: RunnerEffects, args: string[], out: (s: string) => void, err: (s: string) => void, io: GoliveIo): Promise<number> {
   if (args.length) { err('axion-evolve step run F5 takes no arguments'); return 2; }
   if ((await fx.missions.config()).steps !== true) { err('F5: the live image has no step commands yet (its config does not report steps); nothing changed'); return 1; }
   const st = await fx.missions.stepState();
   if (!st.step || !st.step.golive) { err(NO_GOLIVE); return 2; }
-  const io2 = io ?? realIo();
+  const io2 = io;
   const { number: n, golive } = st.step;
   const { gitDir, incomingRef } = golive;
 

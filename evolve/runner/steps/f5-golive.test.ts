@@ -5,7 +5,7 @@ import { execFileSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { goliveLine, nextLetter, oldSession, outcomeCheck, parseLiveCommit, realIo, run, stale } from './f5-golive.ts';
+import { goliveLine, nextLetter, oldSession, outcomeCheck, parseLiveCommit, realIo, run, runWith, stale } from './f5-golive.ts';
 import type { GoliveIo, Triple } from './f5-golive.ts';
 import type { RunnerEffects } from '../loop.ts';
 
@@ -91,7 +91,7 @@ function setup(w: Partial<World> = {}) {
     scrub: () => (s) => s,
   };
   const out: string[] = [], err: string[] = [];
-  return { world, events, written, out, err, go: (args: string[] = []) => run(fx, args, (s) => out.push(s), (s) => err.push(s), io) };
+  return { world, events, written, out, err, go: (args: string[] = []) => runWith(fx, args, (s) => out.push(s), (s) => err.push(s), io) };
 }
 
 test('F5 all green: one event with the four checks, the line in textMd, state written, exit 0', async () => {
@@ -149,7 +149,7 @@ test('F5: a line the scrubber would change is not shown', async () => {
   const t = setup();
   const fx = { missions: { async config() { return { steps: true }; }, async stepState() { return { step: { number: 15, golive: { gitDir: '/w/s15/.git', incomingRef: 'evolve-step15' } } }; }, async stepEvent(b: never) { t.events.push(b); return { ok: true as const }; } }, async liveSha() { return A; }, async readHistory() { return []; } } as unknown as RunnerEffects;
   const io2: GoliveIo = { runnerFree: async () => true, liveCommit: async () => A, staged: async () => C, isAncestor: async () => true, sessions: async () => [], readState: async () => null, writeState: async () => {}, scrub: () => (s) => s.replace('evolve/golive.sh', 'X') };
-  assert.equal(await run(fx, [], () => {}, () => {}, io2), 0);
+  assert.equal(await runWith(fx, [], () => {}, () => {}, io2), 0);
   assert.equal(t.events[0].textMd, null);
 });
 
@@ -174,7 +174,24 @@ test('realIo: git ancestry and the staged ref against a throwaway repository; un
     assert.equal(await io.isAncestor(repo, two, one), false);
     assert.equal(await io.isAncestor(repo, 'x', two), false);
     assert.equal(await io.readState(915), null);
+    // the runner lock is read from the lock file as `axion-evolve status` does: empty or missing = free, a pid line = held
+    const lockFile = join(dir, 'runner.lock');
+    const fxn = { holdsLock: () => false, lock: async () => { throw new Error('the lock must not be taken'); } } as unknown as RunnerEffects;
+    const rio = realIo({ stepsDir: join(dir, 'steps'), repo, root: dir, lockFile });
+    assert.equal(await rio.runnerFree(fxn), true);
+    writeFileSync(lockFile, '4242\n');
+    assert.equal(await rio.runnerFree(fxn), false);
+    assert.equal(await rio.runnerFree({ holdsLock: () => true } as unknown as RunnerEffects), true);
     await io.writeState(915, { live: one, main: one, staged: two });
     assert.deepEqual(await io.readState(915), { live: one, main: one, staged: two });
   } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('F5 over three runs: stale shows on the run that sees the change, then the new triple is the baseline (one-event flag)', async () => {
+  const t = setup({ live: A, main: A, ancestors: [A] });
+  const run1 = async () => { t.world.state = t.written.at(-1) ?? null; await t.go(); return t.events.at(-1)!.summary.stale; };
+  assert.equal(await run1(), false);
+  t.world.live = B; t.world.main = B;           // live moves to a commit that is not an ancestor of staged
+  assert.equal(await run1(), true);
+  assert.equal(await run1(), false);            // same triple again: the flag is not kept
 });
