@@ -8,7 +8,7 @@
 //
 // build-tasks.ts takes --version only with --from-went-live (and --qualified-out and --old-sets only with --version 3), never with --missions. So with
 // --version 2|3 F2 hands it a went-live file and a history file of its own making (<out>/went-live.jsonl, <out>/history.jsonl: the candidates after the
-// revert and injected filter, 0600), and build-tasks.ts then applies its own selection (floor M-161, the fixed CANDIDATES are added; v2 also caps the
+// revert and injected filter, 0600), and build-tasks.ts then applies its own selection (the builder's floor, VERSION_FLOOR; the fixed CANDIDATES are added; v2 also caps the
 // set at its default --max 20). The range stays binding: F2 refuses (usage, exit 2) a --version run with a mission below the floor, only the candidates'
 // request texts are handed over, and the counts take only the skips of F2's own candidates.
 
@@ -19,13 +19,13 @@ import { fileURLToPath } from 'node:url';
 import type { RunnerEffects } from '../loop.ts';
 import { secretForms } from '../gates.ts';
 import { KNOWN_INJECTED_MISSIONS } from '../selfimprove.ts';
+import { VERSION_FLOOR } from '../../bench/build-tasks.ts';
 import { scrubSummary, stepScrubber } from './scrub.ts';
 import type { StepSummary } from '../../../shared/contracts/src/evolve-steps.ts';
 
 const MISSION_RE = /^M-\d{1,6}$/;
 const MAX_MISSIONS = 2000;
 /** build-tasks.ts's selectCandidates drops every went-live mission below this number (its default `from`) */
-const VERSION_FLOOR = 161;
 const MIN_SECRET = 12;
 /** the credential markers the gates look for, and the shapes of a token; matched without regard to case */
 const MARKERS = ['sk-ant-', 'CLAUDE_CODE_OAUTH', '-----BEGIN'];
@@ -206,7 +206,7 @@ export async function runF2(fx: RunnerEffects, args: string[], out: (s: string) 
   const usage = (why: string): number => { err(`axion-evolve step run F2: ${why}`); err('usage: axion-evolve step run F2 build --base <40-hex> --missions <M-a..M-b|M-x,M-y,...> [--version 2|3 [--old-sets <v1 file>,<v2 file>]]'); return 2; };
   const p = parseArgs(args);
   if (typeof p === 'string') return usage(p);
-  if (p.version !== undefined && p.missions.some((m) => Number(m.slice(2)) < VERSION_FLOOR)) return usage(`with --version the missions start at M-${VERSION_FLOOR} (build-tasks drops the earlier ones)`);
+  if (p.version !== undefined && p.missions.some((m) => Number(m.slice(2)) < VERSION_FLOOR)) return usage('with --version the missions start at the builder\'s floor (build-tasks drops the earlier ones)');
   const refuse = (why: string): number => { err(`axion-evolve step run F2 build: refused (${why})`); return 1; };
   if ((deps.uid ?? (() => process.getuid?.() ?? -1))() !== 0) return refuse('it runs as root only: the trial Guard and the step directory belong to root');
   let st;

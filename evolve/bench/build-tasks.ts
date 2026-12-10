@@ -56,6 +56,8 @@ export const CANDIDATES = ['M-138', 'M-139', 'M-140', 'M-142', ...Array.from({ l
 export const SPLIT_SEED = 0x5eed4;
 export const TRAIN_SHARE = 0.7;
 export const BUILD_REF_PREFIX = 'incoming/bench-build-';
+/** the builder's floor: with --version, the went-live record's missions are candidates from this mission number on (selectCandidates' default `from`) */
+export const VERSION_FLOOR = 161;
 const LIVE_ROOT = '/srv/axion-evolve';
 /** no task text may carry a credential marker (tasks.json is committed; Global Constraints) */
 const MARKERS = ['sk-ant-', 'CLAUDE_CODE_OAUTH', '-----BEGIN'];
@@ -427,7 +429,7 @@ export function selectCandidates(o: { wentLive: WentLiveEntry[]; subjects: Recor
   const injected = new Set([...KNOWN_INJECTED_MISSIONS, ...(o.injected ?? [])]);
   const revert = new Set(o.revert ?? []);
   const subjectOf = (c: string): string | undefined => (o.subjects instanceof Map ? o.subjects.get(c) : (Object.hasOwn(o.subjects, c) ? (o.subjects as Record<string, string>)[c] : undefined));
-  const from = o.from ?? 161;
+  const from = o.from ?? VERSION_FLOOR;
   const keep = new Set<string>();
   const excluded: { mission: string; why: string }[] = [];
   for (const e of o.wentLive) {

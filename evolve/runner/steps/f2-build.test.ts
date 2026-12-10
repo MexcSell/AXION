@@ -6,6 +6,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, wri
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { cleanupTrial, runF2, run, scanTexts, trialPaths } from './f2-build.ts';
+import { VERSION_FLOOR } from '../../bench/build-tasks.ts';
 import type { Docker, F2Deps, Spawner } from './f2-build.ts';
 import type { RunnerEffects } from '../loop.ts';
 
@@ -137,7 +138,7 @@ test('usage errors exit 2: a bad base, a bad mission, a backward range, an unkno
     for (const a of [['build', '--base', 'abc', '--missions', 'M-1'], ['build', '--base', BASE, '--missions', 'M-1;rm'], ['build', '--base', BASE, '--missions', 'M-9..M-2'],
       ['build', '--base', BASE, '--missions', 'M-1234567'], ['build', '--base', BASE], ['build', '--base', BASE, '--missions', 'M-1', '--x', 'y'], ['build', '--base', BASE, '--base', BASE, '--missions', 'M-1'],
       ['build', '--base', BASE, '--missions', 'M-1', '--old-sets', '/a,/b'], ['build', '--base', BASE, '--missions', 'M-1', '--version', '3'], ['build', '--base', BASE, '--missions', 'M-1', '--version', '3', '--old-sets', 'a,b'],
-      ['build', '--base', BASE, '--missions', 'M-150..M-905', '--version', '2'], ['build', '--base', BASE, '--missions', 'M-1', '--version', '2', '--old-sets', '/a,/b'],
+      ['build', '--base', BASE, '--missions', `M-${VERSION_FLOOR - 1}..M-905`, '--version', '2'], ['build', '--base', BASE, '--missions', 'M-1', '--version', '2', '--old-sets', '/a,/b'],
       ['nope'], []]) assert.equal(await t.go(a), 2, a.join(' '));
     assert.deepEqual([t.spawned.length, t.events.length], [0, 0]);
   } finally { t.done(); }
@@ -216,8 +217,8 @@ test('--version 3 hands build-tasks a went-live and a history file of the candid
     assert.deepEqual(wl, ['M-901', 'M-902']);
     const b = t.events.find((e) => e.summary.stage === 'build')!.summary;
     assert.deepEqual([b.skipped, b.skipNoRequest], [1, 0], 'the fixed candidates build-tasks adds do not inflate the skip counts');
-    assert.equal(await t.go(['build', '--base', BASE, '--missions', 'M-150..M-905', '--version', '3', '--old-sets', '/a,/b']), 2);
-    assert.equal(await t.go(['build', '--base', BASE, '--missions', 'M-160,M-901', '--version', '2']), 2);
+    assert.equal(await t.go(['build', '--base', BASE, '--missions', `M-${VERSION_FLOOR - 1}..M-905`, '--version', '3', '--old-sets', '/a,/b']), 2);
+    assert.equal(await t.go(['build', '--base', BASE, '--missions', `M-${VERSION_FLOOR - 1},M-901`, '--version', '2']), 2);
     assert.equal(statSync(join(t.outDir, 'went-live.jsonl')).mode & 0o777, 0o600);
   } finally { t.done(); }
 });
