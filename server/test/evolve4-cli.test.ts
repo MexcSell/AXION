@@ -195,7 +195,7 @@ describe('claimable, config, settings-set, sync', () => {
     expect((await cli(['settings-set'], { lastRollbackAt: null })).code).toBe(2);
     ok(await cli(['settings-set'], { selfImproveEnabled: true, benchCyclesPerDay: 2 }));
     const c = ok(await cli(['config']));
-    expect(Object.keys(c).sort()).toEqual(['population', 'queuedIdeas', 'revertRequests', 'screening', 'sequential', 'settings']); // step 7 added population: true, step 8 sequential: true, step 13 screening: true
+    expect(Object.keys(c).sort()).toEqual(['population', 'queuedIdeas', 'revertRequests', 'screening', 'sequential', 'settings', 'steps']); // step 7 added population: true, step 8 sequential: true, step 13 screening: true, step 15 steps: true
     expect(c.settings).toMatchObject({ selfImproveEnabled: true, benchCyclesPerDay: 2, lastRollbackAt: null });
   });
 

@@ -130,6 +130,6 @@ describe('the new bench and population fields', () => {
     const c = ok(await cli(['config']));
     expect(c.population).toBe(true);
     expect(c.sequential).toBe(true);
-    expect(Object.keys(c).sort()).toEqual(['population', 'queuedIdeas', 'revertRequests', 'screening', 'sequential', 'settings']);
+    expect(Object.keys(c).sort()).toEqual(['population', 'queuedIdeas', 'revertRequests', 'screening', 'sequential', 'settings', 'steps']);
   });
 });

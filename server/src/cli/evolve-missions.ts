@@ -133,6 +133,37 @@
  *                                    purpose in state done or stopped (error and running runs count none), ordered by taskId; seconds: the engineer
  *                                    seconds of every run of that base and purpose, any state
  *
+ * Step 15 (a step's parts move into AXION; migration 0075, S15-R1, R2, R11). Strict JSON like step 13; the runner uses these only when `config`
+ * answers `steps: true`. Every refusal text is fixed (never the input; anti-gaming); a contract refusal (rules, pins, summary) is exit 2:
+ *   config                          also answers steps: true
+ *   step-state                      → {step: {number, state, title, goal, designMd, designState, golive} | null, rules: {version, rules, sha256, codePins} | null,
+ *                                    requests: [{id, fn, params, requestedBy, at}]}   the newest step that is draft or frozen (not closed or abandoned), its
+ *                                    highest rules version and its PENDING requests, oldest first (the draft is unscrubbed text: for the runner only)
+ *   step-create     stdin {number, title (1..120), goal (1..600), designMd (1..100000)} → {ok:true, number} | exit 1 {error:'step_exists'}
+ *                                    the controller's path (the runner scrubs the text locally first): the draft is stored `published`
+ *   step-freeze     stdin {number, rules: StepRules, codePins: {path: 40-hex blob sha} (1..50), by?: <user id>} → {ok:true, version, sha256, previous} |
+ *                                    exit 1 {error:'no_such_step'|'step_closed'|'design_pending'|'unchanged'|'rules_final'|'no_such_user'|'user_not_admin'|'conflict'}
+ *                                    the next rules version and its F1 event (actor owner when `by` is given, else controller); by: an approved administrator
+ *                                    (default: the first approved administrator). Empty or malformed pins are exit 2 (a version is immutable)
+ *   step-publish    stdin {number, designMd, title?, goal?} → {ok:true, number} | exit 1 {error:'no_such_step'|'not_pending'}   the runner's scrubbed text
+ *                                    replaces a `pending-scrub` draft (the title and goal too, when given) and the draft is `published` (S15-R3)
+ *   step-golive     stdin {number, gitDir (absolute path), incomingRef: 'evolve-step<number>'} → {ok:true, number} | exit 1 {error:'no_such_step'|'step_abandoned'}
+ *                                    CLI only (no route sets it, S15-R7): the controller's git dir and incoming ref, for the golive line
+ *   step-event      stdin {number, fn: F1..F6|note, actor: runner|owner|controller, summary, textMd: string|null} → {ok:true, number} | exit 1 {error:'no_such_step'}
+ *                                    summary: aggregates only (numbers, booleans, strings ≤ 80, number lists ≤ 500; at most 40 plain keys), else exit 2
+ *   step-request    stdin {id, state: claimed|done|refused, reason? (≤ 300)} → {ok:true, id, state, fn, params, requestedBy} | exit 1 {error:'no_such_request'|'bad_transition'}
+ *                                    pending → claimed | refused; claimed → done | refused (the answer carries requested_by, for an F1 request: the owner's id)
+ *   step-train-runs stdin {base: 40-hex, n: 1..32} → {runs: [{id, purpose, strategyVersion, engineerSeconds, solved: (0|1)[]}]} | exit 1 {error:'task_sets_differ'}
+ *                                    the first n train runs on that base that are `done`, of a full-set purpose and complete (as many results as their total),
+ *                                    oldest first; engineerSeconds is the sum of the run's per-task seconds; `solved` is one 0/1 list in ONE fixed task order
+ *                                    (by task id), the same for every run: no task id is ever returned (anti-gaming)
+ *   step-requests-text stdin {missions: M-id[] (≤ 500)} → {texts: {<M-id>: text}}   the request text of each named improve mission whose change went live,
+ *                                    redacted (secrets and e-mail shapes, trajectory/redact.ts scrubString) and cut to 20,000 characters; any other id is left out
+ *   step-notify     stdin {key, title (1..120), body (1..600)} → {ok:true, created, id}   an owner-only notification (the first approved administrator;
+ *                                    category evolution, route /evolve?tab=steps); one per `key`: audited as evolve.step.notify, which is what dedupes it
+ *   bench-start                     also takes step: {number, rulesSha256, batch: 'A'|'B'} and stamps the run in the same insert (S15-R2); a hash that is
+ *                                    not the step's highest rules version is exit 1 {error:'bad_stamp'} and writes nothing
+ *
  * Texts from the runner and the agents are stored verbatim (never interpreted), cut to fixed lengths (see CAPS). Every write takes the
  * mission row lock first (`select … for update`) and merges into the row it read; state changes use system actions only.
  * Strings are cut on a code-point boundary (never between the halves of a surrogate pair); NUL and lone surrogates are refused (exit 2),
@@ -151,15 +182,19 @@ import { emit } from '../events/hooks.ts';
 import { audit } from '../audit.ts';
 import { transition, type MissionAction, type MissionStatus } from '../missions/machine.ts';
 import { createMission } from '../missions/service.ts';
+import { scrubString } from '../trajectory/redact.ts';
 import { staffingStep } from '../missions/staffing-sim.ts';
 import { readEffectiveHalt } from '../jobs/run-halts.ts';
 import { normalizeName } from '../auth/names.ts';
 import { readSettings, writeSettings, setPause, upsertChanges, writeRunnerStatus, revertRequests, recordRevert, revertMission, type ChangeRow,
   activeStrategy, listStrategies, seedStrategy, insertCandidate, decideStrategy, activateStrategy, startBenchRun, recordBenchResult, endBenchRun, cachedBenchRun,
   benchRunsToday, strategyEvidence, benchResultRuns, benchUsage, benchTaskCounts, listPopulation, setPopulationMember, recordSelection, raiseMargin, rejudgeStrategy } from '../evolve-loop/store.ts';
+import { freezeRules, appendStepEvent, rulesSha256 } from '../evolve-loop/steps.ts';
 import { SettingsIn, PauseReason } from '../evolve-loop/schemas.ts';
 import { EVOLVE_OUTCOMES, EVOLVE_ORIGINS, EVOLVE_ATTACK_OUTCOMES, EVOLVE_PAUSE_REASON_MAX, STRATEGY_SLOT_MAX, BENCH_SPLITS, BENCH_PURPOSES, BENCH_RUN_STATES, EVOLVE_MARGIN, EVOLVE_VERDICTS, EVOLVE_OUTCOME_RULES,
   EVOLVE_OUTCOME_DEMOS, EVOLVE_REVERT_WHY, EVOLVE_CHAT_BOUNDS, EVOLVE_OUTCOME_BOUNDS, EVOLVE_REJUDGE_REASON_MAX, type EvolveRunnerStatus, type EvolveSettings, type EvolveRevertWhy, type StrategyBench } from '../../../shared/contracts/src/evolve-loop.ts';
+import { parseStepRules, parseCodePins, StepInputError, STEP_NUMBER, STEP_TEXT_LIMITS, STEP_EVENT_FNS, STEP_ACTORS, STEP_BATCHES, STEP_RULE_RANGES,
+  type StepRules, type StepEventFn, type StepActor } from '../../../shared/contracts/src/evolve-steps.ts';
 import type { EvolveInfo, EvolveState, IdeaInfo } from '../../../web/src/data/types.ts';
 
 const TENANT = 't-1';
@@ -631,7 +666,8 @@ async function config(io: CliIo) {
   // step 7 (C6): `population: true` tells the runner these commands exist (it runs the step 4 cycle unchanged against an image without it);
   // step 8: `sequential: true` tells it this image takes repeat/rejudge runs, runs/means and strategy-rejudge (with population alone it fails closed)
   // step 13: `screening: true` tells it this image takes the `screen` purpose and answers bench-task-counts (without it the runner never screens)
-  return { settings: s.updatedAt === null ? null : s, revertRequests: await revertRequests(io.pool, TENANT, 5), queuedIdeas: queued, population: true, sequential: true, screening: true };
+  // step 15: `steps: true` tells it this image has the step-* commands and the stamp of bench-start (without it the runner never touches a step)
+  return { settings: s.updatedAt === null ? null : s, revertRequests: await revertRequests(io.pool, TENANT, 5), queuedIdeas: queued, population: true, sequential: true, screening: true, steps: true };
 }
 
 /** What the GM's idea call may see (C1): run halts and the improve missions' titles and states; no mission text, no member data. */
@@ -720,7 +756,10 @@ const BenchIn = z.object({
 const DecideIn = z.object({ version, state: z.enum(['active', 'refused']), reason: line(600), bench: BenchIn.nullable() }).strict()
   .refine((b) => b.state !== 'active' || b.bench?.againstVersion !== undefined, { message: 'a promotion needs bench.againstVersion', path: ['bench', 'againstVersion'] });
 const ActivateIn = z.object({ version, by: z.string().min(1).max(80).refine(storable).optional() }).strict();
-const BenchStartIn = z.object({ id: runId, strategyVersion: version, split: z.enum(BENCH_SPLITS), benchBase, purpose: z.enum(BENCH_PURPOSES) }).strict();
+const stepNumber = z.number().int().min(STEP_NUMBER.min).max(STEP_NUMBER.max);
+// step 15 (S15-R2): the stamp of a step's run, written in the insert; the DB trigger holds the hash to the step's highest rules version
+const BenchStartIn = z.object({ id: runId, strategyVersion: version, split: z.enum(BENCH_SPLITS), benchBase, purpose: z.enum(BENCH_PURPOSES),
+  step: z.object({ number: stepNumber, rulesSha256: z.string().regex(/^[0-9a-f]{64}$/, 'a sha256'), batch: z.enum(STEP_BATCHES) }).strict().optional() }).strict();
 const BenchResultIn = z.object({
   runId, taskId: z.string().regex(/^[A-Za-z0-9][A-Za-z0-9_.-]{0,79}$/, 'a task id'), solved: z.boolean(), failedStep: cut(CAPS.short).nullable(),
   engineerSeconds: z.number().int().min(0).max(2 ** 31 - 1), filesChanged: z.number().int().min(0).max(100_000),
@@ -824,6 +863,10 @@ async function benchStart(io: CliIo) {
     if (r === 'exists') throw refuse({ error: 'run_exists' });
     if (r === 'no_strategy') throw refuse({ error: 'no_such_strategy' });
     return { ok: true, id: b.id };
+  }).catch((e) => {
+    // step 15: the stamp trigger's refusal (a hash that is not the step's highest rules version); its text names no id
+    if ((e as { code?: unknown })?.code === 'P0001' && /^evolve_bench_runs: a stamp/.test(String((e as Error).message))) throw refuse({ error: 'bad_stamp' });
+    throw e;
   });
 }
 
@@ -920,15 +963,214 @@ async function chatAlert(io: CliIo) {
   });
 }
 
+// ---- evolution step 15: the step tables (0075), the F3 calibration's runs, the F2 request texts, the owner notification
+
+/** A contract refusal as exit 2 with its fixed text and its schema path (never a key or value of the input). */
+function contract<T>(f: () => T): T {
+  try { return f(); } catch (e) {
+    if (e instanceof StepInputError) throw badInput(`${e.message} (${e.field})`);
+    throw e;
+  }
+}
+const StepCreateIn = z.object({
+  number: stepNumber, title: str().min(1).max(STEP_TEXT_LIMITS.title), goal: str().min(1).max(STEP_TEXT_LIMITS.goal), designMd: str().min(1).max(STEP_TEXT_LIMITS.designMd),
+}).strict();
+const StepFreezeIn = z.object({ number: stepNumber, rules: z.unknown(), codePins: z.unknown(), by: z.string().min(1).max(120).refine(storable, 'not a user id').optional() }).strict();
+const StepPublishIn = z.object({
+  number: stepNumber, designMd: str().min(1).max(STEP_TEXT_LIMITS.designMd), title: str().min(1).max(STEP_TEXT_LIMITS.title).optional(), goal: str().min(1).max(STEP_TEXT_LIMITS.goal).optional(),
+}).strict();
+/** the golive path: absolute, plain characters, no `.` or `..` segment (it is only ever shown as text in the controller's line, S15-R7) */
+const GOLIVE_DIR = /^\/[A-Za-z0-9_.@+-]+(\/[A-Za-z0-9_.@+-]+)*$/;
+const StepGoliveIn = z.object({ number: stepNumber, gitDir: z.string().max(200).regex(GOLIVE_DIR, 'an absolute path').refine((d) => d.split('/').every((x) => x !== '.' && x !== '..'), 'an absolute path'), incomingRef: z.string().max(40) }).strict()
+  .refine((b) => b.incomingRef === `evolve-step${b.number}`, { message: 'evolve-step<number>', path: ['incomingRef'] });
+const StepEventIn = z.object({
+  number: stepNumber, fn: z.enum(STEP_EVENT_FNS), actor: z.enum(STEP_ACTORS), summary: z.unknown(), textMd: str().max(STEP_TEXT_LIMITS.textMd).nullable(),
+}).strict();
+const StepRequestIn = z.object({ id: z.string().min(1).max(80).refine(storable, 'not a request id'), state: z.enum(['claimed', 'done', 'refused']), reason: plain(STEP_TEXT_LIMITS.reason).optional() }).strict();
+const TrainRunsIn = z.object({ base: benchBase, n: z.number().int().min(1).max(STEP_RULE_RANGES.trainRuns[1]) }).strict();
+const RequestsTextIn = z.object({ missions: z.array(z.string().regex(/^M-\d{1,9}$/)).max(CAPS.list) }).strict();
+const NotifyIn = z.object({ key: z.string().regex(/^[A-Za-z0-9_.:-]{1,80}$/, 'a key'), title: plain(120), body: plain(600) }).strict();
+
+const isoOf = (v: unknown) => new Date(v as string).toISOString();
+
+async function stepState(io: CliIo) {
+  const s = (await io.pool.query(`select number, state, title, goal, design_md, design_state, golive from evolve_steps where tenant_id = $1 and state in ('draft', 'frozen')
+      order by number desc limit 1`, [TENANT])).rows[0];
+  if (!s) return { step: null, rules: null, requests: [] };
+  const r = (await io.pool.query(`select version, rules, rules_sha256, code_pins from evolve_step_rules where tenant_id = $1 and step_number = $2 order by version desc limit 1`, [TENANT, s.number])).rows[0];
+  const q = (await io.pool.query(`select id, fn, params, requested_by, created_at from evolve_step_requests where tenant_id = $1 and step_number = $2 and state = 'pending'
+      order by created_at, id`, [TENANT, s.number])).rows;
+  return {
+    step: { number: s.number as number, state: s.state as string, title: s.title as string, goal: s.goal as string, designMd: (s.design_md ?? null) as string | null,
+      designState: s.design_state as string, golive: (s.golive ?? null) as Record<string, unknown> | null },
+    rules: r ? { version: r.version as number, rules: r.rules as StepRules, sha256: r.rules_sha256 as string, codePins: r.code_pins as Record<string, string> } : null,
+    requests: q.map((x) => ({ id: x.id as string, fn: x.fn as string, params: x.params as Record<string, unknown>, requestedBy: x.requested_by as string, at: isoOf(x.created_at) })),
+  };
+}
+
+async function stepCreate(io: CliIo) {
+  const b = await readJson(io, StepCreateIn);
+  return tx(io.pool, async (c) => {
+    // ruling R7: the runner command scrubbed the text locally first, so the draft is stored published (only the site's PUT stores pending-scrub)
+    const r = await c.query(`insert into evolve_steps (tenant_id, number, title, goal, design_md, design_state) values ($1, $2, $3, $4, $5, 'published') on conflict (tenant_id, number) do nothing`,
+      [TENANT, b.number, b.title, b.goal, b.designMd]);
+    if (r.rowCount !== 1) throw refuse({ error: 'step_exists' });
+    await audit(c, { tenantId: TENANT, actor: ACTOR, action: 'evolve.step.create', subject: `step-${b.number}`, result: 'ok', correlationId: `evolve-step-${b.number}`, detail: { number: b.number, designChars: b.designMd.length } });
+    return { ok: true, number: b.number };
+  });
+}
+
+/** A refusal of the step triggers (0075) or a version raced by another freeze, as the CLI's fixed refusal; anything else is rethrown. */
+function stepDbRefusal(e: unknown): never {
+  const err = e as { code?: string; message?: string };
+  if (err.code === 'P0001' && /^evolve_step_rules: a bench run already carries/.test(err.message ?? '')) throw refuse({ error: 'rules_final' });
+  if ((err.code === 'P0001' && /^evolve_(steps|step_rules):/.test(err.message ?? '')) || err.code === '23505') throw refuse({ error: 'conflict' });
+  throw e;
+}
+
+async function stepFreeze(io: CliIo) {
+  const b = await readJson(io, StepFreezeIn);
+  const rules = contract(() => parseStepRules(b.rules));
+  const pins = contract(() => parseCodePins(b.codePins)); // empty or malformed pins: exit 2, nothing written (a version is immutable)
+  let by: string;
+  if (b.by === undefined) by = (await firstAdmin(io.pool)).id;
+  else {
+    const u = (await io.pool.query('select id, role, status from users where tenant_id = $1 and id = $2', [TENANT, b.by])).rows[0];
+    if (!u) throw refuse({ error: 'no_such_user' });
+    if (u.role !== 'admin' || u.status !== 'approved') throw refuse({ error: 'user_not_admin' });
+    by = u.id as string;
+  }
+  try {
+    return await tx(io.pool, async (c) => {
+      // the actor of the F1 event: the owner when the freeze serves the owner's site request (`by` given), else the controller
+      const r = await freezeRules(c, TENANT, b.number, rules, by, pins, b.by === undefined ? 'controller' : 'owner');
+      if (r.kind !== 'ok') throw refuse({ error: { unknown: 'no_such_step', closed: 'step_closed', pending: 'design_pending', unchanged: 'unchanged' }[r.kind] });
+      await audit(c, { tenantId: TENANT, actor: ACTOR, action: 'evolve.step.freeze', subject: `step-${b.number}`, result: 'ok', correlationId: `evolve-step-${b.number}`,
+        detail: { number: b.number, version: r.version, rulesSha256: r.sha256, by, pins: Object.keys(pins).length } });
+      return { ok: true, version: r.version, sha256: r.sha256, previous: r.previous };
+    });
+  } catch (e) { if (e instanceof Refusal) throw e; return stepDbRefusal(e); }
+}
+
+async function stepPublish(io: CliIo) {
+  const b = await readJson(io, StepPublishIn);
+  return tx(io.pool, async (c) => {
+    const s = (await c.query(`select design_state from evolve_steps where tenant_id = $1 and number = $2 for update`, [TENANT, b.number])).rows[0];
+    if (!s) throw refuse({ error: 'no_such_step' });
+    if (s.design_state !== 'pending-scrub') throw refuse({ error: 'not_pending' });
+    await c.query(`update evolve_steps set design_md = $3, title = coalesce($4, title), goal = coalesce($5, goal), design_state = 'published', updated_at = now() where tenant_id = $1 and number = $2`,
+      [TENANT, b.number, b.designMd, b.title ?? null, b.goal ?? null]);
+    await audit(c, { tenantId: TENANT, actor: ACTOR, action: 'evolve.step.publish', subject: `step-${b.number}`, result: 'ok', correlationId: `evolve-step-${b.number}`, detail: { number: b.number, designChars: b.designMd.length } });
+    return { ok: true, number: b.number };
+  });
+}
+
+async function stepGolive(io: CliIo) {
+  const b = await readJson(io, StepGoliveIn);
+  return tx(io.pool, async (c) => {
+    const s = (await c.query(`select state from evolve_steps where tenant_id = $1 and number = $2 for update`, [TENANT, b.number])).rows[0];
+    if (!s) throw refuse({ error: 'no_such_step' });
+    if (s.state === 'abandoned') throw refuse({ error: 'step_abandoned' });
+    await c.query(`update evolve_steps set golive = $3::jsonb, updated_at = now() where tenant_id = $1 and number = $2`, [TENANT, b.number, JSON.stringify({ gitDir: b.gitDir, incomingRef: b.incomingRef })]);
+    await audit(c, { tenantId: TENANT, actor: ACTOR, action: 'evolve.step.golive', subject: `step-${b.number}`, result: 'ok', correlationId: `evolve-step-${b.number}`, detail: { number: b.number, incomingRef: b.incomingRef } });
+    return { ok: true, number: b.number };
+  });
+}
+
+async function stepEvent(io: CliIo) {
+  const b = await readJson(io, StepEventIn);
+  return tx(io.pool, async (c) => {
+    if (!(await c.query(`select 1 from evolve_steps where tenant_id = $1 and number = $2`, [TENANT, b.number])).rowCount) throw refuse({ error: 'no_such_step' });
+    try { await appendStepEvent(c, TENANT, b.number, { fn: b.fn as StepEventFn, actor: b.actor as StepActor, summary: b.summary, textMd: b.textMd }); } catch (e) {
+      if (e instanceof StepInputError) throw badInput(`${e.message} (${e.field})`); // the summary is checked before the insert: aggregates only
+      throw e;
+    }
+    return { ok: true, number: b.number };
+  });
+}
+
+/** The requests' forward moves: a pending one is claimed or refused, a claimed one is done or refused (never back, never from done or refused). */
+const REQUEST_MOVES: Record<string, string[]> = { pending: ['claimed', 'refused'], claimed: ['done', 'refused'] };
+async function stepRequest(io: CliIo) {
+  const b = await readJson(io, StepRequestIn);
+  return tx(io.pool, async (c) => {
+    const r = (await c.query(`select state, fn, params, requested_by from evolve_step_requests where tenant_id = $1 and id = $2 for update`, [TENANT, b.id])).rows[0];
+    if (!r) throw refuse({ error: 'no_such_request' });
+    if (!(REQUEST_MOVES[r.state as string] ?? []).includes(b.state)) throw refuse({ error: 'bad_transition' });
+    await c.query(`update evolve_step_requests set state = $3, reason = $4, updated_at = now() where tenant_id = $1 and id = $2`, [TENANT, b.id, b.state, b.reason ?? null]);
+    return { ok: true, id: b.id, state: b.state, fn: r.fn as string, params: r.params as Record<string, unknown>, requestedBy: r.requested_by as string };
+  });
+}
+
+/** The run kinds that cover the whole task set (FULL_SET_PURPOSES of the contracts, as in bench-cached): a repeat, rejudge or screen run covers a subset. */
+const FULL_SET = ['cycle', 'manual', 'aa', 'seed'];
+/**
+ * F3's input (S15-R5, ruling R5): the first n train runs of the base, oldest first, each `done`, of a full-set purpose and complete (as many results as the
+ * run's total). `solved` is a 0/1 list over the tasks in one fixed order (task id, byte order), the same for every run; no id is returned. engineerSeconds is
+ * the sum of the run's per-task seconds. Runs whose task sets differ cannot share one order: refused, nothing returned.
+ */
+async function stepTrainRuns(io: CliIo) {
+  const b = await readJson(io, TrainRunsIn);
+  const runs = (await io.pool.query(`select b.id, b.purpose, b.strategy_version from evolve_bench_runs b
+      where b.tenant_id = $1 and b.bench_base = $2 and b.split = 'train' and b.state = 'done' and b.purpose = any($3::text[]) and b.total > 0
+        and (select count(*) from evolve_bench_results r where r.tenant_id = b.tenant_id and r.run_id = b.id) = b.total
+      order by b.started_at, b.id limit $4`, [TENANT, b.base, FULL_SET, b.n])).rows;
+  const res = runs.length === 0 ? [] : (await io.pool.query(`select run_id, task_id, solved, engineer_seconds from evolve_bench_results where tenant_id = $1 and run_id = any($2::text[])
+      order by run_id, task_id collate "C"`, [TENANT, runs.map((r) => r.id)])).rows;
+  const byRun = new Map<string, { task: string; solved: boolean; seconds: number }[]>();
+  for (const r of res) {
+    const l = byRun.get(r.run_id as string) ?? [];
+    l.push({ task: r.task_id as string, solved: r.solved as boolean, seconds: Number(r.engineer_seconds ?? 0) });
+    byRun.set(r.run_id as string, l);
+  }
+  let order: string | null = null;
+  const out = runs.map((r) => {
+    const l = byRun.get(r.id as string) ?? [];
+    const key = l.map((x) => x.task).join('\u0000'); // compared here only; never leaves the CLI
+    if (order === null) order = key;
+    else if (key !== order) throw refuse({ error: 'task_sets_differ' });
+    return { id: r.id as string, purpose: r.purpose as string, strategyVersion: r.strategy_version as number, engineerSeconds: l.reduce((a, x) => a + x.seconds, 0), solved: l.map((x) => (x.solved ? 1 : 0)) };
+  });
+  return { runs: out };
+}
+
+/** S15-R4 (the F2 build's input): the request text of each named improve mission whose change went live, redacted; anything else is left out. */
+async function stepRequestsText(io: CliIo) {
+  const b = await readJson(io, RequestsTextIn);
+  const ids = [...new Set(b.missions)];
+  const rows = ids.length === 0 ? [] : (await io.pool.query(`select m.id, r.text from missions m join mission_revisions r on r.mission_id = m.id and r.revision = m.current_revision
+      where m.tenant_id = $1 and m.deleted_at is null and r.kind = 'improve' and m.presentation->'evolve'->>'state' = 'live' and m.id = any($2::text[]) order by m.id`, [TENANT, ids])).rows;
+  const texts: Record<string, string> = {};
+  for (const r of rows) texts[r.id as string] = clip(scrubString(String(r.text), () => {}), CAPS.missionText);
+  return { texts };
+}
+
+/** S15-R11: one owner-only notification per key (built and tested in step 15, sent only once the roadmap's last step makes steps runnable from the site). */
+async function stepNotify(io: CliIo) {
+  const b = await readJson(io, NotifyIn);
+  const owner = await firstAdmin(io.pool);
+  return tx(io.pool, async (c) => {
+    await advisoryXactLock(c, 'evolve-step-notify:' + TENANT);
+    const seen = (await c.query(`select detail->>'notification' as id from audit_events where tenant_id = $1 and action = 'evolve.step.notify' and subject = $2 limit 1`, [TENANT, b.key])).rows[0];
+    if (seen) return { ok: true, created: false, id: (seen.id ?? null) as string | null };
+    const id = await createNotification(c, { tenantId: TENANT, userId: owner.id, ownerOnly: true, severity: 'info', category: 'evolution', route: '/evolve?tab=steps', title: b.title, body: b.body });
+    await audit(c, { tenantId: TENANT, actor: ACTOR, action: 'evolve.step.notify', subject: b.key, result: 'ok', correlationId: `evolve-step-notify-${b.key}`, detail: { notification: id } });
+    return { ok: true, created: true, id };
+  });
+}
+
 const COMMANDS = 'halted | recover | next | progress <id> | finish <id> | approved <id> | file --owner <name> --text <text> | file --origin idea | '
   + 'file --origin revert --of <id> --commit <sha> (--by <user id> | --by-system evolve-outcome [--why broken|slower|console|chat|demo]) | config | signals | sync | settings-pause [--by <admin>] | settings-resume [--by <admin>] | settings-set [--by <admin>] | '
   + 'claimable | strategy-active | strategy-list | strategy-seed | strategy-candidate | strategy-decide | strategy-activate | bench-start | bench-result | bench-end | '
   + 'bench-cached | bench-count-today | strategy-evidence | outcome <id> | chat-alert | '
-  + 'bench-results | bench-usage | population-list | population-set | selection-record | bench-margin | strategy-rejudge | bench-task-counts';
+  + 'bench-results | bench-usage | population-list | population-set | selection-record | bench-margin | strategy-rejudge | bench-task-counts | '
+  + 'step-state | step-create | step-freeze | step-publish | step-golive | step-event | step-request | step-train-runs | step-requests-text | step-notify';
 /** step 4: the commands that read one JSON object on stdin */
 const STEP4_STDIN = ['strategy-seed', 'strategy-candidate', 'strategy-decide', 'strategy-activate', 'bench-start', 'bench-result', 'bench-end', 'bench-cached',
   'bench-count-today', 'strategy-evidence', 'outcome', 'chat-alert', 'bench-results', 'bench-usage', 'population-list', 'population-set', 'selection-record', 'bench-margin',
-  'strategy-rejudge', 'bench-task-counts'];
+  'strategy-rejudge', 'bench-task-counts',
+  // step 15
+  'step-create', 'step-freeze', 'step-publish', 'step-golive', 'step-event', 'step-request', 'step-train-runs', 'step-requests-text', 'step-notify'];
 /** the commands that read one JSON object on stdin */
 export const readsStdin = (argv: string[]) => ['progress', 'finish', 'sync', 'settings-pause', 'settings-set', ...STEP4_STDIN].includes(argv[0])
   || (argv[0] === 'file' && flag(argv, '--origin') === 'idea');
@@ -974,6 +1216,16 @@ export async function runCli(argv: string[], io: CliIo): Promise<CliResult> {
     else if (cmd === 'bench-margin') out = await benchMargin(io);
     else if (cmd === 'strategy-rejudge') out = await strategyRejudge(io);
     else if (cmd === 'bench-task-counts') out = await benchTaskCountsCmd(io);
+    else if (cmd === 'step-state') out = await stepState(io);
+    else if (cmd === 'step-create') out = await stepCreate(io);
+    else if (cmd === 'step-freeze') out = await stepFreeze(io);
+    else if (cmd === 'step-publish') out = await stepPublish(io);
+    else if (cmd === 'step-golive') out = await stepGolive(io);
+    else if (cmd === 'step-event') out = await stepEvent(io);
+    else if (cmd === 'step-request') out = await stepRequest(io);
+    else if (cmd === 'step-train-runs') out = await stepTrainRuns(io);
+    else if (cmd === 'step-requests-text') out = await stepRequestsText(io);
+    else if (cmd === 'step-notify') out = await stepNotify(io);
     else throw usage(`commands: ${COMMANDS}`);
     return { code: 0, out };
   } catch (e) {

@@ -207,13 +207,18 @@ export type CliStrategyRow = { version: number; engineerGuidance: string; ideaGu
   /** the aggregate scores only (StrategyBench): never per-task results */
   bench?: { trainSolved: number; trainTotal: number; holdoutSolved: number | null; holdoutTotal: number | null; engineerSeconds: number } | null };
 
+/** step 15 (S15-R2): a step's run is stamped in `bench-start` itself: the step, the hash of its highest rules version, and the batch */
+export type BenchStepStamp = { number: number; rulesSha256: string; batch: 'A' | 'B' };
+
 export interface BenchCli {
   /** `claimable`: whether `next` would claim now (reads only); `halted`: the run halt or the Settings pause (the reason) */
   claimable(): Promise<{ claimable: boolean; halted?: string }>;
   /** `strategy-list`: every version (newest first) */
   strategyList(): Promise<CliStrategyRow[]>;
   /** `bench-start`: exit 1 refusals (cap with its count, run_exists, no_such_strategy) come back as { ok: false } */
-  benchStart(b: { id: string; strategyVersion: number; split: BenchSplit; benchBase: string; purpose: BenchPurpose }): Promise<WriteResult>;
+  benchStart(b: { id: string; strategyVersion: number; split: BenchSplit; benchBase: string; purpose: BenchPurpose;
+    /** step 15 (S15-R2): sent only when given, and only to an image whose `config` reports steps: true; a wrong hash is a refusal (bad_stamp) */
+    step?: BenchStepStamp }): Promise<WriteResult>;
   benchResult(r: { runId: string; taskId: string; solved: boolean; failedStep: string | null; engineerSeconds: number; filesChanged: number }): Promise<WriteResult>;
   /** step 7: `raced-out` (S7-R11) only to an image whose `config` reports population: true (only a raced run ends so) */
   benchEnd(e: { runId: string; state: 'done' | 'stopped' | 'error' | 'raced-out'; solved: number; total: number; engineerSeconds: number }): Promise<WriteResult>;
@@ -367,6 +372,8 @@ export type BenchRunOptions = { strategy: { version: number; engineerGuidance: s
    * takes nothing else (and a task subset); the drop list is the union of both sets'. Anything else is an error before bench-start.
    */
   source?: 'reserve';
+  /** step 15 (S15-R2): stamps the run with its step, rules hash and batch (written by `bench-start` in the insert); the step functions pass it */
+  step?: BenchStepStamp;
   /**
    * step 7 (4a review M1): called once the run's start line is in runner-history (a run stopped before that never started: no
    * start line, no run row, and it never counts toward the 2 stopped runs a day of S7-R12)
@@ -457,7 +464,7 @@ async function benchRun(fx: RunnerEffects, o: BenchRunOptions): Promise<BenchOut
   // 4a review M5: a race applies to a child's train run only (purpose cycle); aa, seed and manual runs are full scores
   const race = o.split === 'train' && o.purpose === 'cycle' ? o.race : undefined;
   try {
-    const s = await fx.missions.benchStart({ id: run, strategyVersion: o.strategy.version, split: o.split, benchBase: set.benchBase, purpose: o.purpose });
+    const s = await fx.missions.benchStart({ id: run, strategyVersion: o.strategy.version, split: o.split, benchBase: set.benchBase, purpose: o.purpose, ...(o.step ? { step: o.step } : {}) });
     if (!s.ok) {
       const r = s.refusal;
       const text = r.error === 'cap' ? `cap: ${String(r.count ?? MANUAL_BENCH_PER_DAY)} manual bench runs today already (S4-R11)` : `bench-start refused: ${r.error}`;

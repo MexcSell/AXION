@@ -105,6 +105,6 @@ describe('config', () => {
   it('config reports population: true', async () => {
     expect(ok(await cli(['config'])).population).toBe(true);
     const c = ok(await cli(['config']));
-    expect(Object.keys(c).sort()).toEqual(['population', 'queuedIdeas', 'revertRequests', 'screening', 'sequential', 'settings']); // step 8 added sequential: true, step 13 screening: true
+    expect(Object.keys(c).sort()).toEqual(['population', 'queuedIdeas', 'revertRequests', 'screening', 'sequential', 'settings', 'steps']); // step 8 added sequential: true, step 13 screening: true, step 15 steps: true
   });
 });

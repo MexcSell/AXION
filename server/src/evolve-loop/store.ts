@@ -472,10 +472,20 @@ export async function listBenchRuns(db: Q, tenant: string, limit = 30): Promise<
   return runs.map((r) => runDto(r, withResults(r) ? res.get(r.id) ?? [] : null));
 }
 
-export async function startBenchRun(c: Tx, tenant: string, b: { id: string; strategyVersion: number; split: BenchSplit; benchBase: string; purpose: BenchPurpose }): Promise<'ok' | 'exists' | 'no_strategy'> {
+/**
+ * Step 15 (S15-R2): `step` stamps the run in the same insert (step number, the step's highest rules hash, batch A or B); the DB trigger of 0075
+ * refuses a hash that is not the step's highest rules version, so a wrong stamp throws P0001 and writes nothing. Without `step` the insert is
+ * exactly the step 14 one (the three columns stay null).
+ */
+export async function startBenchRun(c: Tx, tenant: string, b: { id: string; strategyVersion: number; split: BenchSplit; benchBase: string; purpose: BenchPurpose;
+  step?: { number: number; rulesSha256: string; batch: 'A' | 'B' } }): Promise<'ok' | 'exists' | 'no_strategy'> {
   if (!(await c.query('select 1 from evolve_strategies where tenant_id = $1 and version = $2', [tenant, b.strategyVersion])).rowCount) return 'no_strategy';
-  const r = await c.query(`insert into evolve_bench_runs (tenant_id, id, strategy_version, split, bench_base, state, purpose) values ($1, $2, $3, $4, $5, 'running', $6)
-    on conflict (id) do nothing`, [tenant, b.id, b.strategyVersion, b.split, b.benchBase, b.purpose]);
+  const r = b.step
+    ? await c.query(`insert into evolve_bench_runs (tenant_id, id, strategy_version, split, bench_base, state, purpose, step_number, rules_sha256, step_batch)
+        values ($1, $2, $3, $4, $5, 'running', $6, $7, $8, $9) on conflict (id) do nothing`,
+      [tenant, b.id, b.strategyVersion, b.split, b.benchBase, b.purpose, b.step.number, b.step.rulesSha256, b.step.batch])
+    : await c.query(`insert into evolve_bench_runs (tenant_id, id, strategy_version, split, bench_base, state, purpose) values ($1, $2, $3, $4, $5, 'running', $6)
+        on conflict (id) do nothing`, [tenant, b.id, b.strategyVersion, b.split, b.benchBase, b.purpose]);
   return r.rowCount === 1 ? 'ok' : 'exists';
 }
 

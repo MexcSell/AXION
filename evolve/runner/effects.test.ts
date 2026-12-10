@@ -1784,3 +1784,180 @@ test('mission CLI step 13 (S13-R2): config passes screening: true only when the 
     assert.equal('screening' in (await w.fx.missions.config()), false, x);
   }
 });
+
+// ---- step 15 (S15-R1, R2, R11): the step-* wrappers and bench-start's stamp (synthetic shas; no task id) ----
+const STEP_SHA = 'e'.repeat(64);
+const STEP_RULES = {
+  schema: 1,
+  pool: { reserveFile: 'reserve.json', reserveVersion: 4, benchBase: B8, excludeSet: { file: 'tasks.json', version: 5, splits: ['train', 'holdout'] }, poolSha256: 'd'.repeat(64), poolCount: 26 },
+  screening: { maxResults: 9, earlyStopSame: 6, countEarlierScreen: true, batchBResults: 6, capMin: 600, dailyCapMin: 240 },
+  select: { pickLow: 0.2, pickHigh: 0.85, trainSize: 16, powerBound: 0.5 },
+  calibration: { trainRuns: 16 },
+  reviews: { perDay: 3 },
+} as const;
+const STEP_PINS = { 'evolve/runner/screen.ts': '1'.repeat(40) };
+const ok1 = (o: unknown) => ({ code: 0, stdout: `${JSON.stringify(o)}\n` });
+const refused = (error: string) => ({ code: 1, stdout: `${JSON.stringify({ error })}\n` });
+
+test('mission CLI step 15: config passes steps: true only when the CLI says so', async () => {
+  const answers: Record<string, { code: number; stdout: string }> = { config: ok1({ settings: null, revertRequests: [], queuedIdeas: 0, population: true, steps: true }) };
+  const { w } = cliWorld(answers);
+  assert.equal((await w.fx.missions.config()).steps, true);
+  for (const x of [{}, { steps: false }, { steps: 'yes' }, { steps: 1 }]) {
+    answers.config = ok1({ settings: null, revertRequests: [], queuedIdeas: 0, population: true, ...x });
+    assert.equal('steps' in (await w.fx.missions.config()), false, JSON.stringify(x));
+  }
+});
+
+test('mission CLI step 15: bench-start carries the step stamp on stdin only when given; a bad_stamp refusal comes back as { ok: false }', async () => {
+  const answers: Record<string, { code: number; stdout: string }> = { 'bench-start': ok1({ ok: true, id: 'r1' }) };
+  const { w, last } = cliWorld(answers);
+  const b = { id: 'r1', strategyVersion: 3, split: 'train' as const, benchBase: B8, purpose: 'screen' as const };
+  assert.deepEqual(await w.fx.missions.benchStart(b), { ok: true });
+  assert.deepEqual(last(), { argv: ['bench-start'], body: b }, 'no step key without a stamp');
+  assert.deepEqual(await w.fx.missions.benchStart({ ...b, step: { number: 915, rulesSha256: STEP_SHA, batch: 'A' } }), { ok: true });
+  assert.deepEqual(last(), { argv: ['bench-start'], body: { ...b, step: { number: 915, rulesSha256: STEP_SHA, batch: 'A' } } });
+  answers['bench-start'] = refused('bad_stamp');
+  assert.deepEqual(await w.fx.missions.benchStart({ ...b, step: { number: 915, rulesSha256: 'f'.repeat(64), batch: 'B' } }), { ok: false, refusal: { error: 'bad_stamp' } });
+});
+
+test('mission CLI step 15: step-state is re-checked (rules, pins, requests re-parsed), and a bad shape throws without a value', async () => {
+  const state = {
+    step: { number: 915, state: 'frozen', title: 'A step', goal: 'A goal', designMd: '# D', designState: 'published', golive: { gitDir: '/srv/x/repo.git', incomingRef: 'evolve-step915' } },
+    rules: { version: 2, rules: STEP_RULES, sha256: STEP_SHA, codePins: STEP_PINS },
+    requests: [
+      { id: 'q1', fn: 'F3', params: { base: B8, n: 16 }, requestedBy: 'u-1', at: '2026-12-10T10:00:00.000Z' },
+      { id: 'q2', fn: 'F3', params: { base: 'nope', n: 99 }, requestedBy: 'u-1', at: '2026-12-10T11:00:00.000Z' },
+      { id: 'q3', fn: 'F1', params: { rules: STEP_RULES }, requestedBy: 'u-owner', at: '2026-12-10T12:00:00.000Z' },
+    ],
+  };
+  const answers: Record<string, { code: number; stdout: string }> = { 'step-state': ok1(state) };
+  const { w, last } = cliWorld(answers);
+  const r = await w.fx.missions.stepState();
+  assert.deepEqual(last(), { argv: ['step-state'], body: null });
+  assert.equal(r.step?.number, 915);
+  assert.deepEqual(r.step?.golive, { gitDir: '/srv/x/repo.git', incomingRef: 'evolve-step915' });
+  assert.deepEqual(r.rules, { version: 2, rules: STEP_RULES, sha256: STEP_SHA, codePins: STEP_PINS });
+  assert.deepEqual(r.requests.map((q) => [q.id, q.fn, q.requestedBy, q.request === null]), [['q1', 'F3', 'u-1', false], ['q2', 'F3', 'u-1', true], ['q3', 'F1', 'u-owner', false]]);
+  assert.deepEqual(r.requests[0].request, { fn: 'F3', base: B8, n: 16 }); // the allow-list parser re-checks the stored params
+  // no step: empty
+  answers['step-state'] = ok1({ step: null, rules: null, requests: [] });
+  assert.deepEqual(await w.fx.missions.stepState(), { step: null, rules: null, requests: [] });
+  // bad shapes throw
+  const bads: unknown[] = [
+    { ...state, step: { ...state.step, state: 'open' } }, { ...state, step: { ...state.step, designState: 'x' } }, { ...state, step: { ...state.step, golive: { gitDir: 1 } } },
+    { ...state, rules: { ...state.rules, sha256: 'xyz' } }, { ...state, rules: { ...state.rules, codePins: {} } }, { ...state, rules: { ...state.rules, rules: { schema: 1 } } },
+    { ...state, requests: {} }, { ...state, requests: [{ ...state.requests[0], fn: 'F9' }] }, { ...state, requests: [{ ...state.requests[0], requestedBy: 5 }] },
+    { step: null, rules: state.rules, requests: [] }, { step: null, rules: null, requests: [state.requests[0]] },
+  ];
+  for (const b of bads) {
+    answers['step-state'] = ok1(b);
+    await assert.rejects(w.fx.missions.stepState(), /step-state/, JSON.stringify(b).slice(0, 60));
+  }
+  answers['step-state'] = { code: 2, stdout: '{"error":"usage"}\n' };
+  await assert.rejects(w.fx.missions.stepState(), /step-state/);
+});
+
+test('mission CLI step 15: step-create, -publish, -golive and -event send their bodies on stdin and map refusals; the event summary is checked before it is sent', async () => {
+  const answers: Record<string, { code: number; stdout: string }> = {};
+  const { w, last } = cliWorld(answers);
+  answers['step-create'] = ok1({ ok: true, number: 915 });
+  assert.deepEqual(await w.fx.missions.stepCreate({ number: 915, title: 'T', goal: 'G', designMd: '# D' }), { ok: true });
+  assert.deepEqual(last(), { argv: ['step-create'], body: { number: 915, title: 'T', goal: 'G', designMd: '# D' } });
+  answers['step-create'] = refused('step_exists');
+  assert.deepEqual(await w.fx.missions.stepCreate({ number: 915, title: 'T', goal: 'G', designMd: '# D' }), { ok: false, refusal: { error: 'step_exists' } });
+
+  answers['step-publish'] = ok1({ ok: true, number: 915 });
+  await w.fx.missions.stepPublish({ number: 915, designMd: '# Scrubbed' });
+  assert.deepEqual(last(), { argv: ['step-publish'], body: { number: 915, designMd: '# Scrubbed' } });
+  await w.fx.missions.stepPublish({ number: 915, designMd: '# S', title: 'T2', goal: 'G2' });
+  assert.deepEqual(last().body, { number: 915, designMd: '# S', title: 'T2', goal: 'G2' });
+  answers['step-publish'] = refused('not_pending');
+  assert.deepEqual(await w.fx.missions.stepPublish({ number: 915, designMd: '# S' }), { ok: false, refusal: { error: 'not_pending' } });
+
+  answers['step-golive'] = ok1({ ok: true, number: 915 });
+  await w.fx.missions.stepGolive({ number: 915, gitDir: '/srv/x/repo.git', incomingRef: 'evolve-step915' });
+  assert.deepEqual(last(), { argv: ['step-golive'], body: { number: 915, gitDir: '/srv/x/repo.git', incomingRef: 'evolve-step915' } });
+
+  answers['step-event'] = ok1({ ok: true, number: 915 });
+  const ev = { number: 915, fn: 'F3' as const, actor: 'runner' as const, summary: { runs: 16, power: 0.62, ok: true, rates: [0.5, 0.75], note: 'short' }, textMd: null };
+  assert.deepEqual(await w.fx.missions.stepEvent(ev), { ok: true });
+  assert.deepEqual(last(), { argv: ['step-event'], body: ev });
+  for (const summary of [{ nested: { a: 1 } }, { long: 'x'.repeat(81) }, { bad: null }, { list: [1, 'a'] }, { 'bad key': 1 }]) {
+    answers['step-event'] = ok1({ ok: true });
+    await assert.rejects(w.fx.missions.stepEvent({ ...ev, summary: summary as never }), /summary is not valid/);
+  }
+  answers['step-event'] = refused('no_such_step');
+  assert.deepEqual(await w.fx.missions.stepEvent(ev), { ok: false, refusal: { error: 'no_such_step' } });
+  answers['step-event'] = { code: 2, stdout: '{"error":"bad_input"}\n' };
+  await assert.rejects(w.fx.missions.stepEvent(ev), /step-event/);
+});
+
+test('mission CLI step 15: step-freeze sends rules and pins (by only when given) and checks the answer; step-request carries requestedBy', async () => {
+  const answers: Record<string, { code: number; stdout: string }> = { 'step-freeze': ok1({ ok: true, version: 1, sha256: STEP_SHA, previous: null }) };
+  const { w, last } = cliWorld(answers);
+  assert.deepEqual(await w.fx.missions.stepFreeze({ number: 915, rules: STEP_RULES as never, codePins: STEP_PINS }), { ok: true, version: 1, sha256: STEP_SHA, previous: null });
+  assert.deepEqual(last(), { argv: ['step-freeze'], body: { number: 915, rules: STEP_RULES, codePins: STEP_PINS } });
+  answers['step-freeze'] = ok1({ ok: true, version: 2, sha256: STEP_SHA, previous: 'a'.repeat(64) });
+  assert.equal((await w.fx.missions.stepFreeze({ number: 915, rules: STEP_RULES as never, codePins: STEP_PINS, by: 'u-owner' }) as { previous: string }).previous, 'a'.repeat(64));
+  assert.deepEqual(last().body, { number: 915, rules: STEP_RULES, codePins: STEP_PINS, by: 'u-owner' });
+  answers['step-freeze'] = refused('design_pending');
+  assert.deepEqual(await w.fx.missions.stepFreeze({ number: 915, rules: STEP_RULES as never, codePins: STEP_PINS }), { ok: false, refusal: { error: 'design_pending' } });
+  for (const bad of [{ ok: true, version: 0.5, sha256: STEP_SHA, previous: null }, { ok: true, version: 1, sha256: 'x', previous: null }, { ok: true, version: 1, sha256: STEP_SHA }]) {
+    answers['step-freeze'] = ok1(bad);
+    await assert.rejects(w.fx.missions.stepFreeze({ number: 915, rules: STEP_RULES as never, codePins: STEP_PINS }), /step-freeze/);
+  }
+  answers['step-freeze'] = { code: 2, stdout: '{"error":"bad_input"}\n' };
+  await assert.rejects(w.fx.missions.stepFreeze({ number: 915, rules: STEP_RULES as never, codePins: STEP_PINS }), /step-freeze/);
+
+  answers['step-request'] = ok1({ ok: true, id: 'q3', state: 'claimed', fn: 'F1', params: { rules: STEP_RULES }, requestedBy: 'u-owner' });
+  const r = await w.fx.missions.stepRequest({ id: 'q3', state: 'claimed' });
+  assert.deepEqual(last(), { argv: ['step-request'], body: { id: 'q3', state: 'claimed' } });
+  assert.deepEqual(r, { ok: true, id: 'q3', state: 'claimed', fn: 'F1', params: { rules: STEP_RULES }, requestedBy: 'u-owner' });
+  answers['step-request'] = ok1({ ok: true, id: 'q3', state: 'refused', fn: 'F1', params: {}, requestedBy: 'u-owner' });
+  await w.fx.missions.stepRequest({ id: 'q3', state: 'refused', reason: 'out of range' });
+  assert.deepEqual(last().body, { id: 'q3', state: 'refused', reason: 'out of range' });
+  answers['step-request'] = refused('bad_transition');
+  assert.deepEqual(await w.fx.missions.stepRequest({ id: 'q3', state: 'done' }), { ok: false, refusal: { error: 'bad_transition' } });
+  answers['step-request'] = ok1({ ok: true, id: 'q3', state: 'done', fn: 'F9', params: {}, requestedBy: 'u' });
+  await assert.rejects(w.fx.missions.stepRequest({ id: 'q3', state: 'done' }), /step-request/);
+});
+
+test('mission CLI step 15: step-train-runs sends {base, n}; every run is checked and every solved list has the first one\'s length', async () => {
+  const run = (id: string, solved: unknown[], o: Record<string, unknown> = {}) => ({ id, purpose: 'cycle', strategyVersion: 1, engineerSeconds: 120, solved, ...o });
+  const answers: Record<string, { code: number; stdout: string }> = { 'step-train-runs': ok1({ runs: [run('r1', [1, 0, 1]), run('r2', [0, 0, 1], { engineerSeconds: 0 })] }) };
+  const { w, last } = cliWorld(answers);
+  assert.deepEqual(await w.fx.missions.stepTrainRuns({ base: B8, n: 16 }), [run('r1', [1, 0, 1]), run('r2', [0, 0, 1], { engineerSeconds: 0 })]);
+  assert.deepEqual(last(), { argv: ['step-train-runs'], body: { base: B8, n: 16 } });
+  answers['step-train-runs'] = ok1({ runs: [] });
+  assert.deepEqual(await w.fx.missions.stepTrainRuns({ base: B8, n: 16 }), []);
+  for (const bad of [
+    { runs: [run('r1', [1, 0]), run('r2', [1])] }, { runs: [run('r1', [2])] }, { runs: [run('r1', [true])] }, { runs: [run('r1', 'x')] },
+    { runs: [run('r1', [1], { engineerSeconds: -1 })] }, { runs: [run('r1', [1], { engineerSeconds: 1.5 })] }, { runs: [run('r1', [1], { strategyVersion: 'v1' })] }, { runs: {} }, {},
+  ]) {
+    answers['step-train-runs'] = ok1(bad);
+    await assert.rejects(w.fx.missions.stepTrainRuns({ base: B8, n: 16 }), /step-train-runs/, JSON.stringify(bad));
+  }
+  answers['step-train-runs'] = refused('task_sets_differ');
+  await assert.rejects(w.fx.missions.stepTrainRuns({ base: B8, n: 16 }), /step-train-runs/);
+});
+
+test('mission CLI step 15: step-requests-text sends the mission ids and returns only the named missions\' texts; step-notify sends {key, title, body} and reads created and id', async () => {
+  const answers: Record<string, { code: number; stdout: string }> = { 'step-requests-text': ok1({ texts: { 'M-1': 'Make the list denser.', 'M-3': 'Another request.' } }) };
+  const { w, last } = cliWorld(answers);
+  assert.deepEqual(await w.fx.missions.stepRequestsText({ missions: ['M-1', 'M-2', 'M-3'] }), { 'M-1': 'Make the list denser.', 'M-3': 'Another request.' });
+  assert.deepEqual(last(), { argv: ['step-requests-text'], body: { missions: ['M-1', 'M-2', 'M-3'] } });
+  for (const bad of [{ texts: { 'M-9': 'not asked' } }, { texts: { 'M-1': 5 } }, { texts: { 'not an id': 'x' } }, { texts: [] }, {}]) {
+    answers['step-requests-text'] = ok1(bad);
+    await assert.rejects(w.fx.missions.stepRequestsText({ missions: ['M-1'] }), /step-requests-text/, JSON.stringify(bad));
+  }
+  answers['step-notify'] = ok1({ ok: true, created: true, id: 'n-7' });
+  assert.deepEqual(await w.fx.missions.stepNotify({ key: 'step15-ready', title: 'Steps are ready', body: 'Open the Steps tab.' }), { created: true, id: 'n-7' });
+  assert.deepEqual(last(), { argv: ['step-notify'], body: { key: 'step15-ready', title: 'Steps are ready', body: 'Open the Steps tab.' } });
+  answers['step-notify'] = ok1({ ok: true, created: false, id: null });
+  assert.deepEqual(await w.fx.missions.stepNotify({ key: 'step15-ready', title: 'T', body: 'B' }), { created: false, id: null });
+  answers['step-notify'] = ok1({ ok: true, id: 'n-7' });
+  await assert.rejects(w.fx.missions.stepNotify({ key: 'k', title: 'T', body: 'B' }), /step-notify/);
+  answers['step-notify'] = { code: 2, stdout: '{"error":"bad_input"}\n' };
+  await assert.rejects(w.fx.missions.stepNotify({ key: 'k', title: 'T', body: 'B' }), /step-notify/);
+});

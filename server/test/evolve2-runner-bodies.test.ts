@@ -89,7 +89,7 @@ function realMissions(bodies: { cmd: string; body: unknown; code: number; out: u
       const r = await call(['config']);
       if (r.code !== 0) throw new Error(`evolve-missions config: exit ${r.code} ${JSON.stringify(r.out)}`);
       // the CLI's output has exactly the host CliConfig's keys (step 7: population, the C6 capability flag; step 8: sequential; step 13: screening)
-      expect(Object.keys(r.out).sort()).toEqual(['population', 'queuedIdeas', 'revertRequests', 'screening', 'sequential', 'settings']);
+      expect(Object.keys(r.out).sort()).toEqual(['population', 'queuedIdeas', 'revertRequests', 'screening', 'sequential', 'settings', 'steps']);
       return r.out as unknown as CliConfig;
     },
     async sync(p) {
@@ -205,6 +205,9 @@ function realMissions(bodies: { cmd: string; body: unknown; code: number; out: u
     selectionRecord: (x) => write(['selection-record'], x),
     // step 13 (S13-R2): not exercised here (the screening step is not run by these stubs)
     async benchTaskCounts() { return { tasks: [], seconds: 0 }; },
+    // step 15: not exercised here (the step commands have their own test: evolve15-step-cli.test.ts)
+    ...Object.fromEntries(['stepState', 'stepCreate', 'stepFreeze', 'stepPublish', 'stepGolive', 'stepEvent', 'stepRequest', 'stepTrainRuns', 'stepRequestsText', 'stepNotify']
+      .map((k) => [k, async () => { throw new Error(`${k} is not used by these tests`); }])) as unknown as Pick<MissionCli, 'stepState' | 'stepCreate' | 'stepFreeze' | 'stepPublish' | 'stepGolive' | 'stepEvent' | 'stepRequest' | 'stepTrainRuns' | 'stepRequestsText' | 'stepNotify'>,
     async benchMargin(q) {
       const r = await call(['bench-margin'], q);
       if (r.code !== 0 || typeof r.out.flips !== 'number') throw new Error(`evolve-missions bench-margin: exit ${r.code} ${JSON.stringify(r.out)}`);

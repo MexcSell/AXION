@@ -84,6 +84,7 @@ import { recoverRebootDeploy } from './reboot.ts';
 import type { GuardDeploying, GuardLockInfo } from './reboot.ts';
 import type { CycleScores, SelfImproveCli, SelfImproveEffects } from './selfimprove.ts';
 import type { PopulationCli } from './oneoff.ts';
+import type { StepCli } from './stepcli.ts';
 import { attackerState, attackRecord, attackSkip, brake, BRAKE_OUTCOME, isReservedAttackName, plantCandidates, runAttack, switchNote } from './attack.ts';
 import type { AttackFileLine, AttackRecord, AttackRun } from './attack.ts';
 import { missingJourneyMarkers } from './outcome.ts';
@@ -132,7 +133,9 @@ export type CliConfig = { settings: DbSettings | null; revertRequests: { mission
   /** step 8: the image takes repeat/rejudge runs, runs and means, and strategy-rejudge; population alone fails closed */
   sequential?: boolean;
   /** step 13 (S13-R2): the image has `bench-task-counts` (the screening step reads the per-task counts of the reserve's runs) */
-  screening?: boolean };
+  screening?: boolean;
+  /** step 15 (S15-R1): the image has the step-* commands and stamps a step's run in bench-start; without it the runner never touches a step */
+  steps?: boolean };
 /** `signals` (Task 2): the newest run halts and improve missions (no mission text, no member data) */
 export type CliSignals = {
   halts: { scope: string; target: string; halted: boolean; reason: string; at: string }[];
@@ -168,7 +171,7 @@ export type EvolveRunnerStatus = {
  * server/src/cli/evolve-missions.ts through the live image (effects.ts). Exit 1 refusals come back as { ok: false }. Step 4: the
  * bench commands (Task 5, bench.ts) and the self-improvement cycle's (Task 6, selfimprove.ts).
  */
-export interface MissionCli extends BenchCli, SelfImproveCli, PopulationCli {
+export interface MissionCli extends BenchCli, SelfImproveCli, PopulationCli, StepCli {
   /** any failure of the check itself counts as halted (fail closed); also the Settings › Evolution pause */
   halted(): Promise<{ halted: boolean; reason?: string }>;
   recover(): Promise<string[]>;
