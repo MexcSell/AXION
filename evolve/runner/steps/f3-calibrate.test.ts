@@ -61,22 +61,22 @@ test('reproduction: the 16 earlier runs give the committed calibration, chooseBa
 });
 
 // ---- run ----
-function setup(over: { runs?: TrainRun[]; pins?: Record<string, string>; rules?: boolean; step?: boolean } = {}) {
+function setup(over: { runs?: TrainRun[]; pins?: Record<string, string>; rules?: boolean; step?: boolean; stepState?: string; eventOk?: boolean; trainRuns?: number } = {}) {
   const dir = mkdtempSync(join(tmpdir(), 'f3-test-'));
   const root = join(dir, 'tree');
   PINNED.forEach((p, i) => { mkdirSync(dirname(join(root, p)), { recursive: true }); writeFileSync(join(root, p), `// synthetic ${i}\n`); });
   const stepsDir = join(dir, 'steps');
   const calls: { cmd: string; arg?: unknown }[] = [];
   const state = {
-    step: over.step === false ? null : { number: 915, state: 'frozen', title: 't', goal: 'g', designMd: null, designState: 'published', golive: null },
-    rules: over.rules === false ? null : { version: 1, rules: {}, sha256: 'f'.repeat(64), codePins: over.pins ?? codePins(root) },
+    step: over.step === false ? null : { number: 915, state: over.stepState ?? 'frozen', title: 't', goal: 'g', designMd: null, designState: 'published', golive: null },
+    rules: over.rules === false ? null : { version: 1, rules: { calibration: { trainRuns: over.trainRuns ?? 16 } }, sha256: 'f'.repeat(64), codePins: over.pins ?? codePins(root) },
     requests: [],
   };
   const fx = {
     missions: {
       async stepState() { calls.push({ cmd: 'stepState' }); return state; },
       async stepTrainRuns(q: unknown) { calls.push({ cmd: 'stepTrainRuns', arg: q }); return over.runs ?? fixture(); },
-      async stepEvent(b: unknown) { calls.push({ cmd: 'stepEvent', arg: b }); return { ok: true as const }; },
+      async stepEvent(b: unknown) { calls.push({ cmd: 'stepEvent', arg: b }); return { ok: over.eventOk !== false as boolean } as { ok: boolean }; },
     },
   } as unknown as RunnerEffects;
   const out: string[] = [], err: string[] = [];
@@ -98,7 +98,10 @@ test('run refuses --n 7, --n 33, a non-hex base, repeated and unknown flags (exi
 });
 
 test('run: a pin that differs refuses with one event, no file and no train-runs call; so do no step, no rules and too few runs', async () => {
-  let t = setup({ pins: { ...codePins(setup().root), [PINNED[0]!]: '0'.repeat(40) } });
+  const s0 = setup();
+  const pins = { ...codePins(s0.root), [PINNED[0]!]: '0'.repeat(40) };
+  s0.done();
+  let t = setup({ pins });
   try {
     assert.equal(await t.go(['--base', B14, '--n', '16']), 1);
     assert.deepEqual(t.calls.map((c) => c.cmd), ['stepState', 'stepEvent']);
@@ -109,6 +112,13 @@ test('run: a pin that differs refuses with one event, no file and no train-runs 
   try {
     assert.equal(await t.go(['--base', B14, '--n', '16']), 1);
     assert.equal(t.events().length, 1);
+    assert.ok(!t.calls.some((c) => c.cmd === 'stepTrainRuns'));
+  } finally { t.done(); }
+  t = setup({ stepState: 'draft' });
+  try {
+    assert.equal(await t.go(['--base', B14, '--n', '16']), 1);
+    assert.equal(t.events().length, 1);
+    assert.deepEqual(t.events()[0]!.summary, { refused: true, reason: 'the step is not frozen' });
     assert.ok(!t.calls.some((c) => c.cmd === 'stepTrainRuns'));
   } finally { t.done(); }
   t = setup({ step: false });
@@ -140,7 +150,11 @@ test('run on the 16 earlier runs: the file is the committed one (mode 0600), one
     assert.deepEqual([e.number, e.fn, e.actor], [915, 'F3', 'runner']);
     const s = e.summary;
     assert.deepEqual([s.runs, s.chooserIndex, s.installedIndex, s.failed], [16, 0, 0, 4]);
-    assert.deepEqual(s.rates, committed().rates);
+    assert.ok(!('rates' in s), 'no per-task rate in the event');
+    const rs = committed().rates;
+    assert.deepEqual([s.always, s.never, s.mid, s.other], [rs.filter((x) => x === 1).length, rs.filter((x) => x === 0).length, rs.filter((x) => x >= 0.2 && x <= 0.85).length, rs.filter((x) => x !== 0 && x !== 1 && !(x >= 0.2 && x <= 0.85)).length]);
+    assert.equal((s.always as number) + (s.never as number) + (s.mid as number) + (s.other as number), 16);
+    assert.equal(s.binding, true);
     near(s.minutesPerTask as number, committed().minutesPerTask);
     assert.equal(typeof s.constant, 'number');
     for (const k of ['disagreementSame', 'disagreementCross', 'disagreementLuck', 'varianceObserved', 'varianceLuck']) assert.equal(typeof s[k], 'number', k);
@@ -149,13 +163,29 @@ test('run on the 16 earlier runs: the file is the committed one (mode 0600), one
       assert.equal(v.length, 5, `${set} ${shape}`);
       assert.ok(v.slice(0, 4).every((x) => x >= 0 && x <= 1));
     }
-    // the chooser's set (a): its "the same" pass share is within the 15% bound in both shapes
-    assert.ok((s.setA_aa as number[])[1]! <= 0.15 && (s.setA_rejudged as number[])[1]! <= 0.15);
+    // set (a)'s figures are step 14's (calibrate.test.ts pins the same ones): -0.15, the same, +0.30 at one decimal, and the same's train minutes
+    const one = (v: number[]): number[] => [v[0]! * 100, v[1]! * 100, v[3]! * 100, v[4]!].map((x) => Number(x.toFixed(1)));
+    assert.deepEqual(one(s.setA_aa as number[]), [0.2, 2.9, 28.4, 23.3]);
+    assert.deepEqual(one(s.setA_rejudged as number[]), [0.1, 1.9, 26.6, 22.8]);
     const text = e.textMd!;
-    assert.equal(text.split('\n').filter((l) => l.startsWith('- ')).length, 4);
-    assert.equal(text.split('\n').filter((l) => l.includes('"+0.30 per task" passes')).length, 2);
-    assert.equal(text.split('\n').filter((l) => l.includes('"+0.15 per task" passes')).length, 2);
+    const lines = text.split('\n').filter((l) => l.startsWith('- ')).map((l) => l.slice(2));
+    assert.deepEqual(lines, chooseBars(committed()).failed);
     assert.match(out0(t.out), /chooser picks set \(a\), 4 bounds not met/);
   } finally { t.done(); }
 });
 const out0 = (o: string[]): string => o.join('\n');
+
+test('run: --n other than the rules\' trainRuns is not binding; a refused event leaves no candidate file behind', async () => {
+  let t = setup({ trainRuns: 12 });
+  try {
+    assert.equal(await t.go(['--base', B14, '--n', '16']), 0, t.err.join('\n'));
+    assert.equal(t.events()[0]!.summary.binding, false);
+  } finally { t.done(); }
+  t = setup({ eventOk: false });
+  try {
+    assert.equal(await t.go(['--base', B14, '--n', '16']), 1);
+    assert.equal(t.events().length, 1);
+    assert.ok(!existsSync(join(t.stepsDir, '915', 'calibration.json')));
+    assert.ok(t.err.some((l) => l.includes('the event was refused')));
+  } finally { t.done(); }
+});

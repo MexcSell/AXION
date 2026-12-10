@@ -5,7 +5,7 @@
 // of step 14's (S14-R6): a rate is the share of runs that solved a task, sorted ascending (no id leaves this module); minutes per task is the sum of
 // the engineer seconds / 60 / (runs x tasks). Anti-gaming: nothing here names a task id or a per-task result; only sorted rates and aggregates.
 
-import { chmod, mkdir, writeFile } from 'node:fs/promises';
+import { chmod, mkdir, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { RunnerEffects } from '../loop.ts';
@@ -111,7 +111,7 @@ export async function run(fx: RunnerEffects, args: string[], out: (s: string) =>
     err(`axion-evolve step run F3: refused: ${reason}${stored ? '' : ' (the event was not stored)'}`);
     return 1;
   };
-  if (!s.rules) return refuse('the step has no frozen rules');
+  if (s.step.state !== 'frozen' || !s.rules) return refuse('the step is not frozen');
   // the binding function runs only against the code that was frozen (S15-R2)
   const bad = checkPins(s.rules.codePins, root);
   if (bad.length > 0) return refuse('the code pins differ from the frozen ones', { pinsDiffer: bad.length });
@@ -139,7 +139,10 @@ export async function run(fx: RunnerEffects, args: string[], out: (s: string) =>
     disagreementSame: r.disagreement.same, disagreementSamePairs: r.disagreement.samePairs,
     disagreementCross: r.disagreement.cross, disagreementCrossPairs: r.disagreement.crossPairs, disagreementLuck: r.disagreement.luck,
     varianceObserved: r.variance.observed, varianceLuck: r.variance.luck,
-    rates: r.cal.rates,
+    always: r.cal.rates.filter((x) => x === 1).length, never: r.cal.rates.filter((x) => x === 0).length,
+    mid: r.cal.rates.filter((x) => x >= 0.2 && x <= 0.85).length,
+    other: r.cal.rates.filter((x) => x !== 0 && x !== 1 && !(x >= 0.2 && x <= 0.85)).length,
+    binding: a.n === s.rules.rules.calibration.trainRuns,
     chooserIndex: chosen.index, installedIndex: installed, failed: chosen.failed.length,
   };
   const lines: string[] = [
@@ -162,7 +165,10 @@ export async function run(fx: RunnerEffects, args: string[], out: (s: string) =>
   });
   lines.push('', `Chosen: set (${'abcde'[chosen.index]}); installed: set (${'abcde'[installed]}).`);
   lines.push(chosen.failed.length === 0 ? 'Every bound is met.' : `Bounds not met (${chosen.failed.length}):`, ...chosen.failed.map((f) => `- ${f}`));
-  if (!(await event(summary, lines.join('\n')))) { err('axion-evolve step run F3: the event was refused'); return 1; }
+  // no candidate file stays behind without its event (a refused or failed event removes it)
+  let stored = false;
+  try { stored = await event(summary, lines.join('\n')); } finally { if (!stored) await rm(file, { force: true }); }
+  if (!stored) { err('axion-evolve step run F3: the event was refused'); return 1; }
   out(`axion-evolve step run F3: step ${number}: ${a.n} runs, ${r.constant} constant tasks, chooser picks set (${'abcde'[chosen.index]}), ${chosen.failed.length} bounds not met; wrote calibration.json (mode 0600)`);
   return 0;
 }
