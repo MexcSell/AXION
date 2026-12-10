@@ -36,8 +36,11 @@ type Served = 'F3' | 'F4' | 'F5' | 'F6';
 export const F5_REFRESH_MS = 10 * 60_000;
 /** ruling R9: a request claimed longer ago than this was left behind by a restart */
 export const STALE_CLAIM_MS = 60 * 60_000;
-/** a tick that found nothing to do is known `none` this long (no CLI call; the tick's early returns wait for it), never while F5 is due */
-export const STEP_TICK_QUIET_MS = 2 * 60_000;
+/**
+ * a tick that found nothing to do is known `none` this long (no CLI call; the tick's early returns wait for it), never while F5 is due. A fully idle
+ * runner then passes populationTick's early returns once per window (its bench-stop, one-off and step reads), so a request waits at most this long
+ */
+export const STEP_TICK_QUIET_MS = 5 * 60_000;
 
 /** the fixed reasons a request is refused with (each at most 300 characters, the column's cap; none quotes a value) */
 export const TICK_REASONS = {

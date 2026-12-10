@@ -3833,6 +3833,12 @@ test('step 15: the day\'s cycles used, the re-judge and screening known none: th
   f.advance(30_000);
   assert.equal(await stepTickOf(f), null);
   assert.deepEqual([f.calls.length, w.calls.length], [n, k], 'no CLI read within the quiet window');
+  // the window over with nothing to do: the tick passes the early returns once (the bench-stop, one-off and step reads) and ends idle
+  f.advance(STEP_TICK_QUIET_MS);
+  const k2 = w.calls.length;
+  assert.equal(await stepTickOf(f), null);
+  assert.equal(w.calls.slice(k2).filter((c) => c === 'stepState').length >= 1, true);
+  assert.equal(stepTickKnown(f.fx), 'none');
   // a request arrives; once the window is over the tick does not return early and serves it (the re-judge and screening still known none)
   w.add({ id: 'q2', fn: 'F2', params: {} });
   f.advance(STEP_TICK_QUIET_MS);

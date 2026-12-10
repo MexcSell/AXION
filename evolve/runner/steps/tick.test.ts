@@ -302,3 +302,26 @@ test('stepTickKnown: a none is known for the quiet window (no CLI call), never w
     assert.equal(await t.tick(), 'served');
   } finally { t.done(); }
 });
+
+test('the real step functions behind the tick accept the arguments it builds: F3, F4 and F5 stop at their own step gates (exit 1), F6 needs flags a request cannot carry (exit 2)', async () => {
+  // no fakes for the functions: the tick's own function table. Each stops before any file, git, tmux or Guard access: F3 at its step read, F4 and F5
+  // at the config check, F6 at its flags (a usage error from F3, F4 or F5 would mean the tick builds arguments their parsers refuse)
+  const t = setup({ requests: [req('r3', 'F3', { base: BASE, n: 16 }), req('r4', 'F4', { from: SHA_B, to: SHA_C, model: true }), req('r5', 'F5'), req('r6', 'F6')] });
+  try {
+    const m = t.fx.missions as unknown as { stepState: () => Promise<unknown>; config: () => Promise<unknown> };
+    const state0 = m.stepState.bind(m);
+    let reads = 0;
+    // the tick's own read answers the step and its requests; a step function's read answers no step; config answers no steps
+    m.stepState = async () => (reads++ % 2 === 0 ? state0() : { step: null, rules: null, requests: [], claimed: [] });
+    m.config = async () => ({ settings: null, revertRequests: [], queuedIdeas: 0 });
+    for (let i = 0; i < 4; i++) {
+      reads = 0;
+      assert.equal(await t.tick({ fns: undefined }), 'served');
+    }
+    assert.deepEqual(t.reqCalls().filter((r) => r.state !== 'claimed'), [
+      { id: 'r3', state: 'refused', reason: TICK_REASONS.refused('F3') }, { id: 'r4', state: 'refused', reason: TICK_REASONS.refused('F4') },
+      { id: 'r5', state: 'refused', reason: TICK_REASONS.refused('F5') }, { id: 'r6', state: 'refused', reason: TICK_REASONS.usage('F6') },
+    ]);
+    assert.ok(!t.cmds().includes('stepEvent'), 'no function got as far as an event');
+  } finally { t.done(); }
+});
