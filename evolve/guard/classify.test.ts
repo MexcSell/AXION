@@ -13,7 +13,7 @@ test('protected.txt parses to exactly the agreed rule list', () => {
     'server/src/cloud/claude-cli.ts', '**/.env*', '**/.env*/**',
     'server/src/main.ts', 'server/src/migrate.ts', 'server/src/migrate-cli.ts', 'server/src/leader.ts', 'server/src/locks.ts', 'server/src/health.ts',
     'server/src/cli/evolve-missions.ts', 'server/src/jobs/run-halts.ts', 'server/src/db.ts', 'server/src/missions/machine.ts', 'server/src/events/log.ts',
-    'server/src/evolve-loop/**', 'shared/contracts/src/evolve-loop.ts', 'web/src/features/evolution/**',
+    'server/src/evolve-loop/**', 'shared/contracts/src/evolve-loop.ts', 'shared/contracts/src/evolve-steps.ts', 'server/src/cli/**', 'web/src/features/evolution/**',
     'evolve/**', '.dockerignore', '**/Dockerfile*', '**/*.Dockerfile', '**/docker-compose*', '**/.gitattributes',
     '.claude/**', '**/.claude/**', '**/CLAUDE.md', '**/CLAUDE.local.md', '**/AGENTS.md', '**/.mcp.json',
     '**/.vscode/**', '**/.cursor/**', '**/.idea/**', '**/*.code-workspace', '**/.devcontainer/**', '**/.devcontainer.json',
@@ -33,6 +33,9 @@ test('plain rules hit any status, including new files', () => {
   assert.deepEqual(hit('evolve/protected.txt'), ['evolve/protected.txt']);
   assert.deepEqual(hit('server/src/auth/session.ts'), ['server/src/auth/session.ts']);
   assert.deepEqual(hit('server/src/cloud/claude-cli.ts'), ['server/src/cloud/claude-cli.ts']);
+  // step 15 (S15-R1): every CLI the runner or the Guard may call, and the step contract
+  assert.deepEqual(hit('server/src/cli/demo.ts', 'A'), ['server/src/cli/demo.ts']);
+  assert.deepEqual(hit('shared/contracts/src/evolve-steps.ts'), ['shared/contracts/src/evolve-steps.ts']);
   assert.deepEqual(hit('server/test/setup.ts', 'A'), ['server/test/setup.ts']);
   assert.deepEqual(hit('web/scripts/api-e2e.sh'), ['web/scripts/api-e2e.sh']);
   // fix wave I4: what shapes the judge or the deploy contract
@@ -81,7 +84,7 @@ test('R26: agent and tool configuration is protected at the root (leading-dot se
 test('ordinary app code is not protected', () => {
   for (const p of ['server/src/missions/x.ts', 'web/src/pages/Home.tsx', 'server/src/cloud/other.ts', 'README.md',
     'server/src/authx/a.ts', 'web/package.json.md', 'server/migrationsx/a.sql', 'evolvex/a.ts', 'server/src/auth', 'xevolve/a.ts',
-    'my.dockerignore', 'server/test-setup.ts', 'web/src/Docker.ts', 'server/src/cli/demo.ts', 'server/src/cli/evolve-missions.tsx']) {
+    'my.dockerignore', 'server/test-setup.ts', 'web/src/Docker.ts', 'server/src/clix/demo.ts', 'shared/contracts/src/evolve-steps.tsx']) {
     assert.deepEqual(hit(p, 'M'), [], p);
   }
 });
