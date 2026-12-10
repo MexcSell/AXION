@@ -14,8 +14,9 @@ export type JobStatus = 'found' | 'drafting' | 'bid' | 'won' | 'lost' | 'skipped
 export interface Job {
   id: string; siteId: string; title: string; company: string; remote: string; rate: string; skills: string[];
   match: number; status: JobStatus; foundAt: number; bidAt?: number; decidedAt?: number; url: string; summary: string;
-  /** what the agent changed in the profile for this job */
-  tailored?: { headline: string; emphasis: string[]; letter: string };
+  /** what the agent changed in the profile for this job; `from` is the profile headline it was tailored from
+   *  (older saved jobs lack it, and the detail then falls back to the current profile) */
+  tailored?: { headline: string; emphasis: string[]; letter: string; from?: string };
 }
 export interface ProfileDoc { id: string; name: string; kind: 'pdf' | 'doc' | 'txt' | 'image' | 'file'; size: number; addedAt: number }
 export interface JobProfile { headline: string; text: string; docs: ProfileDoc[]; updatedAt: number }
@@ -51,6 +52,7 @@ function tailor(job: Job, profile: JobProfile): Job['tailored'] {
     headline: `${profile.headline.split('·')[0].trim()} · ${top} specialist`,
     emphasis: [`Moved ${job.skills[0]} projects to the top`, `Quoted the client’s goal in the opening line`, `Attached the most relevant document (${profile.docs[0]?.name ?? 'portfolio'})`],
     letter: `Hello ${job.company} team — you need ${top}. I have shipped similar work and can deliver the first milestone in two weeks. Here is how I would start: …`,
+    from: profile.headline,
   };
 }
 

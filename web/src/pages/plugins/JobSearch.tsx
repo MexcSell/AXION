@@ -409,7 +409,7 @@ function JobDetail({ j, onSkip }: { j: Job; onSkip: (j: Job) => void }) {
       <div className="js-tailor">
         <div className="row" style={{ gap: 6, marginBottom: 6 }}><PenLine size={14} className="warn" /><b>Profile used for this bid</b><HelpTrigger k="jobs.tailor" /></div>
         {j.tailored ? <>
-          <div className="js-diff"><span className="del">− {profile.headline}</span><span className="add">+ {j.tailored.headline}</span></div>
+          <div className="js-diff"><span className="del">− {j.tailored.from ?? profile.headline}</span><span className="add">+ {j.tailored.headline}</span></div>
           <ul className="js-emph">{j.tailored.emphasis.map((e) => <li key={e}><CheckCircle2 size={12} className="good" />{e}</li>)}</ul>
           <blockquote className="js-letter">{j.tailored.letter}</blockquote>
         </> : <div className="dim" style={{ fontSize: 12.5 }}>No bid yet. When the agent bids, it tailors your profile to this job and shows the changes here.</div>}
