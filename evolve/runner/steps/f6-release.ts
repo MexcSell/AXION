@@ -143,9 +143,11 @@ export async function runWith(fx: RunnerEffects, args: string[], out: (s: string
   }
   // every text passes the step scrubber before it is written or stored (fail closed: a scrubber that cannot be built stops the function)
   const scrub = stepScrubber(root, stepsDir);
-  // free text also passes the runner's secret redaction (the values of secrets/*.env), as every other text the runner stores does
+  // free text also passes the runner's secret redaction (the values of secrets/*.env), as every other text the runner stores does; secrets that cannot
+  // be read (the read fails, or finds none: "empty = refuse to work") refuse the function before anything is written (the notes go to a public release)
   const secrets = await Promise.resolve().then(() => fx.secrets()).catch(() => [] as string[]);
-  const clean = (x: string): string => scrub(secrets.length ? redactSecrets(x, secrets) : x);
+  if (secrets.length === 0) { err('axion-evolve step run F6: refused: the secrets (secrets/*.env) cannot be read, so the texts cannot be redacted; nothing written'); return 1; }
+  const clean = (x: string): string => scrub(redactSecrets(x, secrets));
   const t = releaseTexts({ ...facts, title: clean(facts.title), failed: facts.failed.map(clean), items: facts.items.map(clean) });
   const dir = join(stepsDir, String(facts.step), 'release');
   await mkdir(dir, { recursive: true, mode: 0o700 });

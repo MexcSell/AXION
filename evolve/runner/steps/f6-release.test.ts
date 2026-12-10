@@ -14,7 +14,7 @@ const FIXTURE = fileURLToPath(new URL('./fixtures/step14-events.json', import.me
 const facts = (): ReleaseFacts => parseReleaseFacts(JSON.parse(readFileSync(FIXTURE, 'utf8')))!;
 const task = (id: string, mission: string) => ({ id, split: 'train', missions: [mission], request: 'r', revertPatch: 'p', judgeTests: [], judgeFiles: {}, hiddenTests: [] });
 
-function setup(outcomes: unknown[] = [], firstAt: string | null | 'throws' = null) {
+function setup(outcomes: unknown[] = [], firstAt: string | null | 'throws' = null, secrets: () => Promise<string[]> = async () => ['sk-live-9xx-secret-value']) {
   const dir = mkdtempSync(join(tmpdir(), 'f6-test-'));
   const root = join(dir, 'tree');
   mkdirSync(join(root, 'evolve', 'bench'), { recursive: true });
@@ -27,7 +27,7 @@ function setup(outcomes: unknown[] = [], firstAt: string | null | 'throws' = nul
   const fx = {
     now: () => Date.parse('2026-12-20T10:00:00Z'),
     readOutcomes: async () => outcomes,
-    secrets: async () => ['sk-live-9xx-secret-value'],
+    secrets,
     missions: {
       config: async () => ({ settings: null, revertRequests: [], queuedIdeas: 0, steps: true }),
       stepState: async () => ({ step: { number: 901, state: 'frozen', title: 'synthetic step', goal: 'g', designMd: null, designState: 'published', golive: null }, rules: null, requests: [] }),
@@ -253,4 +253,19 @@ test('a secret value in an item or the title is redacted before it is written or
     const dir = join(t.stepsDir, '901', 'release');
     for (const n of readdirSync(dir)) assert.ok(!readFileSync(join(dir, n), 'utf8').includes('sk-live-9xx-secret-value'), n);
   } finally { t.done(); }
+});
+
+test('the secrets cannot be read (the read throws, or finds none): F6 refuses with one fixed line, exit 1, and writes no file and no event (fail closed)', async () => {
+  for (const secrets of [async () => { throw new Error('EACCES /srv/secrets/x.env'); }, async () => [] as string[]]) {
+    for (const args of [['--version', '1.12.0', '--next', '1.13.0', '--checks', '8/8', '--since', '2026-12-10T12:00:00Z', '--item', 'an item'], ['--fixture', FIXTURE]]) {
+      const t = setup([], null, secrets);
+      try {
+        assert.equal(await t.go(args), 1, args[0]);
+        assert.deepEqual(t.err, ['axion-evolve step run F6: refused: the secrets (secrets/*.env) cannot be read, so the texts cannot be redacted; nothing written']);
+        assert.deepEqual(t.out, []);
+        assert.deepEqual(t.events, []);
+        assert.deepEqual(readdirSync(t.stepsDir), [], 'no step directory, no file');
+      } finally { t.done(); }
+    }
+  }
 });
