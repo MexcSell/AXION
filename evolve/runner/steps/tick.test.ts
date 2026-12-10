@@ -333,6 +333,13 @@ test('F5 refreshes the go-live line at most once per 10 minutes while the step h
     t.advance(30_000);
     assert.equal(await t.tick(), 'none');
     assert.equal(t.ran.length, 4, 'not again within 10 minutes');
+    // a refresh that exits non-zero and wrote nothing: none, one fixed line a day
+    t.world.exit = 1;
+    for (let i = 0; i < 2; i++) {
+      t.advance(F5_REFRESH_MS);
+      assert.equal(await t.tick(), 'none');
+    }
+    assert.equal(t.logs.filter((l) => /refresh exited 1 and wrote nothing/.test(l)).length, 1);
     // a refresh that throws: none, one fixed line a day, no error text
     t.world.exit = 'throws';
     t.advance(F5_REFRESH_MS);

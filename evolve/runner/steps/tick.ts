@@ -173,7 +173,7 @@ async function early(fx: RunnerEffects, d: StepTickDeps, m: Memo): Promise<StepT
   const now = fx.now();
 
   // ruling R9: a claim older than an hour was left by a restart (this runner serves a request within one tick); each on its own (review M3)
-  for (const c of s.claimed) {
+  for (const c of s.claimed ?? []) {
     if (!(now - Date.parse(c.claimedAt) > STALE_CLAIM_MS)) continue;
     try {
       const r = await fx.missions.stepRequest({ id: c.id, state: 'refused', reason: TICK_REASONS.restarted });
@@ -205,6 +205,7 @@ async function early(fx: RunnerEffects, d: StepTickDeps, m: Memo): Promise<StepT
     let r: { code: number | 'threw'; wrote: boolean };
     try { r = await (d.refreshF5 ?? f5.refresh)(fx); } catch { r = { code: 'threw', wrote: false }; }
     if (r.code === 'threw') onceADay(fx, 'step-tick-f5-threw', `step tick: step ${step.number}: F5's refresh stopped with an error (details withheld)`);
+    else if (r.code !== 0 && !r.wrote) onceADay(fx, 'step-tick-f5-nonzero', `step tick: step ${step.number}: F5's refresh exited ${r.code} and wrote nothing`);
     if (!r.wrote) return 'none';
     fx.log(`step tick: step ${step.number}: F5 refreshed the go-live line (exit ${r.code})`);
     return 'served';

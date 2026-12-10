@@ -640,7 +640,8 @@ const stamp = (t: number) => new Date(t).toISOString().replace(/[-:T]/g, '').sli
  * (runner-history, and those this runner started) are under benchCyclesPerDay (≤ 20; step 9: 0 = no day cap; absent = no cycle), no cooling-off, and nothing
  * stops a bench now (benchStopReason: a stop, PAUSED, the quota pause, a run halt, the Settings pause, a claimable mission).
  * Otherwise the cycle runs, and every cycle writes its `self-improve` lines (a `start` line before the GM call, then one end
- * line with the outcome). Never throws.
+ * line with the outcome). Step 15 (ruling T10 I2): on an image with steps the step tick's early part runs first, before all of these (self-improvement
+ * off or paused included); a tick it spends returns `step` (no cycle, no history line). Never throws.
  */
 export async function selfImproveTick(fx: RunnerEffects, _limits: Limits, config: CliConfig, o: { inject?: boolean } = {}): Promise<SelfImproveResult | null> {
   if (o.inject) return null;

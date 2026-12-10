@@ -312,3 +312,15 @@ test('F5 timed refresh: an unreadable triple keeps its digest, so it writes once
   assert.equal(t.events.length, 1);
   assert.equal(t.base().length, 0, 'no baseline from an unreadable value');
 });
+
+test('realIo: a digest-only state (an empty triple) and a full one round-trip through golive.state', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'f5-state-'));
+  try {
+    const io = realIo({ stepsDir: dir });
+    assert.equal(await io.readState(915), null);
+    await io.writeState(915, { live: '', main: '', staged: '', digest: 'x#0123456789ab' });
+    assert.deepEqual(await io.readState(915), { live: '', main: '', staged: '', digest: 'x#0123456789ab' });
+    await io.writeState(915, { live: A, main: A, staged: C, digest: 'y#0123456789ab' });
+    assert.deepEqual(await io.readState(915), { live: A, main: A, staged: C, digest: 'y#0123456789ab' });
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
