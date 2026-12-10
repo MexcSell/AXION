@@ -1,0 +1,20 @@
+{
+  "version": "1.11.0",
+  "next": "1.12.0",
+  "date": "2026-12-10",
+  "step": 14,
+  "title": "power with headroom",
+  "checksPassed": 7,
+  "checksTotal": 8,
+  "failed": [
+    "The power check fails: at the installed bars a clearly better strategy passes far less often than the target, and a second, looser bound fails too. The report says so plainly."
+  ],
+  "items": [
+    "**Fresh benchmark tasks:** a build on a separate trial Guard turned recent live changes into new candidate tasks. 38 of them form reserve v2; the previous reserve is kept as reserve v1.",
+    "**Screening:** the runner ran each reserve task 3 times in idle time, under its own 200-minute cap (114 of 114 results).",
+    "**Task set v5:** 16 train tasks and 8 holdout tasks, chosen by the step 13 rule, fixed in advance. All 16 train tasks had varied in the counts used to choose them; on v5's own runs most did not. The previous set is kept, and every older set stays off-limits to strategies.",
+    "**Budget fixes:** the weekly bench minimum is now 120 minutes (0 still means no limit; migration 0074), and a cycle reserves 110 minutes, enough for a full 16-task cycle.",
+    "**The binding calibration:** from v5's first 16 train runs. A worse or an equal strategy almost never passes, but on these runs most tasks are solved every time. A better strategy therefore rarely passes either, below both the power target and the second bound. The installed judge bars stay as they are. The cause, too few screening runs per task, is step 15's first job."
+  ],
+  "changes": { "total": 45, "kept": 45 }
+}
