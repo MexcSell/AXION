@@ -5,7 +5,7 @@ import { execFileSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { goliveLine, nextLetter, oldSession, outcomeCheck, parseLiveCommit, realIo, run, runWith, stale } from './f5-golive.ts';
+import { changed, goliveLine, nextLetter, oldSession, outcomeCheck, parseLiveCommit, realIo, run, runWith, stale, validGoliveDir } from './f5-golive.ts';
 import type { GoliveIo, Triple } from './f5-golive.ts';
 import type { RunnerEffects } from '../loop.ts';
 
@@ -38,15 +38,25 @@ test('nextLetter and oldSession', () => {
   assert.equal(oldSession(['golive9a', 'golive14a']), 'golive14a');
 });
 
-test('stale flips when live moves to a non-ancestor of staged, when main does, and when staged changes', () => {
+test('stale is true exactly while the line cannot go live; changed compares the triple with the previous run', () => {
   const t: Triple = { live: A, main: A, staged: C };
   const anc = (ok: string[]) => (a: string, b: string) => b === C && ok.includes(a);
-  assert.equal(stale(null, t, anc([A])), false);
-  assert.equal(stale(t, t, anc([])), false);
-  assert.equal(stale(t, { ...t, live: B }, anc([A])), true);
-  assert.equal(stale(t, { ...t, live: B, main: B }, anc([A, B])), false);
-  assert.equal(stale(t, { ...t, main: B }, anc([A])), true);
-  assert.equal(stale(t, { ...t, staged: B }, anc([A, B])), true);
+  assert.equal(stale(t, anc([A])), false);
+  assert.equal(stale({ ...t, live: B }, anc([A])), true, 'live moved off staged');
+  assert.equal(stale({ ...t, main: B }, anc([A])), true, 'main moved off staged');
+  assert.equal(stale({ ...t, live: B, main: B }, anc([A, B])), false, 'moved but still ancestors');
+  assert.equal(stale({ ...t, staged: B }, () => true), false, 'a changed staged ref alone is not stale');
+  assert.equal(stale({ ...t, staged: '' }, anc([A])), true, 'no staged commit');
+  assert.equal(stale(t, anc([A]), false), true, 'sha not in the git dir');
+  assert.equal(changed(null, t), false);
+  assert.equal(changed(t, t), false);
+  assert.equal(changed(t, { ...t, staged: B }), true);
+  assert.equal(changed(t, { ...t, live: B }), true);
+});
+
+test('validGoliveDir is the server rule: charset, 200 characters, no . or .. segment', () => {
+  assert.equal(validGoliveDir('/home/luca/AXION-s14/.git'), true);
+  for (const d of ['rel/x', '/a b', '/a/../b', '/a/./b', '/a//b', '/a/b/', '/a%b', '/a:b', "/a'b", `/${'x'.repeat(200)}`, '/']) assert.equal(validGoliveDir(d), false, d);
 });
 
 test('parseLiveCommit reads the commit under active slot, not under previous', () => {
@@ -62,12 +72,13 @@ test('outcomeCheck: missing outcome fails, a later one passes, a revert fails, n
   assert.equal(outcomeCheck([{ event: 'end', mission: 'M-901', outcome: 'live' }, { event: 'outcome', mission: 'M-902', outcome: 'kept' }]), false);
   assert.equal(outcomeCheck([{ event: 'end', mission: 'M-901', outcome: 'live' }, { event: 'outcome', mission: 'M-901', outcome: 'kept' }]), true);
   assert.equal(outcomeCheck([{ event: 'end', mission: 'M-901', outcome: 'live' }, { event: 'outcome', mission: 'M-901', outcome: 'reverted' }]), false);
+  assert.equal(outcomeCheck([{ event: 'end', outcome: 'live' }, { event: 'outcome', mission: 'M-901', outcome: 'kept' }]), false, 'a live end with no mission fails closed');
   assert.equal(outcomeCheck([{ event: 'end', mission: 'M-900', outcome: 'live' }, { event: 'outcome', mission: 'M-900', outcome: 'kept' }, { event: 'end', mission: 'M-901', outcome: 'rolled_back' }]), true);
 });
 
-type World = { runnerFree: boolean; live: string | null; main: string; staged: string | null; ancestors: string[]; sessions: string[]; history: unknown[]; state: Triple | null; golive: unknown; stepsFlag: boolean; refuse: boolean };
+type World = { runnerFree: boolean; live: string | null; main: string; staged: string | null; ancestors: string[]; sessions: string[]; history: unknown[] | null; state: Triple | null; golive: unknown; stepsFlag: boolean; refuse: boolean; commitOk: boolean; liveThrows: boolean; mainThrows: boolean; ancThrows: boolean };
 function setup(w: Partial<World> = {}) {
-  const world: World = { runnerFree: true, live: A, main: A, staged: C, ancestors: [A], sessions: [], history: [], state: null, golive: { gitDir: '/w/s15/.git', incomingRef: 'evolve-step15' }, stepsFlag: true, refuse: false, ...w };
+  const world: World = { runnerFree: true, live: A, main: A, staged: C, ancestors: [A], sessions: [], history: [], state: null, golive: { gitDir: '/w/s15/.git', incomingRef: 'evolve-step15' }, stepsFlag: true, refuse: false, commitOk: true, liveThrows: false, mainThrows: false, ancThrows: false, ...w };
   const events: { number: number; fn: string; actor: string; summary: Record<string, unknown>; textMd: string | null }[] = [];
   const written: Triple[] = [];
   const fx = {
@@ -76,15 +87,16 @@ function setup(w: Partial<World> = {}) {
       async stepState() { return { step: world.golive === undefined ? null : { number: 15, state: 'frozen', title: 't', goal: 'g', designMd: null, designState: 'published', golive: world.golive }, rules: null, requests: [] }; },
       async stepEvent(b: never) { if (world.refuse) return { ok: false as const, refusal: { error: 'no_such_step' } }; events.push(b); return { ok: true as const }; },
     },
-    async liveSha() { return world.main; },
-    async readHistory() { return world.history; },
+    async liveSha() { if (world.mainThrows) throw new Error('x'); return world.main; },
     holdsLock() { return false; },
   } as unknown as RunnerEffects;
   const io: GoliveIo = {
     async runnerFree() { return world.runnerFree; },
-    async liveCommit() { return world.live; },
+    async liveCommit() { if (world.liveThrows) throw new Error('x'); return world.live; },
+    async history() { return world.history as never; },
+    async commitIn() { return world.commitOk; },
     async staged() { return world.staged; },
-    async isAncestor(_g, a, b) { return b === world.staged && world.ancestors.includes(a); },
+    async isAncestor(_g, a, b) { if (world.ancThrows) throw new Error('x'); return b === world.staged && world.ancestors.includes(a); },
     async sessions() { return world.sessions; },
     async readState() { return world.state; },
     async writeState(_n, t) { written.push(t); },
@@ -100,7 +112,7 @@ test('F5 all green: one event with the four checks, the line in textMd, state wr
   assert.equal(t.events.length, 1);
   const e = t.events[0];
   assert.deepEqual([e.number, e.fn, e.actor], [15, 'F5', 'runner']);
-  assert.deepEqual(e.summary, { check_runner: true, check_merged: true, check_outcome: true, check_sessions: true, stale: false, sha12: C.slice(0, 12) });
+  assert.deepEqual(e.summary, { check_runner: true, check_merged: true, check_outcome: true, check_sessions: true, stale: false, changed: false, sha12: C.slice(0, 12) });
   assert.equal(e.textMd, `tmux kill-session -t golive14b 2>/dev/null; TMUX= tmux new -s golive15a 'cd /w/s15 && evolve/golive.sh /w/s15/.git ${C} evolve-step15; echo "exit $?"; read'`);
   assert.deepEqual(t.written, [{ live: A, main: A, staged: C }]);
   assert.ok(t.out.join('\n').includes(e.textMd!));
@@ -109,20 +121,65 @@ test('F5 all green: one event with the four checks, the line in textMd, state wr
 test('F5: a held runner lock fails runner; a missing outcome line fails outcome; sessions never fail; merged fails when live is no ancestor', async () => {
   const t = setup({ runnerFree: false, history: [{ event: 'end', mission: 'M-901', outcome: 'live' }], ancestors: [], sessions: ['golive15a', 'golive15b'] });
   assert.equal(await t.go(), 0);
-  assert.deepEqual(t.events[0].summary, { check_runner: false, check_merged: false, check_outcome: false, check_sessions: true, stale: false, sha12: C.slice(0, 12) });
+  assert.deepEqual(t.events[0].summary, { check_runner: false, check_merged: false, check_outcome: false, check_sessions: true, stale: true, changed: false, sha12: C.slice(0, 12) });
   assert.ok((t.events[0].textMd ?? '').includes('-s golive15c '));
 });
 
-test('F5 stale: the previous triple is compared; a moved live that is still an ancestor is not stale', async () => {
-  const t = setup({ state: { live: B, main: B, staged: C }, ancestors: [A, B] });
+test('F5 stale/changed over runs: a still-bad line stays stale every run; a fixed staged change is stale false and changed true, then changed false', async () => {
+  const t = setup({ ancestors: [] });                      // live is no ancestor of staged
+  let last: { stale: unknown; changed: unknown } | null = null;
+  const go = async () => { t.world.state = t.written.at(-1) ?? null; await t.go(); const s = t.events.at(-1)!.summary; return (last = { stale: s.stale, changed: s.changed }); };
+  assert.deepEqual(await go(), { stale: true, changed: false });
+  assert.deepEqual(await go(), { stale: true, changed: false }, 'same bad line, still stale');
+  assert.deepEqual(await go(), { stale: true, changed: false });
+  t.world.staged = B; t.world.ancestors = [A];             // a new staged commit that contains live and main
+  assert.deepEqual(await go(), { stale: false, changed: true });
+  assert.deepEqual(await go(), { stale: false, changed: false });
+  assert.ok(last);
+});
+
+test('F5: a moved live that is still an ancestor is not stale (changed true); a sha missing from the git dir is stale with no line', async () => {
+  const t = setup({ state: { live: B, main: B, staged: C }, ancestors: [A] });
   await t.go();
   assert.equal(t.events[0].summary.stale, false);
-  const u = setup({ state: { live: B, main: B, staged: C }, ancestors: [] });
+  assert.equal(t.events[0].summary.changed, true);
+  const u = setup({ commitOk: false });
   await u.go();
   assert.equal(u.events[0].summary.stale, true);
-  const v = setup({ state: { live: A, main: A, staged: B } });
-  await v.go();
-  assert.equal(v.events[0].summary.stale, true);
+  assert.equal(u.events[0].textMd, null);
+});
+
+test('F5: an unreadable live commit, an unreadable evolve/main and an ancestry error each give merged false (and stale)', async () => {
+  for (const w of [{ live: null }, { liveThrows: true }, { mainThrows: true }, { ancThrows: true }] as Partial<World>[]) {
+    const t = setup(w);
+    assert.equal(await t.go(), 0);
+    assert.equal(t.events[0].summary.check_merged, false, JSON.stringify(w));
+    assert.equal(t.events[0].summary.stale, true, JSON.stringify(w));
+    if (!w.ancThrows) assert.equal(t.written.length, 0, 'an unreadable value does not move the baseline');
+  }
+});
+
+test('F5: an unreadable runner history fails outcome (fail closed)', async () => {
+  const t = setup({ history: null });
+  await t.go();
+  assert.equal(t.events[0].summary.check_outcome, false);
+  const u = setup({ history: [{ event: 'end', outcome: 'live' }] });
+  await u.go();
+  assert.equal(u.events[0].summary.check_outcome, false);
+});
+
+test('F5: an incoming ref other than evolve-step<n> gives no line; a missing staged ref is stale, no line, no baseline written', async () => {
+  const t = setup({ golive: { gitDir: '/w/s15/.git', incomingRef: 'evolve-step16' } });
+  await t.go();
+  assert.equal(t.events[0].textMd, null);
+  assert.equal(t.events[0].summary.stale, true);
+  assert.equal(t.written.length, 0);
+  const u = setup({ staged: null, state: { live: A, main: A, staged: C } });
+  await u.go();
+  assert.equal(u.events[0].summary.stale, true);
+  assert.equal(u.events[0].summary.changed, false);
+  assert.equal(u.events[0].textMd, null);
+  assert.equal(u.written.length, 0);
 });
 
 test('F5 without a golive record exits 2 with the fixed text and records nothing; an image without steps exits 1', async () => {
@@ -139,6 +196,7 @@ test('F5 with the staged ref missing: no line, event still recorded; a refused e
   const t = setup({ staged: null });
   assert.equal(await t.go(), 0);
   assert.equal(t.events[0].textMd, null);
+  assert.equal(t.events[0].summary.stale, true);
   assert.equal(t.events[0].summary.sha12, 'none');
   const u = setup({ refuse: true });
   assert.equal(await u.go(), 1);
@@ -147,8 +205,8 @@ test('F5 with the staged ref missing: no line, event still recorded; a refused e
 
 test('F5: a line the scrubber would change is not shown', async () => {
   const t = setup();
-  const fx = { missions: { async config() { return { steps: true }; }, async stepState() { return { step: { number: 15, golive: { gitDir: '/w/s15/.git', incomingRef: 'evolve-step15' } } }; }, async stepEvent(b: never) { t.events.push(b); return { ok: true as const }; } }, async liveSha() { return A; }, async readHistory() { return []; } } as unknown as RunnerEffects;
-  const io2: GoliveIo = { runnerFree: async () => true, liveCommit: async () => A, staged: async () => C, isAncestor: async () => true, sessions: async () => [], readState: async () => null, writeState: async () => {}, scrub: () => (s) => s.replace('evolve/golive.sh', 'X') };
+  const fx = { missions: { async config() { return { steps: true }; }, async stepState() { return { step: { number: 15, golive: { gitDir: '/w/s15/.git', incomingRef: 'evolve-step15' } } }; }, async stepEvent(b: never) { t.events.push(b); return { ok: true as const }; } }, async liveSha() { return A; } } as unknown as RunnerEffects;
+  const io2: GoliveIo = { runnerFree: async () => true, liveCommit: async () => A, staged: async () => C, isAncestor: async () => true, commitIn: async () => true, history: async () => [], sessions: async () => [], readState: async () => null, writeState: async () => {}, scrub: () => (s) => s.replace('evolve/golive.sh', 'X') };
   assert.equal(await runWith(fx, [], () => {}, () => {}, io2), 0);
   assert.equal(t.events[0].textMd, null);
 });
@@ -174,6 +232,19 @@ test('realIo: git ancestry and the staged ref against a throwaway repository; un
     assert.equal(await io.isAncestor(repo, two, one), false);
     assert.equal(await io.isAncestor(repo, 'x', two), false);
     assert.equal(await io.readState(915), null);
+    const gitDir = join(dir, 'w', '.git');
+    assert.equal(await io.commitIn(repo, two), true);
+    assert.equal(await io.commitIn(repo, 'd'.repeat(40)), false);
+    assert.equal(await io.commitIn('/nonexistent/dir', two), false);
+    assert.equal(gitDir.includes(' '), false);
+    // the runner history: missing is [], a directory (any other error) is null, lines are read leniently
+    const hf = join(dir, 'history.jsonl');
+    const hio = realIo({ stepsDir: join(dir, 'steps'), repo, root: dir, historyFile: hf });
+    assert.deepEqual(await hio.history(), []);
+    writeFileSync(hf, `{"event":"end","mission":"M-901","outcome":"live"}\ntorn\n{"event":"outcome","mission":"M-901","outcome":"kept"}\n`);
+    assert.equal((await hio.history())?.length, 2);
+    rmSync(hf); mkdirSync(hf);
+    assert.equal(await hio.history(), null);
     // the runner lock is read from the lock file as `axion-evolve status` does: empty or missing = free, a pid line = held
     const lockFile = join(dir, 'runner.lock');
     const fxn = { holdsLock: () => false, lock: async () => { throw new Error('the lock must not be taken'); } } as unknown as RunnerEffects;
@@ -181,17 +252,17 @@ test('realIo: git ancestry and the staged ref against a throwaway repository; un
     assert.equal(await rio.runnerFree(fxn), true);
     writeFileSync(lockFile, '4242\n');
     assert.equal(await rio.runnerFree(fxn), false);
+    writeFileSync(lockFile, '');
+    assert.equal(await rio.runnerFree(fxn), false, 'an empty lock file is held');
+    writeFileSync(lockFile, 'junk\n');
+    assert.equal(await rio.runnerFree(fxn), false, 'a first line that is no pid is held');
+    rmSync(lockFile); mkdirSync(lockFile);
+    assert.equal(await rio.runnerFree(fxn), false, 'a read error other than missing is held');
+    rmSync(lockFile, { recursive: true });
+    assert.equal(await rio.runnerFree(fxn), true, 'only a missing file is free');
+    writeFileSync(lockFile, '4242\n');
     assert.equal(await rio.runnerFree({ holdsLock: () => true } as unknown as RunnerEffects), true);
     await io.writeState(915, { live: one, main: one, staged: two });
     assert.deepEqual(await io.readState(915), { live: one, main: one, staged: two });
   } finally { rmSync(dir, { recursive: true, force: true }); }
-});
-
-test('F5 over three runs: stale shows on the run that sees the change, then the new triple is the baseline (one-event flag)', async () => {
-  const t = setup({ live: A, main: A, ancestors: [A] });
-  const run1 = async () => { t.world.state = t.written.at(-1) ?? null; await t.go(); return t.events.at(-1)!.summary.stale; };
-  assert.equal(await run1(), false);
-  t.world.live = B; t.world.main = B;           // live moves to a commit that is not an ancestor of staged
-  assert.equal(await run1(), true);
-  assert.equal(await run1(), false);            // same triple again: the flag is not kept
 });
