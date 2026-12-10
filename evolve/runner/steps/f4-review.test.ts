@@ -8,7 +8,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseRules } from '../../guard/classify.ts';
-import { addedLines, GROUPS, RISKY, runF4, scopeReport, splitDiff, WITHHELD } from './f4-review.ts';
+import { addedLines, benchish, GROUPS, RISKY, runF4, scopeReport, splitDiff, WITHHELD } from './f4-review.ts';
 import type { RunnerEffects } from '../loop.ts';
 import type { WorkshopRun } from '../workshop.ts';
 
@@ -66,18 +66,20 @@ test('splitDiff keeps each file whole and splits at the limit; a file over the l
 
 const git = (dir: string, ...a: string[]) => execFileSync('git', [...GIT_ID, '-C', dir, ...a], { encoding: 'utf8', env: { ...process.env, GIT_CONFIG_GLOBAL: '/dev/null' } }).trim();
 
-function setup(opts: { files?: Record<string, string>; used?: number } = {}) {
+function setup(opts: { files?: Record<string, string>; used?: number; baseFiles?: Record<string, string>; modify?: Record<string, string>; judgeTests?: string[]; lockWaitMs?: number } = {}) {
   const dir = mkdtempSync(join(tmpdir(), 'f4-test-'));
   const work = join(dir, 'work');
   mkdirSync(work);
   git(work, 'init', '-q', '-b', 'main');
   writeFileSync(join(work, 'base.txt'), 'base\n');
+  for (const [p, c] of Object.entries(opts.baseFiles ?? {})) { mkdirSync(dirname(join(work, p)), { recursive: true }); writeFileSync(join(work, p), c); }
   git(work, 'add', '-A');
   git(work, 'commit', '-q', '-m', 'base');
   const base = git(work, 'rev-parse', 'HEAD');
   git(work, 'branch', 'evolve-step901');
   git(work, 'checkout', '-q', '-b', 'evolve/main');
-  const files = opts.files ?? { 'web/src/a.tsx': 'export const a = 1;\n', 'evolve/runner/b.ts': "const e = process.env.X;\n// call eval(x) and spawn('ls') at https://example.invalid/p\n" };
+  const files = { ...(opts.modify ?? {}), ...(opts.files ?? {
+    'web/src/a.tsx': 'export const a = 1;\n', 'evolve/runner/b.ts': "const e = process.env.X;\n// call eval(x) and spawn('ls') at https://example.invalid/p\n" }) };
   for (const [p, c] of Object.entries(files)) { mkdirSync(dirname(join(work, p)), { recursive: true }); writeFileSync(join(work, p), c); }
   git(work, 'add', '-A');
   git(work, 'commit', '-q', '-m', 'agent change');
@@ -89,7 +91,7 @@ function setup(opts: { files?: Record<string, string>; used?: number } = {}) {
   if (opts.used) writeFileSync(join(stepsDir, 'f4-model-calls.jsonl'), Array.from({ length: opts.used }, () => JSON.stringify({ day: '2026-12-10', part: 1 })).join('\n') + '\n');
   const root = join(dir, 'tree');
   mkdirSync(join(root, 'evolve', 'bench'), { recursive: true });
-  writeFileSync(join(root, 'evolve', 'bench', 'tasks.json'), JSON.stringify({ tasks: [{ id: 't951', missions: ['M-9951'], judgeTests: [], hiddenTests: [] }] }));
+  writeFileSync(join(root, 'evolve', 'bench', 'tasks.json'), JSON.stringify({ tasks: [{ id: 't951', missions: ['M-9951'], judgeTests: opts.judgeTests ?? [], hiddenTests: [] }] }));
   const events: { fn: string; summary: Record<string, unknown>; textMd: string | null }[] = [];
   const prompts: string[] = [];
   let reply: WorkshopRun = { ok: true, text: '## Critical\nNone. See t951.\n## Important\nNone.\n## Minor\nNone.\n', timedOut: false };
@@ -104,7 +106,7 @@ function setup(opts: { files?: Record<string, string>; used?: number } = {}) {
     async stepReview(p: string) { prompts.push(p); return reply; },
   } as unknown as RunnerEffects;
   const out: string[] = [], err: string[] = [];
-  const deps = { repo, stepsDir, root, now: () => new Date('2026-12-10T12:00:00Z') };
+  const deps = { repo, stepsDir, root, now: () => new Date('2026-12-10T12:00:00Z'), ...(opts.lockWaitMs !== undefined ? { lockWaitMs: opts.lockWaitMs } : {}) };
   return {
     dir, base, head, events, prompts, out, err, fx, repo, stepsDir, setReply(r: WorkshopRun) { reply = r; },
     run: (args: string[]) => runF4(deps, fx, args, (s) => out.push(s), (s) => err.push(s)),
@@ -377,4 +379,81 @@ test('M2 M4 M5: a throw from the reviewer leaves a failed event; a cut part is f
     assert.equal(u.events[1].summary.cut, true);
     assert.ok(!/t9\u200b51|t951|\uff54951/.test(u.events[1].textMd ?? ''), 'a split or fullwidth id is gone');
   } finally { u.done(); }
+});
+
+test('N1: a copy of a file modified in the range is an added file (as the Guard sees it): its risky lines are counted', async () => {
+  const spawns = Array.from({ length: 30 }, (_, i) => `run${i}(); spawn('x${i}');`).join('\n') + '\n';
+  const t = setup({ baseFiles: { 'server/src/s.ts': spawns }, modify: { 'server/src/s.ts': spawns + '// one more line\n' }, files: { 'web/src/c.ts': spawns } });
+  try {
+    assert.equal(await t.run(['--model']), 0);
+    assert.equal(t.events[0].summary.risky_spawn, 30);
+    assert.match(t.events[0].textMd ?? '', /- A web\/src\/c\.ts/);
+    assert.ok(t.prompts[0].includes("+run3(); spawn('x3');"), 'the copy shows its full content to the reviewer');
+  } finally { t.done(); }
+});
+
+test('N3: a forbidden test path written with a zero-width or a fullwidth character is not readable in the prompt', async () => {
+  const t = setup({ judgeTests: ['web/scripts/api-c951.mjs'], files: { 'web/scripts/api-c9\u200b51.mjs': 'x\n', 'web/scripts/\uff41\uff50\uff49-c951.mjs': 'y\n', 'web/src/ok.ts': 'z\n' } });
+  try {
+    assert.equal(await t.run(['--model']), 0);
+    const n = t.prompts[0].normalize('NFKC').replace(/[\u200b]/g, '');
+    assert.ok(!/api-c951|c9\u200b51|c951/.test(t.prompts[0] + n), 'no readable test path');
+    assert.equal(t.events[1].summary.withheld, 2);
+  } finally { t.done(); }
+});
+
+test('residual a: an id-less benchmark file copied unchanged outside evolve/bench is withheld by its blob', async () => {
+  const body = Array.from({ length: 30 }, (_, i) => `calibration value ${i} is 0.${i}`).join('\n') + '\n';
+  const t = setup({ baseFiles: { 'evolve/bench/calibration.json': body }, files: { 'web/src/copy.txt': body, 'web/src/ok.txt': 'fine\n' } });
+  try {
+    assert.equal(await t.run(['--model']), 0);
+    assert.ok(!/calibration value/.test(t.prompts[0]));
+    assert.equal(t.events[1].summary.withheld, 1);
+    assert.ok(t.prompts[0].includes('+fine'));
+  } finally { t.done(); }
+});
+
+test('N5: a path that is or holds the benchmark directory counts as a benchmark path (also written with a zero-width character)', () => {
+  for (const q of ['evolve/bench', 'evolve', 'evolve/bench/a.json', 'evolve/be\u200bnch/a.json']) assert.ok(benchish(q), q);
+  for (const q of ['evolve/benchmark', 'evolve/runner/a.ts', 'web/evolve/bench', 'evolve2']) assert.ok(!benchish(q), q);
+});
+
+test('N2 N4: a fresh lock refuses with refused:lock and is left alone; a stale lock under a fresh take-over guard is not removed', async () => {
+  const t = setup({ lockWaitMs: 150 });
+  try {
+    const lock = join(t.stepsDir, 'f4-model-calls.jsonl.lock');
+    writeFileSync(lock, '');
+    assert.equal(await t.run(['--model']), 1);
+    assert.deepEqual(t.prompts, []);
+    assert.equal(t.events.at(-1)!.summary.refused, 'lock');
+    assert.ok(existsSync(lock), 'another run\'s fresh lock stays');
+    const old = new Date(Date.now() - 120_000);
+    utimesSync(lock, old, old);
+    writeFileSync(`${lock}.take`, '');
+    assert.equal(await t.run(['--model']), 1, 'another taker holds the guard: this run waits and refuses');
+    assert.ok(existsSync(lock), 'the stale lock is not removed without the guard');
+    rmSync(`${lock}.take`);
+    assert.equal(await t.run(['--model']), 0, 'now the take-over works');
+    assert.ok(!existsSync(lock) && !existsSync(`${lock}.take`));
+  } finally { t.done(); }
+});
+
+test('N6: a part reviewed today is skipped only for the same content (a changed part is charged again)', async () => {
+  const t = setup();
+  try {
+    assert.equal(await t.run(['--model']), 0);
+    const f = join(t.stepsDir, 'f4-model-calls.jsonl');
+    writeFileSync(f, readFileSync(f, 'utf8').replace(/"h":"[0-9a-f]+"}\n(?=$)/, '"h":"0000000000000000"}\n'));
+    assert.equal(await t.run(['--model']), 0);
+    assert.equal(t.prompts.length, 2, 'the ok line was for other content: reviewed again');
+  } finally { t.done(); }
+});
+
+test('--part above the part count exits 2 before any event is written', async () => {
+  const t = setup();
+  try {
+    assert.equal(await t.run(['--model', '--part', '5']), 2);
+    assert.deepEqual(t.events, []);
+    assert.deepEqual(t.prompts, []);
+  } finally { t.done(); }
 });

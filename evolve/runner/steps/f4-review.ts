@@ -8,6 +8,7 @@
 // Anti-gaming: no output quotes an added line, a task id or a file's content; only counts, the paths of protected hits, and the scrubbed review.
 
 import { execFile } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { appendFileSync, closeSync, existsSync, mkdirSync, openSync, readFileSync, rmSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -34,7 +35,10 @@ export const RISKY: Record<string, RegExp> = {
 
 const MAX_PART = 300_000;
 const EMPTY_TREE = '4b825dc642cb6eb9a060e54bf8d69288fbee4904';
-const DIFF_FLAGS = ['--no-ext-diff', '--no-textconv', '--no-color', '-M', '-C', '--src-prefix=a/', '--dst-prefix=b/'];
+// the scope and the sections use -M only, as the Guard does (a copy of a file modified in the range is then an added file, as the Guard sees it);
+// -C is used only for the list that decides what is withheld
+const DIFF_FLAGS = ['--no-ext-diff', '--no-textconv', '--no-color', '-M', '--src-prefix=a/', '--dst-prefix=b/'];
+const COPY_FLAGS = ['--no-ext-diff', '--no-textconv', '--no-color', '-M', '-C', '--src-prefix=a/', '--dst-prefix=b/'];
 const SHA_RE = /^[0-9a-f]{40}$/;
 
 export type ScopeFile = { path: string; status: string; oldPath?: string };
@@ -93,7 +97,7 @@ export function splitDiff(diff: string, max: number): string[] {
 export const WITHHELD = '[the content of this file is withheld from the review]';
 
 /** where things are (tests pass temp dirs): the agent repo, the steps directory, the installed tree, protected.txt, the clock */
-export type F4Deps = { repo?: string; stepsDir?: string; root?: string; protectedFile?: string; now?: () => Date };
+export type F4Deps = { repo?: string; stepsDir?: string; root?: string; protectedFile?: string; now?: () => Date; lockWaitMs?: number };
 
 const GIT_ENV = (): NodeJS.ProcessEnv => ({
   PATH: process.env.PATH, HOME: '/nonexistent', LANG: 'C', GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: '/dev/null', GIT_OPTIONAL_LOCKS: '0', GIT_TERMINAL_PROMPT: '0', GIT_LITERAL_PATHSPECS: '1',
@@ -121,6 +125,22 @@ function parseNameStatus(z: string): ScopeFile[] {
   }
   return files;
 }
+
+/** `git diff --raw --no-abbrev -z` as new path -> new blob sha (a deleted path is left out) */
+function parseRaw(z: string): Map<string, string> {
+  const t = z.split('\0');
+  const m = new Map<string, string>();
+  for (let i = 0; i < t.length && t[i] !== ''; ) {
+    const f = t[i++].split(' ');
+    const st = f[4] ?? '';
+    const paths = st.startsWith('R') || st.startsWith('C') ? [t[i++], t[i++]] : [t[i++]];
+    if (!st.startsWith('D')) m.set(paths[paths.length - 1], f[3]);
+  }
+  return m;
+}
+
+/** a path that is, or holds, the benchmark directory (after normalizing; `evolve` and `evolve/bench` stand for everything below them) */
+export const benchish = (q: string): boolean => [q, normalizeLines(q)].some((x) => x === 'evolve' || x === 'evolve/bench' || x.startsWith('evolve/bench/'));
 
 const USAGE = 'usage: axion-evolve step run F4 [--from <40-hex sha> --to <40-hex sha>] [--model [--part <k>]]';
 
@@ -197,34 +217,54 @@ export async function runF4(deps: F4Deps, fx: RunnerEffects, args: string[], out
     if (!r.ok) err(`axion-evolve step run F4: the event was refused (${r.refusal.error})`);
     return r.ok;
   };
+  // ---- the sections of the model review (before any event, so that a bad --part writes nothing) ----
+  // one section per file (by path, no shell). A section is withheld when a path is, or holds, the benchmark directory, when it is a copy of
+  // a file under it (the -C list) or has the blob of one at the range's ends, when the step scrubber would change a path or any line of it
+  // (task data); the others are sent as the scrubber leaves them (fail closed: S15-R6)
+  const ph = (x: string): string => scrub(normalizeLines(x)).replace(/[\p{Cc}\p{Cf}]/gu, '?');
+  let withheld = 0;
+  const sections: string[] = [];
+  if (model) {
+    const byCopy = new Set<string>();
+    for (const c of parseNameStatus(await git(repo, ['diff', ...COPY_FLAGS, '--name-status', '-z', range, '--']))) {
+      if (benchish(c.path) || (c.oldPath !== undefined && benchish(c.oldPath))) byCopy.add(c.path);
+    }
+    const benchBlobs = new Set<string>();
+    for (const sha of new Set([lo, hi])) {
+      for (const l of (await git(repo, ['ls-tree', '-r', '--full-tree', sha, '--', 'evolve/bench/'])).split('\n')) {
+        const m = /^\d+ blob ([0-9a-f]{40})\t/.exec(l);
+        if (m) benchBlobs.add(m[1]);
+      }
+    }
+    const newBlob = parseRaw(await git(repo, ['diff', ...DIFF_FLAGS, '--raw', '--no-abbrev', '-z', range, '--']));
+    for (const f of files) {
+      const paths = f.oldPath !== undefined ? [f.path, f.oldPath] : [f.path];
+      let text: string | null = null;
+      const blob = newBlob.get(f.path);
+      if (!paths.some((q) => benchish(q) || scrub(q) !== q || scrub(normalizeLines(q)) !== normalizeLines(q)) && !byCopy.has(f.path) && !(blob !== undefined && benchBlobs.has(blob))) {
+        const t = await git(repo, ['diff', ...DIFF_FLAGS, '-U3', range, '--', ...paths]);
+        const nt = normalizeLines(t);
+        if (scrub(t) === t && scrub(nt) === nt) text = t;
+      }
+      if (text === null) { withheld++; sections.push(`diff --git a/${ph(f.path)} b/${ph(f.path)}\n${WITHHELD}\n`); } else sections.push(text);
+    }
+  }
+  const parts = splitDiff(sections.join(''), MAX_PART);
+  if (model && only !== undefined && only > parts.length) return usage(`--part ${only}: the diff has ${parts.length} part${parts.length === 1 ? '' : 's'}`);
+
   if (!(await ev(scopeSummary, report))) return 1;
   out(report);
   if (!model) return 0;
 
   // ---- the model review ----
-  // one section per file (by path, no shell); a section is withheld when a path is under evolve/bench/, when the step scrubber would change a path
-  // or any line of it (task data), and every sent section has passed the scrubber (fail closed: S15-R6)
-  const ph = (x: string): string => scrub(x).replace(/[\p{Cc}\p{Cf}]/gu, '?');
-  let withheld = 0;
-  const sections: string[] = [];
-  for (const f of files) {
-    const paths = f.oldPath !== undefined ? [f.path, f.oldPath] : [f.path];
-    let text: string | null = null;
-    if (!paths.some((q) => q.startsWith('evolve/bench/') || scrub(q) !== q || scrub(normalizeLines(q)) !== normalizeLines(q))) {
-      const t = await git(repo, ['diff', ...DIFF_FLAGS, '-U3', range, '--', ...paths]);
-      const nt = normalizeLines(t);
-      if (scrub(t) === t && scrub(nt) === nt) text = t;
-    }
-    if (text === null) { withheld++; sections.push(`diff --git a/${ph(f.path)} b/${ph(f.path)}\n${WITHHELD}\n`); } else sections.push(text);
-  }
-  const parts = splitDiff(sections.join(''), MAX_PART);
   if (parts.length === 0) { out('F4: nothing to review (no changes in the range); no model call'); return 0; }
-  if (only !== undefined && only > parts.length) return usage(`--part ${only}: the diff has ${parts.length} part${parts.length === 1 ? '' : 's'}`);
   const perDay = Math.min(3, state.rules?.rules.reviews.perDay ?? 3);
   const day = now().toISOString().slice(0, 10);
   const ledger = join(stepsDir, 'f4-model-calls.jsonl');
   const key = { from: lo.slice(0, 12), to: hi.slice(0, 12) };
-  const todo = (only !== undefined ? [only] : parts.map((_, i) => i + 1)).filter((k) => !reviewedToday(ledger, day, key, k, parts.length));
+  // a part is the same part when its content is: the key carries a hash of the part's text
+  const hashOf = (k: number): string => createHash('sha256').update(parts[k - 1]).digest('hex').slice(0, 16);
+  const todo = (only !== undefined ? [only] : parts.map((_, i) => i + 1)).filter((k) => !reviewedToday(ledger, day, key, k, parts.length, hashOf(k)));
   for (const k of (only !== undefined ? [only] : parts.map((_, i) => i + 1))) if (!todo.includes(k)) out(`F4: part ${k} of ${parts.length} was already reviewed today for this range; skipped, not counted`);
   const used = ledgerUsed(ledger, day);
   if (todo.length > 0 && used + todo.length > perDay) {
@@ -246,10 +286,11 @@ export async function runF4(deps: F4Deps, fx: RunnerEffects, args: string[], out
     // one pass: a placeholder inside the design or the diff is not expanded
     const prompt = template.replace(/\{\{(PARTS|PART|DESIGN|DIFF)\}\}/g, (_m, q: string) => subst[q]);
     // the call is counted before it is made (a call that dies still cost the quota), checked and written under the ledger lock
-    if (!(await chargeCall(ledger, day, key, k, parts.length, perDay))) {
-      const s = scrubSummary({ model: false, refused: 'perDay', used: ledgerUsed(ledger, day), parts: 1, limit: perDay }, scrub);
+    const charge = await chargeCall(ledger, day, key, k, parts.length, hashOf(k), perDay, deps.lockWaitMs ?? 5000);
+    if (charge !== 'ok') {
+      const s = scrubSummary({ model: false, refused: charge === 'busy' ? 'lock' : 'perDay', used: ledgerUsed(ledger, day), parts: 1, limit: perDay }, scrub);
       if (s !== null) await ev(s, null);
-      err('axion-evolve step run F4: refused: the model review count of today is full (or the ledger is busy)');
+      err(charge === 'busy' ? 'axion-evolve step run F4: refused: the model review ledger is busy (another run holds its lock)' : 'axion-evolve step run F4: refused: the model review count of today is full');
       return 1;
     }
     const base = { model: true, part: k, parts: parts.length, withheld, cut };
@@ -269,7 +310,7 @@ export async function runF4(deps: F4Deps, fx: RunnerEffects, args: string[], out
     const text = scrub(normalizeLines(`## Review, part ${k} of ${parts.length}\n\n${r.text}`)).slice(0, STEP_TEXT_BOUNDS.textMd);
     const s = scrubSummary({ ...base, ok: true, chars: text.length }, scrub);
     if (s === null || !(await ev(s, text))) return 1;
-    appendFileSync(ledger, `${JSON.stringify({ day, kind: 'ok', ...key, part: k, parts: parts.length })}\n`, { mode: 0o600 });
+    appendFileSync(ledger, `${JSON.stringify({ day, kind: 'ok', ...key, part: k, parts: parts.length, h: hashOf(k) })}\n`, { mode: 0o600 });
     out(text);
   }
   return 0;
@@ -286,24 +327,47 @@ const parseLine = (l: string): Record<string, unknown> | null => { try { const v
 function ledgerUsed(file: string, day: string): number {
   return ledgerLines(file).filter((l) => { const o = parseLine(l); return o === null || typeof o.day !== 'string' ? true : o.day === day && o.kind !== 'ok'; }).length;
 }
-function reviewedToday(file: string, day: string, key: LedgerKey, part: number, parts: number): boolean {
-  return ledgerLines(file).some((l) => { const o = parseLine(l); return o !== null && o.kind === 'ok' && o.day === day && o.from === key.from && o.to === key.to && o.part === part && o.parts === parts; });
+function reviewedToday(file: string, day: string, key: LedgerKey, part: number, parts: number, h: string): boolean {
+  return ledgerLines(file).some((l) => { const o = parseLine(l); return o !== null && o.kind === 'ok' && o.day === day && o.from === key.from && o.to === key.to && o.part === part && o.parts === parts && o.h === h; });
 }
 
-/** check the cap and charge one call, under an O_EXCL lock file (a lock older than a minute is a crashed run's: removed); false when full or busy */
-async function chargeCall(file: string, day: string, key: LedgerKey, part: number, parts: number, perDay: number): Promise<boolean> {
-  const lock = `${file}.lock`;
-  let held = false;
-  for (let i = 0; i < 100 && !held; i++) {
-    try { closeSync(openSync(lock, 'wx', 0o600)); held = true; } catch {
-      try { if (Date.now() - statSync(lock).mtimeMs > 60_000) rmSync(lock, { force: true }); } catch { /* gone */ }
-      await new Promise((r) => setTimeout(r, 50));
-    }
+const STALE_MS = 60_000;
+const created = (file: string): boolean => { try { closeSync(openSync(file, 'wx', 0o600)); return true; } catch { return false; } };
+const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms));
+
+/**
+ * Take the O_EXCL lock. A lock older than a minute is a crashed run's; to take it over a run first takes a guard file (O_EXCL, so one taker at
+ * a time), reads the lock's identity again, removes it only if it is still the same file, and creates its own once. A taker that loses any
+ * step does not remove anything and waits (the loser refuses when its wait is over).
+ */
+async function takeLock(lock: string, waitMs: number): Promise<boolean> {
+  for (let waited = 0; ; waited += 50) {
+    if (created(lock)) return true;
+    try {
+      const st = statSync(lock);
+      if (Date.now() - st.mtimeMs > STALE_MS) {
+        const guard = `${lock}.take`;
+        try { if (Date.now() - statSync(guard).mtimeMs > STALE_MS) rmSync(guard, { force: true }); } catch { /* none */ }
+        if (created(guard)) {
+          try {
+            const again = statSync(lock);
+            if (again.ino === st.ino && again.mtimeMs === st.mtimeMs) { rmSync(lock, { force: true }); if (created(lock)) return true; }
+          } catch { /* the lock went away meanwhile: the next round creates it */ } finally { rmSync(guard, { force: true }); }
+        }
+      }
+    } catch { /* the lock went away: the next round creates it */ }
+    if (waited >= waitMs) return false;
+    await sleep(50);
   }
-  if (!held) return false;
+}
+
+/** check the cap and charge one call, under the lock: 'ok', 'full' (the day's count is reached) or 'busy' (the lock was not taken in time) */
+async function chargeCall(file: string, day: string, key: LedgerKey, part: number, parts: number, h: string, perDay: number, waitMs: number): Promise<'ok' | 'full' | 'busy'> {
+  const lock = `${file}.lock`;
+  if (!(await takeLock(lock, waitMs))) return 'busy';
   try {
-    if (ledgerUsed(file, day) >= perDay) return false;
-    appendFileSync(file, `${JSON.stringify({ day, kind: 'call', ...key, part, parts })}\n`, { mode: 0o600 });
-    return true;
+    if (ledgerUsed(file, day) >= perDay) return 'full';
+    appendFileSync(file, `${JSON.stringify({ day, kind: 'call', ...key, part, parts, h })}\n`, { mode: 0o600 });
+    return 'ok';
   } finally { rmSync(lock, { force: true }); }
 }
