@@ -67,6 +67,9 @@ export const WRITE_CASES: Record<string, Builder> = {
 export const WRITE_EXCEPTIONS: Record<string, string> = {
   'POST /cloud-models/:id/manage': 'Model ids identify environment slots. Settings and audit writes are scoped to the authenticated tenant.',
   'POST /cloud-models/:id/complete': 'owner 2026-11-24: the id names a live cloud model configured in the server environment (claude-1, claude-2), the same for every tenant; it is not a tenant record, so there is no foreign id. The call stores only an audit row under the caller\'s own tenant.',
+  'PUT /evolve/steps/:n': 'evolution step 15: the id is a per-tenant step number (1, 2, ...), so the same number names a different record in each tenant; there is no foreign id to send. The draft is written under the caller\'s own tenant only (evolve_steps).',
+  'POST /evolve/steps/:n/freeze': 'evolution step 15: the id is a per-tenant step number, so there is no foreign id to send. The freeze reads and writes only the caller\'s own tenant rows (evolve_steps, evolve_step_rules, evolve_step_events).',
+  'POST /evolve/steps/:n/requests': 'evolution step 15: the id is a per-tenant step number, so there is no foreign id to send. The request is stored under the caller\'s own tenant only (evolve_step_requests).',
   'POST /evolve/strategies/:version/activate': 'evolution step 4: the id is a per-tenant strategy version (1, 2, ...), so the same number names a different record in each tenant; there is no foreign id to send. The rollback reads and writes only the caller\'s own tenant rows (evolve_strategies, evolve_settings).',
   'POST /organization/revisions/:seq/rollback-proposal': 'The id is a per-tenant revision counter (1, 2, ...), so the same number names a different record in each tenant; there is no foreign id to send. The proposal it creates is stored under the caller\'s own tenant (checked by the at-rest sweep of the owner).',
 };

@@ -27,7 +27,8 @@ import {
   type ArtifactDto, type ArtifactVersionDto, type ArtifactsDto, type ArtifactDetailDto, ARTIFACT_PRODUCER_KINDS,
   type CloudModelCheck, type CloudUsageWindow, type CloudModelStatusDto, type CloudModelsDto, type CloudCompletionDto, ChatRouteEntryDto, ChatModelRouteDto, ChatUsageDto,
   EVOLVE_LIMITS, EVOLVE_ORIGINS, EVOLVE_OUTCOMES, EVOLVE_ATTACK_OUTCOMES, EVOLVE_VERDICTS, EVOLVE_OUTCOME_RULES, EVOLVE_OUTCOME_DEMOS, type EvolveOutcomeRecord, type EvolveChatAnswer, type EvolveSettings, type EvolveRunnerStatus, type EvolveSettingsDto, type EvolveChangeDto, type EvolveScorecardDto,
-  STRATEGY_STATES, BENCH_SPLITS, BENCH_RUN_STATES, BENCH_PURPOSES, type StrategyBench, type StrategyDto, type StrategyActivateDto, type BenchResultDto, type BenchRunDto, type PopulationDto, type PopulationMemberDto, type SelectionDto } from '../../../shared/contracts/src/index.ts';
+  STRATEGY_STATES, BENCH_SPLITS, BENCH_RUN_STATES, BENCH_PURPOSES, type StrategyBench, type StrategyDto, type StrategyActivateDto, type BenchResultDto, type BenchRunDto, type PopulationDto, type PopulationMemberDto, type SelectionDto,
+  STEP_STATES, STEP_DESIGN_STATES, STEP_EVENT_FNS, STEP_ACTORS, STEP_FUNCTIONS, type StepDto, type StepRules, type StepRulesDto, type StepEventDto, type StepRequestDto, type StepGoliveDto } from '../../../shared/contracts/src/index.ts';
 
 export const errorEnvelope: V<ErrorEnvelope> = obj<ErrorEnvelope>({ code: oneOf(ERROR_CODES), message: str, correlationId: str, retryable: bool, fieldErrors: opt(dict(str)) });
 export const okBody: V<{ ok: boolean }> = obj({ ok: lit(true) });
@@ -619,3 +620,18 @@ const selection: V<SelectionDto> = obj<SelectionDto>({ id: str, at: iso, benchBa
 export const populationBody: V<PopulationDto> = obj<PopulationDto>({ benchBase: nullable(str), margin: nullable(int), flips: int, members: arr(populationMember),
   lineage: arr(obj<PopulationDto['lineage'][number]>({ version: int, parent: nullable(int), state: oneOf(STRATEGY_STATES) })), selections: arr(selection),
   live: arr(obj<PopulationDto['live'][number]>({ version: int, built: int, kept: int, reverted: int })) });
+// ---- evolution step 15: the steps (migration 0075); summaries are aggregates only: numbers, booleans, short strings, number lists
+const stepRules: V<StepRules> = obj<StepRules>({ schema: lit(1),
+  pool: obj<StepRules['pool']>({ reserveFile: lit('reserve.json'), reserveVersion: int, benchBase: str,
+    excludeSet: obj<StepRules['pool']['excludeSet']>({ file: lit('tasks.json'), version: int, splits: arr(oneOf(['train', 'holdout'] as const)) }), poolSha256: str, poolCount: int }),
+  screening: obj<StepRules['screening']>({ maxResults: int, earlyStopSame: int, countEarlierScreen: bool, batchBResults: int, capMin: int, dailyCapMin: int }),
+  select: obj<StepRules['select']>({ pickLow: num, pickHigh: num, trainSize: int, powerBound: num }),
+  calibration: obj<StepRules['calibration']>({ trainRuns: int }), reviews: obj<StepRules['reviews']>({ perDay: int }) });
+const stepEvent: V<StepEventDto> = obj<StepEventDto>({ at: iso, fn: oneOf(STEP_EVENT_FNS), actor: oneOf(STEP_ACTORS),
+  summary: dict(either(num, either(bool, either(str, arr(num))))), textMd: nullable(str) });
+const stepDto: V<StepDto> = obj<StepDto>({ number: int, title: str, goal: str, state: oneOf(STEP_STATES), designMd: nullable(str), designState: oneOf(STEP_DESIGN_STATES),
+  rules: nullable(obj<StepRulesDto>({ version: int, rules: stepRules, sha256: str, frozenAt: iso, frozenBy: str })), events: arr(stepEvent),
+  requests: arr(obj<StepRequestDto>({ id: str, fn: oneOf(STEP_FUNCTIONS), state: str, reason: nullable(str), at: iso })),
+  golive: nullable(obj<StepGoliveDto>({ line: nullable(str), stale: bool, checks: arr(obj<StepGoliveDto['checks'][number]>({ name: str, ok: bool })) })) });
+export const stepBody: V<StepDto> = stepDto;
+export const stepsBody: V<StepDto[]> = arr(stepDto);

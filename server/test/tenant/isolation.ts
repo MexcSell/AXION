@@ -40,6 +40,7 @@ const PARAM: Record<string, (i: Record<string, string>) => string> = {
   'me:did': (i) => i.device,
   'version-proposals:pid': (i) => i.versionProposal, 'mentoring:pid': (i) => i.plan, 'mentoring:mid': (i) => i.milestone,
   'artifacts:id': (i) => i.artifact, 'releases:id': (i) => i.release, 'runs:id': (i) => i.trajectory,
+  'evolve:n': () => '1', // evolution step 15: a per-tenant step number (the fixture plants no step: 404 for the administrator, see ALLOWED_STATUS)
   'site-grants:id': (i) => i.grant, 'failure-tags:id': (i) => i.tag, 'approvals:id': (i) => i.approval, 'notifications:id': (i) => i.notification,
 };
 export function urlFor(pattern: string, ids: Record<string, string>): string | undefined {
@@ -74,6 +75,7 @@ export const GLOBAL_ROUTES: Record<string, string> = {
 /** Statuses a route may legitimately return for a tenant in this fixture, when not 200. */
 export const ALLOWED_STATUS: { match: (key: string, who: Tenant) => boolean; statuses: number[]; why: string }[] = [
   { match: (k, w) => w.tenantId === 't-b' && /^GET \/organization\/revisions\/:seq/.test(k), statuses: [404], why: 'tenant B has no organisation chart (agent ids and the root id are global, see seedmock.ts)' },
+  { match: (k) => k === 'GET /evolve/steps/:n', statuses: [404], why: 'evolution step 15: the fixture plants no step record in either tenant, so step 1 is unknown to the administrator (the member gets 403 first)' },
 ];
 
 /** c81: the id placeholders a QUERY value may hold, and where each comes from. A placeholder not listed here fails the inventory test. */
@@ -259,6 +261,7 @@ export const NO_ID_NAMESPACE = new Set([
   'GET /organization/revisions/:seq', 'GET /organization/revisions/:seq/diff',
   'GET /channels/:key/messages', // the key is a channel name ('gm'): it always means the caller's own channel
   'GET /agents/:id/playbook/versions/:v',
+  'GET /evolve/steps/:n', // evolution step 15: the step number is a per-tenant counter (step 1 of each tenant)
 ]);
 
 /** The whole detector for one (viewer, other) pair. Applies one round of changes to `other` between the two snapshots. */

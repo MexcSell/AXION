@@ -35,6 +35,7 @@ import { saveTrajectory } from '../../src/trajectory/recorder.ts';
 import { TRAJECTORIES } from '../phaseA/trajectory-fixtures.ts';
 import { runFixture } from '../phaseA/trajectory-executor.ts';
 import { upsertChanges, writeRunnerStatus, recordRevert, seedStrategy, insertCandidate, decideStrategy, startBenchRun, recordBenchResult, endBenchRun, setPopulationMember, raiseMargin, recordSelection } from '../../src/evolve-loop/store.ts';
+import { appendStepEvent } from '../../src/evolve-loop/steps.ts';
 const ST = { baseline: 'No change: keep the current chart as it is.', expectedCost: 'No added cost is expected in this test.' }; // c64: every proposal states a baseline and its expected cost
 
 /**
@@ -716,6 +717,25 @@ describe('API coverage run', () => {
       await call(admin, 'PUT', '/evolve/settings', '/evolve/settings', { body: { selfImproveEnabled: true, benchCyclesPerDay: 20, benchWeeklyMinutes: 0 } });
       await call(admin, 'POST', '/evolve/pause', '/evolve/pause', { body: { paused: false } });
       await call(admin, 'GET', '/evolve/settings', '/evolve/settings');
+      // step 15: a step (draft, a request refused by the runner, an F5 and a note event, the published design, the freeze, a second request)
+      const stepRules = { schema: 1, pool: { reserveFile: 'reserve.json', reserveVersion: 4, benchBase: 'd'.repeat(40), excludeSet: { file: 'tasks.json', version: 5, splits: ['train', 'holdout'] },
+        poolSha256: 'e'.repeat(64), poolCount: 26 }, screening: { maxResults: 9, earlyStopSame: 6, countEarlierScreen: true, batchBResults: 6, capMin: 600, dailyCapMin: 240 },
+        select: { pickLow: 0.2, pickHigh: 0.85, trainSize: 16, powerBound: 0.5 }, calibration: { trainRuns: 16 }, reviews: { perDay: 3 } };
+      const draft = { title: 'Coverage step', goal: 'Exercise the step routes.', designMd: '# Coverage step\n\nA synthetic design.' };
+      await call(admin, 'PUT', '/evolve/steps/:n', '/evolve/steps/901', { body: draft });
+      await call(admin, 'POST', '/evolve/steps/:n/requests', '/evolve/steps/901/requests', { body: { fn: 'F5' } });
+      await tx(t.app.db, async (c) => {
+        await appendStepEvent(c, 't-1', 901, { fn: 'F5', actor: 'runner', textMd: 'the go-live line',
+          summary: { check_runner: true, check_merged: true, check_outcome: false, check_sessions: true, stale: false, sha12: 'f'.repeat(12) } });
+        await appendStepEvent(c, 't-1', 901, { fn: 'note', actor: 'controller', summary: { versions: 1, rates: [0.25, 0.5] }, textMd: null });
+        await c.query(`update evolve_step_requests set state = 'refused', reason = 'coverage: refused on purpose', updated_at = now() where tenant_id = 't-1' and step_number = 901`);
+      });
+      await call(admin, 'PUT', '/evolve/steps/:n', '/evolve/steps/901', { body: draft });
+      await t.pool.query(`update evolve_steps set design_state = 'published' where tenant_id = 't-1' and number = 901`); // the runner's scrub
+      await call(admin, 'POST', '/evolve/steps/:n/freeze', '/evolve/steps/901/freeze', { body: { rules: stepRules } });
+      await call(admin, 'POST', '/evolve/steps/:n/requests', '/evolve/steps/901/requests', { body: { fn: 'F3', base: 'd'.repeat(40), n: 16 } });
+      await call(admin, 'GET', '/evolve/steps', '/evolve/steps');
+      await call(admin, 'GET', '/evolve/steps/:n', '/evolve/steps/901');
     }
 
     // ---- member sweep: EVERY checked route is replayed as a member, with the real ids and bodies of its happy call.

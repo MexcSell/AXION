@@ -38,6 +38,10 @@ server/src/events/log.ts
 # store) and their contracts
 server/src/evolve-loop/**
 shared/contracts/src/evolve-loop.ts
+# Evolution step 15 (S15-R1): the step contract (the rules a step's measurement is bound to, the request allow-list) and the whole mission
+# CLI directory (the runner's door into the step tables, the stamp and the owner check)
+shared/contracts/src/evolve-steps.ts
+server/src/cli/**
 # Evolution step 3, the kill switch and thumbs UI (an agent must not hide Pause or weaken thumbs): the Evolution page, its API client
 # and Settings › Evolution all live in this directory, so nothing outside it can turn Pause or a vote into a no-op
 web/src/features/evolution/**

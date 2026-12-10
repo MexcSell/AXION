@@ -95,6 +95,12 @@ export const NOID_CASES: Record<string, SwapCase> = {
 export const SWAP_ID_EXTRA: Record<string, SwapCase> = {
   // evolution step 4: the caller's own tenant's version 1 (the fixture has no strategy, so 404 either way); a forged tenant field changes nothing
   'POST /evolve/strategies/:version/activate': jsonCase('POST', () => ({ url: '/evolve/strategies/1/activate', body: {} })),
+  // evolution step 15: per-tenant step numbers. The draft (step 1) is the caller's own and answers the same on every run; the freeze body is
+  // refused (400) before any step is read; the request names step 2, which no case creates (404 on every run, so repeated runs never fill the
+  // open-request cap). A forged tenant field changes nothing
+  'PUT /evolve/steps/:n': jsonCase('PUT', () => ({ url: '/evolve/steps/1', body: { title: 'Swap step', goal: 'The tenant swap relation.', designMd: '# Swap step' } })),
+  'POST /evolve/steps/:n/freeze': jsonCase('POST', () => ({ url: '/evolve/steps/1/freeze', body: { rules: {} } })),
+  'POST /evolve/steps/:n/requests': jsonCase('POST', () => ({ url: '/evolve/steps/2/requests', body: { fn: 'F5' } })),
   'POST /organization/revisions/:seq/rollback-proposal': jsonCase('POST', (t) => ({ url: `/organization/revisions/${t.ids.revision}/rollback-proposal`, body: { why: 'swap' }, headers: idem() })),
 };
 /** Every write route is either a swap case or a listed exception (none today); the inventory test fails on anything else. */

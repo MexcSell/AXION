@@ -28,6 +28,8 @@ const NOT_REACHED: Record<string, string> = {
   'GET /evolve/strategies': 'administrator-only (the member gets 403); evolution step 4: the strategy versions (guidance text, states, aggregate bench numbers), no mission data',
   'GET /evolve/population': 'administrator-only (the member gets 403); evolution step 7: the strategy pool, lineage, draws and aggregate counts, no mission data',
   'GET /evolve/bench-runs': 'administrator-only (the member gets 403); evolution step 4: bench runs and their task ids, no mission data',
+  'GET /evolve/steps': 'administrator-only (the member gets 403); evolution step 15: the step records, their frozen rules, aggregate events and requests, no mission data',
+  'GET /evolve/steps/:n': 'administrator-only (the member gets 403); evolution step 15: one step record (the fixture plants none, so 404), no mission data',
   'GET /cloud-models': 'the live cloud models (owner 2026-11-24): ids, model names, token variable names and call counters, no mission data',
 };
 /** Routes that serve a fixed record or the caller's own session and carry no mission data at all. */
