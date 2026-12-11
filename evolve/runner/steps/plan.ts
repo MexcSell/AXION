@@ -31,7 +31,7 @@ import type { StepEventDto, StepEventFn, StepPhase, StepPlanMark, StepRequestPar
 import { buildPoolFile, buildPoolOf } from './rules.ts';
 import { selectPhase } from './select.ts';
 import { runResult } from './f6-release.ts';
-import { heartbeatAgeMs, installedCli, removeTrialLeftovers, startBuildUnit, stopBuildUnit, trialLeftovers, unitActive } from './unit.ts';
+import { buildUnitBusy, heartbeatAgeMs, installedCli, removeTrialLeftovers, startBuildUnit, stopBuildUnit, trialLeftovers, unitActive } from './unit.ts';
 import { ensureTrialRoot, removeTrialRoot, TRIAL_BASE } from './trial.ts';
 
 /** a request of the plan as step-state answers it (Task 3): one that carries a phase and an attempt, in any state */
@@ -69,13 +69,17 @@ export const PLAN_REASONS = {
   restarted: 'the runner restarted while serving it',
   refused: 'the phase request was refused',
   notRunning: 'the build is not running',
+  noPlan: 'the step has no frozen plan',
 } as const;
+
+const KNOWN_REASONS: readonly string[] = Object.values(PLAN_REASONS);
 
 const BATCH_REASONS: Record<'pins' | 'rules' | 'pool', string> = { pins: PLAN_REASONS.pins, rules: PLAN_REASONS.rules, pool: PLAN_REASONS.poolDiffers };
 
 const TEXTS = {
   failed: 'plan: stopped with an error (details withheld); it runs again later',
   unit: (n: number) => `plan: step ${n}: systemd cannot say whether the build unit is active; asked again later`,
+  busy: (n: number) => `plan: step ${n}: another build unit runs on this host; the build waits until it ends`,
   leftovers: (n: number) => `plan: step ${n}: docker cannot list the trial images and containers; asked again later`,
   leftoversStay: (n: number, k: number) => `plan: step ${n}: ${k} trial images and containers are still left; the build waits until they are gone`,
   dayLimit: (n: number) => `plan: step ${n}: the build has started ${BUILD_STARTS_PER_DAY} times this UTC day; the next attempt waits for the next day`,
@@ -218,7 +222,14 @@ async function tick(fx: RunnerEffects, s: StepStateAnswer, deps: PlanDeps): Prom
     return 'served';
   }
   const step = s.step, stored = s.rules;
-  if (!step || step.state !== 'frozen' || !stored || stored.rules.schema !== 2) return 'none';
+  if (!step || step.state !== 'frozen' || !stored || stored.rules.schema !== 2) {
+    // a request of the plan (a phase, or a stop) on a step without a frozen plan (a draft, schema 1): refused unclaimed, one a tick, so none sits forever
+    const q = s.requests.find((x) => (x.phase !== null && x.phase !== undefined) || x.fn === 'stop');
+    if (!q) return 'none';
+    const r = await fx.missions.stepRequest({ id: q.id, state: 'refused', reason: PLAN_REASONS.noPlan });
+    fx.log(`plan: a ${q.fn} request is refused: the step has no frozen plan${r.ok ? '' : ` (${word(r.refusal.error)})`}`);
+    return r.ok ? 'served' : 'none';
+  }
   const plan = new Plan(fx, s, step.number, stored.rules, deps, trialBase);
   return plan.run();
 }
@@ -302,7 +313,7 @@ class Plan {
     const id = (pending ?? held)!.id;
     if (pending) {
       const c = await this.fx.missions.stepRequest({ id, state: 'claimed' });
-      if (!c.ok) { this.fx.log(`plan: step ${this.n}: a stop request could not be claimed (${word(c.refusal.error)})`); return 'served'; }
+      if (!c.ok) { this.fx.log(`plan: step ${this.n}: a stop request could not be claimed (${word(c.refusal.error)})`); return 'none'; }
     }
     const f2 = this.requests.find((q) => q.fn === 'F2' && q.phase === 'build' && q.state === 'claimed');
     if (!f2) {
@@ -313,15 +324,20 @@ class Plan {
       return 'served';
     }
     const k = f2.attempt;
+    // systemd first, the end after: a unit writes its end before it exits, so the end read once the unit is gone is complete (review I-1)
+    if (await this.active(k)) {
+      // systemctl stop: SIGTERM, the build's cleanup and its end event (up to TimeoutStopSec); a unit still there is asked again next tick
+      await stopBuildUnit(this.proc, this.n, k);
+      if (await this.active(k)) return pending ? 'served' : 'none';
+    }
+    // an ok end from before the stop was filed (a pending stop: its filing time; a held one: its claim, the latest it can have been filed) is the build's
+    // own end: a late stop never fails it, and the pin (3) follows. An end after the filing is the owner's stop: it wins (equal times: the build's end)
     const end = eventOf(await eventsOf(this.fx, this.n, 'F2'), 'F2', { stage: 'end', attempt: k });
-    if (end?.summary.ok === true) {
-      // the build ended with its pool before the stop was served: it is not failed by a late stop; the pin (3) follows on the next ticks
+    const filed = Date.parse(pending ? pending.at : held!.claimedAt);
+    if (end?.summary.ok === true && !(Date.parse(end.at) > filed)) {
       await this.finish(id, 'stop', PLAN_REASONS.notRunning);
       return 'served';
     }
-    // systemctl stop: SIGTERM, the build's cleanup and its end event (up to TimeoutStopSec); a unit still there is asked again next tick
-    await stopBuildUnit(this.proc, this.n, k);
-    if (await this.active(k)) return 'served';
     const left = await this.left(true);
     await this.fail('build', k, PLAN_REASONS.stopped, f2.id, 'F2', { left });
     await this.finish(id, 'stop', null);
@@ -336,7 +352,7 @@ class Plan {
     // a restart between the mark and the request's end: the mark is the answer
     const done = at.find((m) => m.mark === 'done'), failed = at.find((m) => m.mark === 'failed');
     if (done) { await this.finish(q.id, q.fn, null); return 'served'; }
-    if (failed) { await this.finish(q.id, q.fn, failed.reason ?? PLAN_REASONS.refused); return 'served'; }
+    if (failed) { await this.finish(q.id, q.fn, failed.reason !== null && KNOWN_REASONS.includes(failed.reason) ? failed.reason : PLAN_REASONS.refused); return 'served'; }
     if (q.phase === 'build') return this.build(q);
     // an in-process request is never in flight when a tick starts (one tick at a time): a claimed one was cut short by a restart
     if (q.phase === 'batchA' || q.phase === 'batchB') {
@@ -357,7 +373,7 @@ class Plan {
   /** S16-R4: the claimed F2 of attempt k: its end, its unit and its heartbeat; the pool pin; every end path removes the trial leftovers first */
   async build(q: PlanRequest): Promise<'none' | 'served'> {
     const k = q.attempt;
-    const f2 = await eventsOf(this.fx, this.n, 'F2');
+    // systemd first, the events after (review I-1): a unit writes its end before it exits, so events read once it is known gone hold its end
     const active = await this.active(k);
     // the heartbeat only once the unit is active; a beat older than this attempt's claim (the previous attempt's file) counts as none: the age is
     // measured from the claim (or the start mark) until the new run beats
@@ -372,15 +388,17 @@ class Plan {
     }
     const stale = age !== null && age > HEARTBEAT_STALE_MS;
     if (active && !stale) return 'none'; // the build runs (or writes its last lines): wait
-    const v = phaseViews(this.rules, [...this.planEvents, ...f2], this.requests, {}, { active, heartbeatAgeMs: age }).find((x) => x.phase === 'build')!;
-    // a unit still active here is stale (a failed view, or an ok end whose unit lingers): it is stopped first, and asked again next tick if it stays
+    // a unit still active here is stale (no beat for 15 minutes, or an ok end whose unit lingers): it is stopped first, and asked again next tick if it stays
     if (active) {
       await stopBuildUnit(this.proc, this.n, k);
-      if (await this.active(k)) return 'served';
+      if (await this.active(k)) return 'none';
     }
+    const f2 = await eventsOf(this.fx, this.n, 'F2');
+    const v = phaseViews(this.rules, [...this.planEvents, ...f2], this.requests, {}, { active: false, heartbeatAgeMs: age }).find((x) => x.phase === 'build')!;
     if (v.state === 'failed') {
+      // a stale unit the runner stopped ends without its pool (its end, if it wrote one, is the stop's): the build stopped without finishing
       const left = await this.left(true);
-      return this.fail('build', k, v.reason ?? PLAN_REASONS.stoppedWithout, q.id, 'F2', { left });
+      return this.fail('build', k, active ? PLAN_REASONS.stoppedWithout : v.reason ?? PLAN_REASONS.stoppedWithout, q.id, 'F2', { left });
     }
     // the end says ok and the unit is gone: nothing may be left, then the pin (S16-R3), then done
     const end = eventOf(f2, 'F2', { stage: 'end', attempt: k })!;
@@ -391,12 +409,14 @@ class Plan {
     try { file = await this.fx.stepPool(this.n); } catch { file = null; }
     let pool: ReturnType<typeof buildPoolFile>;
     try { if (file === null) throw new Error('none'); pool = buildPoolFile(b, file); } catch { return this.fail('build', k, PLAN_REASONS.poolUnreadable, q.id, 'F2'); }
+    // the end's count must be the file's (F2 ends ok only when they are equal): a file that differs changed after the end, or is another attempt's
+    if (typeof end.summary.qualified === 'number' && end.summary.qualified !== pool.count) return this.fail('build', k, PLAN_REASONS.poolUnreadable, q.id, 'F2');
     if (b.poolFileSha256 === undefined) {
       // version 2 = version 1 plus exactly the three pin fields (step-pin checks it, and the trigger again); one stepPool read gives both hashes
       const pinned: StepRules2 = { ...this.rules, pool: { ...b, poolSha256: pool.sha256, poolCount: pool.count, poolFileSha256: pool.fileSha256 } };
       const r = await this.fx.missions.stepPin({ number: this.n, rules: pinned });
       if (!r.ok) {
-        if (r.refusal.error === 'already_pinned') { this.fx.log(`plan: step ${this.n}: the pool was pinned before; read again next tick`); return 'served'; }
+        if (r.refusal.error === 'already_pinned') { this.fx.log(`plan: step ${this.n}: the pool was pinned before; read again next tick`); return 'none'; }
         return this.fail('build', k, PLAN_REASONS.pinRefused, q.id, 'F2');
       }
       this.fx.log(`plan: step ${this.n}: the pool is pinned as rules version ${r.version} (${pool.count} tasks)`);
@@ -422,6 +442,10 @@ class Plan {
       // the limits hold before the claim, so no attempt is spent on them: 2 build starts a UTC day; nothing of the step's trial prefix left
       const today = this.marks.filter((m) => m.phase === 'build' && m.mark === 'start' && dayOf(Date.parse(m.at)) === dayOf(this.now)).length;
       if (today >= BUILD_STARTS_PER_DAY) { onceADay(this.fx, `plan-day-${this.n}`, TEXTS.dayLimit(this.n)); return null; }
+      // one build unit on the host: another one (any step's) is a wait, not a failed attempt; a rejection waits a tick
+      let busy: boolean;
+      try { busy = await buildUnitBusy(this.proc); } catch { onceADay(this.fx, `plan-unit-${this.n}`, TEXTS.unit(this.n)); throw new Wait(); }
+      if (busy) { onceADay(this.fx, `plan-busy-${this.n}`, TEXTS.busy(this.n)); return null; }
       if ((await this.left(false)) > 0) {
         const still = await this.left(true);
         if (still > 0) { onceADay(this.fx, `plan-left-${this.n}`, TEXTS.leftoversStay(this.n, still)); return 'none'; }
@@ -430,7 +454,7 @@ class Plan {
       }
     }
     const c = await this.fx.missions.stepRequest({ id: q.id, state: 'claimed' });
-    if (!c.ok) { this.fx.log(`plan: step ${this.n}: a ${q.fn} request could not be claimed (${word(c.refusal.error)}); nothing ran`); return 'served'; }
+    if (!c.ok) { this.fx.log(`plan: step ${this.n}: a ${q.fn} request could not be claimed (${word(c.refusal.error)}); nothing ran`); return 'none'; }
     // what runs is what the claim answered (the row under its lock), checked again
     if (c.fn !== q.fn || this.parse(c.fn, c.params, phase, k) === null) return this.fail(phase, k, PLAN_REASONS.invalid, q.id, q.fn);
     // the start mark before anything runs: a restart from here on finds the claim (3), and the day's starts are never undercounted

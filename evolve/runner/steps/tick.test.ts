@@ -9,6 +9,7 @@ import { dirname, join } from 'node:path';
 import { F5_REFRESH_MS, STALE_CLAIM_MS, STEP_NONE_EARLY_QUIET_MS, STEP_NONE_QUIET_MS, STEP_TICK_QUIET_MS, TICK_REASONS, stepTick, stepTickKnown } from './tick.ts';
 import type { StepTickDeps } from './tick.ts';
 import { PINNED, rulesSha256 } from './rules.ts';
+import { PLAN_REASONS } from './plan.ts';
 import type { RunnerEffects } from '../loop.ts';
 
 const BASE = 'a'.repeat(40), SHA_B = 'b'.repeat(40), SHA_C = 'c'.repeat(40);
@@ -490,16 +491,18 @@ test('review M7: a publish the CLI refuses ends the early part\'s tick (no reque
 
 // ---- step 16: the plan's requests, the owner's F6 result, the schema 2 freeze ----
 
-test('S16-R1: a request that carries a phase, and the owner\'s stop, are the plan\'s: neither part serves or refuses it (planTick does, for a frozen schema 2 step)', async () => {
+test('S16-R1: a request that carries a phase, and the owner\'s stop, are the plan\'s: serve() never sees them; on a step without a frozen plan, planTick refuses each unclaimed with a fixed reason (none sits forever)', async () => {
   const t = setup({ requests: [
     { ...req('p1', 'F2', { phase: 'build', attempt: 1 }), phase: 'build', attempt: 1 }, { ...req('p2', 'F3', { mode: 'select', phase: 'select', attempt: 1 }), phase: 'select', attempt: 1 },
     { ...req('p3', 'F6', { kind: 'result', phase: 'report', attempt: 1 }), phase: 'report', attempt: 1 }, req('p4', 'stop'), { ...req('p5', 'plan', { phase: 'batchA', attempt: 2 }), phase: 'batchA', attempt: 2 },
   ] });
   try {
-    // this step has no schema 2 rules: planTick does nothing, and serve() never sees these requests
+    // this step has no schema 2 rules: planTick refuses them, one a tick, and serve() never runs or claims any of them
+    for (let i = 0; i < 5; i++) assert.equal(await t.tick({ part: 'early' }), 'served');
     assert.equal(await t.tick({ part: 'early' }), 'none');
     assert.equal(await t.tick({ part: 'late' }), 'none');
-    assert.deepEqual([t.reqCalls(), t.ran], [[], []]);
+    assert.deepEqual(t.reqCalls(), ['p1', 'p2', 'p3', 'p4', 'p5'].map((id) => ({ id, state: 'refused', reason: PLAN_REASONS.noPlan })));
+    assert.deepEqual(t.ran, []);
   } finally { t.done(); }
 });
 

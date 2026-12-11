@@ -40,6 +40,13 @@ export const installedCli = (): string => fileURLToPath(new URL('../cli.ts', imp
 /** systemctl's ACTIVE states that mean the unit is still there: a stop in progress (its cleanup) still counts */
 const LIVE_STATES = ['active', 'activating', 'deactivating', 'reloading'];
 
+/** whether any axion-step*-f2-* unit is active, activating or deactivating (one build on the host at a time); rejects when systemctl answers nothing */
+export async function buildUnitBusy(p: Proc): Promise<boolean> {
+  const busy = await p('systemctl', ['list-units', '--state=active,activating,deactivating', '--plain', '--no-legend', 'axion-step*-f2-*'], { timeoutMs: SYSTEMCTL_MS });
+  if (busy.code !== 0 || busy.truncated) throw new Error('systemd cannot list the build units');
+  return busy.stdout.trim() !== '';
+}
+
 /**
  * Starts the build unit of step `n`, attempt `attempt`. 'busy' when any axion-step*-f2-* unit is active, activating or deactivating (one build on the
  * host at a time); 'failed' when an input is out of range, `cli` is not an absolute …/evolve/runner/cli.ts, or systemctl or systemd-run fails.
@@ -48,9 +55,7 @@ export async function startBuildUnit(p: Proc, o: { n: number; attempt: number; c
   if (!isStep(o.n) || !isAttempt(o.attempt)) return 'failed';
   if (!isAbsolute(o.cli) || !o.cli.endsWith('/evolve/runner/cli.ts') || /[\0\s]/.test(o.cli)) return 'failed';
   try {
-    const busy = await p('systemctl', ['list-units', '--state=active,activating,deactivating', '--plain', '--no-legend', 'axion-step*-f2-*'], { timeoutMs: SYSTEMCTL_MS });
-    if (busy.code !== 0 || busy.truncated) return 'failed';
-    if (busy.stdout.trim() !== '') return 'busy';
+    if (await buildUnitBusy(p)) return 'busy';
     const r = await p('systemd-run', ['--unit', unitName(o.n, o.attempt), '--collect', '--property=KillMode=mixed', '--property=TimeoutStopSec=300',
       'node', o.cli, 'step', 'run', 'F2', 'build', '--step', String(o.n), '--attempt', String(o.attempt)], { timeoutMs: SYSTEMCTL_MS });
     return r.code === 0 ? 'started' : 'failed';
