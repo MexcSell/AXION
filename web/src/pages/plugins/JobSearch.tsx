@@ -44,12 +44,19 @@ const ICONS = [Radar, Briefcase, UserRound];
 const SENT: JobStatus[] = ['bid', 'won', 'lost'];
 type JobFilter = 'all' | 'sent' | JobStatus;
 
-/** Simulation driver: every scanning site advances while the plug-in is open. */
-function useInvestigation() {
+/**
+ * Simulation driver: every scanning site advances while the plug-in is open.
+ * Only a visible tab ticks: all tabs share one saved store (axion.jobs.v1), so a hidden tab skips its ticks and
+ * follows the visible one through the store's storage listener, instead of running a second simulation over it.
+ */
+export function useInvestigation() {
   const sites = useJobs((s) => s.sites);
   const tick = useJobs((s) => s.tick);
   useEffect(() => {
-    const t = window.setInterval(() => { for (const s of useJobs.getState().sites) if (s.state === 'scanning') tick(s.id); }, 2600);
+    const t = window.setInterval(() => {
+      if (document.hidden) return;
+      for (const s of useJobs.getState().sites) if (s.state === 'scanning') tick(s.id);
+    }, 2600);
     return () => window.clearInterval(t);
   }, [tick, sites.length]);
 }
