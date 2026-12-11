@@ -776,6 +776,9 @@ describe('API coverage run', () => {
       await call(admin, 'POST', '/evolve/steps/:n/freeze', '/evolve/steps/905/freeze', { body: {} });
       await call(admin, 'POST', '/evolve/steps/:n/retry', '/evolve/steps/902/retry', { body: { phase: 'batchA' } });
       await planEvent(903, { phase: 'build', attempt: 1, mark: 'start', waitingOn: 'runner' });
+      // the build runs: the plan's F2 of that attempt is claimed (final review I-1: a start whose request ended runs nothing, and is not stoppable)
+      await t.pool.query(`insert into evolve_step_requests (id, tenant_id, step_number, fn, params, state, requested_by, phase, attempt) values ('cov-f2-903', 't-1', 903, 'F2', $1::jsonb, 'claimed', 'runner', 'build', 1)`,
+        [JSON.stringify({ phase: 'build', attempt: 1 })]);
       await call(admin, 'POST', '/evolve/steps/:n/stop', '/evolve/steps/903/stop', { body: {} });
       await planEvent(904, { phase: 'batchA', attempt: 1, mark: 'done', waitingOn: 'runner' });
       await planEvent(904, { mark: 'ready', waitingOn: 'owner-close' });
