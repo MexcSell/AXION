@@ -1,6 +1,6 @@
 // Evolution step 15 (S15-R2, R3, R9): `axion-evolve step <create|freeze|golive|close|status|run>`, dispatched from cli.ts (one `case 'step'`).
 // The controller's tool for a step's record: create (the design, title and goal pass the step scrubber first, R7), freeze (the pool and the code
-// pins are computed here from the installed tree, R6), golive (the controller's git dir, F5's input), close (review I1: the step's end) and status; `run F2..F6` hands over to the
+// pins are computed here from the installed tree, ruling R6 of S15), golive (the controller's git dir, F5's input), close (review I1: the step's end) and status; `run F2..F6` hands over to the
 // function modules (f2-build.ts .. f6-release.ts; this is the only file that imports them). Exit codes: 0 done, 1 refused or failed, 2 usage.
 // Anti-gaming: no output names a task id or a file's content; the pool is reported as a count and a hash only.
 // Step 16 (S16-R1, R3): `freeze` takes schema 2 rules (a build pool is frozen without a pool hash: its build pins it); `status` shows a schema 2 step's

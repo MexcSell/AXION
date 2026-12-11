@@ -8,7 +8,7 @@ import { type AnyStepRules, type StepDto, type StepPhase, type StepPoolReserve, 
 
 /**
  * Evolution step 15 (Task 11): the rules card of the Steps tab (S15-R2, R3): the frozen rules as a compact table with the hash, the freeze
- * time and who froze it, and the owner's Freeze. Freeze files an F1 request (ruling R6): the runner adds the pool check and the code pins
+ * time and who froze it, and the owner's Freeze. Freeze files an F1 request (ruling R6 of S15): the runner adds the pool check and the code pins
  * and records it within a tick, so the card shows the pending request until the rules appear. The hash in the confirmation is computed here
  * from the rules typed (the same canonical JSON the server hashes). Aggregates only: a pool is shown as its selector and its count.
  */

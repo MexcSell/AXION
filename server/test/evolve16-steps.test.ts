@@ -350,7 +350,9 @@ describe('PUT, freeze from the draft rules, and the step read (S16-R2, R8)', () 
     expect((await owner.req('PUT', '/evolve/steps/901', { ...DRAFT, rules: clone(BUILD) })).body.draftRules).toEqual(BUILD);
     expect((await q(`select draft_rules from evolve_steps where number = 901`)).rows[0].draft_rules).toEqual(BUILD);
     const bad: unknown[] = [withPool(BUILD, PIN3), withPool(BUILD, { poolSha256: E }), { ...clone(BUILD), extra: 1 }, { ...clone(BUILD), schema: 1 }, 'rules', [], null,
-      withPool(RESERVE_FROZEN, {}), { ...clone(BUILD), plan: { kind: 'measure', phases: ['batchA'] } }];
+      withPool(RESERVE_FROZEN, {}), { ...clone(BUILD), plan: { kind: 'measure', phases: ['batchA'] } },
+      // S16-R9: a range only, never a mission list (and no id under any key)
+      (() => { const r = clone(BUILD) as Record<string, any>; r.pool.build.missions = ['M-901', 'M-902']; return r; })(), { ...clone(BUILD), note: 't901' }];
     for (const rules of bad) {
       const r = await owner.req('PUT', '/evolve/steps/901', { ...DRAFT, rules });
       expect(r.status, JSON.stringify(rules).slice(0, 60)).toBe(400);

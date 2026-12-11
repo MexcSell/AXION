@@ -1,4 +1,4 @@
-// Evolution step 15 (S15-R1, R3, R7, ruling R6, R9): the step tick against a fake mission CLI (every call recorded) and fake step functions.
+// Evolution step 15 (S15-R1, R3, R7, R9; ruling R6 of S15): the step tick against a fake mission CLI (every call recorded) and fake step functions.
 // Fixtures are synthetic (9xx ids and missions); nothing real is named.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -331,7 +331,7 @@ test('a claim that is refused (another runner moved it) runs nothing', async () 
   } finally { t.done(); }
 });
 
-test('ruling R6: an F1 request is frozen with the pool and the pins of the installed tree, by the requesting owner; a pool that differs is refused', async () => {
+test('ruling R6 of S15: an F1 request is frozen with the pool and the pins of the installed tree, by the requesting owner; a pool that differs is refused', async () => {
   const t = setup({ requests: [req('f1', 'F1', { rules: RULES })] });
   try {
     assert.equal(await t.tick(), 'served');

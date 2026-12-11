@@ -251,6 +251,24 @@ describe('step-pin (S16-R3)', () => {
     expect((await q(`select count(*)::int as n from evolve_step_rules where step_number = 901`)).rows[0].n).toBe(1);
   });
 
+  it('separation (S16-R9): a pin that carries a mission list or a 9xx id anywhere is exit 2 and writes nothing; the pin\'s F1 event has its fixed keys and no text', async () => {
+    await buildStep(901);
+    const withBuild = (extra: Record<string, unknown>) => { const r = pinned(); Object.assign(r.pool.build, extra); return r; };
+    const withPool = (extra: Record<string, unknown>) => { const r = pinned(); Object.assign(r.pool, extra); return r; };
+    for (const rules of [withBuild({ missions: ['M-901', 'M-902'] }), withBuild({ ids: ['t901'] }), withPool({ tasks: ['t901'] }), { ...pinned(), note: 't901' }]) {
+      expect((await pin(901, rules)).code, JSON.stringify(rules).slice(0, 60)).toBe(2);
+    }
+    expect((await q(`select count(*)::int as n from evolve_step_rules where step_number = 901`)).rows[0].n).toBe(1);
+    expect((await q(`select count(*)::int as n from evolve_step_events where step_number = 901 and actor = 'runner'`)).rows[0].n).toBe(0);
+    ok(await pin(901));
+    const ev = (await q(`select summary, text_md from evolve_step_events where step_number = 901 and actor = 'runner' and fn = 'F1'`)).rows;
+    expect(ev).toHaveLength(1);
+    expect(Object.keys(ev[0].summary).sort()).toEqual(['pinned', 'pins', 'poolCount', 'previousSha256', 'rulesSha256', 'version']);
+    expect(ev[0].text_md).toBeNull();
+    const stored = [(await q(`select rules from evolve_step_rules where step_number = 901`)).rows, (await q(`select summary, text_md from evolve_step_events where step_number = 901`)).rows];
+    expect(JSON.stringify(stored)).not.toMatch(/t9\d\d|M-9\d\d/);
+  });
+
   it('the DB holds the same rules without the CLI: a runner version that differs, or a pin not by the runner, is refused by the trigger', async () => {
     await buildStep(901);
     const ins = (rules: Record<string, any>, by: string) => q(`insert into evolve_step_rules (tenant_id, step_number, version, rules, rules_sha256, code_pins, frozen_by) values ($1, 901, 2, $2::jsonb, $3, $4::jsonb, $5)`,

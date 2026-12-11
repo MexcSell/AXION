@@ -217,6 +217,19 @@ const step = (n: number, o: { state?: string; design?: string; designState?: str
     [TENANT, n, o.design ?? '# Design', o.designState ?? 'published', o.state ?? 'draft']);
 const freeze = (n: number, r: StepRules, by = 'u-owner') => tx(t.pool, (c) => freezeRules(c, TENANT, n, r, by, PINS));
 const versions = async (n: number) => (await q(`select version, rules_sha256 from evolve_step_rules where tenant_id = $1 and step_number = $2 order by version`, [TENANT, n])).rows;
+/**
+ * S16-R10 item 3: a race test waits on a condition, not on a sleep: the backend `pid` is blocked on a lock (pg_stat_activity), polled every 25 ms with a
+ * 5 s ceiling; past the ceiling the test fails instead of going on with an order it did not make.
+ */
+async function blockedOnLock(pid: number, ceilingMs = 5000): Promise<void> {
+  const until = Date.now() + ceilingMs;
+  for (;;) {
+    const r = await q(`select wait_event_type from pg_stat_activity where pid = $1`, [pid]);
+    if (r.rows[0]?.wait_event_type === 'Lock') return;
+    if (Date.now() > until) throw new Error(`the second transaction did not block on a lock within ${ceilingMs} ms`);
+    await new Promise((res) => setTimeout(res, 25));
+  }
+}
 /** a bench run inserted the way the step 14 image does (no new column named), or stamped */
 const run = (id: string, stamp?: { n: number; sha: string; batch: string }) => stamp
   ? q(`insert into evolve_bench_runs (tenant_id, id, strategy_version, split, bench_base, state, purpose, step_number, rules_sha256, step_batch)
@@ -306,14 +319,18 @@ describe('the DB rules of 0075 (triggers)', () => {
     const a = await t.pool.connect(), b = await t.pool.connect();
     try {
       await a.query('begin'); await b.query('begin');
+      const waiter = (await b.query('select pg_backend_pid() as pid')).rows[0].pid as number;
       await a.query(`insert into evolve_bench_runs (tenant_id, id, strategy_version, split, bench_base, state, purpose, step_number, rules_sha256, step_batch)
         values ($1, 'r-904', 1, 'train', $2, 'running', 'screen', 904, $3, 'A')`, [TENANT, BASE, rulesSha256(RULES)]);
       const second = freezeRules(b, TENANT, 904, RULES2, 'u-owner', PINS).then(() => 'frozen', (e: Error) => e.message);
-      await new Promise((r) => setTimeout(r, 300));
+      await blockedOnLock(waiter);
       await a.query('commit');
       expect(await second).toMatch(/rules are final/);
       await b.query('rollback');
-    } finally { a.release(); b.release(); }
+    } finally {
+      await a.query('rollback').catch(() => {}); await b.query('rollback').catch(() => {});
+      a.release(); b.release();
+    }
     expect((await versions(904)).length).toBe(1);
   });
 
@@ -324,13 +341,19 @@ describe('the DB rules of 0075 (triggers)', () => {
     const a = await t.pool.connect(), b = await t.pool.connect();
     try {
       await a.query('begin'); await b.query('begin');
+      const waiter = (await b.query('select pg_backend_pid() as pid')).rows[0].pid as number;
       expect(await freezeRules(a, TENANT, 905, RULES2, 'u-owner', PINS)).toMatchObject({ kind: 'ok', version: 2 });
       const second = freezeRules(b, TENANT, 905, RULES3, 'u-owner', PINS);
-      await new Promise((r) => setTimeout(r, 300));
+      second.catch(() => {}); // when blockedOnLock throws first, the waiter's later rejection is not an unhandled one (the await below still sees it)
+      await blockedOnLock(waiter);
       await a.query('commit');
       expect(await second).toMatchObject({ kind: 'ok', version: 3, previous: rulesSha256(RULES2) });
       await b.query('commit');
-    } finally { a.release(); b.release(); }
+    } finally {
+      // on a failure before the commits: end a first (it holds the lock b waits on), then b; after the commits both are no-ops
+      await a.query('rollback').catch(() => {}); await b.query('rollback').catch(() => {});
+      a.release(); b.release();
+    }
     expect((await versions(905)).map((r) => r.version)).toEqual([1, 2, 3]);
   });
 
@@ -471,7 +494,7 @@ describe('the routes /evolve/steps', () => {
     expect((await kai.req('GET', '/evolve/steps/15')).body).toMatchObject({ title: DRAFT.title, goal: DRAFT.goal, designMd: DRAFT.designMd });
   });
 
-  it('the freeze files an owner F1 request (ruling R6); the runner\'s freeze then makes the version; refusals: 409 pending, equal, final, PUT on frozen; 400 invalid', async () => {
+  it('the freeze files an owner F1 request (ruling R6 of S15); the runner\'s freeze then makes the version; refusals: 409 pending, equal, final, PUT on frozen; 400 invalid', async () => {
     const { owner, ownerId } = await routeSetup();
     await owner.req('PUT', '/evolve/steps/15', DRAFT);
     await publish(15);

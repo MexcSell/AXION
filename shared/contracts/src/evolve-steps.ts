@@ -29,7 +29,7 @@ export type StepActor = (typeof STEP_ACTORS)[number];
 export const STEP_REQUEST_STATES = ['pending', 'claimed', 'done', 'refused'] as const;
 export type StepRequestState = (typeof STEP_REQUEST_STATES)[number];
 /**
- * The functions a request may name (S15-R1, S16-R1). F1 is filed only by the owner's freeze (POST /evolve/steps/:n/freeze, ruling R6): the site cannot
+ * The functions a request may name (S15-R1, S16-R1). F1 is filed only by the owner's freeze (POST /evolve/steps/:n/freeze, ruling R6 of S15): the site cannot
  * compute the code pins, so the runner claims the request, resolves the pool and the pins, and freezes through the CLI. F2's build is CLI only in
  * step 15 (S15-R4); in step 16 the plan files it (phase `build`). `plan` is the owner's retry of a phase and `stop` ends the plan (S16-R1).
  * POST /evolve/steps/:n/requests takes F3..F5 and F6 `result` only.
@@ -145,7 +145,7 @@ export interface StepDto {
 export const STEP_RULES_INVALID = 'The step rules are not valid.';
 export const STEP_REQUEST_INVALID = 'The step request is not valid.';
 export const STEP_SUMMARY_INVALID = 'The step event summary is not valid.';
-/** A freeze without code pins, or with a pin that is not a path and a 40-hex git blob sha (S15-R2, ruling R6). */
+/** A freeze without code pins, or with a pin that is not a path and a 40-hex git blob sha (S15-R2, ruling R6 of S15). */
 export const STEP_PINS_INVALID = 'A freeze needs the code pins: each a path and its git blob sha.';
 /** A refused input. `message` is one of the fixed texts above; `field` is a path of this file's schema (never a key or value of the input). */
 export class StepInputError extends Error {
