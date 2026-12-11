@@ -10,9 +10,15 @@ import { isAbsolute, join, normalize } from 'node:path';
 import { canonicalJson } from '../stepcli.ts';
 import type { AnyStepRules, StepPoolBuild, StepRules, StepRules2 } from '../../../shared/contracts/src/evolve-steps.ts';
 
-/** the modules a binding function uses (S15-R2), repo-relative; F2's screening and F3 refuse to run while any blob differs from the frozen pin */
+/**
+ * the modules a binding function uses (S15-R2), repo-relative; F2's screening and F3 refuse to run while any blob differs from the frozen pin. Step 16
+ * (S16-R3, ruling B): the build and its pool (build-tasks.ts, reserve.ts poolOf, the seeded order behind the splits and the selection, F2's build, its
+ * unit and its trial root), the plan module and F6's result text
+ */
 export const PINNED: readonly string[] = [
   'evolve/runner/screen.ts', 'evolve/runner/calibrate.ts', 'evolve/runner/steps/f3-calibrate.ts', 'evolve/runner/steps/select.ts', 'evolve/runner/steps/rules.ts',
+  'evolve/bench/build-tasks.ts', 'evolve/bench/reserve.ts', 'evolve/bench/seeded.ts', 'evolve/runner/steps/f2-build.ts', 'evolve/runner/steps/unit.ts',
+  'evolve/runner/steps/trial.ts', 'evolve/runner/steps/plan.ts', 'evolve/runner/steps/f6-release.ts',
 ];
 
 /** fixed texts: no id, no path of a bench file and no content ever reaches an error */
@@ -74,19 +80,33 @@ export function stepPoolPath(root: string, step: number): string {
 export function resolveBuildPool(r: AnyStepRules, file: { raw: unknown; sha256: string }): { ids: string[]; sha256: string; count: number; fileSha256: string } {
   const b = buildPoolOf(r);
   if (b === null || b.poolSha256 === undefined || b.poolCount === undefined || b.poolFileSha256 === undefined) throw new Error(POOL_UNREADABLE);
+  const p = buildPoolFile(b, file);
+  if (p.sha256 !== b.poolSha256 || p.count !== b.poolCount || p.fileSha256 !== b.poolFileSha256) throw new Error(POOL_UNREADABLE);
+  return p;
+}
+
+/** sha256 of sorted task ids joined by "\n" (nothing after the last): the pool hash of a reserve pool and of a build pool alike (`ids` must be sorted) */
+export function poolIdsSha256(ids: readonly string[]): string {
+  return createHash('sha256').update(ids.join('\n')).digest('hex');
+}
+
+/**
+ * Step 16 (S16-R3): a build pool's file read as the pin takes it and as the check reads it: a task set of version 3 on `build.base` with only train
+ * tasks and unique ids. Returns its sorted ids, their hash (poolIdsSha256), the count and the file's sha256 (of its bytes, as `fx.stepPool` read them);
+ * throws POOL_UNREADABLE (a fixed text) otherwise. The pins themselves are not compared here (resolveBuildPool does; the plan's pin writes them).
+ */
+export function buildPoolFile(b: StepPoolBuild, file: { raw: unknown; sha256: string }): { ids: string[]; sha256: string; count: number; fileSha256: string } {
   const o = file.raw;
   if (o === null || typeof o !== 'object' || Array.isArray(o)) throw new Error(POOL_UNREADABLE);
   const f = o as Record<string, unknown>;
-  if (f.version !== 3 || f.benchBase !== b.build.base || !Array.isArray(f.tasks)) throw new Error(POOL_UNREADABLE);
+  if (f.version !== 3 || f.benchBase !== b.build.base || !Array.isArray(f.tasks) || !/^[0-9a-f]{64}$/.test(file.sha256)) throw new Error(POOL_UNREADABLE);
   const ids = (f.tasks as unknown[]).map((t) => {
     const x = t as Record<string, unknown> | null;
     if (x === null || typeof x !== 'object' || typeof x.id !== 'string' || x.id === '' || x.split !== 'train') throw new Error(POOL_UNREADABLE);
     return x.id;
   }).sort();
-  if (new Set(ids).size !== ids.length) throw new Error(POOL_UNREADABLE);
-  const sha = createHash('sha256').update(ids.join('\n')).digest('hex');
-  if (sha !== b.poolSha256 || ids.length !== b.poolCount || file.sha256 !== b.poolFileSha256) throw new Error(POOL_UNREADABLE);
-  return { ids, sha256: sha, count: ids.length, fileSha256: file.sha256 };
+  if (ids.length === 0 || new Set(ids).size !== ids.length) throw new Error(POOL_UNREADABLE);
+  return { ids, sha256: poolIdsSha256(ids), count: ids.length, fileSha256: file.sha256 };
 }
 
 /** the file of a step's pool read under `<root>/steps/<n>/pool.json` (the runner root, not the installed tree), as `fx.stepPool` answers it; throws POOL_UNREADABLE */
@@ -115,7 +135,7 @@ export function resolvePool(r: AnyStepRules, root: string, step?: number): { ids
   const excl = loadVersioned(root, 'tasks', sel.excludeSet.version);
   const out = new Set(excl.tasks.filter((t) => sel.excludeSet.splits.includes(t.split)).map((t) => t.id));
   const ids = [...new Set(reserve.tasks.map((t) => t.id).filter((id) => !out.has(id)))].sort();
-  return { ids, sha256: createHash('sha256').update(ids.join('\n')).digest('hex'), count: ids.length };
+  return { ids, sha256: poolIdsSha256(ids), count: ids.length };
 }
 
 /**

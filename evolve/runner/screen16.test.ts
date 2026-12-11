@@ -387,3 +387,23 @@ test('batchStatus: a rules-hash, code-pin or pool-file mismatch is refused (pins
   assert.deepEqual(draft.s, { batch: 'A', done: false, capped: false, waiting: null, unscreened: 0, refused: null });
   assert.deepEqual(draft.w.calls.filter((c) => c !== 'stepState'), []);
 });
+
+test('S16-R1: a plan that does not name a batch never screens it: batch A done with picked tasks gives a B chunk only when the plan names batchB', async () => {
+  const t = tree();
+  const picked = t.ids.slice(0, 3);
+  const a = { ...allAt(t.ids, 9, 9), ...allAt(picked, 4, 9) };
+  const withB = world({ stepState: t.answer(), pool: () => t.file, stepRuns: results('A', a) });
+  const s1 = await screeningState(withB.fx, SET5, t.opts);
+  assert.equal(s1.kind === 'step' && s1.screening.kind === 'open' && s1.screening.batch, 'B');
+  const noB: StepRules2 = { ...structuredClone(t.pinned), plan: { kind: 'measure', phases: ['build', 'batchA'] } };
+  const without = world({ stepState: t.answer(noB), pool: () => t.file, stepRuns: results('A', a) });
+  const s2 = await screeningState(without.fx, SET5, t.opts);
+  assert.equal(s2.kind === 'step' && s2.screening.kind, 'done', 'no batch B run for a plan without batchB');
+  // a plan without batchA (and so without batchB) screens nothing from its pinned pool
+  const noA: StepRules2 = { ...structuredClone(t.pinned), plan: { kind: 'measure', phases: ['build'] } };
+  const none = world({ stepState: t.answer(noA), pool: () => t.file, stepRuns: [] });
+  const s3 = await screeningState(none.fx, SET5, t.opts);
+  assert.equal(s3.kind === 'step' && s3.screening.kind, 'done');
+  assert.equal(await screeningStep(none.fx, SET5, t.opts), 'none');
+  assert.deepEqual(none.starts, []);
+});

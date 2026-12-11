@@ -34,6 +34,15 @@ export function batchAState(counts: TaskCounts, r: StepRules['screening']): { op
   return out;
 }
 
+/**
+ * S16-R1, R6: a task is screened in batch A once it has at least `earlyStopSame` results (a full task and an early-stopped one both have). A batch A
+ * that the total cap ended leaves the others `unscreened`: they are never picked, and batch B never waits for them. One rule for the selection
+ * (selectCandidate) and for the plan's end of batch B (screen.ts batchStatus).
+ */
+export function screenedA(c: { n: number }, r: StepRules['screening']): boolean {
+  return c.n >= r.earlyStopSame;
+}
+
 /** the picked tasks (in the map's order): at least one result and pickLow <= s/n <= pickHigh, both bounds inclusive */
 export function pickA(counts: TaskCounts, r: StepRules['select']): string[] {
   const out: string[] = [];
@@ -111,7 +120,9 @@ export function selectCandidate(i: SelectInput): { summary: SelectSummary; chose
   const r = i.rules;
   const S = r.select;
   const aIds = i.ids?.batchA ?? synth('a', i.batchA.length), cIds = i.ids?.current ?? synth('c', i.currentRates.length);
-  const counts: TaskCounts = new Map(i.batchA.map((t, k) => [aIds[k]!, { s: t.solved, n: t.of }]));
+  // only batch A's screened tasks are picked (screenedA: the same rule as batchStatus's end of batch B); the others count as unscreened
+  const screened = (t: { of: number }) => screenedA({ n: t.of }, r.screening);
+  const counts: TaskCounts = new Map(i.batchA.flatMap((t, k) => (screened(t) ? [[aIds[k]!, { s: t.solved, n: t.of }] as const] : [])));
   const picked = pickA(counts, S);
   const bCounts: TaskCounts = new Map();
   i.batchB.forEach((t, k) => { if (aIds[k] !== undefined) bCounts.set(aIds[k]!, { s: t.solved, n: t.of }); });
@@ -132,9 +143,9 @@ export function selectCandidate(i: SelectInput): { summary: SelectSummary; chose
   const plus015aa = at(aa, '+0.15 per task'), plus015rj = at(rj, '+0.15 per task');
   const summary: SelectSummary = {
     kind: 'select', pool: i.batchA.length,
-    aAlways: i.batchA.filter((t) => t.of > 0 && t.solved === t.of).length,
-    aNever: i.batchA.filter((t) => t.of > 0 && t.solved === 0).length,
-    aMid: picked.length, unscreened: i.batchA.filter((t) => t.of === 0).length, bConfirmed: confirmed.length,
+    aAlways: i.batchA.filter((t) => screened(t) && t.solved === t.of).length,
+    aNever: i.batchA.filter((t) => screened(t) && t.solved === 0).length,
+    aMid: picked.length, unscreened: i.batchA.filter((t) => !screened(t)).length, bConfirmed: confirmed.length,
     constant: cand.rates.filter((x) => x === 0 || x === 1).length,
     plus015aa, plus015rj, plus030aa: at(aa, '+0.30 per task'), plus030rj: at(rj, '+0.30 per task'),
     minus015aa: at(aa, '-0.15 per task'), minus015rj: at(rj, '-0.15 per task'),
@@ -176,7 +187,8 @@ export async function selectPhase(fx: RunnerEffects, n: number, attempt: number,
   if (!s.step || s.step.number !== n) { console.error(`${tag}: refused: ${SELECT_REASONS.noStep}`); return 1; }
   const scrub = stepScrubber(root, stepsDir);
   const event = async (summary: Record<string, unknown>, textMd: string | null): Promise<boolean> => {
-    const checked = scrubSummary(summary, scrub);
+    // the attempt tells the plan which attempt of the select phase this event answers (a retry never takes an earlier attempt's event)
+    const checked = scrubSummary({ ...summary, attempt }, scrub);
     if (checked === null) throw new Error('the F3 event summary is not valid');
     return (await fx.missions.stepEvent({ number: n, fn: 'F3', actor: 'runner', summary: checked, textMd: textMd === null ? null : scrub(textMd) })).ok;
   };

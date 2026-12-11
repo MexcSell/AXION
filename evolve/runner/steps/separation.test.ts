@@ -201,6 +201,8 @@ test('separation (1): a 9xx fixture through every step event writer, F2 to F6 an
       const fx = {
         now: () => Date.parse('2026-12-10T12:00:00Z'),
         log: (s: string) => { logs.push(s); },
+        // S16-R10 item 8: publish() redacts the secrets first (and publishes nothing without them)
+        secrets: async () => ['Zq7Lm2Xp9Rk4Vt8Wn3Hd6Bc1'],
         missions: {
           stepState: async () => ({ step: w.step({ designState: state === 'draft' ? 'pending-scrub' : 'published', designMd: '# Draft\nt901, t902, t903 and t904; M-9001.' }), rules: null,
             requests: state === 'request' ? [{ id: 'q1', fn: 'F3', params: { base: 't901', n: 16 }, requestedBy: 'u-owner', at: '2026-12-10T11:00:00.000Z' }] : [], claimed: [] }),

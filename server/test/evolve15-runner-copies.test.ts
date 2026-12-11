@@ -3,10 +3,12 @@ import { readFileSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { canonicalJson as contractCanonical, parseStepRequest as contractRequest, parseStepRules as contractRules, STEP_NUMBER, STEP_TEXT_LIMITS, STEP_RULE_RANGES,
   STEP_RULES_INVALID, STEP_REQUEST_INVALID, STEP_ACTORS, STEP_EVENT_FNS, STEP_REQUEST_FNS, STEP_PHASES, STEP_ATTEMPTS, STEP_PIN_FIELDS, STEP_SUMMARY_STRING_KEYS,
+  STEP_PLAN_MARKS, STEP_WAITING_ON,
   parseStepSummary as contractSummary } from '../../shared/contracts/src/evolve-steps.ts';
 import { canonicalJson, parseStepRequest, parseStepRules, STEP_NUMBER_BOUNDS, STEP_TEXT_BOUNDS, STEP_RULE_RANGES as HOST_RANGES, STEP_RULES_INVALID as HOST_RULES_INVALID,
   STEP_REQUEST_INVALID as HOST_REQUEST_INVALID, STEP_ACTOR_NAMES, STEP_EVENT_FN_NAMES, STEP_REQUEST_FN_NAMES, STEP_PHASES as HOST_PHASES, STEP_ATTEMPTS as HOST_ATTEMPTS,
-  STEP_PIN_FIELDS as HOST_PIN_FIELDS, STEP_SUMMARY_STRING_KEYS as HOST_STRING_KEYS, checkStepSummary } from '../../evolve/runner/stepcli.ts';
+  STEP_PIN_FIELDS as HOST_PIN_FIELDS, STEP_SUMMARY_STRING_KEYS as HOST_STRING_KEYS, STEP_PLAN_MARKS as HOST_PLAN_MARKS, STEP_WAITING_ON as HOST_WAITING_ON,
+  checkStepSummary } from '../../evolve/runner/stepcli.ts';
 
 // the web's stepHash.ts imports the contract through the `@contracts` alias, which this config does not know: point it at the contract file itself
 vi.mock('@contracts', async () => await import('../../shared/contracts/src/evolve-steps.ts'));
@@ -41,6 +43,9 @@ describe('the runner\'s host copies of the rules checks equal the contract', () 
     expect(HOST_ATTEMPTS).toEqual(STEP_ATTEMPTS);
     expect([...HOST_PIN_FIELDS]).toEqual([...STEP_PIN_FIELDS]);
     expect([...HOST_STRING_KEYS]).toEqual([...STEP_SUMMARY_STRING_KEYS]);
+    // the plan's marks and what a step waits on (the plan module writes both into every mark)
+    expect([...HOST_PLAN_MARKS]).toEqual([...STEP_PLAN_MARKS]);
+    expect([...HOST_WAITING_ON]).toEqual([...STEP_WAITING_ON]);
   });
 
   it('parseStepRules: the same copy or the same refusal (and field) on valid, mutated and malformed input', () => {

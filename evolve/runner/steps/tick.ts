@@ -18,6 +18,12 @@
 // Anti-gaming and the boundary: no request value reaches a shell, a ref name or a path except through the typed, range-checked parameters; the
 // functions' output and error lines are dropped (they write their own scrubbed events); every reason and log line here is a fixed text (a function
 // name and an exit code at most), never an error text, an id or a value. Never throws.
+// Step 16 (S16-R1..R4, R2, R7; S16-R10 item 8): the plan of a frozen schema 2 step advances in the early part (steps/plan.ts planTick, at most one action;
+// it also removes the trial root of an ended step, so it runs when no step governs too). Every request that carries a phase, and the owner's `stop`, is the
+// plan's: neither part serves it here, and the stale-claim refusal skips it (a claimed build runs for hours; planTick reads its end and its unit). The F2 and
+// F6 refusals apply to the unphased forms only: F2 without a phase stays command-line only, F6 without parameters (step 15's form) too; the site's F6
+// `result` (S16-R7) runs in process here. The owner's F1 freeze takes schema 2 rules too (S16-R2): a reserve pool's hash and count are filled in from the
+// installed tree, a build pool is frozen without a pool hash (S16-R3). publish() redacts every secret form before the step scrubber (item 8).
 // Import cycle: selfimprove.ts → this module → f3..f5 → scrub.ts → selfimprove.ts. No imported binding is used at the top level here.
 
 import { join } from 'node:path';
@@ -25,11 +31,15 @@ import { fileURLToPath } from 'node:url';
 import type { RunnerEffects } from '../loop.ts';
 import { runnerPaths } from '../config.ts';
 import { onceADay } from '../oneoff.ts';
-import { parseStepRequest, STEP_TEXT_BOUNDS } from '../stepcli.ts';
+import { parseStepRequest, parseStepRules, STEP_TEXT_BOUNDS } from '../stepcli.ts';
 import type { StepPendingRequest, StepStateAnswer } from '../stepcli.ts';
-import type { StepRequestParams, StepRules } from '../../../shared/contracts/src/evolve-steps.ts';
-import { checkPool, codePins, resolvePool, rulesSha256 } from './rules.ts';
+import type { AnyStepRules, StepRequestParams } from '../../../shared/contracts/src/evolve-steps.ts';
+import { redactSecrets } from '../gates.ts';
+import { buildPoolOf, checkPool, codePins, resolvePool, rulesSha256 } from './rules.ts';
 import { stepScrubber } from './scrub.ts';
+import { planTick } from './plan.ts';
+import type { PlanDeps } from './plan.ts';
+import * as f6 from './f6-release.ts';
 import * as f3 from './f3-calibrate.ts';
 import * as f4 from './f4-review.ts';
 import * as f5 from './f5-golive.ts';
@@ -38,7 +48,7 @@ export type StepTickResult = 'none' | 'served' | 'published';
 /** rulings T10 I2, N1: `early` runs before selfImproveTick's gates (a pause or loop stop still holds it), `late` behind them; `all` (tests) is the early part, then the late part when it did nothing */
 export type StepTickPart = 'early' | 'late';
 type Fn = (fx: RunnerEffects, args: string[], out: (s: string) => void, err: (s: string) => void) => Promise<number>;
-type Served = 'F3' | 'F4' | 'F5';
+type Served = 'F3' | 'F4' | 'F5' | 'F6';
 
 /** how often F5 refreshes the go-live line while the step has a golive record */
 export const F5_REFRESH_MS = 10 * 60_000;
@@ -86,6 +96,8 @@ const TEXTS = {
 export type StepTickDeps = {
   steps?: boolean; part?: StepTickPart | 'all'; root?: string; stepsDir?: string; fns?: Partial<Record<Served, Fn>>;
   refreshF5?: (fx: RunnerEffects) => Promise<{ code: number; wrote: boolean }>;
+  /** the plan's own dependencies (steps/plan.ts; root and stepsDir default to the tick's) */
+  plan?: PlanDeps;
 };
 
 type PartMemo = { noneAt?: number; quietMs: number };
@@ -159,29 +171,43 @@ async function readState(fx: RunnerEffects): Promise<StepStateAnswer | null> {
   try { return await fx.missions.stepState(); } catch { onceADay(fx, 'step-tick-unread', TEXTS.unread); return null; }
 }
 
-/** which part answers a request, and how: F2, F6 and a request outside the allow-list are refused unclaimed by the early part */
-type Kind = 'f2' | 'f6' | 'invalid' | 'early' | 'late';
+/** a request of the plan (S16-R1, R4): one that carries a phase, or the owner's `stop`; planTick serves it, never serve() */
+const isPlan = (q: { fn: string; phase?: unknown }): boolean => (q.phase !== null && q.phase !== undefined) || q.fn === 'stop';
+
+/**
+ * which part answers a request, and how: an unphased F2, F6 in step 15's form (no parameters) and a request outside the allow-list are refused unclaimed by the
+ * early part; the plan's requests are planTick's (`plan`: neither part takes them)
+ */
+type Kind = 'f2' | 'f6' | 'invalid' | 'early' | 'late' | 'plan';
 function kindOf(q: StepPendingRequest): Kind {
+  if (isPlan(q)) return 'plan';
   if (q.fn === 'F2') return 'f2';
-  // F6 now carries a `kind` (S16-R7): a step 15 request with no parameters at all is still refused as F6, not as invalid
+  // F6 now carries a `kind` (S16-R7): a step 15 request with no parameters at all is still refused as F6, not as invalid; the site's `result` runs early
   if (parsed(q.fn, q.params) === null) return q.fn === 'F6' && Object.keys(q.params).length === 0 ? 'f6' : 'invalid';
-  if (q.fn === 'F6') return 'f6';
   return q.fn === 'F3' || q.fn === 'F4' ? 'late' : 'early';
 }
 
 const rootOf = (d: StepTickDeps): string => d.root ?? fileURLToPath(new URL('../../..', import.meta.url));
 
+/** planTick's dependencies: the tick's tree and steps' directory unless the test's own say otherwise */
+const planDeps = (d: StepTickDeps): PlanDeps => ({ root: rootOf(d), ...(d.stepsDir !== undefined ? { stepsDir: d.stepsDir } : {}), ...d.plan });
+
 async function early(fx: RunnerEffects, d: StepTickDeps, m: Memo): Promise<StepTickResult | 'nostep'> {
   const s = await readState(fx);
   if (!s) return 'none';
   const step = s.step;
-  if (!step) { m.golive = false; return 'nostep'; }
+  if (!step) {
+    m.golive = false;
+    // S16-R4: the trial root of an ended step is removed also when no step governs (after a close, usually none does)
+    return (await planTick(fx, s, planDeps(d))) === 'served' ? 'served' : 'nostep';
+  }
   m.golive = step.golive !== null;
   const now = fx.now();
 
-  // ruling R9: a claim older than an hour was left by a restart (this runner serves a request within one tick); each on its own (review M3)
+  // ruling R9: a claim older than an hour was left by a restart (this runner serves a request within one tick); each on its own (review M3). Step 16: a claim of
+  // the plan is skipped (a build's claim lasts as long as its unit; planTick reads the unit and the end, and always writes the failed mark of what it refuses)
   for (const c of s.claimed ?? []) {
-    if (!(now - Date.parse(c.claimedAt) > STALE_CLAIM_MS)) continue;
+    if (isPlan(c) || !(now - Date.parse(c.claimedAt) > STALE_CLAIM_MS)) continue;
     try {
       const r = await fx.missions.stepRequest({ id: c.id, state: 'refused', reason: TICK_REASONS.restarted });
       fx.log(`step tick: step ${step.number}: a ${c.fn} request claimed over an hour ago ${r.ok ? 'is refused' : 'could not be refused'} (the runner restarted while serving it)`);
@@ -200,8 +226,11 @@ async function early(fx: RunnerEffects, d: StepTickDeps, m: Memo): Promise<StepT
     onceADay(fx, `step-tick-unpublished-${draft.number}`, TEXTS.notPublished);
   }
 
+  // S16-R1..R4: the plan of a frozen schema 2 step, at most one action (and the ended steps' trial roots)
+  if ((await planTick(fx, s, planDeps(d))) === 'served') return 'served';
+
   // the oldest request this part answers
-  const q = s.requests.find((r) => kindOf(r) !== 'late');
+  const q = s.requests.find((r) => kindOf(r) !== 'late' && kindOf(r) !== 'plan');
   if (q) {
     await serve(fx, d, step.number, q, kindOf(q), m);
     return 'served';
@@ -233,8 +262,15 @@ async function late(fx: RunnerEffects, d: StepTickDeps): Promise<StepTickResult 
 }
 
 async function publish(fx: RunnerEffects, root: string, stepsDir: string, step: { number: number; title: string; goal: string; designMd: string | null }): Promise<'published' | 'refused' | 'skipped'> {
-  let scrub: (s: string) => string;
-  try { scrub = stepScrubber(root, stepsDir); } catch { return 'skipped'; }
+  let clean: (s: string) => string;
+  try {
+    const scrubber = stepScrubber(root, stepsDir);
+    // S16-R10 item 8: every form of a secret value is redacted first (as F6 does), then the step scrubber; secrets that cannot be read publish nothing (fail closed)
+    const secrets = await Promise.resolve().then(() => fx.secrets());
+    if (!Array.isArray(secrets) || secrets.length === 0) return 'skipped';
+    clean = (t: string) => scrubber(redactSecrets(t, secrets));
+  } catch { return 'skipped'; }
+  const scrub = clean;
   const B = STEP_TEXT_BOUNDS;
   const designMd = cut(scrub(step.designMd ?? ''), B.designMd);
   if (designMd.trim() === '') return 'skipped';
@@ -252,14 +288,13 @@ function parsed(fn: string, params: Record<string, unknown>): Req15 | null {
   try {
     const p = parseStepRequest({ ...params, fn });
     if (p.fn !== fn) return null;
-    // schema 2 rules and the plan's requests (F2's build, F3 select, `plan`, `stop`) are not served here yet: as in step 15 they are outside the allow-list
-    if (p.fn === 'F1') return p.rules.schema === 1 ? { fn: 'F1', rules: p.rules } : null;
-    if (p.fn === 'F2' || p.fn === 'plan' || p.fn === 'stop' || (p.fn === 'F3' && 'mode' in p)) return null;
+    // the plan's requests (F2's build, F3 select, F6 with a phase, `plan`, `stop`) are planTick's (they carry a phase, or are `stop`): never served here
+    if (p.fn === 'F2' || p.fn === 'plan' || p.fn === 'stop' || (p.fn === 'F3' && 'mode' in p) || (p.fn === 'F6' && p.phase !== undefined)) return null;
     return p;
   } catch { return null; }
 }
-/** the requests step 15's tick serves: schema 1 rules for F1, F3's calibration form */
-type Req15 = { fn: 'F1'; rules: StepRules } | { fn: 'F3'; base: string; n: number } | Extract<StepRequestParams, { fn: 'F4' | 'F5' | 'F6' }>;
+/** the requests this tick serves: F1 (schema 1, or schema 2 in the draft form), F3's calibration form, F4, F5 and the owner's F6 `result` (no phase) */
+type Req15 = { fn: 'F1'; rules: AnyStepRules } | { fn: 'F3'; base: string; n: number } | Extract<StepRequestParams, { fn: 'F4' | 'F5' | 'F6' }>;
 
 async function serve(fx: RunnerEffects, d: StepTickDeps, number: number, q: StepPendingRequest, kind: Kind, m: Memo | null): Promise<void> {
   const finish = async (id: string, reason: string | null, what: string): Promise<void> => {
@@ -274,13 +309,13 @@ async function serve(fx: RunnerEffects, d: StepTickDeps, number: number, q: Step
   // what runs is what the claim answered (the row under its lock), checked again (and in the part that claimed it)
   const p = c.fn === q.fn ? parsed(c.fn, c.params) : null;
   if (p === null) return finish(q.id, TICK_REASONS.invalid, q.fn);
-  if (p.fn === 'F6') return finish(q.id, TICK_REASONS.f6, 'F6');
   let reason: string | null;
   if (p.fn === 'F1') {
     try { reason = await freeze(fx, rootOf(d), number, p.rules, c.requestedBy); } catch { reason = TICK_REASONS.threw('F1'); }
   } else {
     const args = p.fn === 'F3' ? ['--base', p.base, '--n', String(p.n)]
       : p.fn === 'F4' ? [...(p.from !== undefined && p.to !== undefined ? ['--from', p.from, '--to', p.to] : []), ...(p.model ? ['--model'] : [])]
+      : p.fn === 'F6' ? ['--result', '--step', String(number)]
       : [];
     if (p.fn === 'F5' && m) m.f5At = fx.now();
     let code: number | 'threw';
@@ -290,24 +325,33 @@ async function serve(fx: RunnerEffects, d: StepTickDeps, number: number, q: Step
   return finish(q.id, reason, p.fn);
 }
 
-/** F3..F5 in process; the output and error lines are dropped (the functions store their own scrubbed events) */
+/** F3..F6 in process; the output and error lines are dropped (the functions store their own scrubbed events). F6 is the owner's `result` (S16-R7) */
 async function runFn(fx: RunnerEffects, deps: StepTickDeps, fn: Served, args: string[]): Promise<number> {
-  const real: Record<Served, Fn> = { F3: f3.run, F4: f4.run, F5: f5.run };
+  const real: Record<Served, Fn> = { F3: f3.run, F4: f4.run, F5: f5.run, F6: f6.run };
   const f = deps.fns?.[fn] ?? real[fn];
   return f(fx, args, () => {}, () => {});
 }
 
-/** ruling R6: the owner's site freeze. The pool and the pins come from the installed tree, as `axion-evolve step freeze` computes them; null = frozen */
-async function freeze(fx: RunnerEffects, root: string, number: number, rules: StepRules, by: string): Promise<string | null> {
-  let pool;
-  try { pool = resolvePool(rules, root); } catch { return TICK_REASONS.poolUnreadable; }
-  if (pool.sha256 !== rules.pool.poolSha256 || pool.count !== rules.pool.poolCount) return TICK_REASONS.poolDiffers;
-  if (checkPool(rules, root) !== 'ok') return TICK_REASONS.poolBase;
+/**
+ * ruling R6 of S15: the owner's site freeze. The pool and the pins come from the installed tree, as `axion-evolve step freeze` computes them; null = frozen.
+ * Step 16 (S16-R2, R3): schema 2 rules come in the draft form. A reserve pool's poolSha256 and poolCount are filled in from the pool resolved here (the
+ * site never sends a hash it cannot compute), and the hash is of the filled-in rules; a build pool is frozen as it is (version 1 holds no pool hash).
+ */
+async function freeze(fx: RunnerEffects, root: string, number: number, draft: AnyStepRules, by: string): Promise<string | null> {
+  let rules: AnyStepRules = draft;
+  let pool: { sha256: string; count: number } | null = null;
+  if (buildPoolOf(draft) === null) {
+    try { pool = resolvePool(draft, root); } catch { return TICK_REASONS.poolUnreadable; }
+    if (draft.schema === 2 && draft.pool.source === 'reserve') {
+      try { rules = parseStepRules({ ...draft, pool: { ...draft.pool, poolSha256: pool.sha256, poolCount: pool.count } }, 'frozen'); } catch { return TICK_REASONS.poolDiffers; }
+    } else if (draft.schema === 1 && (pool.sha256 !== draft.pool.poolSha256 || pool.count !== draft.pool.poolCount)) return TICK_REASONS.poolDiffers;
+    if (checkPool(rules, root) !== 'ok') return TICK_REASONS.poolBase;
+  }
   let pins: Record<string, string>;
   try { pins = codePins(root); } catch { return TICK_REASONS.pinsUnreadable; }
   const r = await fx.missions.stepFreeze({ number, rules, codePins: pins, by });
   if (!r.ok) return TICK_REASONS.freezeRefused(word(r.refusal.error));
   if (r.sha256 !== rulesSha256(rules)) fx.log(TEXTS.hashDiffers);
-  fx.log(`step tick: step ${number}: rules version ${r.version} frozen for the owner (pool ${pool.count} tasks, ${Object.keys(pins).length} code pins)`);
+  fx.log(`step tick: step ${number}: rules version ${r.version} frozen for the owner (${pool === null ? 'a build pool, pinned after its build' : `pool ${pool.count} tasks`}, ${Object.keys(pins).length} code pins)`);
   return null;
 }
