@@ -187,7 +187,7 @@ describe('migration 0075', () => {
       await s.pool.query(read(UP));
       expect(await schemaSnap(s.pool)).toEqual(after);
       await s.pool.query(read(DOWN));
-      await migrate(s.pool, 'up'); // and through the runner
+      await migrate(s.pool, 'up', 75); // and through the runner (to this migration: later ones, 0076 on, have their own up/down tests)
       expect(await schemaSnap(s.pool)).toEqual(after);
     } finally { await s.drop(); }
   });
