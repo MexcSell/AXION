@@ -159,6 +159,9 @@ const OTHER_RANGES = {
 export const STEP_PHASES = ['build', 'batchA', 'batchB', 'select', 'report'] as const;
 export const STEP_ATTEMPTS = { min: 1, max: 3 } as const;
 export const STEP_PIN_FIELDS = ['poolSha256', 'poolCount', 'poolFileSha256'] as const;
+/** the marks a `plan` event records and what a step can wait on (STEP_PLAN_MARKS, STEP_WAITING_ON) */
+export const STEP_PLAN_MARKS = ['start', 'done', 'failed', 'ready'] as const;
+export const STEP_WAITING_ON = ['runner', 'owner-freeze', 'owner-retry', 'owner-close', 'controller'] as const;
 
 type Obj = Record<string, unknown>;
 const isObj = (x: unknown): x is Obj => Object.prototype.toString.call(x) === '[object Object]';

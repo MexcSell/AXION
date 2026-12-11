@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import { existsSync, mkdirSync, renameSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { batchAState, MID_NEEDED, pickA, selectCandidate, selectPhase, v6Candidate } from './select.ts';
+import { batchAState, MID_NEEDED, pickA, screenedA, selectCandidate, selectPhase, v6Candidate } from './select.ts';
 import type { SelectInput } from './select.ts';
 import { parseStepSummary } from '../../../shared/contracts/src/evolve-steps.ts';
 import type { StepRules, StepRules2 } from '../../../shared/contracts/src/evolve-steps.ts';
@@ -118,6 +118,16 @@ test('selectCandidate: a pool with many mid tasks ships; unscreened tasks are co
   const edge = selectCandidate({ currentRates: [0.5], batchA: [{ solved: 5, of: 10 }, { solved: 5, of: 10 }, { solved: 5, of: 10 }],
     batchB: new Map([[0, { solved: 1, of: 5 }], [1, { solved: 17, of: 20 }], [2, { solved: 1, of: 6 }]]), rules: { ...RULES2, select: { ...RULES2.select, trainSize: 8 } }, seed: SPLIT_SEED });
   assert.equal(edge.summary.bConfirmed, 2);
+});
+
+test('S16-R1, R6: a batch A task with fewer results than the early-stop size is unscreened: never picked or confirmed, even at a mid rate (the rule batchStatus ends batch B by)', () => {
+  assert.deepEqual([screenedA({ n: 5 }, RULES2.screening), screenedA({ n: 6 }, RULES2.screening)], [false, true]);
+  // the total cap ended batch A: index 1 has 2 of 4 (a mid rate) but only 4 results; it has batch B results too
+  const batchA = [{ solved: 4, of: 8 }, { solved: 2, of: 4 }, { solved: 0, of: 6 }, { solved: 3, of: 3 }];
+  const batchB = new Map([[0, { solved: 3, of: 6 }], [1, { solved: 3, of: 6 }]]);
+  const { summary, chosen } = selectCandidate({ currentRates: Array.from({ length: 16 }, () => 0.9), batchA, batchB, rules: RULES2, seed: SPLIT_SEED });
+  assert.deepEqual([summary.aMid, summary.bConfirmed, summary.unscreened, summary.aNever, summary.aAlways], [1, 1, 2, 1, 0]);
+  assert.ok(!chosen.includes(1), 'an unscreened task never makes the candidate');
 });
 
 // ---- selectPhase ----

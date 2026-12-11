@@ -49,7 +49,7 @@ import { REJUDGE_QUIET_MS } from './rejudge.ts';
 import { loadOldSets } from './selfimprove.ts';
 import { parseStepRules } from './stepcli.ts';
 import { buildPoolOf, checkPins, checkPool, resolveBuildPool, resolvePool, rulesSha256 } from './steps/rules.ts';
-import { batchAState, pickA } from './steps/select.ts';
+import { batchAState, pickA, screenedA } from './steps/select.ts';
 import type { TaskCounts } from './steps/select.ts';
 import type { AnyStepRules, StepBatch, StepPoolBuild, StepRules2 } from '../../shared/contracts/src/evolve-steps.ts';
 
@@ -269,9 +269,11 @@ async function stepReadState(fx: RunnerEffects, g: Governing, root: string): Pro
   /** the fewest results first, ties in the pool's order, at most chunkMax */
   const chunkOf = (open: string[], counts: TaskCounts): string[] =>
     [...open].sort((x, y) => counts.get(x)!.n - counts.get(y)!.n || index.get(x)! - index.get(y)!).slice(0, SCREENING.chunkMax);
+  // step 16 (S16-R1): a schema 2 plan that does not name a batch never screens it (the plan is frozen with the rules)
+  const planned = (p: 'batchA' | 'batchB'): boolean => g.rules.schema !== 2 || g.rules.plan.phases.includes(p);
   let next: Extract<StepScreening, { kind: 'open' }> | null = null;
-  if (v.a.open.length > 0) next = { kind: 'open', batch: 'A', chunk: chunkOf(v.a.open, v.a.counts) };
-  else if (v.b !== null && v.b.open.length > 0) next = { kind: 'open', batch: 'B', chunk: chunkOf(v.b.open, v.b.counts) };
+  if (v.a.open.length > 0) { if (planned('batchA')) next = { kind: 'open', batch: 'A', chunk: chunkOf(v.a.open, v.a.counts) }; }
+  else if (v.b !== null && v.b.open.length > 0 && planned('batchB')) next = { kind: 'open', batch: 'B', chunk: chunkOf(v.b.open, v.b.counts) };
   if (next === null) return { ...withPool, screening: { kind: 'done', reason: STEP_SCREENING_REASONS.done }, ...v.counted };
   // I1: at most as many tasks as fit, each at its full cap, in what is left of both caps (the cap never cuts a running chunk: it cannot reach it)
   const fit = Math.floor(Math.min(v.totalRoom, v.dayRoom) / v.per);
@@ -318,7 +320,7 @@ export async function batchStatus(fx: RunnerEffects, step: GoverningStep, batch:
     if (stopLimit) return { ...running, waiting: 'stop-limit' };
     return running;
   };
-  const short = (id: string) => v.a.counts.get(id)!.n < S.earlyStopSame;
+  const short = (id: string) => !screenedA(v.a.counts.get(id)!, S);
   if (batch === 'A') return v.a.open.length === 0 ? { ...running, done: true } : left([...v.a.counts.keys()].filter(short).length);
   // batch B: its picked tasks, A's unscreened ones apart (they are never picked); it waits for A unless A is ended by the total cap
   if (v.a.open.length > 0 && !capped) return running;
