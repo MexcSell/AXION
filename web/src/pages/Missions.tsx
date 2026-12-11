@@ -547,7 +547,7 @@ function MissionHeader({ m }: { m: Mission }) {
       <div className="mc-budget" data-activity="not-measured" title={NOT_MEASURED}>
         <div className="row" style={{ justifyContent: 'space-between', fontSize: 12 }}><span className="row muted nowrap" style={{ gap: 5 }}><Cpu size={13} />Activity<HelpTrigger k="mission.activity" /></span><span className="demo-tag" style={{ letterSpacing: '.04em' }}>NOT MEASURED YET</span></div>
         <div className="bar info" style={{ marginTop: 6 }}><i style={{ width: 0 }} /></div>
-        <div className="dim" style={{ fontSize: 11, marginTop: 4 }}>{m.agentIds.length} agents · measured once agents execute</div>
+        <div className="dim" style={{ fontSize: 11, marginTop: 4 }}>{m.agentIds.length} {m.agentIds.length === 1 ? 'agent' : 'agents'} · measured once agents execute</div>
       </div>
       <div className="col" style={{ alignItems: 'center', gap: 2 }}>
         <ProgressRing value={m.progress} size={56} stroke={6} tone={tone} />

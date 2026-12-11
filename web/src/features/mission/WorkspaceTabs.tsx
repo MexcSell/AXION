@@ -87,7 +87,7 @@ export function OverviewTab({ m, onSelectAgent }: { m: Mission; onSelectAgent: (
           <div className="row" style={{ marginBottom: 6 }}><FileText size={15} className="violet" /><b>Mission summary</b><HelpTrigger k="mission.aiSummary" /><span className="spacer" /><span className="dim" style={{ fontSize: 11.5 }}>{ago(m.summaryAgoMin)}</span></div>
           <p style={{ fontSize: 13.5, lineHeight: 1.55 }}>{m.summary || 'No summary has been recorded.'}</p>
           <div className="ov-pnn">
-            {[['Plan', `${m.tasksTotal} tasks · ${m.phases.length} phases · ${m.agentIds.length} agents`], ['Now', m.lastEvent], ['Decisions pending', pendStale ? 'may be out of date' : String(pend.length)]].map(([k, v]) => (
+            {[['Plan', `${m.tasksTotal} task${m.tasksTotal === 1 ? '' : 's'} · ${m.phases.length} phase${m.phases.length === 1 ? '' : 's'} · ${m.agentIds.length} agent${m.agentIds.length === 1 ? '' : 's'}`], ['Now', m.lastEvent], ['Decisions pending', pendStale ? 'may be out of date' : String(pend.length)]].map(([k, v]) => (
               <div key={k}><span className="section-label">{k}</span><span className="ellipsis" title={v}>{v}</span></div>
             ))}
           </div>
