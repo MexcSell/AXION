@@ -3,9 +3,10 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { buildPoolOf, checkPins, checkPool, codePins, PINNED, POOL_UNREADABLE, resolveBuildPool, resolvePool, rulesSha256, stepPoolPath } from './rules.ts';
 import type { StepRules, StepRules2 } from '../../../shared/contracts/src/evolve-steps.ts';
 
@@ -190,4 +191,17 @@ test('step 16: a build pool file that differs from its pins, or is not a pool, i
 test('step 16: rulesSha256 takes schema 2 rules; the pin fields are part of a version\'s hash', () => {
   assert.notEqual(rulesSha256(buildRules(true)), rulesSha256(buildRules(false)));
   assert.equal(rulesSha256(buildRules(true)), rulesSha256(structuredClone(buildRules(true))));
+});
+
+test('final review M9: every PINNED path is a file of the real tree (from the repository root), is shipped by install.sh (never in its rm list), and the real tree\'s pins cover exactly PINNED', () => {
+  const repo = fileURLToPath(new URL('../../..', import.meta.url));
+  for (const p of PINNED) assert.ok(existsSync(join(repo, p)) && statSync(join(repo, p)).isFile(), `a pinned path is missing from the tree: ${p}`);
+  // install.sh exports evolve/ only: a pinned path elsewhere would never be installed
+  for (const p of PINNED) assert.ok(p.startsWith('evolve/'), `a pinned path outside evolve/: ${p}`);
+  const removed = [...readFileSync(join(repo, 'evolve', 'install.sh'), 'utf8').matchAll(/^\s*rm -f ([^\n]*)$/gm)].flatMap((m) => [...m[1]!.matchAll(/"\$tmp\/([^"]+)"/g)].map((x) => x[1]!));
+  assert.ok(removed.length > 0, 'install.sh\'s removal list is read');
+  for (const p of PINNED) assert.ok(!removed.includes(p), `install.sh removes a pinned path: ${p}`);
+  const pins = codePins(repo);
+  assert.deepEqual(Object.keys(pins).sort(), [...PINNED].sort());
+  assert.deepEqual(checkPins(pins, repo), []);
 });
