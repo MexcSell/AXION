@@ -1090,7 +1090,10 @@ test('step 16 (S16-R3): stepPool(n) reads <root>/steps/<n>/pool.json once: parse
   assert.deepEqual(await fx.stepPool(916), { raw: { benchBase: 'a'.repeat(40), version: 3, tasks: [] }, sha256: createHash('sha256').update(text).digest('hex') });
   mkdirSync(join(root, 'steps', '917'), { recursive: true });
   writeFileSync(join(root, 'steps', '917', 'pool.json'), '{"tasks":[{"id":"t921');
-  await assert.rejects(() => fx.stepPool(917), (e: Error) => e.message === 'the step pool file is not valid JSON');
+  await assert.rejects(() => fx.stepPool(917), (e: Error) => e.message === 'the step pool file is not valid JSON' && (e as { transient?: unknown }).transient === undefined);
+  // final review M8: a read that fails (here EISDIR) is marked transient (screening waits); the torn file above is not (a refusal)
+  mkdirSync(join(root, 'steps', '918', 'pool.json'), { recursive: true });
+  await assert.rejects(() => fx.stepPool(918), (e: Error) => e.message === 'the step pool file cannot be read' && (e as { transient?: unknown }).transient === true);
   for (const n of [0, 10_000, 1.5, -1]) await assert.rejects(() => fx.stepPool(n), /invalid step number/);
 });
 

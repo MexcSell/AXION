@@ -245,7 +245,8 @@ export interface BenchEffects {
   benchReserve(): Promise<unknown | null>;
   /**
    * step 16 (S16-R3): <runner root>/steps/<n>/pool.json of a build-pool step, parsed, with the sha256 of its bytes (one read: the same bytes are hashed and
-   * parsed); null when the file is missing; a file that is not JSON throws a fixed text (no content)
+   * parsed); null when the file is missing; a file that is not JSON throws a fixed text (no content); a read that fails (an IO error) throws a fixed text
+   * with `transient: true` (final review M8: screening waits on it, where anything else about the file is a refusal)
    */
   stepPool(n: number): Promise<{ raw: unknown; sha256: string } | null>;
   /**

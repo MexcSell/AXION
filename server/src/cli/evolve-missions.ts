@@ -149,7 +149,8 @@
  *   step-create     stdin {number, title (1..120), goal (1..600), designMd (1..100000)} → {ok:true, number} | exit 1 {error:'step_exists'}
  *                                    the controller's path (the runner scrubs the text locally first): the draft is stored `published`
  *   step-freeze     stdin {number, rules: StepRules, codePins: {path: 40-hex blob sha} (1..50), by?: <user id>} → {ok:true, version, sha256, previous} |
- *                                    exit 1 {error:'no_such_step'|'step_closed'|'design_pending'|'unchanged'|'rules_final'|'no_such_user'|'user_not_admin'|'conflict'}
+ *                                    exit 1 {error:'no_such_step'|'step_closed'|'design_pending'|'unchanged'|'rules_final'|'no_such_user'|'user_not_admin'|'conflict'|
+ *                                    'build_started'}
  *                                    the next rules version and its F1 event (actor owner when `by` is given, else controller); by: an approved administrator
  *                                    (default: the first approved administrator). Empty or malformed pins are exit 2 (a version is immutable)
  *   step-publish    stdin {number, designMd, title?, goal?} → {ok:true, number} | exit 1 {error:'no_such_step'|'not_pending'}   the runner's scrubbed text
@@ -191,7 +192,7 @@
  *                                    'rules_final'|'conflict'}   the runner's pool pin, the only writer of frozen_by `runner`: `rules` (schema 2, a build pool with
  *                                    the three pin fields) equals the version before except for those fields; its code pins are copied; one F1 event by the runner
  *   step-freeze                     also stores schema 2 rules (the `frozen` form: a build pool without a pin); `by: 'runner'` is refused (no_such_user) and
- *                                    a freeze after the runner's pin is rules_final
+ *                                    a freeze after the runner's pin is rules_final; once a build start mark exists, rules whose pool differs are build_started
  *   step-event                      also takes fn `plan` (summary phase, attempt and mark from their lists); a mark written before answers {ok:true, number,
  *                                    existed:true}
  *   step-close                      also ends every pending or claimed request of the step as refused, reason `the step ended` (ruling A)
@@ -1134,7 +1135,8 @@ async function stepFreeze(io: CliIo) {
       if ((await c.query(`select 1 from evolve_step_rules where tenant_id = $1 and step_number = $2 and frozen_by = $3 limit 1`, [TENANT, b.number, STEP_RUNNER_ACTOR])).rowCount) throw refuse({ error: 'rules_final' });
       // the actor of the F1 event: the owner when the freeze serves the owner's site request (`by` given), else the controller
       const r = await freezeRules(c, TENANT, b.number, rules as StepRules, by, pins, b.by === undefined ? 'controller' : 'owner');
-      if (r.kind !== 'ok') throw refuse({ error: { unknown: 'no_such_step', closed: 'step_closed', pending: 'design_pending', unchanged: 'unchanged' }[r.kind] });
+      // final review I-3: build_started = the build has started and these rules change its pool (freezeRules checks it under the step's lock)
+      if (r.kind !== 'ok') throw refuse({ error: { unknown: 'no_such_step', closed: 'step_closed', pending: 'design_pending', unchanged: 'unchanged', building: 'build_started' }[r.kind] });
       await audit(c, { tenantId: TENANT, actor: ACTOR, action: 'evolve.step.freeze', subject: `step-${b.number}`, result: 'ok', correlationId: `evolve-step-${b.number}`,
         detail: { number: b.number, version: r.version, rulesSha256: r.sha256, by, pins: Object.keys(pins).length } });
       return { ok: true, version: r.version, sha256: r.sha256, previous: r.previous };

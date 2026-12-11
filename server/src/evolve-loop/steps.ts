@@ -129,12 +129,19 @@ function phaseViews(planned: readonly StepPhase[], marks: readonly PlanMark[]): 
     return { phase, state: m.mark === 'start' ? 'running' : m.mark === 'done' ? 'done' : 'failed', attempt: m.attempt, at: m.at, ...(m.reason !== null ? { reason: m.reason } : {}) };
   });
 }
-/** The plan's view for the store's own checks (retry, stop, close), read inside the caller's transaction. */
+/**
+ * The plan's view for the store's own checks (retry, stop, close), read inside the caller's transaction. `buildRunning`: the build's newest mark is `start`
+ * and its F2 request of that attempt is still open (pending or claimed). Final review I-1: a start whose request ended (refused or done) with no mark runs
+ * nothing, so it never blocks Abandon (the runner then writes the failed mark).
+ */
 async function planView(db: Q, tenant: string, n: number): Promise<{ phases: StepPhaseDto[]; ready: boolean; buildRunning: boolean }> {
   const top = (await db.query(`select rules from evolve_step_rules where tenant_id = $1 and step_number = $2 order by version desc limit 1`, [tenant, n])).rows[0];
   const marks = await planMarks(db, tenant, n);
   const phases = phaseViews(plannedOf(top?.rules, null), marks);
-  return { phases, ready: marks[0]?.mark === 'ready', buildRunning: phases.some((p) => p.phase === 'build' && p.state === 'running') };
+  const build = phases.find((p) => p.phase === 'build' && p.state === 'running');
+  const buildRunning = build !== undefined && ((await db.query(`select 1 from evolve_step_requests where tenant_id = $1 and step_number = $2 and fn = 'F2' and phase = 'build'
+     and attempt = $3 and state in ('pending','claimed') limit 1`, [tenant, n, build.attempt])).rowCount ?? 0) > 0;
+  return { phases, ready: marks[0]?.mark === 'ready', buildRunning };
 }
 
 async function stepDto(db: Q, tenant: string, row: StepRow, viewer: string | undefined): Promise<StepDto> {
@@ -144,7 +151,7 @@ async function stepDto(db: Q, tenant: string, row: StepRow, viewer: string | und
      where r.tenant_id = $1 and r.step_number = $2 order by r.version desc limit 1`, [tenant, n])).rows[0];
   const events = (await db.query(`select at, fn, actor, summary, text_md from evolve_step_events where tenant_id = $1 and step_number = $2
      order by at desc, id desc limit ${EVENTS_MAX}`, [tenant, n])).rows;
-  const requests = (await db.query(`select id, fn, state, reason, created_at from evolve_step_requests where tenant_id = $1 and step_number = $2
+  const requests = (await db.query(`select id, fn, state, reason, created_at, phase, attempt from evolve_step_requests where tenant_id = $1 and step_number = $2
      order by created_at desc, id desc limit ${REQUESTS_MAX}`, [tenant, n])).rows;
   const f5 = (await db.query(`select summary, text_md from evolve_step_events where tenant_id = $1 and step_number = $2 and fn = 'F5'
      order by at desc, id desc limit 1`, [tenant, n])).rows[0];
@@ -165,7 +172,9 @@ async function stepDto(db: Q, tenant: string, row: StepRow, viewer: string | und
     designState: row.design_state,
     rules: rules ? { version: rules.version, rules: rules.rules as AnyStepRules, sha256: rules.rules_sha256, frozenAt: iso(rules.frozen_at), frozenBy: rules.frozen_by } : null,
     events: events.map((e): StepEventDto => ({ at: iso(e.at), fn: e.fn, actor: e.actor, summary: summaryOf(e.summary), textMd: e.text_md ?? null })),
-    requests: requests.map((r): StepRequestDto => ({ id: r.id, fn: r.fn, state: r.state, reason: r.reason ?? null, at: iso(r.created_at) })),
+    // a request of the plan also names its phase and attempt (absent, not null, on any other: the page tells a filed Retry from an unphased F3 or F6)
+    requests: requests.map((r): StepRequestDto => ({ id: r.id, fn: r.fn, state: r.state, reason: r.reason ?? null, at: iso(r.created_at),
+      ...(isIn(STEP_PHASES, r.phase) && typeof r.attempt === 'number' ? { phase: r.phase, attempt: r.attempt } : {}) })),
     golive: goliveOf(f5),
     draftRules, phases, waitingOn, attention,
   };
@@ -205,7 +214,21 @@ export async function writeDraft(c: Tx, tenant: string, n: number, d: StepDraft,
 
 export type FreezeResult =
   | { kind: 'ok'; version: number; sha256: string; previous: string | null }
-  | { kind: 'unknown' | 'closed' | 'pending' | 'unchanged' };
+  | { kind: 'unknown' | 'closed' | 'pending' | 'unchanged' | 'building' };
+
+/**
+ * Final review I-3: once the build has started (a build `start` mark exists), the pool that build reads is fixed: a human version whose `pool` differs from
+ * the current version's (the pin fields apart) is refused, or the runner would pin a pool under rules it was not built from. Other amendments stay
+ * open until the pin (S16-R2). Read inside the caller's transaction, after the step row's lock.
+ */
+async function poolFixedByBuild(c: Q, tenant: string, n: number, rules: AnyStepRules, prev: AnyStepRules | undefined): Promise<boolean> {
+  if (!prev) return false;
+  const started = (await c.query(`select 1 from evolve_step_events where tenant_id = $1 and step_number = $2 and fn = 'plan' and summary->>'phase' = 'build'
+     and summary->>'mark' = 'start' limit 1`, [tenant, n])).rowCount;
+  if (!started) return false;
+  const pool = (r: AnyStepRules): string => (r.schema === 2 ? canonicalJson(withoutPin(r).pool) : `schema 1 ${canonicalJson(r.pool)}`);
+  return pool(rules) !== pool(prev);
+}
 
 /**
  * Freezes the step's rules (the mission CLI's path, ruling R6 of S15): the next rules version (immutable), its F1 event, and a draft becomes frozen.
@@ -221,8 +244,9 @@ export async function freezeRules(c: Tx, tenant: string, n: number, rules: AnySt
   if (s.state !== 'draft' && s.state !== 'frozen') return { kind: 'closed' };
   if (s.design_state === 'pending-scrub') return { kind: 'pending' };
   const sha = rulesSha256(rules);
-  const top = (await c.query(`select version, rules_sha256 from evolve_step_rules where tenant_id = $1 and step_number = $2 order by version desc limit 1`, [tenant, n])).rows[0];
+  const top = (await c.query(`select version, rules, rules_sha256 from evolve_step_rules where tenant_id = $1 and step_number = $2 order by version desc limit 1`, [tenant, n])).rows[0];
   if (top && top.rules_sha256 === sha) return { kind: 'unchanged' };
+  if (await poolFixedByBuild(c, tenant, n, rules, top?.rules as AnyStepRules | undefined)) return { kind: 'building' };
   const version = (top ? Number(top.version) : 0) + 1;
   await c.query(`insert into evolve_step_rules (tenant_id, step_number, version, rules, rules_sha256, code_pins, frozen_by) values ($1, $2, $3, $4::jsonb, $5, $6::jsonb, $7)`,
     [tenant, n, version, JSON.stringify(rules), sha, JSON.stringify(pins), by]);
@@ -233,7 +257,7 @@ export async function freezeRules(c: Tx, tenant: string, n: number, rules: AnySt
   return { kind: 'ok', version, sha256: sha, previous };
 }
 
-export type FreezeRequestResult = { kind: 'ok'; id: string; sha256: string } | { kind: 'unknown' | 'no-rules' | 'closed' | 'pending' | 'final' | 'pinned' | 'unchanged' | 'busy' };
+export type FreezeRequestResult = { kind: 'ok'; id: string; sha256: string } | { kind: 'unknown' | 'no-rules' | 'closed' | 'pending' | 'final' | 'pinned' | 'unchanged' | 'building' | 'busy' };
 /**
  * The owner's freeze from the site (ruling R6 of step 15): files an F1 request with the rules for the runner, which adds the pool check and the code
  * pins and calls freezeRules. `rules` come from parseStepRules; without them the step's `draft_rules` are used (S16-R2). Refused up front what the freeze
@@ -252,6 +276,8 @@ export async function requestFreeze(c: Tx, tenant: string, n: number, rules: Any
   const prev = top?.rules as AnyStepRules | undefined;
   if (prev && prev.schema === 2 && prev.pool.source === 'build' && prev.pool.poolFileSha256 !== undefined) return { kind: 'pinned' };
   if (prev && sameRules(prev, use)) return { kind: 'unchanged' };
+  // final review I-3: the early answer; the binding check is freezeRules' (the CLI's freeze), since a request filed before the build starts is served after
+  if (await poolFixedByBuild(c, tenant, n, use, prev)) return { kind: 'building' };
   const r = await fileRequest(c, tenant, n, { fn: 'F1', rules: use }, by);
   if (r.kind !== 'ok') return { kind: r.kind === 'busy' ? 'busy' : r.kind };
   return { kind: 'ok', id: r.id, sha256: rulesSha256(use) };
@@ -333,6 +359,9 @@ export async function requestStop(c: Tx, tenant: string, n: number, by: string):
   const r = await fileRequest(c, tenant, n, { fn: 'stop' }, by);
   return r.kind === 'ok' ? { kind: 'ok', id: r.id } : { kind: r.kind };
 }
+
+/** Final review I-3: the 409 of a freeze whose pool differs from the version the build started from. */
+export const STEP_POOL_FIXED_TEXT = 'The build has started, so the pool rules are fixed; other rules can still change until the pin.';
 
 /** What a pending or claimed request is refused with when its step ends (the CLI's step-close uses the same words). */
 export const STEP_ENDED_REASON = 'the step ended';
@@ -453,6 +482,7 @@ export default async function evolveStepRoutes(app: FastifyInstance) {
         if (r.kind === 'pending') throw new ApiError('CONFLICT', 409, 'The design is waiting for the scrub; freeze it once it is published.');
         if (r.kind === 'final') throw new ApiError('CONFLICT', 409, 'A bench run already carries this step, so its rules are final.');
         if (r.kind === 'unchanged') throw new ApiError('CONFLICT', 409, 'These rules equal the current version.');
+        if (r.kind === 'building') throw new ApiError('CONFLICT', 409, STEP_POOL_FIXED_TEXT);
         throw new ApiError('CONFLICT', 409, OPEN_FULL);
       }
       await audit(c, { tenantId: ctx.tenantId, actor: ctx.user.id, action: 'evolve.step.freeze', subject: `step-${n}`, result: 'ok', correlationId: ctx.correlationId,

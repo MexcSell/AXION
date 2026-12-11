@@ -75,7 +75,7 @@ export type ScreeningState =
   /**
    * step 15: a governing step (its number, its rules hash, the rules' base, its caps in minutes); seconds and secondsToday are what the caps count
    * (a running run at its budget), null when nothing was counted (a refusal); orphans: the running runs a restart left (ended by screeningStep only);
-   * poolFile (step 16): a build pool's file sha256 as read, the pin a run on it is held to
+   * poolFile (step 16): a build pool's pinned file sha256 (the file read equals it), the pin a run on it is held to
    */
   | { kind: 'step'; number: number; rulesSha256: string; base: string; poolFile?: string; screening: StepScreening; seconds: number | null; secondsToday: number | null;
     capMin: number; dailyCapMin: number; orphans: StepOrphan[] };
@@ -157,6 +157,8 @@ const firstRead = new WeakMap<RunnerEffects, number>();
 
 /** a governing step's pool as the screening takes it: its task ids (sorted), the base the runs are on, and for a build pool the file sha256 the run is pinned to */
 type StepPoolRead = { ids: string[]; base: string; poolFile?: string };
+/** the fixed text a transient read of a build pool's file throws (no path, no error text) */
+const POOL_READ_WAIT = 'screening: the step\'s pool file cannot be read now; read again later';
 
 /**
  * the checks every read and every chunk makes before anything is counted (files only; a mismatch is a refusal with no count read): the rules hash, the code
@@ -169,13 +171,20 @@ async function readStepPool(fx: RunnerEffects, g: Governing, root: string): Prom
   if (checkPins(g.codePins, root).length > 0) return 'pins';
   if (g.build !== null) {
     let file: { raw: unknown; sha256: string } | null;
-    try { file = await fx.stepPool(g.number); } catch { return 'pool'; }
+    // final review M8: a read that fails with an IO error (marked `transient` by fx.stepPool) is no mismatch: it throws a fixed text, which every caller
+    // reads as "wait, read again" (screeningStep: none; batchStatus: the plan waits a tick). Anything else (no file, not JSON) still refuses
+    try { file = await fx.stepPool(g.number); } catch (e) {
+      if ((e as { transient?: unknown } | null)?.transient === true) throw new Error(POOL_READ_WAIT);
+      return 'pool';
+    }
     if (file === null) return 'pool';
+    const pin = g.build.poolFileSha256;
     try {
       const ids = resolveBuildPool(g.rules, file).ids;
       const set = parseTaskSet(file.raw);
-      if (set.version !== 3 || set.benchBase !== g.build.build.base || set.tasks.some((t) => t.split !== 'train')) return 'pool';
-      return { ids, base: g.build.build.base, poolFile: file.sha256 };
+      if (pin === undefined || set.version !== 3 || set.benchBase !== g.build.build.base || set.tasks.some((t) => t.split !== 'train')) return 'pool';
+      // a run is held to the pinned file hash (Task 4 minor): resolveBuildPool checked that the read one equals it
+      return { ids, base: g.build.build.base, poolFile: pin };
     } catch { return 'pool'; }
   }
   const pool = (g.rules as { pool: { benchBase: string; reserveVersion: number } }).pool;
@@ -329,14 +338,15 @@ export async function batchStatus(fx: RunnerEffects, step: GoverningStep, batch:
 }
 
 /** the state, and whether it is off because the image has no screening (the step's log line; screeningState writes no log) */
-async function readState(fx: RunnerEffects, set: BenchTaskSet, o: ScreeningOptions = {}): Promise<{ state: ScreeningState; noFlag: boolean }> {
+async function readState(fx: RunnerEffects, set: BenchTaskSet, o: ScreeningOptions = {}): Promise<{ state: ScreeningState; noFlag: boolean; build?: boolean }> {
   // step 15: a governing step replaces the version pairing (asked only of an image whose config reports steps)
   if (o.steps === true) {
     const g = await governingStep(fx);
     if (g === 'off') return { state: { kind: 'off' }, noFlag: false };
     // step 16 (S16-R3): a build pool that is not pinned yet is silent (no refusal event, no run), and never step 14's path
     if (g !== null && g.build !== null && g.build.poolFileSha256 === undefined) return { state: { kind: 'off' }, noFlag: false };
-    if (g !== null) return { state: await stepReadState(fx, g, o.root ?? installedRoot()), noFlag: false };
+    // `build`: the governing rules' pool source (Task 4 minor): screeningStep takes a run's source from it, never from what the state happens to carry
+    if (g !== null) return { state: await stepReadState(fx, g, o.root ?? installedRoot()), noFlag: false, build: g.build !== null };
   }
   const off = (noFlag = false) => ({ state: { kind: 'off' } as const, noFlag });
   // fix round 1, step 14 (S14-R3): the version first, before any CLI call (file reads only): a reserve that is missing, unusable or not
@@ -471,7 +481,7 @@ async function endOrphans(fx: RunnerEffects, orphans: StepOrphan[]): Promise<voi
 async function step(fx: RunnerEffects, set: BenchTaskSet, o: ScreeningOptions): Promise<ScreeningResult> {
   const now = fx.now();
   if (mapOf(holdDay, fx).get(set.benchBase) === dayOf(now)) return 'none';
-  const { state, noFlag } = await readState(fx, set, o);
+  const { state, noFlag, build } = await readState(fx, set, o);
   if (noFlag) onceADay(fx, 'screening-no-flag', SCREENING_TEXTS.noFlag);
   let chunk: string[];
   let stamp: BenchStepStamp | undefined;
@@ -493,7 +503,15 @@ async function step(fx: RunnerEffects, set: BenchTaskSet, o: ScreeningOptions): 
     }
     chunk = sc.chunk;
     stamp = { number: state.number, rulesSha256: state.rulesSha256, batch: sc.batch };
-    if (state.poolFile !== undefined) pool = { fileSha256: state.poolFile, base: state.base };
+    // Task 4 minor: the source follows the rules: a build pool runs on its pool file (source `pool`), never on the reserve; one without its pinned file
+    // hash is refused (it cannot happen: readStepPool refuses first)
+    if (build === true) {
+      if (state.poolFile === undefined) {
+        await refusalEvent(fx, state.number, 'pool', o.stepsDir ?? join(runnerPaths().root, 'steps'));
+        return 'none';
+      }
+      pool = { fileSha256: state.poolFile, base: state.base };
+    }
   } else if (state.kind === 'open') chunk = state.chunk;
   else return 'none';
   const stopped = stoppedToday(await fx.readHistory(), 'screen', now) + endlessToday(fx, dayOf(now));
@@ -507,7 +525,7 @@ async function step(fx: RunnerEffects, set: BenchTaskSet, o: ScreeningOptions): 
     return 'none';
   }
   let began: string | null = null;
-  const out = await runBench(fx, { strategy: { version: active.version, engineerGuidance: active.engineerGuidance }, split: 'train', purpose: 'screen', source: pool ? 'pool' : 'reserve',
+  const out = await runBench(fx, { strategy: { version: active.version, engineerGuidance: active.engineerGuidance }, split: 'train', purpose: 'screen', source: build === true ? 'pool' : 'reserve',
     tasks: chunk, ...(stamp ? { step: stamp } : {}), ...(pool ? { pool } : {}), onStart: (run) => { began = run; } });
   if (out.kind === 'done' || out.kind === 'raced-out') return 'ran';
   if (began === null) {

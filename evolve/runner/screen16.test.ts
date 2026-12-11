@@ -212,6 +212,44 @@ test('S16-R3: the file\'s sha is checked at every chunk: a changed, missing or u
   noIds(w);
 });
 
+test('final review M8: an IO error reading the pool file waits (no refusal event, nothing runs, read again later); a file that is not JSON still refuses', async () => {
+  const t = tree();
+  const io = () => { throw Object.assign(new Error('EIO: t921 cannot be read'), { transient: true }); };
+  const opts = { ...t.opts, stepsDir: mkdtempSync(join(tmpdir(), 'screen16-steps-')) };
+  const w = world({ stepState: t.answer(), pool: io, stepRuns: [] });
+  await assert.rejects(() => screeningState(w.fx, SET5, opts), (e: Error) => !e.message.includes('t921'));
+  assert.equal(await screeningStep(w.fx, SET5, opts), 'none');
+  assert.deepEqual([w.starts, w.prepared, w.events], [[], [], []], 'a wait: no run, no refusal event');
+  assert.deepEqual(w.logs, [SCREENING_TEXTS.unread]);
+  assert.ok(!w.calls.some((c) => c.startsWith('benchTaskCounts')));
+  // the plan's batchStatus rejects too: the plan waits a tick and spends no attempt (plan.ts advance)
+  const b = world({ stepState: t.answer(), pool: io, stepRuns: [] });
+  await assert.rejects(() => batchStatus(b.fx, stepOf(t.pinned), 'A', t.opts));
+  // the next read that works screens again
+  const ok = world({ stepState: t.answer(), pool: () => t.file, stepRuns: [] });
+  assert.equal(await screeningStep(ok.fx, SET5, opts), 'ran');
+  // a throw without the IO mark (the file is not JSON) is the file's content: a refusal, and batchStatus refuses
+  const torn = () => { throw new Error('the step pool file is not valid JSON'); };
+  const r = world({ stepState: t.answer(), pool: torn, stepRuns: [] });
+  const s = await screeningState(r.fx, SET5, { ...t.opts, stepsDir: mkdtempSync(join(tmpdir(), 'screen16-steps-')) });
+  assert.equal(s.kind === 'step' && s.screening.kind === 'refused' && s.screening.reason, 'pool');
+  const rb = world({ stepState: t.answer(), pool: torn, stepRuns: [] });
+  assert.equal((await batchStatus(rb.fx, stepOf(t.pinned), 'A', t.opts)).refused, 'pool');
+  noIds(w);
+});
+
+test('Task 4 minor: a build step\'s run takes source `pool` and the pinned file hash from the rules', async () => {
+  const t = tree();
+  const w = world({ stepState: t.answer(), pool: () => t.file, stepRuns: [] });
+  const s = await screeningState(w.fx, SET5, t.opts);
+  assert.equal(s.kind === 'step' && s.poolFile, (t.pinned.pool as { poolFileSha256: string }).poolFileSha256);
+  const before = w.calls.filter((c) => c === 'stepPool:916').length;
+  assert.equal(await screeningStep(w.fx, SET5, t.opts), 'ran');
+  assert.ok(!w.calls.includes('benchReserve'), 'never the reserve');
+  // the step's check and the run's own read (runBench compares it with the pinned hash it was given): two reads
+  assert.equal(w.calls.filter((c) => c === 'stepPool:916').length - before, 2);
+});
+
 test('S16-R3: a pool file that changes after the screening\'s own check starts nothing (runBench checks the same read that gives it the tasks)', async () => {
   const t = tree();
   let reads = 0;

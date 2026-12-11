@@ -14,7 +14,8 @@
 //    min and max, the form's own validation (the contract's parse), PUT with the draft rules, and the rules round-trip through Edit draft;
 //  - the phase map (a node per phase with state, time, attempt and counts), the Now / Next / Waiting on strip and the owner's buttons Freeze, Retry
 //    phase, Stop build, Close and Abandon: each only for the owner, enabled only in its valid state, each with a confirmation and a ? help; a 409 shows
-//    its fixed text; Abandon during a build files the stop, shows "Stopping…", and is pressed again once the phase shows failed;
+//    its fixed text; Abandon during a build files the stop, shows "Stopping…", and is pressed again once the phase shows failed; a filed Retry
+//    (the phase still failed, its next attempt pending) turns Retry off, shows that it waits for the runner, and shows no "Needs you" for it;
 //  - the F4 and F6 texts as markdown, the attention badge on the Steps tab, a non-owner administrator and a member who see no owner button;
 //  - the forbidden-string check covers every new view (form, phase map, result text).
 // Run: ./scripts/api-e2e.sh api-evolve-steps.mjs  (the base URL comes from _base.mjs)
@@ -129,7 +130,9 @@ const stub = async (route) => {
   const rq = (fn) => ({ id: 'r' + posted.length, fn, state: 'pending', reason: null, at: new Date().toISOString() });
   if (m?.[4] === 'freeze') cur.requests = [{ id: 'r1', fn: 'F1', state: 'pending', reason: null, at: new Date().toISOString() }, ...cur.requests];
   if (m?.[4] === 'requests') cur.requests = [rq(body.fn), ...cur.requests];
-  if (m?.[4] === 'retry') { cur.phases = cur.phases.map((x) => { if (x.phase !== body.phase) return x; const { reason: _r, ...rest } = x; return { ...rest, state: 'running', attempt: x.attempt + 1, at: new Date().toISOString() }; }); cur.waitingOn = 'runner'; cur.attention = false; }
+  // as the server answers a Retry: the phase stays failed (the runner has not moved it yet), its next attempt is a pending request that names the phase and
+  // the attempt, and the step still says owner-retry with attention (the server never recomputes the runner's marks); the page shows the filed Retry
+  if (m?.[4] === 'retry') { const ph = cur.phases.find((x) => x.phase === body.phase); const fn = { build: 'F2', select: 'F3', report: 'F6' }[body.phase] ?? 'plan'; cur.requests = [{ ...rq(fn), phase: body.phase, attempt: (ph?.attempt ?? 0) + 1 }, ...cur.requests]; }
   if (m?.[4] === 'stop') cur.requests = [rq('stop'), ...cur.requests];
   if (m?.[4] === 'close') { cur.state = body.outcome; cur.waitingOn = null; cur.attention = false; }
   return json(200, cur);
@@ -290,7 +293,20 @@ try {
   state.conflict = null;
   await p.locator('[data-act-confirm="retry"]').click();
   check('Retry: POST retry carries the failed phase', await until(async () => posted.at(-1)?.path === 'retry' && JSON.stringify(posted.at(-1).body) === '{"phase":"batchA"}'), JSON.stringify(posted.at(-1)));
-  check('Retry: the node runs again as attempt 2 and Retry is off', await until(async () => (await p.locator('[data-phase="batchA"]').getAttribute('data-phase-state')) === 'running' && (await p.locator('[data-phase="batchA"]').getAttribute('data-attempt')) === '2' && (await act('retry').isDisabled())));
+  check('Retry filed: the phase stays failed until the runner moves it; Retry is off and says the Retry is filed and waits for the runner', await until(async () => (await p.locator('[data-phase="batchA"]').getAttribute('data-phase-state')) === 'failed'
+    && (await act('retry').isDisabled()) && /Retry filed\. It waits for the runner/.test((await act('retry').getAttribute('title')) ?? '')));
+  const filedView = async () => ({ line: (await p.locator('[data-retry-waiting="batchA"]').count()) === 1 && /Retry filed\. It waits for the runner/.test(await p.locator('[data-retry-waiting]').innerText()),
+    strip: (await p.locator('[data-strip-waiting] b').innerText()).trim(), chip: await p.locator('[data-attention-chip]').count(),
+    card: await p.locator('[data-phases-card]').getAttribute('data-attention'), dot: await p.locator('[data-step="17"] [data-step-attention]').count() });
+  check('Retry filed: the waiting line shows, the strip waits on the runner, and no "Needs you" chip or list dot is shown for it',
+    await until(async () => JSON.stringify(await filedView()) === JSON.stringify({ line: true, strip: 'runner', chip: 0, card: '0', dot: 0 })), JSON.stringify(await filedView()));
+  await grabText();
+  // the runner claims the request and starts attempt 2: the node runs, Retry stays off, the waiting line goes
+  const s17 = state.steps.find((x) => x.number === 17);
+  s17.phases = s17.phases.map((x) => { if (x.phase !== 'batchA') return x; const { reason: _r, ...rest } = x; return { ...rest, state: 'running', attempt: 2, at: new Date().toISOString() }; });
+  s17.requests = s17.requests.map((r) => (r.phase === 'batchA' ? { ...r, state: 'done' } : r)); s17.waitingOn = 'runner'; s17.attention = false;
+  await pickStep(17);
+  check('Retry: the node runs again as attempt 2 and Retry is off', await until(async () => (await p.locator('[data-phase="batchA"]').getAttribute('data-phase-state')) === 'running' && (await p.locator('[data-phase="batchA"]').getAttribute('data-attempt')) === '2' && (await act('retry').isDisabled()) && (await p.locator('[data-retry-waiting]').count()) === 0));
 
   // 6d. a running build: Stop, and Abandon in two presses
   state.steps = [step18building(), step17failed(), step16draft(), step15(), step14()];

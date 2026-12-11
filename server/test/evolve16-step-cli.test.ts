@@ -296,6 +296,22 @@ describe('step-freeze (S16-R3, schema 2)', () => {
     expect((await q(`select count(*)::int as n from evolve_step_rules where step_number in (901, 903)`)).rows[0].n).toBe(1);
   });
 
+  it('final review I-3: once a build start mark exists, a freeze whose pool differs is build_started (nothing written); other changes are stored; the owner\'s freeze through the runner too', async () => {
+    await buildStep(901);
+    const poolEdit = () => { const r = buildRules(); r.pool.build.missionTo = 940; return r; };
+    // before the start the pool may still change (amendments are open until the pin)
+    ok(await freeze(901, poolEdit()));
+    ok(await cli(['step-event'], { number: 901, fn: 'plan', actor: 'runner', summary: { phase: 'build', attempt: 1, mark: 'start', waitingOn: 'runner' }, textMd: null }));
+    const back = await freeze(901, buildRules());
+    expect(back.code).toBe(1);
+    expect(back.out).toMatchObject({ error: 'build_started' });
+    const asOwner = await freeze(901, buildRules(), { by: A.adminId });
+    expect(asOwner.out).toMatchObject({ error: 'build_started' });
+    expect((await q(`select count(*)::int as n from evolve_step_rules where step_number = 901`)).rows[0].n).toBe(2);
+    const tail = poolEdit(); tail.reviews.perDay = 2;
+    expect(ok(await freeze(901, tail)).version).toBe(3);
+  });
+
   it('a human freeze never carries a pin field of a build pool (exit 2); a reserve pool needs its two', async () => {
     ok(await create(901));
     expect((await freeze(901, pinned())).code).toBe(2);

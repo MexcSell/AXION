@@ -6,7 +6,7 @@ import { mkdtempSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { Proc, ProcResult } from '../effects.ts';
-import { heartbeatAgeMs, installedCli, removeTrialLeftovers, startBuildUnit, stopBuildUnit, sweepTrial, trialLeftovers, trialPrefix, unitActive, unitName, withDeadline } from './unit.ts';
+import { BUILD_RUNTIME_MAX_SEC, heartbeatAgeMs, installedCli, removeTrialLeftovers, startBuildUnit, stopBuildUnit, sweepTrial, trialLeftovers, trialPrefix, unitActive, unitName, withDeadline } from './unit.ts';
 import type { Docker } from './unit.ts';
 
 const CLI = '/opt/synthetic/guard/evolve/runner/cli.ts';
@@ -54,9 +54,14 @@ test('startBuildUnit: the exact systemd-run argv, after a busy check that finds 
   assert.deepEqual(f.calls[0], { cmd: 'systemctl', args: ['list-units', '--state=active,activating,deactivating', '--plain', '--no-legend', 'axion-step*-f2-*'] });
   assert.deepEqual(f.calls[1], {
     cmd: 'systemd-run',
-    args: ['--unit', 'axion-step916-f2-1', '--collect', '--property=KillMode=mixed', '--property=TimeoutStopSec=300', 'node', CLI, 'step', 'run', 'F2', 'build', '--step', '916', '--attempt', '1'],
+    args: ['--unit', 'axion-step916-f2-1', '--collect', '--property=KillMode=mixed', '--property=TimeoutStopSec=300', '--property=RuntimeMaxSec=86400', 'node', CLI, 'step', 'run', 'F2', 'build', '--step', '916', '--attempt', '1'],
   });
   assert.equal(f.calls.length, 2);
+});
+
+test('final review M1: the build unit has a wall-clock limit (RuntimeMaxSec) of 24 h, above the longest build the rules allow (200 candidates at 5.4 min)', () => {
+  assert.equal(BUILD_RUNTIME_MAX_SEC, 24 * 3600);
+  assert.ok(BUILD_RUNTIME_MAX_SEC > 200 * 5.4 * 60, 'the limit never cuts a build of maxCandidates 200 at the slowest estimated pace');
 });
 
 test('startBuildUnit: busy when another build unit is active (any step); nothing is started', async () => {

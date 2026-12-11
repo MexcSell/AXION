@@ -9,7 +9,7 @@ import { migrate } from '../src/migrate.ts';
 import { lintMigration } from './migration-lint.ts';
 import { checkAppendOnlyGuards } from './append-only-guards.ts';
 import { seedStrategy } from '../src/evolve-loop/store.ts';
-import { readStep, freezeRules, appendStepEvent, fileRequest, endStep, rulesSha256, STEP_ENDED_REASON } from '../src/evolve-loop/steps.ts';
+import { readStep, freezeRules, appendStepEvent, fileRequest, endStep, requestFreeze, rulesSha256, STEP_ENDED_REASON, STEP_POOL_FIXED_TEXT } from '../src/evolve-loop/steps.ts';
 import {
   parseStepRules, parseStepRequest, STEP_REQUEST_INVALID, STEP_RULES_INVALID, STEP_PHASES, type StepRules2, type AnyStepRules, type StepPhase,
 } from '../../shared/contracts/src/evolve-steps.ts';
@@ -97,6 +97,10 @@ async function frozen(n: number, rules: unknown = BUILD) { await step(n); await 
 const plan = (n: number, summary: Record<string, string | number>) => tx(t.pool, (c) => appendStepEvent(c, TENANT, n, { fn: 'plan', actor: 'runner', summary, textMd: null }));
 const mark = (n: number, phase: StepPhase, m: string, attempt = 1, extra: Record<string, string | number> = {}) => plan(n, { phase, attempt, mark: m, ...extra });
 const count = async (sql: string, args: unknown[] = []) => (await q(sql, args)).rows[0].n as number;
+/** the plan's F2 request of the build at `attempt`, in `state` (as the runner files and moves it) */
+const f2 = (n: number, attempt: number, state: string) =>
+  q(`insert into evolve_step_requests (id, tenant_id, step_number, fn, params, requested_by, phase, attempt, state) values ($1, $2, $3, 'F2', $4::jsonb, 'runner', 'build', $5, $6)`,
+    [`f2-${n}-${attempt}`, TENANT, n, JSON.stringify({ phase: 'build', attempt }), attempt, state]);
 const requestRows = async (n: number) => (await q(`select fn, params, phase, attempt, state, reason, requested_by from evolve_step_requests where step_number = $1 order by created_at, id`, [n])).rows;
 
 describe('migration 0076: up, down, up', () => {
@@ -575,8 +579,9 @@ describe('stop (S16-R4)', () => {
     await frozen(901, BUILD);
     expect(await stop(901)).toEqual([409, 'The build is not running, so there is nothing to stop.']); // todo
     await mark(901, 'build', 'start');
+    await f2(901, 1, 'claimed');
     expect(await stop(901)).toEqual([200, undefined]);
-    expect(await requestRows(901)).toEqual([{ fn: 'stop', params: {}, phase: null, attempt: null, state: 'pending', reason: null, requested_by: ownerId }]);
+    expect((await requestRows(901)).filter((r) => r.fn === 'stop')).toEqual([{ fn: 'stop', params: {}, phase: null, attempt: null, state: 'pending', reason: null, requested_by: ownerId }]);
     expect(await stop(901)).toEqual([409, 'A stop is already filed; wait for the runner.']);
     await q(`update evolve_step_requests set state = 'done' where step_number = 901`);
     await mark(901, 'build', 'failed', 1, { reason: 'stopped by the owner' });
@@ -600,10 +605,11 @@ describe('close and abandon (S16-R2; item 12)', () => {
     expect(await end(901, 'closed')).toEqual([409, 'The plan has not reached ready; close the step once it has.']);
     await q(`insert into evolve_step_requests (id, tenant_id, step_number, fn, requested_by) values ('r-open', $1, 901, 'F5', 'u-1')`, [TENANT]);
     await mark(901, 'build', 'start');
+    await f2(901, 1, 'claimed');
     expect(await end(901, 'abandoned')).toEqual([409, 'The build is running; stop it first, then try again.']);
     expect(await end(901, 'closed')).toEqual([409, 'The build is running; stop it first, then try again.']);
     expect(await stateOf(901)).toBe('frozen');
-    expect(await requestRows(901)).toEqual([expect.objectContaining({ fn: 'F5', state: 'pending', reason: null })]); // no stop is filed by the refused abandon
+    expect(await requestRows(901)).toEqual([expect.objectContaining({ fn: 'F5', state: 'pending', reason: null }), expect.objectContaining({ fn: 'F2', state: 'claimed' })]); // no stop is filed by the refused abandon
     expect(await count(`select count(*)::int as n from evolve_step_events where fn = 'note'`)).toBe(0);
     expect((await audits('evolve.step.close')).length).toBe(0);
     // after the stop the build is failed: close still needs ready, and ready must be the newest mark
@@ -691,5 +697,86 @@ describe('the requests route (S16-R7, review items)', () => {
     expect(await requestRows(901)).toEqual([{ fn: 'F2', params: { phase: 'build', attempt: 1 }, phase: 'build', attempt: 1, state: 'pending', reason: null, requested_by: 'runner' }]);
     await expect(tx(t.pool, (c) => fileRequest(c, TENANT, 901, p, 'runner'))).rejects.toThrow(/evolve_step_requests_phase_once/);
     expect(await count(`select count(*)::int as n from evolve_step_requests`)).toBe(1);
+  });
+});
+
+describe('final review I-1: a build start whose F2 request ended runs nothing', () => {
+  it('stop is refused and abandon is allowed when the build\'s newest mark is start but its F2 request of that attempt was refused or done; a pending or claimed one still blocks', async () => {
+    const { owner } = await routeSetup();
+    const stop = async (n: number) => { const r = await owner.req('POST', `/evolve/steps/${n}/stop`, {}); return [r.status, r.body.message]; };
+    const end = async (n: number, outcome: string) => { const r = await owner.req('POST', `/evolve/steps/${n}/close`, { outcome }); return [r.status, r.body.message]; };
+    for (const [n, state] of [[901, 'refused'], [902, 'done']] as const) {
+      await frozen(n, BUILD);
+      await mark(n, 'build', 'start');
+      await f2(n, 1, state);
+      expect(await stop(n)).toEqual([409, 'The build is not running, so there is nothing to stop.']);
+      expect(await end(n, 'abandoned')).toEqual([200, undefined]);
+      expect(await stateOf(n)).toBe('abandoned');
+    }
+    // a start mark with no F2 row at all (a store written by hand) runs nothing either; the F2 of another attempt does not count
+    await frozen(903, BUILD);
+    await mark(903, 'build', 'start', 2);
+    await f2(903, 1, 'claimed');
+    expect(await stop(903)).toEqual([409, 'The build is not running, so there is nothing to stop.']);
+    // a pending F2 at the start's attempt still blocks (the unit may be starting)
+    await frozen(904, BUILD);
+    await mark(904, 'build', 'start');
+    await f2(904, 1, 'pending');
+    expect(await end(904, 'abandoned')).toEqual([409, 'The build is running; stop it first, then try again.']);
+    expect(await stateOf(904)).toBe('frozen');
+  });
+});
+
+describe('final review I-3: once the build started, the pool rules are fixed', () => {
+  it('the freeze route answers 409 for an amendment whose pool differs once a build start mark exists; other amendments still file; before the start the pool may change', async () => {
+    const { owner } = await routeSetup();
+    await owner.req('PUT', '/evolve/steps/901', { ...DRAFT, rules: clone(BUILD) });
+    await q(`update evolve_steps set design_state = 'published' where number = 901`);
+    await addRules(901, 1, BUILD);
+    await q(`update evolve_steps set state = 'frozen' where number = 901`);
+    const poolEdit = withPool(BUILD, { build: { ...(BUILD.pool as { build: object }).build, missionTo: 904 } });
+    const tailEdit: StepRules2 = { ...clone(BUILD), reviews: { perDay: 2 } };
+    // before any start: the pool may still change (S16-R2: amendments are open until the pin)
+    const before = await owner.req('POST', '/evolve/steps/901/freeze', { rules: poolEdit });
+    expect(before.status).toBe(200);
+    await q(`update evolve_step_requests set state = 'refused', reason = 'x' where step_number = 901`);
+    await mark(901, 'build', 'start');
+    const r = await owner.req('POST', '/evolve/steps/901/freeze', { rules: poolEdit });
+    expect([r.status, r.body.message]).toEqual([409, STEP_POOL_FIXED_TEXT]);
+    expect(await count(`select count(*)::int as n from evolve_step_requests where step_number = 901 and state = 'pending'`)).toBe(0);
+    expect((await owner.req('POST', '/evolve/steps/901/freeze', { rules: tailEdit })).status).toBe(200);
+  });
+
+  it('freezeRules (the CLI\'s freeze, the binding check) refuses a version whose pool differs once a build start mark exists, and writes nothing; the same pool with other changes is stored', async () => {
+    await dbSetup();
+    await frozen(901, BUILD);
+    const poolEdit = withPool(BUILD, { build: { ...(BUILD.pool as { build: object }).build, maxCandidates: 30 } });
+    await mark(901, 'build', 'start');
+    expect(await tx(t.pool, (c) => freezeRules(c, TENANT, 901, poolEdit, 'u-owner', PINS))).toEqual({ kind: 'building' });
+    expect(await tx(t.pool, (c) => requestFreeze(c, TENANT, 901, poolEdit, 'u-owner'))).toEqual({ kind: 'building' });
+    expect(await count(`select count(*)::int as n from evolve_step_rules where step_number = 901`)).toBe(1);
+    expect(await count(`select count(*)::int as n from evolve_step_events where step_number = 901 and fn = 'F1'`)).toBe(0);
+    // a reserve pool, or schema 1, is another pool too
+    expect(await tx(t.pool, (c) => freezeRules(c, TENANT, 901, RESERVE_FROZEN, 'u-owner', PINS))).toEqual({ kind: 'building' });
+    const tailEdit: StepRules2 = { ...clone(BUILD), screening: { ...BUILD.screening, capMin: 500 } };
+    expect(await tx(t.pool, (c) => freezeRules(c, TENANT, 901, tailEdit, 'u-owner', PINS))).toMatchObject({ kind: 'ok', version: 2 });
+    // another step's start mark does not fix this step's pool
+    await frozen(902, BUILD);
+    expect(await tx(t.pool, (c) => freezeRules(c, TENANT, 902, poolEdit, 'u-owner', PINS))).toMatchObject({ kind: 'ok', version: 2 });
+  });
+});
+
+describe('final review M6: the requests of the step name their phase and attempt', () => {
+  it('a plan request carries phase and attempt in the read; any other request has neither key', async () => {
+    const { owner } = await routeSetup();
+    await frozen(901, BUILD);
+    await mark(901, 'build', 'start');
+    await mark(901, 'build', 'failed', 1, { reason: 'the build ended without a pool', waitingOn: 'owner-retry' });
+    await f2(901, 2, 'pending');
+    await q(`insert into evolve_step_requests (id, tenant_id, step_number, fn, requested_by) values ('r-f5', $1, 901, 'F5', 'u-1')`, [TENANT]);
+    const reqs = (await owner.req('GET', '/evolve/steps/901')).body.requests as Record<string, unknown>[];
+    expect(reqs.find((r) => r.fn === 'F2')).toMatchObject({ fn: 'F2', state: 'pending', phase: 'build', attempt: 2 });
+    const f5 = reqs.find((r) => r.fn === 'F5')!;
+    expect(Object.hasOwn(f5, 'phase') || Object.hasOwn(f5, 'attempt')).toBe(false);
   });
 });
