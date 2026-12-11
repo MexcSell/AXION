@@ -1,10 +1,12 @@
 // Evolution step 15 (S15-R4, R10): the selection helpers on synthetic counts (9xx ids; nothing real is named).
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync, mkdirSync, renameSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { createHash } from 'node:crypto';
+import { appendFileSync, existsSync, mkdirSync, renameSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
-import { batchAState, MID_NEEDED, pickA, screenedA, selectCandidate, selectPhase, v6Candidate } from './select.ts';
+import { dirname, join } from 'node:path';
+import { batchAState, MID_NEEDED, pickA, screenedA, selectCandidate, selectPhase, SELECT_REASONS, v6Candidate } from './select.ts';
+import { codePins, PINNED, poolIdsSha256, rulesSha256 } from './rules.ts';
 import type { SelectInput } from './select.ts';
 import { parseStepSummary } from '../../../shared/contracts/src/evolve-steps.ts';
 import type { StepRules, StepRules2 } from '../../../shared/contracts/src/evolve-steps.ts';
@@ -139,22 +141,31 @@ const setOf = (version: number, base: string, train: number) => ({
   })),
 });
 
-function phaseSetup(over: { version?: number; base?: string; rules?: StepRules2; runs?: number; eventOk?: boolean; input?: SelectInput; state?: string } = {}) {
+/** the pinned version of a build pool's rules: its pool file's ids hash, count and file hash (as the plan's pin writes them) */
+const pinnedOf = (r: StepRules2, ids: string[], bytes: Buffer): StepRules2 =>
+  ({ ...structuredClone(r), pool: { ...structuredClone(r.pool), poolSha256: poolIdsSha256([...ids].sort()), poolCount: ids.length, poolFileSha256: createHash('sha256').update(bytes).digest('hex') } as StepRules2['pool'] });
+
+function phaseSetup(over: { version?: number; base?: string; rules?: StepRules2; unpinned?: boolean; sha256?: string; runs?: number; eventOk?: boolean; input?: SelectInput; state?: string } = {}) {
   const dir = mkdtempSync(join(tmpdir(), 'sel-test-'));
   const root = join(dir, 'tree'), stepsDir = join(dir, 'steps'), stepDir = join(stepsDir, '916');
   mkdirSync(join(root, 'evolve', 'bench'), { recursive: true });
+  // the installed tree's pinned modules (synthetic), so the step's code pins hold
+  PINNED.forEach((p, i) => { mkdirSync(dirname(join(root, p)), { recursive: true }); writeFileSync(join(root, p), `// synthetic ${i}\n`); });
   const input = over.input ?? fixtureInput();
   writeFileSync(join(root, 'evolve', 'bench', 'tasks.json'), JSON.stringify(setOf(over.version ?? 5, over.base ?? CUR_BASE, input.currentRates.length)));
   mkdirSync(stepDir, { recursive: true });
   const poolIds = input.batchA.map((_, i) => `t${950 + i}`);
-  writeFileSync(join(stepDir, 'pool.json'), JSON.stringify({ tasks: poolIds.map((id) => ({ id })) }));
+  // the pool file the build wrote: a version 3 task set on the pool's base, all train (9xx ids)
+  const bytes = Buffer.from(`${JSON.stringify({ version: 3, benchBase: POOL_BASE, built: 'x', skipped: [], dropTests: [], tasks: poolIds.map((id) => ({ ...setOf(5, POOL_BASE, 1).tasks[0]!, id, split: 'train' })) }, null, 1)}\n`);
+  writeFileSync(join(stepDir, 'pool.json'), bytes);
+  const rules = over.rules ?? (over.unpinned ? RULES2 : pinnedOf(RULES2, poolIds, bytes));
   const calls: { cmd: string; arg?: unknown }[] = [];
   // v5's runs: one column per train task; the rate of column t is currentRates[t] (n = 16 runs: round(rate * 16) ones)
   const nRuns = over.runs ?? 16;
   const runs = Array.from({ length: nRuns }, (_, r) => ({ id: `b${r}`, purpose: 'seed', strategyVersion: 5, engineerSeconds: 60, solved: input.currentRates.map((x) => (r < Math.round(x * 16) ? 1 : 0)) as (0 | 1)[] }));
   const state = {
     step: { number: 916, state: over.state ?? 'frozen', title: 't', goal: 'g', designMd: null, designState: 'published', golive: null },
-    rules: { version: 2, rules: over.rules ?? RULES2, sha256: 'f'.repeat(64), codePins: {} }, requests: [],
+    rules: { version: 2, rules, sha256: over.sha256 ?? rulesSha256(rules), codePins: codePins(root) }, requests: [],
   };
   const fx = {
     missions: {
@@ -166,6 +177,13 @@ function phaseSetup(over: { version?: number; base?: string; rules?: StepRules2;
         return { tasks: src.filter(([, c]) => c.of > 0).map(([i, c]) => ({ taskId: poolIds[i]!, solved: c.solved, of: c.of })), seconds: 0, secondsToday: 0, running: [] };
       },
       async stepEvent(b: unknown) { calls.push({ cmd: 'stepEvent', arg: b }); return { ok: over.eventOk !== false }; },
+    },
+    // as the real effects read it: <steps>/<n>/pool.json, its bytes parsed and hashed; null when missing
+    async stepPool(n: number) {
+      const f = join(stepsDir, String(n), 'pool.json');
+      if (!existsSync(f)) return null;
+      const b = readFileSync(f);
+      return { raw: JSON.parse(b.toString('utf8')) as unknown, sha256: createHash('sha256').update(b).digest('hex') };
     },
   } as unknown as RunnerEffects;
   const events = () => calls.filter((c) => c.cmd === 'stepEvent').map((c) => c.arg as { number: number; fn: string; actor: string; summary: Record<string, unknown>; textMd: string | null });
@@ -238,6 +256,35 @@ test('selectPhase: a build pool step with only a tasks.json in its directory (no
     assert.equal(t.events()[0]!.summary.refused, true);
     assert.ok(!t.calls.some((c) => c.cmd === 'benchTaskCounts'));
   } finally { t.done(); }
+});
+
+test('final review I-2: selectPhase refuses, with one event of a fixed reason and no count read, when the rules hash differs, a code pin differs, the pool file changed after its pin, or the build pool is not pinned', async () => {
+  const refusal = async (t: ReturnType<typeof phaseSetup>, reason: string, name: string) => {
+    try {
+      assert.equal(await quiet(t.go), 1, name);
+      const ev = t.events();
+      assert.equal(ev.length, 1, name);
+      assert.deepEqual(ev[0]!.summary, { kind: 'select', refused: true, reason, attempt: 1 }, name);
+      assert.ok(!t.calls.some((c) => c.cmd === 'benchTaskCounts'), `${name}: no count read`);
+      assert.ok(!JSON.stringify(ev).match(/t9\d\d/), `${name}: no id in the event`);
+    } finally { t.done(); }
+  };
+  await refusal(phaseSetup({ sha256: '0'.repeat(64) }), SELECT_REASONS.rules, 'the stored hash is of other rules');
+  let t = phaseSetup();
+  appendFileSync(join(t.root, PINNED[3]!), '// changed\n');
+  await refusal(t, SELECT_REASONS.pins, 'a pinned module changed after the freeze');
+  t = phaseSetup();
+  appendFileSync(join(t.stepDir, 'pool.json'), ' ');
+  await refusal(t, SELECT_REASONS.pool, 'the pool file changed after its pin (same ids, other bytes)');
+  t = phaseSetup();
+  const f = JSON.parse(readFileSync(join(t.stepDir, 'pool.json'), 'utf8')) as { tasks: unknown[] };
+  f.tasks.pop();
+  writeFileSync(join(t.stepDir, 'pool.json'), JSON.stringify(f));
+  await refusal(t, SELECT_REASONS.pool, 'a task dropped from the pool file');
+  await refusal(phaseSetup({ unpinned: true }), SELECT_REASONS.pool, 'a build pool that is not pinned');
+  // the rules and pins are checked before the installed set and the runs are read
+  t = phaseSetup({ sha256: '0'.repeat(64) });
+  try { await quiet(t.go); assert.deepEqual(t.calls.map((c) => c.cmd), ['stepState', 'stepEvent']); } finally { t.done(); }
 });
 
 test('selectPhase ships: the candidate file (ids, root only, mode 0600) and the event; no file when the event is not stored', async () => {

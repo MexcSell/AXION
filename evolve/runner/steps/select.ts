@@ -7,14 +7,15 @@ import { chmod, mkdir, rm, writeFile } from 'node:fs/promises';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import type { StepRules, StepRules2 } from '../../../shared/contracts/src/evolve-steps.ts';
+import type { AnyStepRules, StepRules, StepRules2 } from '../../../shared/contracts/src/evolve-steps.ts';
 import { seededOrder, SPLIT_SEED } from '../../bench/seeded.ts';
 import { BAR_SETS, calibrationTable } from '../calibrate.ts';
 import type { Calibration, CalibrationRow, SimActive } from '../calibrate.ts';
 import { parseTaskSet } from '../bench.ts';
 import { runnerPaths } from '../config.ts';
 import type { RunnerEffects } from '../loop.ts';
-import { resolvePool } from './rules.ts';
+import { parseStepRules } from '../stepcli.ts';
+import { checkPins, checkPool, resolveBuildPool, resolvePool, rulesSha256 } from './rules.ts';
 import { scrubSummary, stepScrubber } from './scrub.ts';
 
 /** a task's results so far: s solved of n */
@@ -167,9 +168,12 @@ export const SELECT_REASONS = {
   currentWidth: 'the runs of the current set do not match its train tasks',
   pool: 'the pool cannot be read',
   eventStored: 'the select event was not stored',
+  rules: 'the rules hash differs from the stored version',
+  pins: 'a code pin differs from the installed tree',
 } as const;
 
-/** where the tree is that the installed task set is read from, and where the steps' directories are (tests pass temp dirs; the tick passes neither) */
+/** where the tree is that the installed task set and the code pins are read from, and where the steps' directories are (the candidate file; tests pass
+ *  temp dirs; the tick passes neither). A build pool's file is read through fx.stepPool, as screening reads it */
 export type SelectDeps = { root?: string; stepsDir?: string };
 const installedRoot = (): string => fileURLToPath(new URL('../../..', import.meta.url));
 
@@ -198,8 +202,16 @@ export async function selectPhase(fx: RunnerEffects, n: number, attempt: number,
     return 1;
   };
   if (s.step.state !== 'frozen' || !s.rules) return refuse(SELECT_REASONS.notFrozen);
-  const rules = s.rules.rules as unknown as StepRules2;
-  if (rules.schema !== 2) return refuse(SELECT_REASONS.notPlan);
+  const raw = s.rules.rules as unknown;
+  if ((raw as { schema?: unknown } | null)?.schema !== 2) return refuse(SELECT_REASONS.notPlan);
+  // final review I-2: the checks screening makes, in its order (screen.ts readStepPool), before anything is read: the stored rules parse (the frozen form,
+  // else the pinned one: the runner's pin of a build pool) and hash to the stored sha256, and every code pin holds (select.ts and calibrate.ts are pinned
+  // because the selection depends on them); then, below, the pool is the pinned one
+  let parsed: AnyStepRules;
+  try { try { parsed = parseStepRules(raw, 'frozen'); } catch { parsed = parseStepRules(raw, 'pinned'); } } catch { return refuse(SELECT_REASONS.rules); }
+  if (parsed.schema !== 2 || rulesSha256(parsed) !== s.rules.sha256) return refuse(SELECT_REASONS.rules);
+  const rules: StepRules2 = parsed;
+  if (checkPins(s.rules.codePins, root).length > 0) return refuse(SELECT_REASONS.pins);
   const cs = rules.select.currentSet;
   // the installed task set must be the rules' current set; the unreadable file is the same refusal (a fixed text)
   let train: string[];
@@ -216,17 +228,21 @@ export async function selectPhase(fx: RunnerEffects, n: number, attempt: number,
   if (use.some((r) => r.solved.length !== train.length) || train.length === 0) return refuse(SELECT_REASONS.currentWidth);
   const currentRates = train.map((_, t) => use.reduce((sum, r) => sum + r.solved[t]!, 0) / need);
 
-  // the pool: a build pool's tasks are in the step's pool.json (the all-train task set the build wrote), a reserve pool's resolve from the committed files
+  // the pool, read as screening reads it (final review I-2): a build pool's tasks are the step's pool file (fx.stepPool, the all-train task set the build
+  // wrote), which must give the pinned ids' hash, count and file hash (resolveBuildPool; an unpinned build pool has no pool yet); a reserve pool's resolve
+  // from the committed files to the frozen hash and count (checkPool). Any mismatch, or a file that cannot be read, is the `pool` refusal
   const dir = join(stepsDir, String(n));
   let ids: string[];
   let base: string;
   try {
     if (rules.pool.source === 'build') {
       base = rules.pool.build.base;
-      const built = JSON.parse(readFileSync(join(dir, 'pool.json'), 'utf8')) as { tasks?: { id?: unknown }[] };
-      ids = [...new Set((built.tasks ?? []).map((t) => t.id).filter((id): id is string => typeof id === 'string'))].sort();
+      const file = await fx.stepPool(n);
+      if (file === null) return refuse(SELECT_REASONS.pool);
+      ids = resolveBuildPool(rules, file).ids;
     } else {
       base = rules.pool.benchBase;
+      if (checkPool(rules, root) !== 'ok') return refuse(SELECT_REASONS.pool);
       ids = resolvePool(rules as unknown as StepRules, root).ids;
     }
     if (ids.length === 0) return refuse(SELECT_REASONS.pool);
