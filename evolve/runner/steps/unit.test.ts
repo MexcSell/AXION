@@ -61,7 +61,7 @@ test('startBuildUnit: the exact systemd-run argv, after a busy check that finds 
 
 test('final review M1: the build unit has a wall-clock limit (RuntimeMaxSec) of 24 h, above the longest build the rules allow (200 candidates at 5.4 min)', () => {
   assert.equal(BUILD_RUNTIME_MAX_SEC, 24 * 3600);
-  assert.ok(BUILD_RUNTIME_MAX_SEC > 200 * 5.4 * 60, 'the limit never cuts a build of maxCandidates 200 at the slowest measured pace');
+  assert.ok(BUILD_RUNTIME_MAX_SEC > 200 * 5.4 * 60, 'the limit never cuts a build of maxCandidates 200 at the slowest estimated pace');
 });
 
 test('startBuildUnit: busy when another build unit is active (any step); nothing is started', async () => {

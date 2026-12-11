@@ -26,9 +26,9 @@ const SYSTEMCTL_MS = 30_000;
 const STOP_MS = 330_000; // TimeoutStopSec=300 and a margin: `systemctl stop` waits for the build's cleanup
 /**
  * final review M1: the build unit's wall-clock limit (systemd RuntimeMaxSec), in seconds. A hung child keeps the build's heartbeat fresh, so without a limit
- * the build phase could run for days. Sized from the builds measured so far (the step designs give no bound for step 16): step 12's estimate was 4 to 8 h
- * for about 90 candidates (at most about 5.3 min a candidate), step 15's 3 to 4 h for 54 (at most about 4.4 min); the rules allow maxCandidates 200, so
- * at most about 18 h, and 24 h leaves a margin. At the limit systemd stops the unit as `systemctl stop` does (SIGTERM, the build's cleanup and its end
+ * the build phase could run for days. Sized from the earlier designs' build estimates (step 16's design gives no wall bound): step 12's design, 4 to 8 h
+ * for about 90 candidates (at most about 5.3 min a candidate); step 15's, 3 to 4 h, and its build had 54 (at most about 4.4 min). Step 16's rules set
+ * maxCandidates 200, so at most about 18 h, and 24 h leaves a margin (the contract allows 400: rules above about 270 need a larger limit). At the limit systemd stops the unit as `systemctl stop` does (SIGTERM, the build's cleanup and its end
  * event, which is not ok; SIGKILL after TimeoutStopSec): the phase then fails through the runner's usual ends (no pool, or no end and the unit gone).
  */
 export const BUILD_RUNTIME_MAX_SEC = 86_400;
