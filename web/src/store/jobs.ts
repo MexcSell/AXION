@@ -78,7 +78,8 @@ function seedJobs(): Job[] {
       const j = makeJob(s, n, T - (n + 1) * 3_600_000 * (si + 1));
       j.status = statuses[(n + si * 3) % statuses.length];
       if (['bid', 'won', 'lost'].includes(j.status)) { j.bidAt = j.foundAt + 20 * 60_000; j.tailored = tailor(j, SEED_PROFILE); }
-      if (j.status === 'won' || j.status === 'lost') j.decidedAt = j.foundAt + 26 * 3_600_000;
+      // decided 30 min after the bid: always after it and before now (foundAt + 26 h was in the future, shown as "just now")
+      if ((j.status === 'won' || j.status === 'lost') && j.bidAt) j.decidedAt = j.bidAt + 30 * 60_000;
       // a skipped job records when it was skipped, so its detail's "Skipped" step shows as done with that time
       if (j.status === 'skipped') j.decidedAt = j.foundAt + 15 * 60_000;
       out.push(j);
