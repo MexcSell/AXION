@@ -52,6 +52,8 @@ type World = {
   writes: string[]; crashAt: number | null; dead: boolean; crashed: boolean;
   /** what ran: unit starts, in-process selects and results, existed answers */
   starts: string[]; selects: number[]; results: number[]; existed: string[]; pins: number;
+  /** a race between two reads: `between` runs once, right after the first answer of either the F2 events or `systemctl is-active`; `onStop`, inside `systemctl stop` */
+  between?: () => void; onStop?: () => void;
 };
 
 function newWorld(o: { phases?: StepRules2['plan']['phases']; pinned?: boolean } = {}): World {
@@ -130,6 +132,8 @@ function effects(w: World): RunnerEffects {
         alive(w);
         const events = w.events.filter((e) => q.kind === undefined || e.kind === q.kind).slice().reverse().slice(0, 500)
           .map((e) => ({ id: String(e.id), kind: e.kind as never, at: e.at, actor: e.actor as never, summary: structuredClone(e.summary) }));
+        const hook = w.between;
+        if (hook && q.kind === 'F2') { w.between = undefined; hook(); }
         return { events, firstAt: w.events[0]?.at ?? null };
       },
       async stepEvent(b: { number: number; fn: string; actor: string; summary: StepSummary; textMd: string | null }) {
@@ -186,11 +190,20 @@ function procOf(w: World): Proc {
     const a = args.join(' ');
     if (cmd === 'systemctl' && args[0] === 'list-units') {
       assert.equal(a, 'list-units --state=active,activating,deactivating --plain --no-legend axion-step*-f2-*');
+      if (w.systemdDown) return { code: 1, stdout: '', stderr: '', truncated: false };
       return ok(Object.entries(w.units).filter(([, s]) => s === 'active').map(([u]) => `${u}.service loaded active running x\n`).join(''));
     }
-    if (cmd === 'systemctl' && args[0] === 'is-active' && args.length === 2) return w.systemdDown ? { code: 1, stdout: '', stderr: '', truncated: false } : ok(`${w.units[args[1]!] ?? 'inactive'}\n`);
+    if (cmd === 'systemctl' && args[0] === 'is-active' && args.length === 2) {
+      if (w.systemdDown) return { code: 1, stdout: '', stderr: '', truncated: false };
+      const answer = ok(`${w.units[args[1]!] ?? 'inactive'}\n`);
+      const hook = w.between;
+      if (hook) { w.between = undefined; hook(); }
+      return answer;
+    }
     if (cmd === 'systemctl' && args[0] === 'stop' && args.length === 2) {
       write(w, `systemctl stop ${args[1]}`);
+      const hook = w.onStop;
+      if (hook) { w.onStop = undefined; hook(); }
       if (!w.stopSticks) w.units[args[1]!] = 'inactive';
       return ok();
     }
@@ -612,7 +625,7 @@ test('S16-R4: a stale heartbeat with the unit still active: the unit is stopped 
     beat(u, HEARTBEAT_STALE_MS + 60_000);
     u.now += HEARTBEAT_STALE_MS + 60_000;
     u.stopSticks = true;
-    assert.equal(await tickOf(u, fx), 'served');
+    assert.equal(await tickOf(u, fx), 'none', 'nothing written: the rest of the tick runs');
     assert.ok(!markOf(u, 'build', 1, 'failed'));
     assert.equal(u.rows[0]!.state, 'claimed');
   } finally { done(u); }
@@ -794,4 +807,100 @@ test('a unit start that answers badly: systemd is asked; a unit that runs is the
     assert.equal(u.rows[0]!.state, 'refused');
     invariants(u);
   } finally { done(u); }
+});
+
+test('review I-1: a build that writes its ok end and exits between the two reads is pinned, never failed (systemd is asked first, the events after)', async () => {
+  const w = newWorld();
+  try {
+    const fx = effects(w);
+    await tickOf(w, fx); await tickOf(w, fx);
+    beat(w);
+    // the unit writes its ok end and exits right after the tick's first read (before the fix: the F2 events, so the tick saw no end and a gone unit)
+    w.between = () => finishBuild(w, 1);
+    await tickOf(w, fx);
+    assert.ok(!w.between, 'the race ran');
+    assert.ok(!markOf(w, 'build', 1, 'failed'));
+    await tickOf(w, fx);
+    assert.ok(markOf(w, 'build', 1, 'done'), 'build 1 done');
+    assert.ok(!markOf(w, 'build', 1, 'failed'));
+    invariants(w);
+  } finally { done(w); }
+});
+
+test('review I-1: the stop window: an ok end from before the stop was filed is the build\'s (the stop is refused, the pool pinned); an end after the filing is the owner\'s stop', async () => {
+  // the build ended ok, its unit still lingers, then the owner files a stop: the unit is stopped, the end is read after it, and it wins
+  const w = newWorld();
+  try {
+    const fx = effects(w);
+    await tickOf(w, fx); await tickOf(w, fx);
+    finishBuild(w, 1);
+    w.units[`axion-step${N}-f2-1`] = 'active';
+    w.rows.push({ id: 'r-stop', fn: 'stop', params: {}, requestedBy: 'u-owner', at: iso(w.now + 1000), phase: null, attempt: null, state: 'pending', reason: null, claimedAt: null });
+    w.now += 2000;
+    assert.equal(await tickOf(w, fx), 'served');
+    assert.equal(w.rows.find((r) => r.id === 'r-stop')!.reason, PLAN_REASONS.notRunning);
+    assert.ok(!markOf(w, 'build', 1, 'failed'));
+    await tickOf(w, fx);
+    assert.ok(markOf(w, 'build', 1, 'done'), 'the pool is pinned and the build done');
+    invariants(w);
+  } finally { done(w); }
+  // the stop is filed, and the build writes an ok end while systemctl stops it: the owner's stop wins
+  const u = newWorld();
+  try {
+    const fx = effects(u);
+    await tickOf(u, fx); await tickOf(u, fx);
+    beat(u);
+    u.rows.push({ id: 'r-stop', fn: 'stop', params: {}, requestedBy: 'u-owner', at: iso(u.now - 1000), phase: null, attempt: null, state: 'pending', reason: null, claimedAt: null });
+    u.onStop = () => finishBuild(u, 1);
+    assert.equal(await tickOf(u, fx), 'served');
+    assert.equal(markOf(u, 'build', 1, 'failed')!.summary.reason, PLAN_REASONS.stopped);
+    assert.equal(u.rows.find((r) => r.id === 'r-stop')!.state, 'done');
+    invariants(u);
+  } finally { done(u); }
+});
+
+test('another build unit on the host is a wait before the claim: no attempt and no day start are spent', async () => {
+  const w = newWorld();
+  try {
+    const fx = effects(w);
+    w.units[`axion-step${N + 1}-f2-1`] = 'active';
+    await tickOf(w, fx); // files build attempt 1
+    const n = w.writes.length;
+    assert.equal(await tickOf(w, fx), 'none');
+    assert.deepEqual(w.writes.slice(n), []);
+    assert.equal(w.rows[0]!.state, 'pending');
+    w.units[`axion-step${N + 1}-f2-1`] = 'inactive';
+    assert.equal(await tickOf(w, fx), 'served');
+    assert.equal(w.rows[0]!.state, 'claimed');
+    assert.equal(w.rows[0]!.attempt, 1);
+    assert.ok(markOf(w, 'build', 1, 'start'));
+  } finally { done(w); }
+});
+
+test('the end\'s count must be the pool file\'s: a count that differs is no pool (failed, nothing pinned)', async () => {
+  const w = newWorld();
+  try {
+    const fx = effects(w);
+    await tickOf(w, fx); await tickOf(w, fx);
+    finishBuild(w, 1);
+    const end = w.events.filter((e) => e.kind === 'F2' && e.summary.stage === 'end').pop()!;
+    end.summary = { ...end.summary, qualified: (end.summary.qualified as number) + 1 };
+    assert.equal(await tickOf(w, fx), 'served');
+    assert.equal(markOf(w, 'build', 1, 'failed')!.summary.reason, PLAN_REASONS.poolUnreadable);
+    assert.equal(w.pins, 0);
+    invariants(w);
+  } finally { done(w); }
+});
+
+test('a stored failed mark whose reason is not a fixed text refuses its request with a fixed text', async () => {
+  const w = newWorld();
+  try {
+    const fx = effects(w);
+    await tickOf(w, fx); await tickOf(w, fx);
+    addEvent(w, 'plan', { phase: 'build', attempt: 1, mark: 'failed', waitingOn: 'owner-retry', reason: 'not one of the fixed texts' });
+    assert.equal(await tickOf(w, fx), 'served');
+    const row = w.rows.find((r) => r.phase === 'build')!;
+    assert.equal(row.state, 'refused');
+    assert.equal(row.reason, PLAN_REASONS.refused);
+  } finally { done(w); }
 });
