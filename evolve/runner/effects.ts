@@ -2254,7 +2254,8 @@ export function makeEffects(o: EffectsOptions): RunnerEffects {
       let bytes: Buffer;
       try { bytes = await readFile(join(P.root, 'steps', String(n), 'pool.json')); } catch (e) {
         if ((e as NodeJS.ErrnoException).code === 'ENOENT') return null;
-        throw new Error('the step pool file cannot be read');
+        // final review M8: an IO error (EIO, EACCES, ...) says nothing of the file's content: marked `transient`, so screening waits and reads again
+        throw Object.assign(new Error('the step pool file cannot be read'), { transient: true });
       }
       // one read: the hash and the parse are of the same bytes; a parse error would quote the file, so the text is fixed
       let raw: unknown;
