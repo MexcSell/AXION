@@ -50,7 +50,8 @@ function tailor(job: Job, profile: JobProfile): Job['tailored'] {
   const top = job.skills.slice(0, 2).join(' and ');
   return {
     headline: `${profile.headline.split('·')[0].trim()} · ${top} specialist`,
-    emphasis: [`Moved ${job.skills[0]} projects to the top`, `Quoted the client’s goal in the opening line`, `Attached the most relevant document (${profile.docs[0]?.name ?? 'portfolio'})`],
+    // only claim an attachment when the profile has a real document to attach
+    emphasis: [`Moved ${job.skills[0]} projects to the top`, `Quoted the client’s goal in the opening line`, ...(profile.docs[0] ? [`Attached the most relevant document (${profile.docs[0].name})`] : [])],
     letter: `Hello ${job.company} team — you need ${top}. I have shipped similar work and can deliver the first milestone in two weeks. Here is how I would start: …`,
     from: profile.headline,
   };
