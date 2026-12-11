@@ -502,7 +502,7 @@ export function ProfileTab() {
           <textarea className="textarea" rows={9} value={text} onChange={(e) => setText(e.target.value)} placeholder="Experience, skills, availability, rates you accept, languages, anything the agents should know." aria-label="Other information" />
         </label>
         <div className="row" style={{ justifyContent: 'space-between', marginTop: 10 }}>
-          <span className="dim" style={{ fontSize: 12 }}>{text.trim().split(/\s+/).filter(Boolean).length} words</span>
+          {(() => { const n = text.trim().split(/\s+/).filter(Boolean).length; return <span className="dim" style={{ fontSize: 12 }}>{n} word{n === 1 ? '' : 's'}</span>; })()}
           <span className="row" style={{ gap: 6 }}><button className="btn ghost sm" disabled={!dirty} onClick={() => { setHeadline(profile.headline); setText(profile.text); }}>Undo</button>
             <button className="btn primary sm" disabled={!dirty || !headline.trim()} onClick={() => { const h = headline.trim(); setProfile({ headline: h, text }); setHeadline(h); toast({ tone: 'success', title: 'Profile saved', body: 'New bids use it from now on.' }); }}>Save profile</button></span>
         </div>
