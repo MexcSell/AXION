@@ -87,6 +87,7 @@ const TEXTS = {
   failed: 'step tick: stopped with an error (details withheld); it runs again later',
   staleFailed: 'step tick: a request claimed over an hour ago could not be refused (details withheld); it is tried again later',
   hashDiffers: 'step tick: the server\'s rules hash differs from the runner\'s (the host copy of canonicalJson has drifted)',
+  publishFailed: 'step tick: the pending design could not be published (details withheld); the plan goes on, the publish is tried again later',
 };
 
 /**
@@ -217,12 +218,17 @@ async function early(fx: RunnerEffects, d: StepTickDeps, m: Memo): Promise<StepT
   }
 
   // S15-R3: a pending draft is scrubbed and published, the governing step's first, else a newer draft's (review I1: it is published, but it governs
-  // nothing: its requests wait until it governs); a publish the CLI refuses ends this part's tick (review M7)
+  // nothing: its requests wait until it governs); a publish the CLI refuses ends this part's tick (review M7). Step 16 (final review M5): a publish that
+  // is refused or throws still lets the plan act in that tick (its stop, its phases), so a draft that never publishes cannot starve it
   const draft = step.designState === 'pending-scrub' ? step : s.pendingDraft?.designState === 'pending-scrub' ? s.pendingDraft : null;
   if (draft) {
-    const p = await publish(fx, rootOf(d), d.stepsDir ?? join(runnerPaths().root, 'steps'), draft);
+    let p: 'published' | 'refused' | 'skipped' | 'threw';
+    try { p = await publish(fx, rootOf(d), d.stepsDir ?? join(runnerPaths().root, 'steps'), draft); } catch { p = 'threw'; }
     if (p === 'published') return 'published';
-    if (p === 'refused') return 'none';
+    if (p === 'refused' || p === 'threw') {
+      if (p === 'threw') onceADay(fx, `step-tick-publish-failed-${draft.number}`, TEXTS.publishFailed);
+      return (await planTick(fx, s, planDeps(d))) === 'served' ? 'served' : 'none';
+    }
     onceADay(fx, `step-tick-unpublished-${draft.number}`, TEXTS.notPublished);
   }
 

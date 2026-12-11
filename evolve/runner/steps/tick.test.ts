@@ -50,7 +50,8 @@ function setup(o: { steps?: boolean; step?: Partial<Step> | null; requests?: Req
     steps: o.steps ?? true,
     step: o.step === null ? null : { number: 915, state: 'frozen', title: 'A step', goal: 'A goal', designMd: '# Design', designState: 'published', golive: null, ...(o.step ?? {}) } as Step | null,
     requests: [...(o.requests ?? [])], claimed: [...(o.claimed ?? [])],
-    exit: o.exit ?? 0, claimRefused: o.claimRefused ?? false, stateThrows: false, wrote: true, publishRefused: false, refuseThrows: '' as string,
+    exit: o.exit ?? 0, claimRefused: o.claimRefused ?? false, stateThrows: false, wrote: true, publishRefused: false, publishThrows: false, refuseThrows: '' as string,
+    freezeRefusal: null as string | null,
     secrets: [SECRET] as string[] | 'throws',
     pendingDraft: null as { number: number; title: string; goal: string; designMd: string | null; designState: 'pending-scrub' } | null,
   };
@@ -68,6 +69,7 @@ function setup(o: { steps?: boolean; step?: Partial<Step> | null; requests?: Req
       },
       async stepPublish(b: unknown) {
         calls.push({ cmd: 'stepPublish', arg: b });
+        if (world.publishThrows) throw new Error('evolve-missions step-publish: failed (exit 1)');
         if (world.publishRefused) return { ok: false as const, refusal: { error: 'bad_state' } };
         const n = (b as { number: number }).number;
         if (world.pendingDraft?.number === n) world.pendingDraft = null;
@@ -88,7 +90,11 @@ function setup(o: { steps?: boolean; step?: Partial<Step> | null; requests?: Req
         world.claimed = world.claimed.filter((c) => c.id !== b.id);
         return { ok: true as const, id: b.id, state: b.state, fn: 'F5', params: {}, requestedBy: 'u-owner' };
       },
-      async stepFreeze(b: { rules: unknown }) { calls.push({ cmd: 'stepFreeze', arg: b }); return { ok: true as const, version: 1, sha256: rulesSha256(b.rules as never), previous: null }; },
+      async stepFreeze(b: { rules: unknown }) {
+        calls.push({ cmd: 'stepFreeze', arg: b });
+        if (world.freezeRefusal !== null) return { ok: false as const, refusal: { error: world.freezeRefusal } };
+        return { ok: true as const, version: 1, sha256: rulesSha256(b.rules as never), previous: null };
+      },
       async stepEvent(b: unknown) { calls.push({ cmd: 'stepEvent', arg: b }); return { ok: true as const }; },
     },
   } as unknown as RunnerEffects;
@@ -349,6 +355,32 @@ test('ruling R6 of S15: an F1 request is frozen with the pool and the pins of th
     assert.deepEqual(u.reqCalls().at(-1), { id: 'f2', state: 'refused', reason: TICK_REASONS.poolDiffers });
     clean(u);
   } finally { u.done(); }
+});
+
+test('final review I-3: an F1 the CLI refuses because the build has started and the pool differs is refused with the fixed reason that names the word', async () => {
+  const t = setup({ requests: [req('f1', 'F1', { rules: RULES })] });
+  try {
+    t.world.freezeRefusal = 'build_started';
+    assert.equal(await t.tick(), 'served');
+    assert.deepEqual(t.reqCalls(), [{ id: 'f1', state: 'claimed' }, { id: 'f1', state: 'refused', reason: TICK_REASONS.freezeRefused('build_started') }]);
+    assert.equal(TICK_REASONS.freezeRefused('build_started'), 'the freeze was refused (build_started)');
+    clean(t);
+  } finally { t.done(); }
+});
+
+test('final review M5: a draft publish the CLI refuses or that throws never holds the plan: a stop (or any plan request) is still served that tick; unphased requests wait', async () => {
+  for (const how of ['refused', 'throws'] as const) {
+    const t = setup({ step: { designState: 'pending-scrub' }, requests: [req('s1', 'stop'), req('q5', 'F5')] });
+    try {
+      if (how === 'refused') t.world.publishRefused = true; else t.world.publishThrows = true;
+      assert.equal(await t.tick({ part: 'early' }), 'served', how);
+      assert.ok(t.cmds().includes('stepPublish'), how);
+      // planTick ran: this fake step has no frozen plan, so the stop is refused with the plan's fixed reason
+      assert.deepEqual(t.reqCalls(), [{ id: 's1', state: 'refused', reason: PLAN_REASONS.noPlan }], how);
+      assert.deepEqual(t.ran, [], `${how}: the unphased F5 waits (step 15: a refused publish ends the unphased part)`);
+      clean(t);
+    } finally { t.done(); }
+  }
 });
 
 test('ruling R9: a request claimed more than an hour ago is refused (the runner restarted while serving it); one claimed 59 minutes ago is left', async () => {
