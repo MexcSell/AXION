@@ -77,6 +77,8 @@ function seedJobs(): Job[] {
       j.status = statuses[(n + si * 3) % statuses.length];
       if (['bid', 'won', 'lost'].includes(j.status)) { j.bidAt = j.foundAt + 20 * 60_000; j.tailored = tailor(j, SEED_PROFILE); }
       if (j.status === 'won' || j.status === 'lost') j.decidedAt = j.foundAt + 26 * 3_600_000;
+      // a skipped job records when it was skipped, so its detail's "Skipped" step shows as done with that time
+      if (j.status === 'skipped') j.decidedAt = j.foundAt + 15 * 60_000;
       out.push(j);
     }
   });
@@ -184,7 +186,10 @@ export const useJobs = create<JobsState>()(persist((set, get) => ({
     return restored;
   },
   setJobStatus: (id, status) => set((s) => {
-    const jobs = s.jobs.map((j) => (j.id === id ? { ...j, status, ...(status === 'bid' ? { bidAt: Date.now(), tailored: j.tailored ?? tailor(j, s.profile) } : {}), ...(status === 'won' || status === 'lost' ? { decidedAt: Date.now() } : {}) } : j));
+    // won, lost and skipped record when they were decided; going back to found, drafting or bid (Skip Undo, Bid now)
+    // clears it, so a stale skip time never marks a later step (e.g. "Waiting for the client") done
+    const decided = status === 'won' || status === 'lost' || status === 'skipped' ? { decidedAt: Date.now() } : { decidedAt: undefined };
+    const jobs = s.jobs.map((j) => (j.id === id ? { ...j, status, ...(status === 'bid' ? { bidAt: Date.now(), tailored: j.tailored ?? tailor(j, s.profile) } : {}), ...decided } : j));
     // a manual Bid now is logged in the site's investigation process, like an agent's own bid
     const was = s.jobs.find((j) => j.id === id);
     if (status !== 'bid' || !was || was.status === 'bid') return { jobs };
