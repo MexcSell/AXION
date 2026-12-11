@@ -210,6 +210,27 @@ write_workshop_env() {
   echo "  written $(basename "$dest") (mode 600, one key: CLAUDE_CODE_OAUTH_TOKEN; the value is not shown)"
 }
 
+# step 16 (S16-R7): <root>/github-repo, the GitHub `owner/name` of the controller's origin remote, for F6's release commands. https
+# (https://github.com/<owner>/<name>[.git]) and ssh (git@github.com:<owner>/<name>[.git]) forms only; anything else, or no remote, writes nothing
+# (and is no error: F6 then prints a placeholder). Mode 644 (the repository id is public); an earlier file is left as it is when nothing is written.
+write_github_repo() {
+  local gitdir=$1 dest=$2 url id
+  url=$(git --git-dir="$gitdir" remote get-url origin 2>/dev/null) || url=""
+  url=${url%$'\r'}
+  case "$url" in
+    https://github.com/*) id=${url#https://github.com/} ;;
+    git@github.com:*) id=${url#git@github.com:} ;;
+    *) id="" ;;
+  esac
+  id=${id%/}; id=${id%.git}
+  if ! [[ "$id" =~ ^[A-Za-z0-9-]+/[A-Za-z0-9._-]+$ ]]; then echo "  no GitHub origin remote in $gitdir: $(basename "$dest") not written"; return 0; fi
+  rm -f "$dest.tmp"
+  printf '%s\n' "$id" > "$dest.tmp" || return 1
+  chmod 644 "$dest.tmp" || return 1
+  mv -f "$dest.tmp" "$dest" || return 1
+  echo "  written $(basename "$dest") (mode 644: $id)"
+}
+
 install_runner_unit() {
   local src=$1 dir=${2:-/etc/systemd/system} name
   name=$(basename "$src")
