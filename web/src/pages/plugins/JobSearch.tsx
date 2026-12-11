@@ -456,6 +456,13 @@ export function ProfileTab() {
   };
   const [headline, setHeadline] = useState(profile.headline);
   const [text, setText] = useState(profile.text);
+  // the profile the form was loaded from: when the stored profile changes (e.g. saved in another tab and rehydrated),
+  // a form without unsaved edits follows it; a form with edits keeps them
+  const [base, setBase] = useState({ headline: profile.headline, text: profile.text });
+  if (base.headline !== profile.headline || base.text !== profile.text) {
+    if (headline === base.headline && text === base.text) { setHeadline(profile.headline); setText(profile.text); }
+    setBase({ headline: profile.headline, text: profile.text });
+  }
   const [over, setOver] = useState(false);
   const pick = useRef<HTMLInputElement>(null);
   const dirty = headline !== profile.headline || text !== profile.text;
