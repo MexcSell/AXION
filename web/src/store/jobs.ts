@@ -95,6 +95,22 @@ export function newestJobs(jobs: Job[], max = 200): Job[] {
   return jobs.filter((j) => keep.has(j));
 }
 
+/** how many investigation steps are kept per site in memory, and saved per site; both at least the 14 Preview shows */
+export const STEPS_PER_SITE = 30;
+export const SAVED_STEPS_PER_SITE = 20;
+/** each site's newest `perSite` steps, in their list (time) order. A global slice(-n) let a scanning site push the
+ *  steps of idle or paused sites out, so their Preview went empty after a few minutes or a reload. */
+export function newestSteps(steps: InvestigationStep[], perSite = STEPS_PER_SITE): InvestigationStep[] {
+  const n = Math.max(14, perSite);
+  const count = new Map<string, number>();
+  const keep: boolean[] = new Array(steps.length).fill(false);
+  for (let i = steps.length - 1; i >= 0; i--) {
+    const c = count.get(steps[i].siteId) ?? 0;
+    if (c < n) { keep[i] = true; count.set(steps[i].siteId, c + 1); }
+  }
+  return keep.every(Boolean) ? steps : steps.filter((_, i) => keep[i]);
+}
+
 interface JobsState {
   sites: JobSite[];
   jobs: Job[];
@@ -142,7 +158,7 @@ export const useJobs = create<JobsState>()(persist((set, get) => ({
     let id = base;
     for (let n = 2; taken.has(id); n++) id = `${base}-${n}`;
     const site: JobSite = { id, url, domain, name: domain.split('.')[0].replace(/^\w/, (c) => c.toUpperCase()), agentId: agentForDomain(domain), state: 'scanning', addedAt: Date.now(), found: 0, lastRunAt: Date.now(), page: 1 };
-    set((s) => ({ sites: [...s.sites, site], steps: [...s.steps, { at: Date.now(), siteId: site.id, kind: 'open' as const, text: `Opened ${domain} in a managed browser (read-only grant)` }].slice(-120) }));
+    set((s) => ({ sites: [...s.sites, site], steps: newestSteps([...s.steps, { at: Date.now(), siteId: site.id, kind: 'open' as const, text: `Opened ${domain} in a managed browser (read-only grant)` }]) }));
     return { ok: true, site };
   },
   removeSite: (id) => {
@@ -168,7 +184,7 @@ export const useJobs = create<JobsState>()(persist((set, get) => ({
       const haveSteps = new Set(s.steps.map(key));
       const back = steps.filter((x) => x.siteId === site.id && !haveSteps.has(key(x)));
       // stable sort: steps with the same time keep their order
-      const merged = back.length ? [...s.steps, ...back].map((x, i) => ({ x, i })).sort((a, b) => a.x.at - b.x.at || a.i - b.i).map((e) => e.x).slice(-120) : s.steps;
+      const merged = back.length ? newestSteps([...s.steps, ...back].map((x, i) => ({ x, i })).sort((a, b) => a.x.at - b.x.at || a.i - b.i).map((e) => e.x)) : s.steps;
       return { sites, jobs: [...s.jobs, ...jobs.filter((j) => j.siteId === site.id && !have.has(j.id))], steps: merged };
     });
     return restored;
@@ -204,7 +220,7 @@ export const useJobs = create<JobsState>()(persist((set, get) => ({
     const was = s.jobs.find((j) => j.id === id);
     if (status !== 'bid' || !was || was.status === 'bid') return { jobs };
     const step: InvestigationStep = { at: Date.now(), siteId: was.siteId, kind: 'bid', text: `You sent a bid for “${was.title}” with the profile tailored to it` };
-    return { jobs, steps: [...s.steps, step].slice(-120) };
+    return { jobs, steps: newestSteps([...s.steps, step]) };
   }),
   tick: (siteId) => {
     const st = get();
@@ -218,7 +234,7 @@ export const useJobs = create<JobsState>()(persist((set, get) => ({
       // submit the tailored bid
       set((s) => ({
         jobs: s.jobs.map((j) => (j.id === drafting.id ? { ...j, status: 'bid', bidAt: now, tailored: tailor(j, s.profile) } : j)),
-        steps: [...s.steps, step('bid', `Submitted a bid for “${drafting.title}” with the profile tailored to it`)].slice(-120),
+        steps: newestSteps([...s.steps, step('bid', `Submitted a bid for “${drafting.title}” with the profile tailored to it`)]),
       }));
       return;
     }
@@ -233,18 +249,18 @@ export const useJobs = create<JobsState>()(persist((set, get) => ({
       set((s) => ({
         jobs: [{ ...job, status: good ? 'drafting' : 'found' }, ...s.jobs],
         sites: s.sites.map((x) => (x.id === siteId ? { ...x, found: x.found + 1, lastRunAt: now } : x)),
-        steps: [...s.steps, step('read', `Read “${job.title}” (${job.company})`), step('match', `Match ${job.match}% — ${good ? 'drafting a tailored bid' : 'saved, below the bid threshold (75%)'}`), ...(good ? [step('draft', `Tailoring the profile: ${job.skills.slice(0, 2).join(', ')} first`)] : [])].slice(-120),
+        steps: newestSteps([...s.steps, step('read', `Read “${job.title}” (${job.company})`), step('match', `Match ${job.match}% — ${good ? 'drafting a tailored bid' : 'saved, below the bid threshold (75%)'}`), ...(good ? [step('draft', `Tailoring the profile: ${job.skills.slice(0, 2).join(', ')} first`)] : [])]),
       }));
     } else {
       set((s) => ({
         sites: s.sites.map((x) => (x.id === siteId ? { ...x, page: x.page + 1, lastRunAt: now } : x)),
-        steps: [...s.steps, step(r < .8 ? 'open' : 'learn', r < .8 ? `Opened results page ${site.page + 1}` : `Learned: ${['this site lazy-loads more jobs on scroll', 'filters reset after login', 'remote filter is in the second menu'][Math.floor(r * 10) % 3]} — shared with Homepage-01`)].slice(-120),
+        steps: newestSteps([...s.steps, step(r < .8 ? 'open' : 'learn', r < .8 ? `Opened results page ${site.page + 1}` : `Learned: ${['this site lazy-loads more jobs on scroll', 'filters reset after login', 'remote filter is in the second menu'][Math.floor(r * 10) % 3]} — shared with Homepage-01`)]),
       }));
     }
     // older bids get an answer now and then
     const open = get().jobs.find((j) => j.siteId === siteId && j.status === 'bid' && j.bidAt && now - j.bidAt > 20_000);
-    if (open && r > .7) set((s) => ({ jobs: s.jobs.map((j) => (j.id === open.id ? { ...j, status: r > .85 ? 'won' : 'lost', decidedAt: now } : j)), steps: [...s.steps, step('result', `${r > .85 ? 'Won' : 'Not selected for'} “${open.title}”`)].slice(-120) }));
+    if (open && r > .7) set((s) => ({ jobs: s.jobs.map((j) => (j.id === open.id ? { ...j, status: r > .85 ? 'won' : 'lost', decidedAt: now } : j)), steps: newestSteps([...s.steps, step('result', `${r > .85 ? 'Won' : 'Not selected for'} “${open.title}”`)]) }));
   },
-}), { name: 'axion.jobs.v1', version: 1, storage: createJSONStorage(() => localStorage), partialize: (s) => ({ sites: s.sites, jobs: newestJobs(s.jobs), profile: s.profile, steps: s.steps.slice(-60) }) as unknown as JobsState }));
+}), { name: 'axion.jobs.v1', version: 1, storage: createJSONStorage(() => localStorage), partialize: (s) => ({ sites: s.sites, jobs: newestJobs(s.jobs), profile: s.profile, steps: newestSteps(s.steps, SAVED_STEPS_PER_SITE) }) as unknown as JobsState }));
 
 if (typeof window !== 'undefined') window.addEventListener('storage', (e) => { if (e.key === 'axion.jobs.v1') void useJobs.persist.rehydrate(); });
