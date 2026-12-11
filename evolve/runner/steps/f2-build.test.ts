@@ -556,6 +556,28 @@ test('--step: SIGTERM during the build stops the child, the cleanup runs, then t
   } finally { t.done(); }
 });
 
+test('--step: SIGTERM while the child writes the qualified file (torn JSON) still ends with the end event; an earlier torn file does not swallow it either', async () => {
+  const t = setup16();
+  try {
+    const sig = fakeSignals();
+    const spawn: Spawner = (_c, args, so) => new Promise((done) => {
+      writeFileSync(args[args.indexOf('--qualified-out') + 1], '{"version":3,"qualifying":[');
+      so.onKill(() => done(143));
+      setImmediate(() => sig.fire('SIGTERM'));
+    });
+    assert.equal(await t.go16(STEP, { spawn, signals: sig }), 143);
+    assert.deepEqual(t.events.slice(-2).map((e) => e.summary.stage), ['cleanup', 'end']);
+    assert.ok(!existsSync(join(t.outDir16, 'qualified.json')), 'the torn file is removed');
+  } finally { t.done(); }
+  const u = setup16({ noAttributes: true });
+  try {
+    mkdirSync(u.outDir16, { recursive: true });
+    writeFileSync(join(u.outDir16, 'tasks.json'), '{"tasks":[');
+    assert.equal(await u.go16(STEP), 1);
+    assert.deepEqual(u.events.at(-1)!.summary.stage, 'end');
+  } finally { u.done(); }
+});
+
 test('--step: SIGTERM before the build (while git is read) builds nothing and still ends with the end event', async () => {
   const t = setup16({ hang: 'git' });
   try {

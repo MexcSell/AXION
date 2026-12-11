@@ -55,13 +55,16 @@ export async function startBuildUnit(p: Proc, o: { n: number; attempt: number; c
   } catch { return 'failed'; }
 }
 
-/** whether the unit is still there (active, activating, deactivating or reloading); false when systemctl cannot answer */
+/**
+ * whether the unit is still there (active, activating, deactivating or reloading); a gone unit answers `inactive` (or `failed`). Rejects (a fixed text)
+ * when systemctl cannot run or answers nothing: no answer is never read as "gone" (that would end a healthy build's phase and sweep its prefix)
+ */
 export async function unitActive(p: Proc, n: number, attempt: number): Promise<boolean> {
   if (!isStep(n) || !isAttempt(attempt)) return false;
-  try {
-    const r = await p('systemctl', ['is-active', unitName(n, attempt)], { timeoutMs: SYSTEMCTL_MS });
-    return LIVE_STATES.includes(r.stdout.trim());
-  } catch { return false; }
+  let state = '';
+  try { state = (await p('systemctl', ['is-active', unitName(n, attempt)], { timeoutMs: SYSTEMCTL_MS })).stdout.trim(); } catch { /* below */ }
+  if (state === '') throw new Error('systemd cannot say whether the build unit is active');
+  return LIVE_STATES.includes(state);
 }
 
 /** `systemctl stop <unit>`: SIGTERM to the build (KillMode=mixed); waits for its cleanup (up to TimeoutStopSec). Never throws. */

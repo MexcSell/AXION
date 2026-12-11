@@ -525,6 +525,16 @@ async function runStep(fx: RunnerEffects, a: StepArgs, out: (s: string) => void,
   const lock = join(outDir, 'f2.lock');
   if (!takeLock(lock, deps)) return refuse('another F2 run holds this step (its f2.lock exists)');
   const emit = emitter(fx, n, 'runner', tree, outDir, err, { attempt: a.attempt });
+  // an earlier attempt's outputs never count for this one (and a torn one of them would stop the step scrubber, so every event)
+  for (const f of ['pool.json', 'qualified.json', 'qualified.json.tmp', 'tasks.json']) rmSync(join(outDir, f), { force: true });
+  /** the children's outputs that do not parse (a stop mid-write) are removed: the step scrubber reads every .json of the step directory and refuses a torn one */
+  const dropTorn = (): void => {
+    for (const f of ['qualified.json', 'tasks.json', 'pool.json']) {
+      const file = join(outDir, f);
+      if (!existsSync(file)) continue;
+      try { JSON.parse(readFileSync(file, 'utf8')); } catch { try { rmSync(file, { force: true }); } catch { /* the event may then be lost; the runner still sees the unit end */ } }
+    }
+  };
 
   // from here on every path ends with the cleanup and the end event: a signal is remembered (the child is stopped) and handled by the finally below
   const sigs: Signals = deps.signals ?? process;
@@ -548,8 +558,6 @@ async function runStep(fx: RunnerEffects, a: StepArgs, out: (s: string) => void,
     let secrets: string[];
     try { secrets = await fx.secrets(); } catch { secrets = []; }
     if (secrets.length === 0) { err(`${NAME}: refused (the secrets (secrets/*.env) cannot be read, so nothing could be scanned)`); return; }
-    // an earlier attempt's outputs never count for this one
-    for (const f of ['pool.json', 'qualified.json', 'qualified.json.tmp', 'tasks.json']) rmSync(join(outDir, f), { force: true });
     let history;
     try { history = await fx.readHistory(); } catch { err(`${NAME}: the runner history cannot be read`); return; }
     const d = await deriveCandidates({ proc, liveRepo, wentLiveFile, history, build, stop });
@@ -648,6 +656,7 @@ async function runStep(fx: RunnerEffects, a: StepArgs, out: (s: string) => void,
     try { await body(); } catch { err(`${NAME}: the build could not be run`); }
   } finally {
     // the cleanup first (a stop included: KillMode=mixed signals this process only), then the end event, then the handlers and the lock go
+    dropTorn();
     cleaned = await cleanup();
     const left = cleaned.imagesLeft + cleaned.containersLeft;
     await emit({ stage: 'cleanup', phase: 'after', images: cleaned.images, containers: cleaned.containers, imagesLeft: cleaned.imagesLeft, containersLeft: cleaned.containersLeft, cleanupOk: cleaned.ok },

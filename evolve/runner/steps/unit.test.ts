@@ -76,13 +76,14 @@ test('startBuildUnit: failed when the busy check or systemd-run fails or cannot 
   assert.equal(f.calls.length, 0);
 });
 
-test('unitActive asks systemctl is-active for the one unit; activating and deactivating count as active', async () => {
-  for (const [state, want] of [['active', true], ['activating', true], ['deactivating', true], ['inactive', false], ['failed', false], ['', false]] as const) {
+test('unitActive asks systemctl is-active for the one unit; activating and deactivating count as active; no answer rejects (never read as gone)', async () => {
+  for (const [state, want] of [['active', true], ['activating', true], ['deactivating', true], ['inactive', false], ['failed', false]] as const) {
     const f = fakeProc(() => ({ code: state === 'active' ? 0 : 3, stdout: `${state}\n`, stderr: '', truncated: false }));
     assert.equal(await unitActive(f.p, 916, 2), want, state);
     assert.deepEqual(f.calls, [{ cmd: 'systemctl', args: ['is-active', 'axion-step916-f2-2'] }]);
   }
-  assert.equal(await unitActive(fakeProc(() => new Error('no systemctl')).p, 916, 2), false);
+  await assert.rejects(() => unitActive(fakeProc(() => new Error('no systemctl')).p, 916, 2));
+  await assert.rejects(() => unitActive(fakeProc(() => ({ code: 1, stdout: '', stderr: 'bus', truncated: false })).p, 916, 2));
 });
 
 test('stopBuildUnit runs systemctl stop on the unit', async () => {
