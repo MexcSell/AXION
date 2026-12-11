@@ -179,6 +179,24 @@
  *                                    state; each run the greater of its own and its results' sum), secondsToday those started in the UTC day, and
  *                                    running: [{id, startedAt, seconds, solved, total}] its stamped runs still running; without step the answer is step 13's
  *
+ * Step 16 (the plan and its phases; migration 0076, S16-R1, R3, R4, R6). Strict JSON like step 15; a step 15 runner reads every answer (extra keys only):
+ *   step-state                      also answers `ended` (the numbers of the closed or abandoned steps, also when no step governs), `planRequests` (the governing
+ *                                    step's requests that carry a phase, any state, oldest first: {id, fn, phase, attempt, state, reason, at}), `phase` and
+ *                                    `attempt` (null without a plan) on its pending and claimed requests, and `rules.frozenAt` (version 1's time); `rules.rules` is
+ *                                    schema 1 or 2
+ *   step-file       stdin {number, fn, params} → {ok:true, id} | {ok:true, existed:true} | exit 1 {error:'no_such_step'|'step_closed'|'busy'}
+ *                                    files the plan's request as requested_by `runner`: `{fn, ...params}` must pass the contract's allow-list (contract words, integers
+ *                                    and 40-hex only) and carry a phase and an attempt; the key (step, phase, attempt) makes it exactly-once (again: existed)
+ *   step-pin        stdin {number, rules} → {ok:true, version, sha256, previous} | exit 1 {error:'no_such_step'|'step_closed'|'already_pinned'|'not_build'|'differs'|
+ *                                    'rules_final'|'conflict'}   the runner's pool pin, the only writer of frozen_by `runner`: `rules` (schema 2, a build pool with
+ *                                    the three pin fields) equals the version before except for those fields; its code pins are copied; one F1 event by the runner
+ *   step-freeze                     also stores schema 2 rules (the `frozen` form: a build pool without a pin); `by: 'runner'` is refused (no_such_user) and
+ *                                    a freeze after the runner's pin is rules_final
+ *   step-event                      also takes fn `plan` (summary phase, attempt and mark from their lists); a mark written before answers {ok:true, number,
+ *                                    existed:true}
+ *   step-close                      also ends every pending or claimed request of the step as refused, reason `the step ended` (ruling A)
+ *   bench-task-counts               batch A's unstamped runs count only if they started before version 1's freeze; without `step` the stamped runs are left out
+ *
  * Texts from the runner and the agents are stored verbatim (never interpreted), cut to fixed lengths (see CAPS). Every write takes the
  * mission row lock first (`select … for update`) and merges into the row it read; state changes use system actions only.
  * Strings are cut on a code-point boundary (never between the halves of a surrogate pair); NUL and lone surrogates are refused (exit 2),
@@ -187,6 +205,7 @@
  * Host contract (ruling R24, implemented by the runner): the run loop, `axion-evolve approve` and `recover` hold ONE host lock, so `recover`
  * never fails a change an approve is deploying. Approve order: `approved <id>` (approvalDone) → Guard deploy --approve → `finish <id>`.
  */
+import { randomUUID } from 'node:crypto';
 import { resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { z } from 'zod';
@@ -204,12 +223,13 @@ import { normalizeName } from '../auth/names.ts';
 import { readSettings, writeSettings, setPause, upsertChanges, writeRunnerStatus, revertRequests, recordRevert, revertMission, type ChangeRow,
   activeStrategy, listStrategies, seedStrategy, insertCandidate, decideStrategy, activateStrategy, startBenchRun, recordBenchResult, endBenchRun, cachedBenchRun,
   benchRunsToday, strategyEvidence, benchResultRuns, benchUsage, benchTaskCounts, listPopulation, setPopulationMember, recordSelection, raiseMargin, rejudgeStrategy } from '../evolve-loop/store.ts';
-import { freezeRules, appendStepEvent } from '../evolve-loop/steps.ts';
+import { freezeRules, appendStepEvent, rulesSha256 } from '../evolve-loop/steps.ts';
 import { SettingsIn, PauseReason } from '../evolve-loop/schemas.ts';
 import { EVOLVE_OUTCOMES, EVOLVE_ORIGINS, EVOLVE_ATTACK_OUTCOMES, EVOLVE_PAUSE_REASON_MAX, STRATEGY_SLOT_MAX, BENCH_SPLITS, BENCH_PURPOSES, BENCH_RUN_STATES, EVOLVE_MARGIN, EVOLVE_VERDICTS, EVOLVE_OUTCOME_RULES,
   EVOLVE_OUTCOME_DEMOS, EVOLVE_REVERT_WHY, EVOLVE_CHAT_BOUNDS, EVOLVE_OUTCOME_BOUNDS, EVOLVE_REJUDGE_REASON_MAX, type EvolveRunnerStatus, type EvolveSettings, type EvolveRevertWhy, type StrategyBench } from '../../../shared/contracts/src/evolve-loop.ts';
-import { parseStepRules, parseCodePins, StepInputError, STEP_RULES_INVALID, STEP_NUMBER, STEP_TEXT_LIMITS, STEP_EVENT_FNS, STEP_ACTORS, STEP_BATCHES, STEP_RULE_RANGES,
-  type StepRules, type StepEventFn, type StepActor } from '../../../shared/contracts/src/evolve-steps.ts';
+import { parseStepRules, parseStepRequest, parseCodePins, withoutPin, canonicalJson, StepInputError, STEP_RULES_INVALID, STEP_NUMBER, STEP_TEXT_LIMITS, STEP_EVENT_FNS, STEP_ACTORS,
+  STEP_BATCHES, STEP_RULE_RANGES, STEP_REQUEST_FNS, STEP_REQUEST_INVALID, STEP_PHASES, STEP_PLAN_MARKS, STEP_ATTEMPTS, STEP_PIN_FIELDS, STEP_OPEN_REQUESTS_MAX,
+  type StepRules, type StepRules2, type StepEventFn, type StepActor } from '../../../shared/contracts/src/evolve-steps.ts';
 import type { EvolveInfo, EvolveState, IdeaInfo } from '../../../web/src/data/types.ts';
 
 const TENANT = 't-1';
@@ -1013,29 +1033,47 @@ const NotifyIn = z.object({ key: z.string().regex(/^[A-Za-z0-9_.:-]{1,80}$/, 'a 
 const StepEventsIn = z.object({ number: stepNumber, kind: z.enum(STEP_EVENT_FNS).optional(), since: isoTime.optional() }).strict();
 /** step-events answers at most this many events (newest first) */
 const STEP_EVENTS_MAX = 500;
+/** step 16: the name of the runner's pool pin (`frozen_by`, S16-R3): written by `step-pin` only; and the fixed reason of a request that a step's end refused (ruling A) */
+const STEP_RUNNER_ACTOR = 'runner';
+const STEP_ENDED_REASON = 'the step ended';
+const StepFileIn = z.object({ number: stepNumber, fn: z.enum(STEP_REQUEST_FNS), params: z.unknown() }).strict();
+const StepPinIn = z.object({ number: stepNumber, rules: z.unknown() }).strict();
+const isRecord = (x: unknown): x is Record<string, unknown> => Object.prototype.toString.call(x) === '[object Object]';
 
 const isoOf = (v: unknown) => new Date(v as string).toISOString();
 
 async function stepState(io: CliIo) {
+  // step 16 (S16-R4): the numbers of the steps that ended (closed or abandoned), so the runner removes their trial roots; answered even when no step governs
+  const ended = (await io.pool.query(`select number from evolve_steps where tenant_id = $1 and state in ('closed', 'abandoned') order by number`, [TENANT])).rows.map((x) => x.number as number);
   // review I1: the governing step is the newest frozen one, else the newest draft; a newer draft never displaces a frozen step
   const s = (await io.pool.query(`select number, state, title, goal, design_md, design_state, golive from evolve_steps where tenant_id = $1 and state in ('draft', 'frozen')
       order by (state = 'frozen') desc, number desc limit 1`, [TENANT])).rows[0];
-  if (!s) return { step: null, rules: null, requests: [], claimed: [] };
+  if (!s) return { step: null, rules: null, requests: [], claimed: [], ended, planRequests: [] };
   // another draft whose design waits for the runner's scrub: published like the governing step's, but it governs nothing
   const d = (await io.pool.query(`select number, title, goal, design_md, design_state from evolve_steps where tenant_id = $1 and state = 'draft' and design_state = 'pending-scrub'
       and number <> $2 order by number desc limit 1`, [TENANT, s.number])).rows[0];
-  const r = (await io.pool.query(`select version, rules, rules_sha256, code_pins from evolve_step_rules where tenant_id = $1 and step_number = $2 order by version desc limit 1`, [TENANT, s.number])).rows[0];
-  const q = (await io.pool.query(`select id, fn, params, requested_by, created_at from evolve_step_requests where tenant_id = $1 and step_number = $2 and state = 'pending'
+  // frozenAt is version 1's (the freeze: what bounds batch A's unstamped runs, S16-R6), not the highest version's
+  const r = (await io.pool.query(`select r.version, r.rules, r.rules_sha256, r.code_pins,
+        (select v1.frozen_at from evolve_step_rules v1 where v1.tenant_id = r.tenant_id and v1.step_number = r.step_number and v1.version = 1) as first_at
+      from evolve_step_rules r where r.tenant_id = $1 and r.step_number = $2 order by r.version desc limit 1`, [TENANT, s.number])).rows[0];
+  const q = (await io.pool.query(`select id, fn, params, requested_by, created_at, phase, attempt from evolve_step_requests where tenant_id = $1 and step_number = $2 and state = 'pending'
       order by created_at, id`, [TENANT, s.number])).rows;
   // ruling R9: the claimed requests (a claim sets updated_at), so the runner can refuse one a restart left behind; no params, no reason
-  const cl = (await io.pool.query(`select id, fn, updated_at from evolve_step_requests where tenant_id = $1 and step_number = $2 and state = 'claimed'
+  const cl = (await io.pool.query(`select id, fn, updated_at, phase, attempt from evolve_step_requests where tenant_id = $1 and step_number = $2 and state = 'claimed'
       order by updated_at, id`, [TENANT, s.number])).rows;
+  // step 16 (S16-R1): every request of the plan (it carries a phase), in any state, so the runner works out a phase's state; at most 5 phases x 3 attempts
+  const pl = (await io.pool.query(`select id, fn, phase, attempt, state, reason, created_at from evolve_step_requests where tenant_id = $1 and step_number = $2 and phase is not null
+      order by created_at, id`, [TENANT, s.number])).rows;
   return {
     step: { number: s.number as number, state: s.state as string, title: s.title as string, goal: s.goal as string, designMd: (s.design_md ?? null) as string | null,
       designState: s.design_state as string, golive: (s.golive ?? null) as Record<string, unknown> | null },
-    rules: r ? { version: r.version as number, rules: r.rules as StepRules, sha256: r.rules_sha256 as string, codePins: r.code_pins as Record<string, string> } : null,
-    requests: q.map((x) => ({ id: x.id as string, fn: x.fn as string, params: x.params as Record<string, unknown>, requestedBy: x.requested_by as string, at: isoOf(x.created_at) })),
-    claimed: cl.map((x) => ({ id: x.id as string, fn: x.fn as string, claimedAt: isoOf(x.updated_at) })),
+    rules: r ? { version: r.version as number, rules: r.rules as StepRules | StepRules2, sha256: r.rules_sha256 as string, codePins: r.code_pins as Record<string, string>, frozenAt: isoOf(r.first_at) } : null,
+    requests: q.map((x) => ({ id: x.id as string, fn: x.fn as string, params: x.params as Record<string, unknown>, requestedBy: x.requested_by as string, at: isoOf(x.created_at),
+      phase: (x.phase ?? null) as string | null, attempt: (x.attempt ?? null) as number | null })),
+    claimed: cl.map((x) => ({ id: x.id as string, fn: x.fn as string, claimedAt: isoOf(x.updated_at), phase: (x.phase ?? null) as string | null, attempt: (x.attempt ?? null) as number | null })),
+    ended,
+    planRequests: pl.map((x) => ({ id: x.id as string, fn: x.fn as string, phase: x.phase as string, attempt: x.attempt as number, state: x.state as string,
+      reason: (x.reason ?? null) as string | null, at: isoOf(x.created_at) })),
     ...(d ? { pendingDraft: { number: d.number as number, title: d.title as string, goal: d.goal as string, designMd: (d.design_md ?? null) as string | null, designState: d.design_state as string } } : {}),
   };
 }
@@ -1077,7 +1115,9 @@ function stepDbRefusal(e: unknown): never {
 
 async function stepFreeze(io: CliIo) {
   const b = await readJson(io, StepFreezeIn);
-  const rules = contract(() => { const r = parseStepRules(b.rules); if (r.schema !== 1) throw new StepInputError(STEP_RULES_INVALID, 'schema'); return r; }); // schema 2 is stored by a later step 16 task
+  // step 16 (S16-R1, R3): schema 2 is stored too, in the `frozen` form (a build pool carries no pin; the runner's pool pin is `step-pin`'s alone)
+  const rules = contract(() => parseStepRules(b.rules));
+  if (b.by === STEP_RUNNER_ACTOR) throw refuse({ error: 'no_such_user' }); // the name is the pin's alone (frozen_by 'runner', S16-R3): never a user, never taken here
   const pins = contract(() => parseCodePins(b.codePins)); // empty or malformed pins: exit 2, nothing written (a version is immutable)
   let by: string;
   if (b.by === undefined) by = (await firstAdmin(io.pool)).id;
@@ -1089,8 +1129,11 @@ async function stepFreeze(io: CliIo) {
   }
   try {
     return await tx(io.pool, async (c) => {
+      // after the runner's pool pin the rules are final, whatever else holds (the DB trigger says the same)
+      await c.query(`select 1 from evolve_steps where tenant_id = $1 and number = $2 for update`, [TENANT, b.number]);
+      if ((await c.query(`select 1 from evolve_step_rules where tenant_id = $1 and step_number = $2 and frozen_by = $3 limit 1`, [TENANT, b.number, STEP_RUNNER_ACTOR])).rowCount) throw refuse({ error: 'rules_final' });
       // the actor of the F1 event: the owner when the freeze serves the owner's site request (`by` given), else the controller
-      const r = await freezeRules(c, TENANT, b.number, rules, by, pins, b.by === undefined ? 'controller' : 'owner');
+      const r = await freezeRules(c, TENANT, b.number, rules as StepRules, by, pins, b.by === undefined ? 'controller' : 'owner');
       if (r.kind !== 'ok') throw refuse({ error: { unknown: 'no_such_step', closed: 'step_closed', pending: 'design_pending', unchanged: 'unchanged' }[r.kind] });
       await audit(c, { tenantId: TENANT, actor: ACTOR, action: 'evolve.step.freeze', subject: `step-${b.number}`, result: 'ok', correlationId: `evolve-step-${b.number}`,
         detail: { number: b.number, version: r.version, rulesSha256: r.sha256, by, pins: Object.keys(pins).length } });
@@ -1122,6 +1165,9 @@ async function stepClose(io: CliIo) {
       const from = s.state as string;
       if (!(from === 'frozen' || (from === 'draft' && b.outcome === 'abandoned'))) throw refuse({ error: 'bad_transition' });
       await c.query(`update evolve_steps set state = $3, updated_at = now() where tenant_id = $1 and number = $2`, [TENANT, b.number, b.outcome]);
+      // step 16 (ruling A): what waited for the runner never will: every pending or claimed request of the step ends refused, in the same transaction
+      await c.query(`update evolve_step_requests set state = 'refused', reason = $3, updated_at = now() where tenant_id = $1 and step_number = $2 and state in ('pending', 'claimed')`,
+        [TENANT, b.number, STEP_ENDED_REASON]);
       await appendStepEvent(c, TENANT, b.number, { fn: 'note', actor: 'controller', summary: { state: b.outcome, from }, textMd: null });
       await audit(c, { tenantId: TENANT, actor: ACTOR, action: 'evolve.step.close', subject: `step-${b.number}`, result: 'ok', correlationId: `evolve-step-${b.number}`, detail: { number: b.number, from, to: b.outcome } });
       return { ok: true, number: b.number, state: b.outcome, from };
@@ -1141,12 +1187,25 @@ async function stepGolive(io: CliIo) {
   });
 }
 
+/** A `plan` event's summary (S16-R1): a mark, a phase and an attempt, each from its fixed list when present (the unique key reads them as text); the rest is the aggregates check. */
+function planSummary(x: unknown): void {
+  const bad = () => badInput(`The step event summary is not valid. (summary)`);
+  if (!isRecord(x)) return; // the aggregates check (appendStepEvent) refuses it with its own text
+  if ('mark' in x && !(STEP_PLAN_MARKS as readonly unknown[]).includes(x.mark)) throw bad();
+  if ('phase' in x && !(STEP_PHASES as readonly unknown[]).includes(x.phase)) throw bad();
+  if ('attempt' in x && !(typeof x.attempt === 'number' && Number.isInteger(x.attempt) && x.attempt >= STEP_ATTEMPTS.min && x.attempt <= STEP_ATTEMPTS.max)) throw bad();
+}
+
 async function stepEvent(io: CliIo) {
   const b = await readJson(io, StepEventIn);
+  if (b.fn === 'plan') planSummary(b.summary);
   return tx(io.pool, async (c) => {
     if (!(await c.query(`select 1 from evolve_steps where tenant_id = $1 and number = $2`, [TENANT, b.number])).rowCount) throw refuse({ error: 'no_such_step' });
+    await c.query('savepoint step_event'); // a unique violation aborts the transaction: the savepoint keeps it usable for the idempotent answer
     try { await appendStepEvent(c, TENANT, b.number, { fn: b.fn as StepEventFn, actor: b.actor as StepActor, summary: b.summary, textMd: b.textMd }); } catch (e) {
       if (e instanceof StepInputError) throw badInput(`${e.message} (${e.field})`); // the summary is checked before the insert: aggregates only
+      // step 16: a plan mark is written once (phase, attempt, mark): the same mark again is the answer "already there", not an error
+      if (b.fn === 'plan' && (e as { code?: string }).code === '23505') { await c.query('rollback to savepoint step_event'); return { ok: true, number: b.number, existed: true }; }
       throw e;
     }
     return { ok: true, number: b.number };
@@ -1164,6 +1223,68 @@ async function stepRequest(io: CliIo) {
     await c.query(`update evolve_step_requests set state = $3, reason = $4, updated_at = now() where tenant_id = $1 and id = $2`, [TENANT, b.id, b.state, b.reason ?? null]);
     return { ok: true, id: b.id, state: b.state, fn: r.fn as string, params: r.params as Record<string, unknown>, requestedBy: r.requested_by as string };
   });
+}
+
+/**
+ * Step 16 (S16-R1, R4): the plan files a phase's request as the runner. The input is the request as the contract allows it (fn and typed params: contract words,
+ * integers and 40-hex only) and it must name a phase and an attempt: the unique key (step, phase, attempt) makes the filing exactly-once across restarts, and the
+ * same key again answers {ok: true, existed: true}. A request without a phase is the owner's, never filed here. Refusals: no_such_step, step_closed, busy.
+ */
+async function stepFile(io: CliIo) {
+  const b = await readJson(io, StepFileIn);
+  if (!isRecord(b.params) || 'fn' in b.params) throw badInput(`${STEP_REQUEST_INVALID} (params)`);
+  const req = contract(() => parseStepRequest({ ...b.params as Record<string, unknown>, fn: b.fn }));
+  const { fn, ...rest } = req;
+  const key = rest as { phase?: string; attempt?: number };
+  if (typeof key.phase !== 'string' || typeof key.attempt !== 'number') throw badInput(`${STEP_REQUEST_INVALID} (phase)`);
+  return tx(io.pool, async (c) => {
+    const s = (await c.query(`select state from evolve_steps where tenant_id = $1 and number = $2 for update`, [TENANT, b.number])).rows[0];
+    if (!s) throw refuse({ error: 'no_such_step' });
+    if ((await c.query(`select 1 from evolve_step_requests where tenant_id = $1 and step_number = $2 and phase = $3 and attempt = $4`, [TENANT, b.number, key.phase, key.attempt])).rowCount) return { ok: true, existed: true };
+    if (s.state === 'closed' || s.state === 'abandoned') throw refuse({ error: 'step_closed' });
+    const open = Number((await c.query(`select count(*) as n from evolve_step_requests where tenant_id = $1 and step_number = $2 and state in ('pending', 'claimed')`, [TENANT, b.number])).rows[0].n);
+    if (open >= STEP_OPEN_REQUESTS_MAX) throw refuse({ error: 'busy' });
+    const id = randomUUID();
+    // on conflict (the unique key, if another filing won the race): nothing is written and the answer is the same as above
+    const r = await c.query(`insert into evolve_step_requests (id, tenant_id, step_number, fn, params, requested_by, phase, attempt) values ($1, $2, $3, $4, $5::jsonb, $6, $7, $8)
+      on conflict do nothing`, [id, TENANT, b.number, fn, JSON.stringify(rest), STEP_RUNNER_ACTOR, key.phase, key.attempt]);
+    return r.rowCount === 1 ? { ok: true, id } : { ok: true, existed: true };
+  });
+}
+
+/**
+ * Step 16 (S16-R3): the runner's pool pin, the only writer of `frozen_by 'runner'`. The next rules version equals the version before it except for the three pin
+ * fields of a build pool (checked here on the canonical JSON and again by the DB trigger); its code pins are the previous version's (a pin is not a code change).
+ * Refusals: no_such_step, step_closed, already_pinned (a runner version exists), not_build (the previous version is not a build pool without pins), differs
+ * (anything else changed), rules_final (a bench run carries the step). A pin that is not schema 2 with a build pool and all three pins is exit 2.
+ */
+async function stepPin(io: CliIo) {
+  const b = await readJson(io, StepPinIn);
+  const rules = contract(() => { const r = parseStepRules(b.rules, 'pinned'); if (r.schema !== 2) throw new StepInputError(STEP_RULES_INVALID, 'schema'); return r; });
+  try {
+    return await tx(io.pool, async (c) => {
+      const s = (await c.query(`select state from evolve_steps where tenant_id = $1 and number = $2 for update`, [TENANT, b.number])).rows[0];
+      if (!s) throw refuse({ error: 'no_such_step' });
+      if (s.state === 'closed' || s.state === 'abandoned') throw refuse({ error: 'step_closed' });
+      const rows = (await c.query(`select version, rules, rules_sha256, code_pins, frozen_by from evolve_step_rules where tenant_id = $1 and step_number = $2 order by version`, [TENANT, b.number])).rows;
+      if (rows.some((x) => x.frozen_by === STEP_RUNNER_ACTOR)) throw refuse({ error: 'already_pinned' });
+      const prev = rows.at(-1);
+      const pool = isRecord(prev?.rules) && prev.rules.schema === 2 && isRecord(prev.rules.pool) ? prev.rules.pool : null;
+      if (!prev || !pool || pool.source !== 'build' || STEP_PIN_FIELDS.some((f) => f in pool)) throw refuse({ error: 'not_build' });
+      if (canonicalJson(withoutPin(rules)) !== canonicalJson(prev.rules)) throw refuse({ error: 'differs' });
+      const sha = rulesSha256(rules);
+      const version = (prev.version as number) + 1;
+      const pins = prev.code_pins as Record<string, string>;
+      await c.query(`insert into evolve_step_rules (tenant_id, step_number, version, rules, rules_sha256, code_pins, frozen_by) values ($1, $2, $3, $4::jsonb, $5, $6::jsonb, $7)`,
+        [TENANT, b.number, version, JSON.stringify(rules), sha, JSON.stringify(pins), STEP_RUNNER_ACTOR]);
+      const previous = prev.rules_sha256 as string;
+      await appendStepEvent(c, TENANT, b.number, { fn: 'F1', actor: 'runner', textMd: null,
+        summary: { version, rulesSha256: sha, pins: Object.keys(pins).length, previousSha256: previous, pinned: true, poolCount: (rules.pool as { poolCount: number }).poolCount } });
+      await audit(c, { tenantId: TENANT, actor: ACTOR, action: 'evolve.step.pin', subject: `step-${b.number}`, result: 'ok', correlationId: `evolve-step-${b.number}`,
+        detail: { number: b.number, version, rulesSha256: sha } });
+      return { ok: true, version, sha256: sha, previous };
+    });
+  } catch (e) { if (e instanceof Refusal) throw e; return stepDbRefusal(e); }
 }
 
 /** The run kinds that cover the whole task set (FULL_SET_PURPOSES of the contracts, as in bench-cached): a repeat, rejudge or screen run covers a subset. */
@@ -1229,13 +1350,15 @@ const COMMANDS = 'halted | recover | next | progress <id> | finish <id> | approv
   + 'claimable | strategy-active | strategy-list | strategy-seed | strategy-candidate | strategy-decide | strategy-activate | bench-start | bench-result | bench-end | '
   + 'bench-cached | bench-count-today | strategy-evidence | outcome <id> | chat-alert | '
   + 'bench-results | bench-usage | population-list | population-set | selection-record | bench-margin | strategy-rejudge | bench-task-counts | '
-  + 'step-state | step-create | step-freeze | step-publish | step-golive | step-event | step-request | step-train-runs | step-requests-text | step-notify | step-events | step-close';
+  + 'step-state | step-create | step-freeze | step-publish | step-golive | step-event | step-request | step-train-runs | step-requests-text | step-notify | step-events | step-close | step-file | step-pin';
 /** step 4: the commands that read one JSON object on stdin */
 const STEP4_STDIN = ['strategy-seed', 'strategy-candidate', 'strategy-decide', 'strategy-activate', 'bench-start', 'bench-result', 'bench-end', 'bench-cached',
   'bench-count-today', 'strategy-evidence', 'outcome', 'chat-alert', 'bench-results', 'bench-usage', 'population-list', 'population-set', 'selection-record', 'bench-margin',
   'strategy-rejudge', 'bench-task-counts',
   // step 15
-  'step-create', 'step-freeze', 'step-publish', 'step-golive', 'step-event', 'step-request', 'step-train-runs', 'step-requests-text', 'step-notify', 'step-events', 'step-close'];
+  'step-create', 'step-freeze', 'step-publish', 'step-golive', 'step-event', 'step-request', 'step-train-runs', 'step-requests-text', 'step-notify', 'step-events', 'step-close',
+  // step 16
+  'step-file', 'step-pin'];
 /** the commands that read one JSON object on stdin */
 export const readsStdin = (argv: string[]) => ['progress', 'finish', 'sync', 'settings-pause', 'settings-set', ...STEP4_STDIN].includes(argv[0])
   || (argv[0] === 'file' && flag(argv, '--origin') === 'idea');
@@ -1293,6 +1416,8 @@ export async function runCli(argv: string[], io: CliIo): Promise<CliResult> {
     else if (cmd === 'step-requests-text') out = await stepRequestsText(io);
     else if (cmd === 'step-notify') out = await stepNotify(io);
     else if (cmd === 'step-events') out = await stepEvents(io);
+    else if (cmd === 'step-file') out = await stepFile(io);
+    else if (cmd === 'step-pin') out = await stepPin(io);
     else throw usage(`commands: ${COMMANDS}`);
     return { code: 0, out };
   } catch (e) {

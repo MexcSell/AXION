@@ -44,9 +44,9 @@ import type { BenchCli, BenchPurpose, BenchRunRow, CliStrategyRow } from './benc
 import { proposerDrops, scrubber } from './selfimprove.ts';
 import type { EvidenceMission, SelfImproveCli } from './selfimprove.ts';
 import type { PopulationCli, PopulationMember } from './oneoff.ts';
-import { checkStepSummary, STEP_ACTOR_NAMES, STEP_DESIGN_STATE_NAMES, STEP_EVENT_FN_NAMES, STEP_EVENTS_MAX, STEP_FUNCTION_NAMES, STEP_STATE_NAMES } from './stepcli.ts';
-import type { StepCli, StepClaimedRequest, StepEventRow, StepPendingRequest, StepStateAnswer } from './stepcli.ts';
-import type { StepFunction, StepRules } from '../../shared/contracts/src/evolve-steps.ts'; // types only: shared/ is not installed with the runner
+import { checkStepSummary, parseStepRules, STEP_ACTOR_NAMES, STEP_ATTEMPTS, STEP_DESIGN_STATE_NAMES, STEP_EVENT_FN_NAMES, STEP_EVENTS_MAX, STEP_PHASES, STEP_REQUEST_FN_NAMES, STEP_REQUEST_STATE_NAMES, STEP_STATE_NAMES } from './stepcli.ts';
+import type { StepCli, StepClaimedRequest, StepEventRow, StepPendingRequest, StepPlanRequest, StepStateAnswer } from './stepcli.ts';
+import type { AnyStepRules, StepPhase, StepRequestFn } from '../../shared/contracts/src/evolve-steps.ts'; // types only: shared/ is not installed with the runner
 import { parseMeasureEnd } from './outcome.ts';
 import type { OutcomeRecord } from './outcome.ts';
 import type { MeasureAnswer } from './outcome-tick.ts';
@@ -906,29 +906,53 @@ export function makeEffects(o: EffectsOptions): RunnerEffects {
       let rules: StepStateAnswer['rules'] = null;
       if (r !== null) {
         if (!isRec(r) || !natural(r.version) || r.version < 1 || !isStr(r.sha256) || !/^[0-9a-f]{64}$/.test(r.sha256)) throw bad('rules has an unexpected shape');
-        // the CLI validated the rules when they were frozen (parseStepRules, parseCodePins); here only the shape of what the step functions read
+        // the CLI validated the rules when they were frozen (parseStepRules, parseCodePins); here the host copy of the same parse gives the typed rules (step 16: schema 1 or 2;
+        // the runner's pinned version is the `pinned` form). frozenAt is version 1's time (an image before step 16 omits it: null)
         const pins = r.codePins;
-        if (!isRec(r.rules) || !isRec(pins) || Object.keys(pins).length === 0 || Object.values(pins).some((v) => !isStr(v) || !/^[0-9a-f]{40}$/.test(v))) throw bad('rules or code pins are not valid');
-        rules = { version: r.version, rules: r.rules as unknown as StepRules, sha256: r.sha256, codePins: pins as Record<string, string> };
+        if (!isRec(pins) || Object.keys(pins).length === 0 || Object.values(pins).some((v) => !isStr(v) || !/^[0-9a-f]{40}$/.test(v))) throw bad('rules or code pins are not valid');
+        if (!(r.frozenAt === undefined || isIsoTime(r.frozenAt))) throw bad('rules has an unexpected shape');
+        let parsed: AnyStepRules;
+        try { parsed = parseStepRules(r.rules, 'frozen'); } catch {
+          try { parsed = parseStepRules(r.rules, 'pinned'); } catch { throw bad('rules or code pins are not valid'); }
+        }
+        rules = { version: r.version, rules: parsed, sha256: r.sha256, codePins: pins as Record<string, string>, frozenAt: (r.frozenAt ?? null) as string | null };
       }
+      // step 16 (S16-R1): a request's phase and attempt (both null without a plan; an older image omits them)
+      const phaseOf = (q: Record<string, unknown>): { phase: StepPhase | null; attempt: number | null } | null => {
+        const ph = q.phase ?? null, at = q.attempt ?? null;
+        if (ph === null && at === null) return { phase: null, attempt: null };
+        if (!STEP_PHASES.includes(ph as never) || typeof at !== 'number' || !Number.isInteger(at) || at < STEP_ATTEMPTS.min || at > STEP_ATTEMPTS.max) return null;
+        return { phase: ph as StepPhase, attempt: at };
+      };
       if (!Array.isArray(out.requests)) throw bad('requests is not a list');
       const requests = out.requests.map((q): StepPendingRequest => {
-        if (!isRec(q) || !isStr(q.id) || !STEP_FUNCTION_NAMES.includes(q.fn as never) || !isRec(q.params) || !isStr(q.requestedBy) || !isStr(q.at)) throw bad('a request has an unexpected shape');
-        return { id: q.id, fn: q.fn as StepFunction, params: q.params, requestedBy: q.requestedBy, at: q.at };
+        const k = isRec(q) ? phaseOf(q) : null;
+        if (!isRec(q) || !k || !isStr(q.id) || !STEP_REQUEST_FN_NAMES.includes(q.fn as never) || !isRec(q.params) || !isStr(q.requestedBy) || !isStr(q.at)) throw bad('a request has an unexpected shape');
+        return { id: q.id, fn: q.fn as StepRequestFn, params: q.params, requestedBy: q.requestedBy, at: q.at, ...k };
       });
       // ruling R9: the claimed requests (absent from an image before it: none)
       if (out.claimed !== undefined && !Array.isArray(out.claimed)) throw bad('claimed is not a list');
       const claimed = ((out.claimed ?? []) as unknown[]).map((q): StepClaimedRequest => {
-        if (!isRec(q) || !isStr(q.id) || !STEP_FUNCTION_NAMES.includes(q.fn as never) || !isIsoTime(q.claimedAt)) throw bad('a claimed request has an unexpected shape');
-        return { id: q.id, fn: q.fn as StepFunction, claimedAt: q.claimedAt };
+        const k = isRec(q) ? phaseOf(q) : null;
+        if (!isRec(q) || !k || !isStr(q.id) || !STEP_REQUEST_FN_NAMES.includes(q.fn as never) || !isIsoTime(q.claimedAt)) throw bad('a claimed request has an unexpected shape');
+        return { id: q.id, fn: q.fn as StepRequestFn, claimedAt: q.claimedAt, ...k };
       });
-      if (step === null && (rules !== null || requests.length > 0 || claimed.length > 0)) throw bad('no step, but rules or requests');
+      // step 16: the numbers of the ended steps and the plan's requests (an image before step 16 omits both: none)
+      if (out.ended !== undefined && (!Array.isArray(out.ended) || out.ended.length > 9999 || out.ended.some((n) => !natural(n) || n < 1 || n > 9999))) throw bad('ended is not a list of step numbers');
+      const ended = (out.ended ?? []) as number[];
+      if (out.planRequests !== undefined && !Array.isArray(out.planRequests)) throw bad('planRequests is not a list');
+      const planRequests = ((out.planRequests ?? []) as unknown[]).map((q): StepPlanRequest => {
+        if (!isRec(q) || !isStr(q.id) || !STEP_REQUEST_FN_NAMES.includes(q.fn as never) || !STEP_PHASES.includes(q.phase as never) || typeof q.attempt !== 'number' || !Number.isInteger(q.attempt)
+          || q.attempt < STEP_ATTEMPTS.min || q.attempt > STEP_ATTEMPTS.max || !STEP_REQUEST_STATE_NAMES.includes(q.state as never) || !(q.reason === null || isStr(q.reason)) || !isIsoTime(q.at)) throw bad('a plan request has an unexpected shape');
+        return { id: q.id, fn: q.fn as StepRequestFn, phase: q.phase as StepPhase, attempt: q.attempt, state: q.state as StepPlanRequest['state'], reason: q.reason as string | null, at: q.at };
+      });
+      if (step === null && (rules !== null || requests.length > 0 || claimed.length > 0 || planRequests.length > 0)) throw bad('no step, but rules or requests');
       // review I1: another draft waiting for the scrub (absent: none); it never is the governing step
       const d = out.pendingDraft;
-      if (d === undefined) return { step, rules, requests, claimed };
+      if (d === undefined) return { step, rules, requests, claimed, ended, planRequests };
       if (step === null || !isRec(d) || !natural(d.number) || d.number === step.number || !isStr(d.title) || !isStr(d.goal) || !(d.designMd === null || isStr(d.designMd))
         || d.designState !== 'pending-scrub') throw bad('pendingDraft has an unexpected shape');
-      return { step, rules, requests, claimed, pendingDraft: { number: d.number, title: d.title, goal: d.goal, designMd: d.designMd as string | null, designState: 'pending-scrub' } };
+      return { step, rules, requests, claimed, ended, planRequests, pendingDraft: { number: d.number, title: d.title, goal: d.goal, designMd: d.designMd as string | null, designState: 'pending-scrub' } };
     },
     async stepCreate(b) {
       const r = await stepCall('step-create', { number: b.number, title: b.title, goal: b.goal, designMd: b.designMd });
@@ -958,14 +982,29 @@ export function makeEffects(o: EffectsOptions): RunnerEffects {
     },
     async stepEvent(b) {
       const r = await stepCall('step-event', { number: b.number, fn: b.fn, actor: b.actor, summary: checkStepSummary(b.summary), textMd: b.textMd });
-      return r.ok ? { ok: true } : r;
+      return r.ok ? { ok: true, ...(r.out.existed === true ? { existed: true as const } : {}) } : r;
+    },
+    async stepFile(q) {
+      const r = await stepCall('step-file', { number: q.number, fn: q.fn, params: q.params });
+      if (!r.ok) return r;
+      const o = r.out;
+      if (o.existed === true) { if ('id' in o) throw new Error('evolve-missions step-file: unexpected answer'); return { ok: true, id: null, existed: true }; }
+      if (!isStr(o.id) || o.id.length < 1 || o.id.length > 80 || 'existed' in o) throw new Error('evolve-missions step-file: unexpected answer');
+      return { ok: true, id: o.id, existed: false };
+    },
+    async stepPin(q) {
+      const r = await stepCall('step-pin', { number: q.number, rules: q.rules });
+      if (!r.ok) return r;
+      const o = r.out;
+      if (!natural(o.version) || o.version < 2 || !isStr(o.sha256) || !/^[0-9a-f]{64}$/.test(o.sha256) || !isStr(o.previous) || !/^[0-9a-f]{64}$/.test(o.previous)) throw new Error('evolve-missions step-pin: unexpected answer');
+      return { ok: true, version: o.version, sha256: o.sha256, previous: o.previous };
     },
     async stepRequest(b) {
       const r = await stepCall('step-request', { id: b.id, state: b.state, ...(b.reason !== undefined ? { reason: b.reason } : {}) });
       if (!r.ok) return r;
       const o = r.out;
-      if (!isStr(o.id) || !isStr(o.state) || !STEP_FUNCTION_NAMES.includes(o.fn as never) || !isRec(o.params) || !isStr(o.requestedBy)) throw new Error('evolve-missions step-request: unexpected answer');
-      return { ok: true, id: o.id, state: o.state, fn: o.fn as StepFunction, params: o.params, requestedBy: o.requestedBy };
+      if (!isStr(o.id) || !isStr(o.state) || !STEP_REQUEST_FN_NAMES.includes(o.fn as never) || !isRec(o.params) || !isStr(o.requestedBy)) throw new Error('evolve-missions step-request: unexpected answer');
+      return { ok: true, id: o.id, state: o.state, fn: o.fn as StepRequestFn, params: o.params, requestedBy: o.requestedBy };
     },
     async stepTrainRuns(q) {
       const { code, out } = await cli('step-train-runs', [], JSON.stringify({ base: q.base, n: q.n }));

@@ -72,8 +72,8 @@ describe('config and stdin', () => {
 });
 
 describe('step-create and step-state', () => {
-  it('no step: {step: null, rules: null, requests: [], claimed: []}', async () => {
-    expect(ok(await cli(['step-state']))).toEqual({ step: null, rules: null, requests: [], claimed: [] });
+  it('no step: {step: null, rules: null, requests: [], claimed: [], ended: [], planRequests: []}', async () => {
+    expect(ok(await cli(['step-state']))).toEqual({ step: null, rules: null, requests: [], claimed: [], ended: [], planRequests: [] }); // step 16: extra keys only
   });
 
   it('creates a published draft (ruling R7) that step-state returns; a second create is refused; bad input is exit 2', async () => {
@@ -81,7 +81,7 @@ describe('step-create and step-state', () => {
     const row = (await q(`select design_state, design_by, state, title, goal, design_md from evolve_steps where number = 901`)).rows[0];
     expect(row).toMatchObject({ design_state: 'published', state: 'draft', title: 'A step', goal: 'A goal', design_md: '# Design' });
     expect(ok(await cli(['step-state']))).toEqual({
-      step: { number: 901, state: 'draft', title: 'A step', goal: 'A goal', designMd: '# Design', designState: 'published', golive: null }, rules: null, requests: [], claimed: [],
+      step: { number: 901, state: 'draft', title: 'A step', goal: 'A goal', designMd: '# Design', designState: 'published', golive: null }, rules: null, requests: [], claimed: [], ended: [], planRequests: [],
     });
     const again = await create(901, { title: 'Other' });
     expect([again.code, again.out]).toEqual([1, { error: 'step_exists' }]);
@@ -104,11 +104,12 @@ describe('step-create and step-state', () => {
     const s = ok(await cli(['step-state']));
     expect(s.step.number).toBe(902);
     expect(s.step.state).toBe('frozen');
-    expect(s.rules).toEqual({ version: 2, rules: RULES2, sha256: rulesSha256(RULES2), codePins: PINS });
+    expect(s.rules).toEqual({ version: 2, rules: RULES2, sha256: rulesSha256(RULES2), codePins: PINS, frozenAt: (await q(`select frozen_at from evolve_step_rules where step_number = 902 and version = 1`)).rows[0].frozen_at.toISOString() });
     expect(s.requests).toEqual([
-      { id: 'r-a', fn: 'F5', params: {}, requestedBy: A.adminId, at: '2026-12-10T10:00:00.000Z' },
-      { id: 'r-b', fn: 'F3', params: { base: BASE, n: 16 }, requestedBy: A.adminId, at: '2026-12-10T11:00:00.000Z' },
+      { id: 'r-a', fn: 'F5', params: {}, requestedBy: A.adminId, at: '2026-12-10T10:00:00.000Z', phase: null, attempt: null },
+      { id: 'r-b', fn: 'F3', params: { base: BASE, n: 16 }, requestedBy: A.adminId, at: '2026-12-10T11:00:00.000Z', phase: null, attempt: null },
     ]);
+    expect(s.ended).toEqual([901]); // step 16: the closed step's number
     await q(`update evolve_steps set state = 'abandoned' where number = 902`);
     expect(ok(await cli(['step-state'])).step).toBeNull(); // 901 is closed, 902 abandoned
   });
@@ -275,7 +276,7 @@ describe('step-publish, step-golive, step-event', () => {
       { fn: 'note', actor: 'owner', summary: {}, text_md: 'a note' },
     ]);
     const n = (await q(`select count(*)::int as n from evolve_step_events`)).rows[0].n;
-    for (const summary of [{ nested: { a: 1 } }, { long: 'x'.repeat(81) }, { nothing: null }, { mixed: [1, 'a'] }, { 'bad key': 1 }, { list: Array.from({ length: 501 }, () => 1) }, [], 'text', null]) {
+    for (const summary of [{ nested: { a: 1 } }, { reason: 'x'.repeat(81) }, { nothing: null }, { mixed: [1, 'a'] }, { 'bad key': 1 }, { list: Array.from({ length: 501 }, () => 1) }, [], 'text', null]) {
       const r = await ev({ summary });
       expect([r.code, r.out.error], JSON.stringify(summary).slice(0, 40)).toEqual([2, 'bad_input']);
       expect(String(r.out.detail)).toMatch(/summary/);
