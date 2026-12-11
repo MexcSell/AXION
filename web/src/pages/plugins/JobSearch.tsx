@@ -38,7 +38,7 @@ const STATUS: Record<JobStatus, { label: string; hue: number; icon: typeof Send 
   found: { label: 'Found', hue: 210, icon: Eye }, drafting: { label: 'Drafting bid', hue: 38, icon: PenLine }, bid: { label: 'Bid sent', hue: 268, icon: Send },
   won: { label: 'Won', hue: 145, icon: Trophy }, lost: { label: 'Not selected', hue: 350, icon: XCircle }, skipped: { label: 'Skipped', hue: 225, icon: SkipForward },
 };
-const STEP_ICON: Record<InvestigationStep['kind'], typeof Eye> = { open: Globe, read: Eye, match: Target, draft: PenLine, bid: Send, result: Trophy, learn: BookOpen };
+const STEP_ICON: Record<InvestigationStep['kind'], typeof Eye> = { open: Globe, read: Eye, match: Target, draft: PenLine, bid: Send, result: Trophy, learn: BookOpen, control: UserRound };
 const ICONS = [Radar, Briefcase, UserRound];
 /** the statuses a sent bid can have: the "Bids sent" tile counts them, and ?status=sent lists them */
 const SENT: JobStatus[] = ['bid', 'won', 'lost'];

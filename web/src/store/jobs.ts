@@ -20,7 +20,7 @@ export interface Job {
 }
 export interface ProfileDoc { id: string; name: string; kind: 'pdf' | 'doc' | 'txt' | 'image' | 'file'; size: number; addedAt: number }
 export interface JobProfile { headline: string; text: string; docs: ProfileDoc[]; updatedAt: number }
-export interface InvestigationStep { at: number; siteId: string; text: string; kind: 'open' | 'read' | 'match' | 'draft' | 'bid' | 'result' | 'learn' }
+export interface InvestigationStep { at: number; siteId: string; text: string; kind: 'open' | 'read' | 'match' | 'draft' | 'bid' | 'result' | 'learn' | 'control' }
 
 const SITE_AGENT: Record<string, string> = { 'upwork.com': 'site-upwork', 'freelancer.com': 'site-freelancer', 'wanted.co.kr': 'site-wanted' };
 export const agentForDomain = (d: string) => SITE_AGENT[d] ?? 'homepage-01';
@@ -189,7 +189,16 @@ export const useJobs = create<JobsState>()(persist((set, get) => ({
     });
     return restored;
   },
-  setSiteState: (id, state) => set((s) => ({ sites: s.sites.map((x) => (x.id === id ? { ...x, state, lastRunAt: Date.now() } : x)) })),
+  setSiteState: (id, state) => set((s) => {
+    const sites = s.sites.map((x) => (x.id === id ? { ...x, state, lastRunAt: Date.now() } : x));
+    // pausing or starting a site is logged in its investigation process, so the preview no longer shows the agent's
+    // last action as current; a click that does not change the state (Start on a scanning site) adds no step
+    const was = s.sites.find((x) => x.id === id);
+    const text = state === 'paused' ? 'Paused by you' : state === 'scanning' ? 'Started by you, investigating again' : null;
+    if (!was || was.state === state || !text) return { sites };
+    const step: InvestigationStep = { at: Date.now(), siteId: id, kind: 'control', text };
+    return { sites, steps: newestSteps([...s.steps, step]) };
+  }),
   setProfile: (p) => set((s) => ({ profile: { ...s.profile, ...p, updatedAt: Date.now() } })),
   addDocs: (docs) => set((s) => ({ profile: { ...s.profile, docs: [...s.profile.docs, ...docs], updatedAt: Date.now() } })),
   removeDoc: (id) => {
