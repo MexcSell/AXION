@@ -225,10 +225,16 @@ export const useJobs = create<JobsState>()(persist((set, get) => ({
     // clears it, so a stale skip time never marks a later step (e.g. "Waiting for the client") done
     const decided = status === 'won' || status === 'lost' || status === 'skipped' ? { decidedAt: Date.now() } : { decidedAt: undefined };
     const jobs = s.jobs.map((j) => (j.id === id ? { ...j, status, ...(status === 'bid' ? { bidAt: Date.now(), tailored: j.tailored ?? tailor(j, s.profile) } : {}), ...decided } : j));
-    // a manual Bid now is logged in the site's investigation process, like an agent's own bid
+    // manual actions are logged in the site's investigation process: Bid now (like an agent's own bid), Skip, and
+    // Skip's Undo (skipped back to found); a call that does not change the status adds no step
     const was = s.jobs.find((j) => j.id === id);
-    if (status !== 'bid' || !was || was.status === 'bid') return { jobs };
-    const step: InvestigationStep = { at: Date.now(), siteId: was.siteId, kind: 'bid', text: `You sent a bid for “${was.title}” with the profile tailored to it` };
+    if (!was || was.status === status) return { jobs };
+    const step: InvestigationStep | null =
+      status === 'bid' ? { at: Date.now(), siteId: was.siteId, kind: 'bid', text: `You sent a bid for “${was.title}” with the profile tailored to it` }
+      : status === 'skipped' ? { at: Date.now(), siteId: was.siteId, kind: 'control', text: `You skipped “${was.title}”` }
+      : status === 'found' && was.status === 'skipped' ? { at: Date.now(), siteId: was.siteId, kind: 'control', text: `You restored “${was.title}”` }
+      : null;
+    if (!step) return { jobs };
     return { jobs, steps: newestSteps([...s.steps, step]) };
   }),
   tick: (siteId) => {
