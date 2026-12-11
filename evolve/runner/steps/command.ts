@@ -3,6 +3,8 @@
 // pins are computed here from the installed tree, R6), golive (the controller's git dir, F5's input), close (review I1: the step's end) and status; `run F2..F6` hands over to the
 // function modules (f2-build.ts .. f6-release.ts; this is the only file that imports them). Exit codes: 0 done, 1 refused or failed, 2 usage.
 // Anti-gaming: no output names a task id or a file's content; the pool is reported as a count and a hash only.
+// Step 16 (S16-R1, R3): `freeze` takes schema 2 rules (a build pool is frozen without a pool hash: its build pins it); `status` shows a schema 2 step's
+// plan phases (as the runner's marks say, plan.ts phaseViews) and its pool pin state, and never runs schema 1's reserve check on a build pool.
 
 import { execFile } from 'node:child_process';
 import { readFile, stat } from 'node:fs/promises';
@@ -12,7 +14,9 @@ import type { RunnerEffects } from '../loop.ts';
 import { runnerPaths } from '../config.ts';
 import { parseStepRules, STEP_NUMBER_BOUNDS, STEP_TEXT_BOUNDS } from '../stepcli.ts';
 import type { StepOk } from '../stepcli.ts';
-import { checkPins, checkPool, codePins, resolvePool, rulesSha256, POOL_UNREADABLE } from './rules.ts';
+import { buildPoolOf, checkPins, checkPool, codePins, resolvePool, rulesSha256, POOL_UNREADABLE } from './rules.ts';
+import { PLAN_REASONS, phaseViews } from './plan.ts';
+import type { PlanEvent } from './plan.ts';
 import { stepScrubber } from './scrub.ts';
 import * as f2 from './f2-build.ts';
 import * as f3 from './f3-calibrate.ts';
@@ -115,20 +119,24 @@ export async function stepCommand(fx: RunnerEffects, argv: string[], out: (s: st
         if (!f || n === null) return usage('freeze takes --number <n> --rules <file>, each once (n 1 to 9999)');
         let rules;
         try { rules = parseStepRules(JSON.parse(await readFile(f.rules, 'utf8'))); } catch { return usage('freeze: the rules file cannot be read or is not valid rules'); }
-        // R6: the pool is resolved here, from the installed tree; the file's hash and count must equal it before anything is sent
-        let pool;
-        try { pool = resolvePool(rules, root); } catch { err(`axion-evolve step freeze: ${POOL_UNREADABLE}`); return 1; }
-        if (pool.sha256 !== rules.pool.poolSha256 || pool.count !== rules.pool.poolCount) {
-          err(`axion-evolve step freeze: refused: the pool resolves to ${pool.count} tasks with sha256 ${pool.sha256}, the rules file says ${rules.pool.poolCount} and ${rules.pool.poolSha256}`);
-          return 1;
+        // ruling R6 of S15: a reserve pool is resolved here, from the installed tree; the file's hash and count must equal it before anything is sent.
+        // Step 16 (S16-R3): a build pool's version 1 holds no pool hash (the plan's pin adds it after the build): no pool to resolve
+        let pool: { sha256: string; count: number } | null = null;
+        if (buildPoolOf(rules) === null) {
+          const named = rules.pool as { poolSha256?: string; poolCount?: number };
+          try { pool = resolvePool(rules, root); } catch { err(`axion-evolve step freeze: ${POOL_UNREADABLE}`); return 1; }
+          if (pool.sha256 !== named.poolSha256 || pool.count !== named.poolCount) {
+            err(`axion-evolve step freeze: refused: the pool resolves to ${pool.count} tasks with sha256 ${pool.sha256}, the rules file says ${named.poolCount} and ${named.poolSha256}`);
+            return 1;
+          }
+          if (checkPool(rules, root) !== 'ok') { err('axion-evolve step freeze: refused: the reserve\'s base is not the rules\' benchBase'); return 1; }
         }
-        if (checkPool(rules, root) !== 'ok') { err('axion-evolve step freeze: refused: the reserve\'s base is not the rules\' benchBase'); return 1; }
         let pins;
         try { pins = codePins(root); } catch (e) { err(`axion-evolve step freeze: ${e instanceof Error ? e.message : 'the code pins cannot be computed'}`); return 1; }
         if (!(await needSteps('freeze'))) return 1;
         const r = await fx.missions.stepFreeze({ number: n, rules, codePins: pins });
         if (!r.ok) { err(refusal('freeze', r)); return 1; }
-        out(`axion-evolve step freeze: step ${n} rules version ${r.version} frozen; sha256 ${r.sha256}; pool ${pool.count} tasks; ${Object.keys(pins).length} code pins`);
+        out(`axion-evolve step freeze: step ${n} rules version ${r.version} frozen; sha256 ${r.sha256}; ${pool === null ? 'a build pool (pinned after its build)' : `pool ${pool.count} tasks`}; ${Object.keys(pins).length} code pins`);
         if (r.sha256 !== rulesSha256(rules)) { err('axion-evolve step freeze: the server\'s rules hash differs from the runner\'s (the host copy of canonicalJson has drifted)'); return 1; }
         return 0;
       }
@@ -164,7 +172,24 @@ export async function stepCommand(fx: RunnerEffects, argv: string[], out: (s: st
         out(`step ${s.step.number}: ${s.step.state}, design ${s.step.designState}, golive ${s.step.golive ? 'recorded' : 'not recorded'}`);
         if (s.rules) {
           out(`rules: version ${s.rules.version}, sha256 ${s.rules.sha256}`);
-          out(`pool: ${checkPool(s.rules.rules, root)}`);
+          const r = s.rules.rules;
+          if (r.schema === 2) {
+            // step 16: a build pool's file lives in the step directory under the runner root (the steps directory's parent), never schema 1's reserve check
+            const b = buildPoolOf(r);
+            if (b === null) out(`pool: reserve, ${checkPool(r, root)}`);
+            else if (b.poolFileSha256 === undefined) out('pool: build, not pinned yet (the plan pins it after the build)');
+            else out(`pool: build, pinned (${b.poolCount} tasks), the file ${checkPool(r, dirname(stepsDir), s.step.number) === 'ok' ? 'matches its pin' : 'differs from its pin'}`);
+            let events: PlanEvent[] = [];
+            try { events = (await fx.missions.stepEvents({ number: s.step.number, kind: 'plan' })).events.map((e) => ({ fn: e.kind, at: e.at, summary: e.summary })); }
+            catch { out('plan: the plan events cannot be read'); }
+            // the runner's marks and the plan's requests only: no unit or batch is asked here (a running phase shows as running)
+            const views = phaseViews(r, events, s.planRequests ?? [], {}, { active: true, heartbeatAgeMs: null });
+            const known = Object.values(PLAN_REASONS) as string[];
+            out(`plan: ${views.map((v) => `${v.phase} ${v.state}${v.attempt > 0 ? ` (attempt ${v.attempt})` : ''}`).join(', ')}`);
+            for (const v of views) if (v.state === 'failed') out(`  ${v.phase}: ${v.reason !== null && known.includes(v.reason) ? v.reason : 'failed (no fixed reason)'}`);
+            const ready = events.find((e) => e.summary.mark === 'ready');
+            if (ready) out(`plan: ready, waiting on ${typeof ready.summary.waitingOn === 'string' && /^[a-z-]{1,20}$/.test(ready.summary.waitingOn) ? ready.summary.waitingOn : 'the owner'}`);
+          } else out(`pool: ${checkPool(r, root)}`);
           const bad = checkPins(s.rules.codePins, root);
           out(`code pins: ${bad.length === 0 ? 'ok' : `differ (${bad.join(', ')})`}`);
         } else out('rules: none yet');
