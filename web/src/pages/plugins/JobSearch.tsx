@@ -221,7 +221,7 @@ export function Preview({ site, onViewJobs }: { site: JobSite; onViewJobs?: (sit
         <div className="js-chrome">
           <span className="js-dots"><i /><i /><i /></span>
           <IconButton size="xs" icon={ArrowLeft} label="Back (agent controlled)" disabled /><IconButton size="xs" icon={ArrowRight} label="Forward (agent controlled)" disabled />
-          <IconButton size="xs" icon={RefreshCw} label="Reload" onClick={() => { useJobs.getState().reloadSite(site.id); toast({ tone: 'info', title: `${ag?.name} reloads ${site.domain}` }); }} />
+          <IconButton size="xs" icon={RefreshCw} label="Reload" onClick={() => { useJobs.getState().reloadSite(site.id); toast({ tone: 'info', title: `You reloaded ${site.domain}` }); }} />
           <div className="js-url"><Lock size={11} className="good" /><span className="ellipsis">{site.url}</span></div>
           <span className={cx('js-live', site.state)}>{site.state === 'scanning' ? <><i />LIVE</> : site.state.toUpperCase()}</span>
           {onViewJobs && <button type="button" className="btn ghost sm" data-js-view-jobs onClick={() => onViewJobs(site.id)}><Briefcase size={13} />View {allMine.length} job{allMine.length === 1 ? '' : 's'}</button>}
@@ -246,8 +246,12 @@ export function Preview({ site, onViewJobs }: { site: JobSite; onViewJobs?: (sit
           )}
         </div>
         <AnimatePresence mode="wait">
-          {last && <motion.div key={last.at + last.text} className="js-now" initial={{ opacity: 0, y: 8 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0 }}>
-            <RobotAvatar role={ag?.role ?? 'browser'} size={26} animated={site.state === 'scanning'} /><b>{ag?.name}</b><span className="ellipsis">{last.text}</span>
+          {last && <motion.div key={last.at + last.text} className="js-now" data-by={last.by === 'you' ? 'you' : 'agent'} initial={{ opacity: 0, y: 8 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0 }}>
+            {/* the user's own steps (Pause, Reload, Skip, Bid now) are credited to "You", not to the site's agent */}
+            {last.by === 'you'
+              ? <b>You</b>
+              : <><RobotAvatar role={ag?.role ?? 'browser'} size={26} animated={site.state === 'scanning'} /><b>{ag?.name}</b></>}
+            <span className="ellipsis">{last.text}</span>
           </motion.div>}
         </AnimatePresence>
       </div>

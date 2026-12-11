@@ -20,7 +20,8 @@ export interface Job {
 }
 export interface ProfileDoc { id: string; name: string; kind: 'pdf' | 'doc' | 'txt' | 'image' | 'file'; size: number; addedAt: number }
 export interface JobProfile { headline: string; text: string; docs: ProfileDoc[]; updatedAt: number }
-export interface InvestigationStep { at: number; siteId: string; text: string; kind: 'open' | 'read' | 'match' | 'draft' | 'bid' | 'result' | 'learn' | 'control' }
+/** `by: 'you'` marks a step the user took (Pause, Start, Reload, Skip, Bid now); without it the site's agent took it. */
+export interface InvestigationStep { at: number; siteId: string; text: string; kind: 'open' | 'read' | 'match' | 'draft' | 'bid' | 'result' | 'learn' | 'control'; by?: 'you' }
 
 const SITE_AGENT: Record<string, string> = { 'upwork.com': 'site-upwork', 'freelancer.com': 'site-freelancer', 'wanted.co.kr': 'site-wanted' };
 export const agentForDomain = (d: string) => SITE_AGENT[d] ?? 'homepage-01';
@@ -198,14 +199,14 @@ export const useJobs = create<JobsState>()(persist((set, get) => ({
     const was = s.sites.find((x) => x.id === id);
     const text = state === 'paused' ? 'Paused by you' : state === 'scanning' ? 'Started by you, investigating again' : null;
     if (!was || was.state === state || !text) return { sites };
-    const step: InvestigationStep = { at: Date.now(), siteId: id, kind: 'control', text };
+    const step: InvestigationStep = { at: Date.now(), siteId: id, kind: 'control', text, by: 'you' };
     return { sites, steps: newestSteps([...s.steps, step]) };
   }),
   reloadSite: (id) => set((s) => {
     // Reload is logged like Pause, Start and Skip, so the preview's process list and banner match the toast
     const site = s.sites.find((x) => x.id === id);
     if (!site) return {};
-    const step: InvestigationStep = { at: Date.now(), siteId: id, kind: 'control', text: `You reloaded results page ${site.page}` };
+    const step: InvestigationStep = { at: Date.now(), siteId: id, kind: 'control', text: `You reloaded results page ${site.page}`, by: 'you' };
     return { steps: newestSteps([...s.steps, step]) };
   }),
   setProfile: (p) => set((s) => ({ profile: { ...s.profile, ...p, updatedAt: Date.now() } })),
@@ -239,9 +240,9 @@ export const useJobs = create<JobsState>()(persist((set, get) => ({
     const was = s.jobs.find((j) => j.id === id);
     if (!was || was.status === status) return { jobs };
     const step: InvestigationStep | null =
-      status === 'bid' ? { at: Date.now(), siteId: was.siteId, kind: 'bid', text: `You sent a bid for “${was.title}” with the profile tailored to it` }
-      : status === 'skipped' ? { at: Date.now(), siteId: was.siteId, kind: 'control', text: `You skipped “${was.title}”` }
-      : status === 'found' && was.status === 'skipped' ? { at: Date.now(), siteId: was.siteId, kind: 'control', text: `You restored “${was.title}”` }
+      status === 'bid' ? { at: Date.now(), siteId: was.siteId, kind: 'bid', text: `You sent a bid for “${was.title}” with the profile tailored to it`, by: 'you' }
+      : status === 'skipped' ? { at: Date.now(), siteId: was.siteId, kind: 'control', text: `You skipped “${was.title}”`, by: 'you' }
+      : status === 'found' && was.status === 'skipped' ? { at: Date.now(), siteId: was.siteId, kind: 'control', text: `You restored “${was.title}”`, by: 'you' }
       : null;
     if (!step) return { jobs };
     return { jobs, steps: newestSteps([...s.steps, step]) };
