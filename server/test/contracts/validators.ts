@@ -644,7 +644,7 @@ const stepEvent: V<StepEventDto> = obj<StepEventDto>({ at: iso, fn: oneOf(STEP_E
 const stepRulesDto: V<StepRulesDto> = obj<StepRulesDto>({ version: int, rules: either(stepRules, stepRules2), sha256: str, frozenAt: iso, frozenBy: str });
 const stepDtoWith = (rules: V<StepRulesDto | null>): V<StepDto> => obj<StepDto>({ number: int, title: str, goal: str, state: oneOf(STEP_STATES), designMd: nullable(str), designState: oneOf(STEP_DESIGN_STATES),
   rules, events: arr(stepEvent),
-  requests: arr(obj<StepRequestDto>({ id: str, fn: oneOf(STEP_REQUEST_FNS), state: str, reason: nullable(str), at: iso })),
+  requests: arr(obj<StepRequestDto>({ id: str, fn: oneOf(STEP_REQUEST_FNS), state: str, reason: nullable(str), at: iso, phase: opt(oneOf(STEP_PHASES)), attempt: opt(int) })),
   golive: nullable(obj<StepGoliveDto>({ line: nullable(str), stale: bool, checks: arr(obj<StepGoliveDto['checks'][number]>({ name: str, ok: bool })) })),
   draftRules: nullable(stepRules2), phases: arr(stepPhase), waitingOn: nullable(oneOf(STEP_WAITING_ON)), attention: bool });
 const stepDto: V<StepDto> = stepDtoWith(nullable(stepRulesDto));

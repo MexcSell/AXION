@@ -123,7 +123,8 @@ export type StepRequestParams =
 
 export type StepSummary = Record<string, number | string | boolean | number[]>;
 export interface StepEventDto { at: string; fn: StepEventFn; actor: 'runner' | 'owner' | 'controller'; summary: StepSummary; textMd: string | null }
-export interface StepRequestDto { id: string; fn: StepRequestFn; state: string; reason: string | null; at: string }
+/** A request of the step; one of the plan also names its `phase` and `attempt` (both absent, not null, on any other request). */
+export interface StepRequestDto { id: string; fn: StepRequestFn; state: string; reason: string | null; at: string; phase?: StepPhase; attempt?: number }
 export interface StepGoliveDto { line: string | null; stale: boolean; checks: { name: string; ok: boolean }[] }
 export interface StepRulesDto { version: number; rules: AnyStepRules; sha256: string; frozenAt: string; frozenBy: string }
 /** One phase of a step's plan as the runner computed it (S16-R1, R8); `at` is the time of its last mark, `reason` a fixed text of a failure; both are absent (not null) when there is none. */
