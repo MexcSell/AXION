@@ -13,7 +13,7 @@ import { spawn } from 'node:child_process';
 import { appendFile, chmod, copyFile, lstat, mkdir, open, readdir, readFile, rename, rm, stat, unlink, writeFile } from 'node:fs/promises';
 import { closeSync, constants as fsConstants, existsSync, openSync } from 'node:fs';
 import { join } from 'node:path';
-import { randomBytes } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import { acquireLock, currentBootId } from '../guard/effects.ts';
 import { Busy } from '../guard/deploy.ts';
 import { readState } from '../guard/state.ts';
@@ -2247,6 +2247,19 @@ export function makeEffects(o: EffectsOptions): RunnerEffects {
     async benchReserveOld(k) {
       if (!Number.isInteger(k) || k < 1 || k > 99) throw new Error('invalid old reserve version');
       return readOldTaskSet(o.reserveOldFile ? o.reserveOldFile(k) : new URL(`../bench/reserve-v${k}.json`, import.meta.url));
+    },
+    // ---- step 16 (S16-R3): a build-pool step's pool file ----
+    async stepPool(n) {
+      if (!Number.isInteger(n) || n < 1 || n > 9999) throw new Error('invalid step number');
+      let bytes: Buffer;
+      try { bytes = await readFile(join(P.root, 'steps', String(n), 'pool.json')); } catch (e) {
+        if ((e as NodeJS.ErrnoException).code === 'ENOENT') return null;
+        throw new Error('the step pool file cannot be read');
+      }
+      // one read: the hash and the parse are of the same bytes; a parse error would quote the file, so the text is fixed
+      let raw: unknown;
+      try { raw = JSON.parse(bytes.toString('utf8')) as unknown; } catch { throw new Error('the step pool file is not valid JSON'); }
+      return { raw, sha256: createHash('sha256').update(bytes).digest('hex') };
     },
     async benchPrepare({ run, task, base, revertPatch, drop }) {
       if (!RUN_ID_RE.test(run) || !TASK_ID_RE.test(task)) throw new Error(`invalid bench run or task id ${JSON.stringify(`${run}/${task}`).slice(0, 120)}`);
