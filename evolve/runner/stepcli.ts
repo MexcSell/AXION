@@ -6,7 +6,7 @@
 // a refusal (exit 1 with an error code) comes back as { ok: false }, anything else throws. Anti-gaming: nothing here names a task id; `stepTrainRuns` answers 0/1
 // lists in one fixed order, and `stepRequestsText` is the only call that returns text (redacted by the CLI).
 
-import type { AnyStepRules, StepActor, StepDesignState, StepEventFn, StepFunction, StepPhase, StepPoolBuild, StepPoolReserve, StepRequestFn, StepRequestParams, StepRules, StepRules2, StepRulesForm, StepState, StepSummary } from '../../shared/contracts/src/evolve-steps.ts';
+import type { AnyStepRules, StepActor, StepDesignState, StepEventFn, StepFunction, StepPhase, StepPoolBuild, StepPoolReserve, StepRequestFn, StepRequestParams, StepRequestState, StepRules, StepRules2, StepRulesForm, StepState, StepSummary } from '../../shared/contracts/src/evolve-steps.ts';
 import type { Refusal } from './loop.ts';
 
 // ---- host copies of the contract's constants and its summary check (no import from shared/ at run time; see the header) ----
@@ -43,30 +43,39 @@ export function checkStepSummary(x: unknown): StepSummary {
 export type StepGoliveRecord = { gitDir: string; incomingRef: string };
 /**
  * a pending request: `params` as stored (the function name apart). The step functions re-check `{fn, ...params}` against the allow-list (the
- * contract's parseStepRequest, S15-R1; it needs a host copy, as shared/ is not installed) before they act, and refuse a request that does not pass
+ * contract's parseStepRequest, S15-R1; it needs a host copy, as shared/ is not installed) before they act, and refuse a request that does not pass.
+ * Step 16 (S16-R1): `phase` and `attempt` are the plan's key (both null for a request of the site's F3 to F5 and the F1 freeze; an image before step 16 omits them: null)
  */
-export type StepPendingRequest = { id: string; fn: StepRequestFn; params: Record<string, unknown>; requestedBy: string; at: string };
+export type StepPendingRequest = { id: string; fn: StepRequestFn; params: Record<string, unknown>; requestedBy: string; at: string; phase: StepPhase | null; attempt: number | null };
 /** ruling R9: a claimed request (no params, no text): the tick refuses one claimed too long ago (a restart left it behind) */
-export type StepClaimedRequest = { id: string; fn: StepRequestFn; claimedAt: string };
+export type StepClaimedRequest = { id: string; fn: StepRequestFn; claimedAt: string; phase: StepPhase | null; attempt: number | null };
+/** step 16 (S16-R1): a request of the plan (one that carries a phase), in any state; `reason` is the fixed text of a refusal, `at` its filing time */
+export type StepPlanRequest = { id: string; fn: StepRequestFn; phase: StepPhase; attempt: number; state: StepRequestState; reason: string | null; at: string };
 /** review I1: another draft whose design waits for the scrub (the runner publishes it; it governs nothing) */
 export type StepPendingDraft = { number: number; title: string; goal: string; designMd: string | null; designState: 'pending-scrub' };
 /**
  * `step-state`: the governing step (review I1: the newest frozen step, else the newest draft; a newer draft never displaces a frozen one), its
- * highest rules version (with the code pins), its pending requests, oldest first, and its claimed requests, oldest claim first (an answer without
- * `claimed`, an image before ruling R9, reads as none); `pendingDraft`, only when there is one: the newest other draft whose design is pending-scrub
+ * highest rules version (with the code pins; step 16: schema 1 or 2, and `frozenAt`, version 1's time, null from an image before step 16), its pending
+ * requests, oldest first, and its claimed requests, oldest claim first (an answer without `claimed`, an image before ruling R9, reads as none);
+ * `pendingDraft`, only when there is one: the newest other draft whose design is pending-scrub. Step 16: `ended` is the numbers of the closed or abandoned
+ * steps (also when no step governs; an older image omits it: none) and `planRequests` the governing step's requests with a phase, all states, oldest first
+ * (an older image omits it: none).
  */
 export type StepStateAnswer = {
   step: { number: number; state: StepState; title: string; goal: string; designMd: string | null; designState: StepDesignState; golive: StepGoliveRecord | null } | null;
-  rules: { version: number; rules: StepRules; sha256: string; codePins: Record<string, string> } | null;
+  rules: { version: number; rules: AnyStepRules; sha256: string; codePins: Record<string, string>; frozenAt: string | null } | null;
   requests: StepPendingRequest[];
   claimed: StepClaimedRequest[];
+  ended: number[];
+  planRequests: StepPlanRequest[];
   pendingDraft?: StepPendingDraft;
 };
 /** the actors of an event (STEP_ACTORS) and the kinds (STEP_EVENT_FNS) */
 export const STEP_ACTOR_NAMES = ['runner', 'owner', 'controller'] as const;
 export const STEP_EVENT_FN_NAMES = [...STEP_FUNCTION_NAMES, 'note', 'plan'] as const;
-/** the functions a request may name (STEP_REQUEST_FNS) */
+/** the functions a request may name (STEP_REQUEST_FNS), and the states it moves through (STEP_REQUEST_STATES) */
 export const STEP_REQUEST_FN_NAMES = ['F1', 'F2', 'F3', 'F4', 'F5', 'F6', 'plan', 'stop'] as const;
+export const STEP_REQUEST_STATE_NAMES = ['pending', 'claimed', 'done', 'refused'] as const;
 /** `step-events`: one event as the read answers it (the summary is aggregates; no text body is ever returned); id is the row's number as a string */
 export type StepEventRow = { id: string; kind: StepEventFn; at: string; actor: StepActor; summary: StepSummary };
 /** `step-events`: at most this many events, newest first */
@@ -79,17 +88,32 @@ export interface StepCli {
   stepCreate(b: { number: number; title: string; goal: string; designMd: string }): Promise<StepOk>;
   /**
    * the next rules version with its code pins (never empty); `by` = a user id (the owner whose site request the runner serves), default the first
-   * administrator. Refusals: no_such_step, step_closed, design_pending, unchanged, rules_final, no_such_user, user_not_admin, conflict
+   * administrator (never the name `runner`, which is the pool pin's alone: no_such_user). Refusals: no_such_step, step_closed, design_pending, unchanged,
+   * rules_final (also once the runner's pin exists), no_such_user, user_not_admin, conflict. Step 16: rules of schema 1 or 2 (the `frozen` form)
    */
-  stepFreeze(b: { number: number; rules: StepRules; codePins: Record<string, string>; by?: string }): Promise<StepOk<{ version: number; sha256: string; previous: string | null }>>;
+  stepFreeze(b: { number: number; rules: AnyStepRules; codePins: Record<string, string>; by?: string }): Promise<StepOk<{ version: number; sha256: string; previous: string | null }>>;
   /** the scrubbed text of a `pending-scrub` draft (and its title and goal, when given); refusals: no_such_step, not_pending */
   stepPublish(b: { number: number; designMd: string; title?: string; goal?: string }): Promise<StepOk>;
   /** review I1, CLI only: the controller ends a step (frozen → closed, draft or frozen → abandoned; forward only); refusals: no_such_step, bad_transition */
   stepClose(b: { number: number; outcome: 'closed' | 'abandoned' }): Promise<StepOk<{ state: 'closed' | 'abandoned'; from: 'draft' | 'frozen' }>>;
   /** CLI only (S15-R7); refusals: no_such_step, step_abandoned */
   stepGolive(b: { number: number; gitDir: string; incomingRef: string }): Promise<StepOk>;
-  /** one event; the summary is aggregates only (checked here and by the CLI); refusal: no_such_step */
-  stepEvent(b: { number: number; fn: StepEventFn; actor: StepActor; summary: StepSummary; textMd: string | null }): Promise<StepOk>;
+  /**
+   * one event; the summary is aggregates only (checked here and by the CLI); refusal: no_such_step. Step 16: a `plan` mark already written (the same phase,
+   * attempt and mark) answers { ok: true, existed: true }, not an error (S16-R1)
+   */
+  stepEvent(b: { number: number; fn: StepEventFn; actor: StepActor; summary: StepSummary; textMd: string | null }): Promise<StepOk<{ existed?: true }>>;
+  /**
+   * step 16 (S16-R1, R4): files the plan's request for a phase as the runner (`fn` and typed `params`, as the contract's allow-list: contract words, integers and
+   * 40-hex only; it must carry a phase and an attempt). The key (step, phase, attempt) makes it exactly-once: again, the answer is `existed` (and no `id`).
+   * Refusals: no_such_step, step_closed, busy
+   */
+  stepFile(q: { number: number; fn: StepRequestFn; params: Record<string, unknown> }): Promise<StepOk<{ id: string | null; existed: boolean }>>;
+  /**
+   * step 16 (S16-R3): the runner's pool pin: `rules` are the build pool's rules with the three pin fields (poolSha256, poolCount, poolFileSha256); the CLI stores
+   * them as the next version (frozen_by `runner`, the code pins of the version before). Refusals: no_such_step, step_closed, already_pinned, not_build, differs, rules_final, conflict
+   */
+  stepPin(q: { number: number; rules: StepRules2 }): Promise<StepOk<{ version: number; sha256: string; previous: string }>>;
   /** pending → claimed | refused, claimed → done | refused; the answer carries the request (its `requestedBy` is the owner of an F1 request); refusals: no_such_request, bad_transition */
   stepRequest(b: { id: string; state: 'claimed' | 'done' | 'refused'; reason?: string }): Promise<StepOk<{ id: string; state: string; fn: StepRequestFn; params: Record<string, unknown>; requestedBy: string }>>;
   /** F3's input: the first n complete full-set train runs of the base, oldest first; `solved` is a 0/1 list in one fixed task order (the same length for every run) */

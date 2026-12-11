@@ -45,8 +45,8 @@ describe('step-state: the claimed requests (ruling R9)', () => {
     await q(`update evolve_step_requests set updated_at = '2026-12-10T09:30:00Z' where id = 'r-1'`);
     const s = ok(await cli(['step-state']));
     expect(s.claimed).toEqual([
-      { id: 'r-2', fn: 'F3', claimedAt: '2026-12-10T08:00:00.000Z' },
-      { id: 'r-1', fn: 'F5', claimedAt: '2026-12-10T09:30:00.000Z' },
+      { id: 'r-2', fn: 'F3', claimedAt: '2026-12-10T08:00:00.000Z', phase: null, attempt: null },
+      { id: 'r-1', fn: 'F5', claimedAt: '2026-12-10T09:30:00.000Z', phase: null, attempt: null },
     ]);
     expect(s.requests.map((x: { id: string }) => x.id)).toEqual(['r-3']);
     // a claimed request of another step is not answered
