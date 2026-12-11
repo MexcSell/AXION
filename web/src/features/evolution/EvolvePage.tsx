@@ -1,6 +1,6 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { Sparkles, CircleCheck, Undo2, CircleX, Timer, Activity, ListChecks, RefreshCw, MessagesSquare, Footprints } from 'lucide-react';
+import { Sparkles, CircleCheck, Undo2, CircleX, Timer, OctagonX, Activity, ListChecks, RefreshCw, MessagesSquare, Footprints } from 'lucide-react';
 import { TopBoard, FrameBody, type KpiItem } from '@/components/layout/PageFrame';
 import { Panel } from '@/components/ui/Panel';
 import { EmptyState } from '@/components/ui/EmptyState';
@@ -11,11 +11,12 @@ import { isAdmin, useMe } from '@/store/auth';
 import { useUI } from '@/store/ui';
 import { plainError } from '@/lib/plainError';
 import type { EvolveChangeDto, EvolveVote } from '@contracts';
-import { useEvolveScorecard, useEvolveSettings, useEvolveStrategy, vote } from './api';
+import { useEvolveScorecard, useEvolveSettings, useEvolveStrategy, useEvolveSteps, vote } from './api';
 import { ScorecardView, ChangesList, fmtDuration } from './Scorecard';
 import { StrategyPanel } from './StrategyPanel';
 import { ChatQualityView } from './ChatQuality';
-import { StepsPanel } from './Steps';
+import { StepsPanel, useIsOwner } from './Steps';
+import { needsOwner } from './StepPhases';
 import '@/theme/pages/evolve.css';
 
 const DAYS = 14;
@@ -41,6 +42,12 @@ function EvolveBody() {
   const [tab, setTab, tabs] = useTab('evolve');
   const { data, error, patchChange, refresh } = useEvolveScorecard(DAYS);
   const strategy = useEvolveStrategy();
+  // step 16 (S16-R8): the steps are read here so the Steps tab can show the attention badge (a step that waits on the owner); display only, no notification
+  const steps = useEvolveSteps();
+  const owner = useIsOwner();
+  const { refresh: refreshSteps } = steps;
+  useEffect(() => { const t = window.setInterval(refreshSteps, 30_000); return () => window.clearInterval(t); }, [refreshSteps]);
+  const attention = owner ? (steps.data ?? []).filter(needsOwner).length : 0;
   // step 5: whether the Attacker is on, for the scorecard's attack line ("Attacker off" instead of zeros); unknown while it loads or fails
   const evolveSettings = useEvolveSettings();
   const attackerOn = evolveSettings.data ? evolveSettings.data.settings.attackerEnabled === true : null;
@@ -79,13 +86,13 @@ function EvolveBody() {
   return (
     <div className="page">
       <TopBoard icon={Sparkles} title="Evolution" help="evolve.page" sub="What AXION changed in itself: the last 14 days, the runner and every change with its thumbs." kpis={kpis}
-        tabs={{ tabs, value: tab, onChange: setTab, icons: [Activity, ListChecks, MessagesSquare, Footprints], ariaLabel: 'Evolution sections' }}
-        toolbar={<span className="evo-help-tab">{tab === 'Changes' ? <HelpTrigger k="evolve.changes" /> : tab === 'Chat quality' ? <HelpTrigger k="evolve.chatquality" /> : tab === 'Steps' ? <HelpTrigger k="evolve.steps" /> : <HelpTrigger k="evolve.scorecard" />}{tab === 'Changes' && <HelpTrigger k="evolve.thumbs" />}</span>} />
+        tabs={{ tabs, value: tab, onChange: setTab, icons: [Activity, ListChecks, MessagesSquare, Footprints], ariaLabel: 'Evolution sections', counts: attention > 0 ? { Steps: attention } : undefined }}
+        toolbar={<span className="evo-help-tab">{attention > 0 && <button type="button" className="chip sm stp-attn" style={{ ['--h' as string]: 38 }} onClick={() => setTab('Steps')} title="A step waits for you: open the Steps tab" aria-label={`${attention} ${attention === 1 ? 'step waits' : 'steps wait'} for you`} data-evolve-attention=""><OctagonX size={11} aria-hidden />{attention}</button>}{tab === 'Changes' ? <HelpTrigger k="evolve.changes" /> : tab === 'Chat quality' ? <HelpTrigger k="evolve.chatquality" /> : tab === 'Steps' ? <HelpTrigger k="evolve.steps" /> : <HelpTrigger k="evolve.scorecard" />}{tab === 'Changes' && <HelpTrigger k="evolve.thumbs" />}</span>} />
       {/* step 5 final: the Changes tab is no scroller itself; the list scrolls in its own bounded region (focusable, labelled), so a
           long list never makes the page scroll */}
       <FrameBody tab={tab} panel={false} scroll={tab !== 'Changes'}>
         {tab === 'Steps'
-          ? <StepsPanel />
+          ? <StepsPanel list={steps} />
           : tab === 'Chat quality'
           ? (!data
             ? (error ? scoreError : <LiveStatus className="dim">Loading…</LiveStatus>)
