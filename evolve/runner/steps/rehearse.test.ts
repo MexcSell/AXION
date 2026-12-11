@@ -2,14 +2,14 @@
 // not empty and any database that is not an e2e one, and the install never copies it (nor this test). Synthetic values only: no real path of a host, no credential, no id.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createHash } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { parseTaskSet } from '../bench.ts';
 import { buildPoolFile } from './rules.ts';
-import { e2eDatabaseOf, poolBytes, REHEARSE_REFUSALS, rehearsalRefusal } from './rehearse.ts';
+import { e2eDatabaseOf, poolBytes, REHEARSE_REFUSALS, rehearsalRefusal, rehearsalRoot } from './rehearse.ts';
 
 const E2E = 'postgres://u:p@127.0.0.1:5432/axion_e2e927';
 
@@ -88,4 +88,19 @@ test('the rehearsal\'s pool fixture is a 9xx version 3 train set that both the p
   const p = buildPoolFile({ source: 'build', build: { base: 'e'.repeat(40), missionFrom: 901, missionTo: 960, excludeCommitted: true, maxCandidates: 40 } },
     { raw, sha256: createHash('sha256').update(b).digest('hex') });
   assert.equal(p.count, raw.tasks.length);
+});
+
+test('final review (Task 10 minor): the root used after the check is the checked real path (through every symlink), never the path as written; a refused one is none', () => {
+  const t = mkdtempSync(join(tmpdir(), 'rehearse-test-'));
+  try {
+    const live = join(t, 'live'), fresh = join(t, 'fresh');
+    for (const d of [live, fresh]) mkdirSync(d);
+    symlinkSync(fresh, join(t, 'to-fresh'));
+    assert.equal(rehearsalRoot({ AXION_GUARD_ROOT: join(t, 'to-fresh'), REHEARSE_DATABASE_URL: E2E }, [live]), realpathSync(fresh));
+    // a root that does not exist yet: its real parent and its own name
+    assert.equal(rehearsalRoot({ AXION_GUARD_ROOT: join(t, 'to-fresh', 'new'), REHEARSE_DATABASE_URL: E2E }, [live]), join(realpathSync(fresh), 'new'));
+    symlinkSync(live, join(t, 'to-live'));
+    assert.equal(rehearsalRoot({ AXION_GUARD_ROOT: join(t, 'to-live'), REHEARSE_DATABASE_URL: E2E }, [live]), null);
+    assert.equal(rehearsalRoot({ AXION_GUARD_ROOT: join(t, 'to-fresh'), REHEARSE_DATABASE_URL: 'postgres://u:p@127.0.0.1/axion' }, [live]), null);
+  } finally { rmSync(t, { recursive: true, force: true }); }
 });

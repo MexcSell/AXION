@@ -89,6 +89,15 @@ export function rehearsalRefusal(env: Record<string, string | undefined>, forbid
   return null;
 }
 
+/**
+ * The root the rehearsal runs in: the checked real path of AXION_GUARD_ROOT (every symlink resolved), or null when the environment is refused. Everything
+ * after the check uses this path (final review, Task 10 minor), so a link that is changed after the check cannot move the rehearsal elsewhere.
+ */
+export function rehearsalRoot(env: Record<string, string | undefined>, forbidden: readonly string[] = [LIVE_ROOT, TRIAL_ROOT]): string | null {
+  if (rehearsalRefusal(env, forbidden) !== null) return null;
+  return realOf(env.AXION_GUARD_ROOT!.trim());
+}
+
 // ---- the 9xx fixtures ----
 
 const CUR_BASE = 'c'.repeat(40);
@@ -131,6 +140,10 @@ const NO_EXEC: Exec = { async run() { throw new Error('rehearse: no Workshop in 
 async function main(): Promise<number> {
   const refusal = rehearsalRefusal(process.env);
   if (refusal) { console.error(refusal); return 2; }
+  // the checked real path from here on, for this process's own paths and for every in-process default that reads AXION_GUARD_ROOT (plan, select, effects)
+  const real = rehearsalRoot(process.env);
+  if (real === null) { console.error(REHEARSE_REFUSALS.root); return 2; }
+  process.env.AXION_GUARD_ROOT = real;
   const P = runnerPaths(process.env);
   const ROOT = P.root;
   const dbUrl = process.env.REHEARSE_DATABASE_URL!;
