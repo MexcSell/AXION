@@ -126,8 +126,8 @@ export interface StepEventDto { at: string; fn: StepEventFn; actor: 'runner' | '
 export interface StepRequestDto { id: string; fn: StepRequestFn; state: string; reason: string | null; at: string }
 export interface StepGoliveDto { line: string | null; stale: boolean; checks: { name: string; ok: boolean }[] }
 export interface StepRulesDto { version: number; rules: AnyStepRules; sha256: string; frozenAt: string; frozenBy: string }
-/** One phase of a step's plan as the runner computed it (S16-R1, R8); `at` is the time of its last mark, `reason` a fixed text of a failure. */
-export interface StepPhaseDto { phase: StepPhase; state: 'todo' | 'running' | 'done' | 'failed'; attempt: number; at: string | null; reason: string | null }
+/** One phase of a step's plan as the runner computed it (S16-R1, R8); `at` is the time of its last mark, `reason` a fixed text of a failure; both are absent (not null) when there is none. */
+export interface StepPhaseDto { phase: StepPhase; state: 'todo' | 'running' | 'done' | 'failed'; attempt: number; at?: string; reason?: string }
 /**
  * GET /evolve/steps (newest first) and GET /evolve/steps/:n; the write routes answer the step as it is after the write.
  * `designMd` is null for an administrator who is not the author of a draft that waits for the scrub (S15-R3). `rules` is the highest version.

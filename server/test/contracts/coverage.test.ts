@@ -751,6 +751,7 @@ describe('API coverage run', () => {
         [902, rules2(['batchA'], reserveDraft), rules2(['batchA'], { ...reserveDraft, poolSha256: E, poolCount: 26 })],
         [903, rules2(['build', 'batchA'], buildPool), rules2(['build', 'batchA'], buildPool)],
         [904, rules2(['batchA'], reserveDraft), rules2(['batchA'], { ...reserveDraft, poolSha256: E, poolCount: 26 })],
+        [906, rules2(['batchA'], reserveDraft), rules2(['batchA'], { ...reserveDraft, poolSha256: E, poolCount: 26 })],
       ] as [number, unknown, unknown][]) {
         await call(admin, 'PUT', '/evolve/steps/:n', `/evolve/steps/${n}`, { body: { ...draft, rules } });
         await t.pool.query(`update evolve_steps set design_state = 'published' where tenant_id = 't-1' and number = $1`, [n]);
@@ -780,6 +781,10 @@ describe('API coverage run', () => {
       await planEvent(904, { mark: 'ready', waitingOn: 'owner-close' });
       await call(admin, 'POST', '/evolve/steps/:n/requests', '/evolve/steps/904/requests', { body: { fn: 'F5' } }); // a pending request for the close to refuse with its reason
       await call(admin, 'POST', '/evolve/steps/:n/close', '/evolve/steps/904/close', { body: { outcome: 'closed' } });
+      // a plan whose select ships: ready waits for the controller's code go-live, which a close does not end
+      await planEvent(906, { phase: 'batchA', attempt: 1, mark: 'done', waitingOn: 'runner' });
+      await planEvent(906, { mark: 'ready', waitingOn: 'controller' });
+      await call(admin, 'POST', '/evolve/steps/:n/close', '/evolve/steps/906/close', { body: { outcome: 'closed' } });
       await call(admin, 'GET', '/evolve/steps/:n', '/evolve/steps/903');
       await call(admin, 'GET', '/evolve/steps', '/evolve/steps'); // after the block: every step above, in every state
     }

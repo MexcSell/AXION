@@ -6,11 +6,6 @@
 const FIRST_STATE = 'a create response shows the record in its first state: its decided, closed, revoked, approved and note fields are null by construction, and the second-read pass shows them filled on the same records';
 const ONE_OUTCOME = 'a decision, close or withdraw response shows the record in one outcome: the fields of the other outcomes (retired, closed, promoted, withdrawn, overridden...) are null by construction';
 export const UNEXERCISED_ALLOWED: [RegExp, string][] = [
-  // evolution step 16: the plan's fields of a step response (S16-R1, R8). The phase marks and waitingOn come from the runner's plan events, which a
-  // response shows only for a frozen step; these three routes answer with a step in a state that has none of them, by construction
-  [/^PUT \/evolve\/steps\/:n \.(phases\[\]\.(at|reason)|waitingOn) never non-null$/, 'PUT edits a draft only, and a draft has no plan marks and no one to wait for, so a phase has no time or reason and waitingOn is null by construction'],
-  [/^POST \/evolve\/steps\/:n\/stop \.phases\[\]\.reason never non-null$/, 'stop is allowed only while the build runs, and a running phase\'s mark (a start) carries no reason; a reason belongs to a failed mark, which this call\'s precondition excludes'],
-  [/^POST \/evolve\/steps\/:n\/close \.(phases\[\]\.reason|waitingOn) never non-null$/, 'close answers with the step ended: it waits for nothing, and its phases are done (a reason belongs to a failed mark, and a step closes only at ready)'],
   [/^event .* \.seq never non-null$/, 'seq is a per-mission counter; events about people, agents or the organisation have no mission, so their seq is always null'],
   [/^POST \/(agents\/:id\/lessons|agents\/:id\/mentoring|agents\/:id\/version-proposals|failure-tags|organization\/proposals|organization\/revisions\/:seq\/rollback-proposal|site-grants|skills|agents) \S+ never non-null$/, FIRST_STATE],
   [/^POST \/(mentoring\/:pid\/milestones\/:mid\/done|skills\/:sid\/(approve|retire)|version-proposals\/:pid\/(decision|withdraw)|organization\/proposals\/:id\/(decision|withdraw)|lessons\/:lid\/decision|approvals\/:id\/decision|agents\/:id\/playbook\/rollback|agents\/:id\/rollback) \S+ never non-(null|empty)$/, ONE_OUTCOME],

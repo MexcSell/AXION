@@ -638,7 +638,7 @@ const stepRules2: V<StepRules2> = obj<StepRules2>({ schema: lit(2), plan: obj<St
   screening: obj<StepRules['screening']>({ maxResults: int, earlyStopSame: int, countEarlierScreen: bool, batchBResults: int, capMin: int, dailyCapMin: int }),
   select: obj<StepRules2['select']>({ pickLow: num, pickHigh: num, trainSize: int, powerBound: num, currentSet: obj<StepRules2['select']['currentSet']>({ version: int, base: str }) }),
   calibration: obj<StepRules['calibration']>({ trainRuns: int }), reviews: obj<StepRules['reviews']>({ perDay: int }) });
-const stepPhase: V<StepPhaseDto> = obj<StepPhaseDto>({ phase: oneOf(STEP_PHASES), state: oneOf(['todo', 'running', 'done', 'failed'] as const), attempt: int, at: nullable(iso), reason: nullable(str) });
+const stepPhase: V<StepPhaseDto> = obj<StepPhaseDto>({ phase: oneOf(STEP_PHASES), state: oneOf(['todo', 'running', 'done', 'failed'] as const), attempt: int, at: opt(iso), reason: opt(str) });
 const stepEvent: V<StepEventDto> = obj<StepEventDto>({ at: iso, fn: oneOf(STEP_EVENT_FNS), actor: oneOf(STEP_ACTORS),
   summary: dict(either(num, either(bool, either(str, arr(num))))), textMd: nullable(str) });
 const stepRulesDto: V<StepRulesDto> = obj<StepRulesDto>({ version: int, rules: either(stepRules, stepRules2), sha256: str, frozenAt: iso, frozenBy: str });

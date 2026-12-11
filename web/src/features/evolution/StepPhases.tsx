@@ -31,7 +31,7 @@ const PLAN_KEYS = new Set(['phase', 'attempt', 'mark', 'waitingOn', 'kind', 'rea
 export function phasesOf(step: StepDto): StepPhaseDto[] {
   if (step.phases?.length) return step.phases;
   const r = step.rules?.rules ?? step.draftRules;
-  return r && r.schema === 2 ? r.plan.phases.map((phase) => ({ phase, state: 'todo' as const, attempt: 1, at: null, reason: null })) : [];
+  return r && r.schema === 2 ? r.plan.phases.map((phase) => ({ phase, state: 'todo' as const, attempt: 1 })) : [];
 }
 
 /** The strip's Now and Next, from the phases (the failed or running one is now, the first one to do after it is next). */

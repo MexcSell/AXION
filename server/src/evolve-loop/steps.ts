@@ -114,7 +114,7 @@ async function planMarks(db: Q, tenant: string, n: number): Promise<PlanMark[]> 
   }
   return out;
 }
-/** The phases of the step's plan: the highest rules version's when it is schema 2, else the draft's; empty without a plan. */
+/** The phases of the step's plan: the highest rules version's when it is schema 2, else (a draft only) the draft's; empty without a plan. */
 function plannedOf(rules: unknown, draft: StepRules2 | null): StepPhase[] {
   const r = rules as AnyStepRules | null | undefined;
   if (r && r.schema === 2) return r.plan.phases;
@@ -124,15 +124,16 @@ function plannedOf(rules: unknown, draft: StepRules2 | null): StepPhase[] {
 function phaseViews(planned: readonly StepPhase[], marks: readonly PlanMark[]): StepPhaseDto[] {
   return planned.map((phase): StepPhaseDto => {
     const m = marks.find((x) => x.phase === phase && x.mark !== 'ready');
-    if (!m) return { phase, state: 'todo', attempt: 0, at: null, reason: null };
-    return { phase, state: m.mark === 'start' ? 'running' : m.mark === 'done' ? 'done' : 'failed', attempt: m.attempt, at: m.at, reason: m.reason };
+    if (!m) return { phase, state: 'todo', attempt: 0 };
+    // `at` and `reason` are absent, not null, when there is none: a draft's or a running phase's mark has no failure reason (the contract's optional fields)
+    return { phase, state: m.mark === 'start' ? 'running' : m.mark === 'done' ? 'done' : 'failed', attempt: m.attempt, at: m.at, ...(m.reason !== null ? { reason: m.reason } : {}) };
   });
 }
 /** The plan's view for the store's own checks (retry, stop, close), read inside the caller's transaction. */
-async function planView(db: Q, tenant: string, n: number, draft: StepRules2 | null): Promise<{ phases: StepPhaseDto[]; ready: boolean; buildRunning: boolean }> {
+async function planView(db: Q, tenant: string, n: number): Promise<{ phases: StepPhaseDto[]; ready: boolean; buildRunning: boolean }> {
   const top = (await db.query(`select rules from evolve_step_rules where tenant_id = $1 and step_number = $2 order by version desc limit 1`, [tenant, n])).rows[0];
   const marks = await planMarks(db, tenant, n);
-  const phases = phaseViews(plannedOf(top?.rules, draft), marks);
+  const phases = phaseViews(plannedOf(top?.rules, null), marks);
   return { phases, ready: marks[0]?.mark === 'ready', buildRunning: phases.some((p) => p.phase === 'build' && p.state === 'running') };
 }
 
@@ -152,9 +153,12 @@ async function stepDto(db: Q, tenant: string, row: StepRow, viewer: string | und
   // S16-R1, R8: the phases and `waitingOn` are the runner's `plan` events as they are (never recomputed here); an ended step waits for nothing
   const draftRules = draftOf(row.draft_rules);
   const marks = await planMarks(db, tenant, n);
-  const phases = phaseViews(plannedOf(rules?.rules, draftRules), marks);
+  const phases = phaseViews(plannedOf(rules?.rules, row.state === 'draft' ? draftRules : null), marks);
   const open = row.state === 'draft' || row.state === 'frozen';
-  const waitingOn = open ? marks[0]?.waitingOn ?? null : null;
+  // a draft waits for the scrub (the runner), then for the owner's freeze; a frozen step for whom its newest plan event says; a closed step only for the
+  // controller's code go-live when its ready mark said so; an abandoned one for nobody
+  const waitingOn: StepWaitingOn | null = row.state === 'draft' ? (row.design_state === 'pending-scrub' ? 'runner' : 'owner-freeze')
+    : open ? marks[0]?.waitingOn ?? null : row.state === 'closed' && marks[0]?.waitingOn === 'controller' ? 'controller' : null;
   const attention = open && ((row.state === 'draft' && row.design_state === 'published') || (waitingOn?.startsWith('owner') ?? false));
   return {
     number: n, title: hidden ? STEP_PENDING_TITLE : row.title, goal: hidden ? '' : row.goal, state: row.state, designMd: hidden ? null : row.design_md ?? null,
@@ -303,7 +307,7 @@ export async function retryPhase(c: Tx, tenant: string, n: number, phase: StepPh
   if (!s) return { kind: 'unknown' };
   if (s.state === 'closed' || s.state === 'abandoned') return { kind: 'closed' };
   if (s.state !== 'frozen') return { kind: 'not-frozen' };
-  const ph = (await planView(c, tenant, n, draftOf(s.draft_rules))).phases.find((p) => p.phase === phase);
+  const ph = (await planView(c, tenant, n)).phases.find((p) => p.phase === phase);
   if (!ph) return { kind: 'not-in-plan' };
   if (ph.state !== 'failed') return { kind: 'not-failed' };
   if (ph.attempt >= STEP_ATTEMPTS.max) return { kind: 'cap' };
@@ -324,7 +328,7 @@ export async function requestStop(c: Tx, tenant: string, n: number, by: string):
   const s = (await c.query(`select state, draft_rules from evolve_steps where tenant_id = $1 and number = $2 for update`, [tenant, n])).rows[0];
   if (!s) return { kind: 'unknown' };
   if (s.state === 'closed' || s.state === 'abandoned') return { kind: 'closed' };
-  if (s.state !== 'frozen' || !(await planView(c, tenant, n, draftOf(s.draft_rules))).buildRunning) return { kind: 'not-building' };
+  if (s.state !== 'frozen' || !(await planView(c, tenant, n)).buildRunning) return { kind: 'not-building' };
   if ((await c.query(`select 1 from evolve_step_requests where tenant_id = $1 and step_number = $2 and fn = 'stop' and state in ('pending','claimed') limit 1`, [tenant, n])).rowCount) return { kind: 'filed' };
   const r = await fileRequest(c, tenant, n, { fn: 'stop' }, by);
   return r.kind === 'ok' ? { kind: 'ok', id: r.id } : { kind: r.kind };
@@ -344,7 +348,7 @@ export async function endStep(c: Tx, tenant: string, n: number, outcome: EndOutc
   const s = (await c.query(`select state, draft_rules from evolve_steps where tenant_id = $1 and number = $2 for update`, [tenant, n])).rows[0];
   if (!s) return { kind: 'unknown' };
   if (s.state !== 'draft' && s.state !== 'frozen') return { kind: 'ended' };
-  const v = await planView(c, tenant, n, draftOf(s.draft_rules));
+  const v = await planView(c, tenant, n);
   if (v.buildRunning) return { kind: 'building' };
   if (outcome === 'closed') {
     if (s.state !== 'frozen') return { kind: 'not-frozen' };

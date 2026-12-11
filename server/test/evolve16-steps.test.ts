@@ -403,11 +403,11 @@ describe('PUT, freeze from the draft rules, and the step read (S16-R2, R8)', () 
 
   it('phases, waitingOn and attention come from the plan events (the runner\'s state machine is read, never recomputed)', async () => {
     const { owner, kai } = await routeSetup();
-    expect((await owner.req('PUT', '/evolve/steps/901', { ...DRAFT, rules: clone(BUILD) })).body).toMatchObject({
-      phases: ALL_PHASES.map((phase) => ({ phase, state: 'todo', attempt: 0, at: null, reason: null })), waitingOn: null, attention: false, // pending-scrub: no badge yet
-    });
+    const put = (await owner.req('PUT', '/evolve/steps/901', { ...DRAFT, rules: clone(BUILD) })).body;
+    expect(put).toMatchObject({ waitingOn: 'runner', attention: false }); // pending-scrub: the runner's scrub first, no badge yet
+    expect(put.phases).toEqual(ALL_PHASES.map((phase) => ({ phase, state: 'todo', attempt: 0 }))); // `at` and `reason` are absent, not null
     await q(`update evolve_steps set design_state = 'published' where number = 901`);
-    expect((await owner.req('GET', '/evolve/steps/901')).body).toMatchObject({ waitingOn: null, attention: true }); // a published draft waits for the owner's freeze
+    expect((await owner.req('GET', '/evolve/steps/901')).body).toMatchObject({ waitingOn: 'owner-freeze', attention: true }); // a published draft waits for the owner's freeze
     await q(`delete from evolve_steps where number = 901`);
     await frozen(901, BUILD);
     const g = async () => (await owner.req('GET', '/evolve/steps/901')).body;
@@ -420,7 +420,7 @@ describe('PUT, freeze from the draft rules, and the step read (S16-R2, R8)', () 
     expect((await kai.req('GET', '/evolve/steps/901')).body.attention).toBe(true);
     await mark(901, 'build', 'start', 2, { waitingOn: 'runner' });
     b = await g();
-    expect(b.phases[0]).toMatchObject({ phase: 'build', state: 'running', attempt: 2, reason: null });
+    expect(b.phases[0]).toEqual({ phase: 'build', state: 'running', attempt: 2, at: expect.any(String) }); // a start mark has no reason: the key is absent
     expect([b.waitingOn, b.attention]).toEqual(['runner', false]);
     await mark(901, 'build', 'done', 2, { waitingOn: 'runner' });
     await mark(901, 'batchA', 'start', 1, { waitingOn: 'runner' });
@@ -434,7 +434,9 @@ describe('PUT, freeze from the draft rules, and the step read (S16-R2, R8)', () 
     expect([(await g()).waitingOn, (await g()).attention]).toEqual(['owner-close', true]);
     expect(await readStep(t.pool, TENANT, 901)).toMatchObject({ waitingOn: 'owner-close', attention: true });
     await q(`update evolve_steps set state = 'closed' where number = 901`);
-    expect([(await g()).waitingOn, (await g()).attention]).toEqual([null, false]); // an ended step waits for nothing
+    expect([(await g()).waitingOn, (await g()).attention]).toEqual([null, false]); // an ended step waits for nobody on the owner's account
+    await plan(901, { mark: 'ready', waitingOn: 'controller' });
+    expect([(await g()).waitingOn, (await g()).attention]).toEqual(['controller', false]); // a closed step whose select ships still waits for the controller's go-live
   });
 
   it('a step with 230 notes still reads its phases from the plan events, not from the capped event list', async () => {
