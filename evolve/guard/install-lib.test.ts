@@ -283,6 +283,38 @@ test('write_workshop_env: only CLAUDE_CODE_OAUTH_TOKEN=<TOKEN1>, mode 600, the v
   assert.ok(!existsSync(d2));
 });
 
+test('write_github_repo (S16-R7): https and ssh origins give owner/name, mode 644; no remote or another host writes nothing and is no error', () => {
+  const w = world({ networks: {}, containers: {} });
+  const mk = (name: string, url: string | null): string => {
+    const d = join(w.dir, name);
+    spawnSync('git', ['init', '-q', d]);
+    if (url !== null) spawnSync('git', ['-C', d, 'remote', 'add', 'origin', url]);
+    return join(d, '.git');
+  };
+  const cases: [string, string, string][] = [
+    ['https://github.com/own-9/repo.name.git', 'own-9/repo.name', 'https with .git'], ['https://github.com/own-9/repo-x', 'own-9/repo-x', 'https without .git'],
+    ['git@github.com:own-9/repo_x.git', 'own-9/repo_x', 'ssh with .git'], ['git@github.com:own-9/repo', 'own-9/repo', 'ssh without .git'],
+  ];
+  cases.forEach(([url, id, why], i) => {
+    const dest = join(w.dir, `repo-${i}`);
+    const r = w.run(`write_github_repo ${mk(`g${i}`, url)} ${dest}`);
+    assert.equal(r.code, 0, `${why}: ${r.err}`);
+    assert.equal(readFileSync(dest, 'utf8'), `${id}\n`, why);
+    assert.equal(statSync(dest).mode & 0o777, 0o644, why);
+    assert.ok(!existsSync(`${dest}.tmp`));
+  });
+  for (const [name, url] of [['none', null], ['other', 'https://example.org/own-9/repo.git'], ['odd', 'https://github.com/own-9'], ['evil', 'https://github.com/own-9/re po;x']] as const) {
+    const dest = join(w.dir, `repo-${name}`);
+    const r = w.run(`write_github_repo ${mk(name, url)} ${dest} || echo "rc=$?"`);
+    assert.ok(!/rc=/.test(r.out), `${name}: no error`);
+    assert.ok(!existsSync(dest), `${name}: nothing written`);
+  }
+  const keep = join(w.dir, 'repo-0');
+  w.run(`write_github_repo ${join(w.dir, 'g0', '.git')} ${keep}`);
+  w.run(`write_github_repo ${join(w.dir, 'none', '.git')} ${keep}`);
+  assert.equal(readFileSync(keep, 'utf8'), 'own-9/repo.name\n', 'an earlier file stays when nothing is written');
+});
+
 test('install_runner_unit (R36): installed + daemon-reload, NOT enabled and never started; idempotent', () => {
   const w = world({ networks: {}, containers: {} });
   const unit = new URL('../runner/axion-evolve.service', import.meta.url).pathname;

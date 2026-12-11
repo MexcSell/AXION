@@ -5,7 +5,7 @@ import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, wr
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { parseReleaseFacts, releaseTexts, runWith, run } from './f6-release.ts';
+import { parseReleaseFacts, releaseTexts, resultText, runWith, run } from './f6-release.ts';
 import type { ReleaseFacts } from './f6-release.ts';
 import type { RunnerEffects } from '../loop.ts';
 import { stepScrubber } from './scrub.ts';
@@ -14,13 +14,15 @@ const FIXTURE = fileURLToPath(new URL('./fixtures/step14-events.json', import.me
 const facts = (): ReleaseFacts => parseReleaseFacts(JSON.parse(readFileSync(FIXTURE, 'utf8')))!;
 const task = (id: string, mission: string) => ({ id, split: 'train', missions: [mission], request: 'r', revertPatch: 'p', judgeTests: [], judgeFiles: {}, hiddenTests: [] });
 
-function setup(outcomes: unknown[] = [], firstAt: string | null | 'throws' = null, secrets: () => Promise<string[]> = async () => ['sk-live-9xx-secret-value']) {
+function setup(outcomes: unknown[] = [], firstAt: string | null | 'throws' = null, secrets: () => Promise<string[]> = async () => ['sk-live-9xx-secret-value'], opts: { repo?: string | null; events?: unknown[] } = {}) {
   const dir = mkdtempSync(join(tmpdir(), 'f6-test-'));
   const root = join(dir, 'tree');
   mkdirSync(join(root, 'evolve', 'bench'), { recursive: true });
   writeFileSync(join(root, 'evolve', 'bench', 'tasks.json'), JSON.stringify({ benchBase: 'a'.repeat(40), version: 5, tasks: [task('t901', 'M-9001')] }));
   const stepsDir = join(dir, 'steps');
   mkdirSync(stepsDir);
+  const githubRepoFile = join(dir, 'github-repo');
+  if (opts.repo !== null) writeFileSync(githubRepoFile, `${opts.repo ?? 'own-9/repo-9'}\n`);
   const events: unknown[] = [];
   const eventQueries: unknown[] = [];
   let refuse = false;
@@ -32,12 +34,12 @@ function setup(outcomes: unknown[] = [], firstAt: string | null | 'throws' = nul
       config: async () => ({ settings: null, revertRequests: [], queuedIdeas: 0, steps: true }),
       stepState: async () => ({ step: { number: 901, state: 'frozen', title: 'synthetic step', goal: 'g', designMd: null, designState: 'published', golive: null }, rules: null, requests: [] }),
       stepEvent: async (b: unknown) => { events.push(b); return refuse ? { ok: false as const, refusal: { error: 'no_such_step' } } : { ok: true as const }; },
-      stepEvents: async (q: unknown) => { eventQueries.push(q); if (firstAt === 'throws') throw new Error('evolve-missions step-events: failed'); return { events: [], firstAt }; },
+      stepEvents: async (q: unknown) => { eventQueries.push(q); if (firstAt === 'throws') throw new Error('evolve-missions step-events: failed'); return { events: opts.events ?? [], firstAt }; },
     },
   } as unknown as RunnerEffects;
   const out: string[] = [], err: string[] = [];
-  const go = (args: string[]) => runWith(fx, args, (s) => out.push(s), (s) => err.push(s), { root, stepsDir });
-  return { dir, root, stepsDir, events, eventQueries, out, err, go, refuse: () => { refuse = true; }, done: () => rmSync(dir, { recursive: true, force: true }) };
+  const go = (args: string[]) => runWith(fx, args, (s) => out.push(s), (s) => err.push(s), { root, stepsDir, githubRepoFile });
+  return { dir, root, stepsDir, githubRepoFile, events, eventQueries, out, err, go, refuse: () => { refuse = true; }, done: () => rmSync(dir, { recursive: true, force: true }) };
 }
 
 test('the fixture parses and its notes state step 14\'s facts', () => {
@@ -57,7 +59,7 @@ test('the README line, the VERSION section and the next Unreleased section', () 
 });
 
 test('the commands, in order, with <sha> left as a placeholder', () => {
-  assert.deepEqual(releaseTexts(facts()).commands, [
+  assert.deepEqual(releaseTexts(facts(), 'MexcSell/AXION').commands, [
     'git push origin main',
     'git tag -a release_1.11.0 -m "AXION 1.11.0: evolution step 14 (power with headroom)" <sha>',
     'git push origin release_1.11.0',
@@ -147,7 +149,7 @@ test('live: the changes come from outcomes since --since, one F6 event with aggr
     const e = t.events[0] as { number: number; fn: string; actor: string; summary: Record<string, unknown>; textMd: string };
     assert.equal(e.number, 901);
     assert.equal(e.fn, 'F6');
-    assert.deepEqual(e.summary, { version: '1.12.0', checksPassed: 8, checksTotal: 8, changesTotal: 3, changesKept: 2 });
+    assert.deepEqual(e.summary, { kind: 'release', version: '1.12.0', checksPassed: 8, checksTotal: 8, changesTotal: 3, changesKept: 2 });
     assert.ok(e.textMd.includes('All eight exit checks pass') && e.textMd.includes('3 changes, 2 measured as kept') && e.textMd.includes('[task]') && !e.textMd.includes('t901'));
     const v = readFileSync(join(t.stepsDir, '901', 'release', 'versionSection.md'), 'utf8');
     assert.ok(v.startsWith('## 1.12.0 (2026-12-20)\n'));
@@ -161,7 +163,7 @@ test('live: without --since the changes count from the step\'s first event (step
   try {
     assert.equal(await t.go(['--version', '1.12.0', '--next', '1.13.0', '--checks', '8/8']), 0, t.err.join('\n'));
     assert.deepEqual(t.eventQueries, [{ number: 901 }]);
-    assert.deepEqual((t.events[0] as { summary: Record<string, unknown> }).summary, { version: '1.12.0', checksPassed: 8, checksTotal: 8, changesTotal: 2, changesKept: 1 });
+    assert.deepEqual((t.events[0] as { summary: Record<string, unknown> }).summary, { kind: 'release', version: '1.12.0', checksPassed: 8, checksTotal: 8, changesTotal: 2, changesKept: 1 });
     assert.equal(await t.go(['--version', '1.12.0', '--next', '1.13.0', '--checks', '8/8', '--since', '2026-11-01T00:00:00Z']), 0);
     assert.equal(t.eventQueries.length, 1, '--since given: no events read');
     assert.equal((t.events[1] as { summary: Record<string, unknown> }).summary.changesTotal, 3);
@@ -268,4 +270,158 @@ test('the secrets cannot be read (the read throws, or finds none): F6 refuses wi
       } finally { t.done(); }
     }
   }
+});
+
+// ---- step 16 (S16-R7): kind on every event, the repository id from the install, the result text ----
+const REL = ['--version', '1.12.0', '--next', '1.13.0', '--checks', '8/8', '--since', '2026-12-10T12:00:00Z'];
+
+test('release: every F6 event carries kind release (live), and the repository id is the install\'s file', async () => {
+  const t = setup();
+  try {
+    assert.equal(await t.go(REL), 0, t.err.join('\n'));
+    assert.equal((t.events[0] as { summary: Record<string, unknown> }).summary.kind, 'release');
+    const cmds = readFileSync(join(t.stepsDir, '901', 'release', 'commands.txt'), 'utf8').trim().split('\n');
+    assert.equal(cmds.length, 4, 'no notice line when the id is known');
+    assert.ok(cmds[3].includes('--repo own-9/repo-9 --title'), cmds[3]);
+    assert.ok(!t.out.some((l) => l.includes('repository id')));
+  } finally { t.done(); }
+});
+
+test('release: a missing or malformed github-repo file leaves <owner/name> in the command and says so on one line', async () => {
+  for (const repo of [null, 'not a repo', 'a/b/c', 'own 9/x', '$(x)/y', '']) {
+    const t = setup([], null, undefined, { repo });
+    try {
+      assert.equal(await t.go(REL), 0, t.err.join('\n'));
+      const lines = readFileSync(join(t.stepsDir, '901', 'release', 'commands.txt'), 'utf8').trim().split('\n');
+      assert.equal(lines.length, 5, JSON.stringify(repo));
+      assert.ok(lines[0].startsWith('# the repository id is not known'), lines[0]);
+      assert.ok(lines[4].includes('--repo <owner/name> --title'), lines[4]);
+      assert.equal(lines.filter((l) => l.includes('MexcSell')).length, 0);
+      assert.equal(t.out.filter((l) => l.includes('the repository id is not known')).length, 1);
+    } finally { t.done(); }
+  }
+  assert.ok(releaseTexts(facts()).commands[3].includes('--repo <owner/name> '), 'no repo given: the placeholder');
+  assert.ok(releaseTexts(facts(), 'bad repo').commands[3].includes('--repo <owner/name> '));
+});
+
+// a synthetic event history (9xx ids never appear: events hold aggregates only), newest first as `step-events` answers
+const ev = (id: number, kind: string, at: string, summary: Record<string, unknown>) => ({ id: String(id), kind, at, actor: 'runner', summary });
+const HISTORY = [
+  ev(19, 'F3', '2026-12-20T12:00:00.000Z', { kind: 'select', pool: 40, aAlways: 5, aNever: 11, aMid: 20, unscreened: 4, bConfirmed: 9, constant: 2,
+    plus015aa: 0.5, plus015rj: 0.4, plus030aa: 0.9, plus030rj: 0.8, minus015aa: 0.01, minus015rj: 0.02, ships: false, midFound: 9, midNeeded: 12 }),
+  ev(18, 'plan', '2026-12-20T11:00:00.000Z', { phase: 'batchB', attempt: 1, mark: 'done' }),
+  ev(17, 'plan', '2026-12-20T10:00:00.000Z', { phase: 'batchB', attempt: 1, mark: 'start' }),
+  ev(16, 'plan', '2026-12-19T12:00:00.000Z', { phase: 'batchA', attempt: 1, mark: 'done' }),
+  ev(15, 'plan', '2026-12-19T10:00:00.000Z', { phase: 'batchA', attempt: 1, mark: 'start' }),
+  ev(14, 'plan', '2026-12-18T12:00:00.000Z', { phase: 'build', attempt: 2, mark: 'done' }),
+  ev(13, 'F2', '2026-12-18T11:59:00.000Z', { stage: 'end', ok: true, qualified: 31, left: 0 }),
+  ev(12, 'F2', '2026-12-18T11:00:00.000Z', { stage: 'build', exitCode: 0, candidates: 44, qualified: 31 }),
+  ev(11, 'plan', '2026-12-18T10:00:00.000Z', { phase: 'build', attempt: 2, mark: 'start' }),
+  ev(10, 'plan', '2026-12-17T12:00:00.000Z', { phase: 'build', attempt: 1, mark: 'failed', reason: 'the build stopped without finishing' }),
+  ev(9, 'F2', '2026-12-17T11:00:00.000Z', { stage: 'start', requested: 60, candidates: 44, version: 3 }),
+  ev(8, 'plan', '2026-12-17T10:00:00.000Z', { phase: 'build', attempt: 1, mark: 'start' }),
+];
+const HEADINGS = ['Plan', 'Build', 'Batch A', 'Batch B', 'Selection', 'Decision', 'Shortage'];
+
+test('resultText: the seven sections in order, from the events only', () => {
+  const t = resultText(901, HISTORY as never);
+  assert.deepEqual([...t.matchAll(/^## (.+)$/gm)].map((m) => m[1]), HEADINGS);
+  assert.ok(t.startsWith('# Result of step 901\n'));
+  const sec = (h: string) => t.split(`## ${h}\n`)[1]!.split('\n## ')[0]!;
+  assert.match(sec('Plan'), /- build: attempt 2 \(2 attempts in all\); started 2026-12-18T10:00:00.000Z; done 2026-12-18T12:00:00.000Z\./);
+  assert.match(sec('Plan'), /- batchA: attempt 1; started 2026-12-19T10:00:00.000Z; done 2026-12-19T12:00:00.000Z\./);
+  assert.match(sec('Plan'), /- select: no events\./);
+  assert.match(sec('Build'), /Result: ok\.[\s\S]*Qualified tasks: 31\.[\s\S]*Leftovers after cleanup: 0\.[\s\S]*Candidates built from: 44\./);
+  assert.match(sec('Batch A'), /Always solved: 5; never solved: 11; mid band: 20; unscreened: 4\./);
+  assert.match(sec('Batch B'), /Confirmed in batch B: 9\./);
+  assert.match(sec('Selection'), /Pool: 40 tasks; constant tasks in the candidate: 2\.[\s\S]*\+0\.15 per task: 50\.0% \(A\/A\), 40\.0% \(re-judged\)\.[\s\S]*\+0\.30 per task: 90\.0%[\s\S]*-0\.15 per task: 1\.0% \(A\/A\), 2\.0%/);
+  assert.match(sec('Decision'), /does not ship/);
+  assert.match(sec('Shortage'), /Shortage: 9 mid tasks found, 12 needed \(3 short\)\./);
+  // a failed latest attempt shows its reason
+  const failed = resultText(901, HISTORY.slice(9) as never);
+  assert.match(failed.split('## Plan\n')[1]!, /- build: attempt 1; started 2026-12-17T10:00:00.000Z; failed 2026-12-17T12:00:00.000Z; reason: the build stopped without finishing\./);
+  // order does not depend on how the rows arrive
+  assert.equal(resultText(901, [...HISTORY].reverse() as never), t);
+});
+
+test('resultText: a section without data says so in a fixed sentence; a shipping candidate and no shortage read right', () => {
+  const t = resultText(902, []);
+  assert.deepEqual([...t.matchAll(/^## (.+)$/gm)].map((m) => m[1]), HEADINGS);
+  for (const s of ['No plan events are recorded for this step.', 'No build events are recorded for this step.']) assert.equal(t.split(s).length, 2, s);
+  assert.equal(t.split('No selection event is recorded for this step.').length, 6, 'five sections');
+  const open = resultText(902, [ev(1, 'F2', '2026-12-20T10:00:00.000Z', { stage: 'start', candidates: 3 })] as never);
+  assert.ok(open.includes('The build has no end event.'));
+  const failedBuild = resultText(902, [ev(2, 'F2', '2026-12-20T10:00:00.000Z', { stage: 'end', ok: false, qualified: 0, left: 1 })] as never);
+  assert.match(failedBuild, /Result: failed\.[\s\S]*Qualified tasks: 0\.[\s\S]*Leftovers after cleanup: 1\./);
+  const ships = resultText(902, [{ ...HISTORY[0]!, summary: { ...HISTORY[0]!.summary, ships: true, midFound: 14 } }] as never);
+  assert.match(ships, /a v6 candidate waits for its code go-live/);
+  assert.match(ships, /No shortage: 14 mid tasks found, 12 needed\./);
+  // a select event of an older attempt is superseded by the newest
+  const two = resultText(902, [HISTORY[0]!, ev(2, 'F3', '2026-12-19T12:00:00.000Z', { kind: 'select', pool: 7, ships: true, midFound: 1, midNeeded: 12 })] as never);
+  assert.ok(two.includes('Pool: 40 tasks') && !two.includes('Pool: 7 tasks'));
+});
+
+test('--result: writes result.md (dir 700, file 600) and one F6 event of kind result with the text; --attempt adds phase and attempt', async () => {
+  for (const attempt of [null, 2]) {
+    const t = setup([], null, undefined, { events: HISTORY });
+    try {
+      assert.equal(await t.go(['--result', '--step', '901', ...(attempt === null ? [] : ['--attempt', String(attempt)])]), 0, t.err.join('\n'));
+      const file = join(t.stepsDir, '901', 'result.md');
+      const text = readFileSync(file, 'utf8');
+      assert.deepEqual([...text.matchAll(/^## (.+)$/gm)].map((m) => m[1]), HEADINGS);
+      assert.equal(statSync(file).mode & 0o777, 0o600);
+      assert.equal(statSync(join(t.stepsDir, '901')).mode & 0o777, 0o700);
+      assert.deepEqual(t.eventQueries, [{ number: 901 }]);
+      assert.equal(t.events.length, 1);
+      const e = t.events[0] as { number: number; fn: string; actor: string; summary: Record<string, unknown>; textMd: string };
+      assert.deepEqual([e.number, e.fn, e.actor], [901, 'F6', 'runner']);
+      assert.deepEqual(e.summary, attempt === null ? { kind: 'result' } : { kind: 'result', phase: 'report', attempt });
+      assert.equal(e.textMd, text);
+    } finally { t.done(); }
+  }
+});
+
+test('--result: the text is scrubber-clean, a secret in an event reason is redacted, and nothing names a task', async () => {
+  const secret = 'sk-live-9xx-secret-value';
+  const t = setup([], null, undefined, { events: [ev(30, 'plan', '2026-12-20T10:00:00.000Z', { phase: 'build', attempt: 1, mark: 'failed', reason: `leaked ${secret} and t901 and M-9001` }), ...HISTORY] });
+  try {
+    assert.equal(await t.go(['--result', '--step', '901']), 0, t.err.join('\n'));
+    const text = readFileSync(join(t.stepsDir, '901', 'result.md'), 'utf8');
+    assert.ok(!text.includes(secret) && !text.includes('t901') && !text.includes('M-9001'), 'redacted and scrubbed');
+    const scrub = stepScrubber(t.root, t.stepsDir);
+    assert.equal(scrub(text), text);
+    assert.equal(scrub((t.events[0] as { textMd: string }).textMd), (t.events[0] as { textMd: string }).textMd);
+    assert.ok(!/\bT-9\d\d\b|\bt9\d\d\b/.test(text));
+  } finally { t.done(); }
+});
+
+test('--result: bad arguments exit 2 with nothing read or written; unreadable events or secrets, and a refused event, exit 1', async () => {
+  for (const args of [['--result'], ['--result', '--step'], ['--result', '--step', '0'], ['--result', '--step', '10000'], ['--result', '--step', 'x'], ['--result', '--step', '901', '--attempt', '0'],
+    ['--result', '--step', '901', '--attempt', '4'], ['--result', '--step', '901', '--step', '901'], ['--result', '--step', '901', '--x', '1'], ['--result', '--attempt', '1']]) {
+    const t = setup();
+    try {
+      assert.equal(await t.go(args), 2, args.join(' '));
+      assert.deepEqual(t.eventQueries, []);
+      assert.equal(t.events.length, 0);
+      assert.equal(readdirSync(t.stepsDir).length, 0);
+    } finally { t.done(); }
+  }
+  let t = setup([], 'throws');
+  try {
+    assert.equal(await t.go(['--result', '--step', '901']), 1);
+    assert.equal(readdirSync(t.stepsDir).length, 0);
+    assert.ok(t.err.some((l) => l.includes('cannot be read')));
+  } finally { t.done(); }
+  t = setup([], null, async () => []);
+  try {
+    assert.equal(await t.go(['--result', '--step', '901']), 1);
+    assert.equal(readdirSync(t.stepsDir).length, 0);
+    assert.equal(t.events.length, 0);
+  } finally { t.done(); }
+  t = setup();
+  try {
+    t.refuse();
+    assert.equal(await t.go(['--result', '--step', '901']), 1);
+    assert.ok(readdirSync(join(t.stepsDir, '901')).includes('result.md'), 'the file stays, like release');
+  } finally { t.done(); }
 });

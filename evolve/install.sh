@@ -134,6 +134,9 @@ ensure_workshop_image "axion-workshop:${SHA:0:12}" "$ROOT/guard/evolve/docker/wo
 prune_workshop_images "axion-workshop:${SHA:0:12}"
 write_workshop_env "$SRC_ENV_ROOT" "$ROOT/secrets/workshop.env" || { echo "install: stopped: secrets/workshop.env (see above)" >&2; exit 1; }
 
+step "7b. the GitHub repository id (step 16, S16-R7): $ROOT/github-repo, from the origin remote of $GIT_SRC (F6's release commands read it; nothing is written when there is none)"
+write_github_repo "$GIT_SRC" "$ROOT/github-repo" || { echo "install: stopped: github-repo (see above)" >&2; exit 1; }
+
 step "8. the runner (step 2): directories, axion-evolve.service (installed; not enabled, not started: R36)"
 # work/ is the Guard's scratch dir (it empties it before every deploy); the runner's change trees live in changes/
 install -d -m 700 "$ROOT/work" "$ROOT/changes"
