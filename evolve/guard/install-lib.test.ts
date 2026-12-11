@@ -64,6 +64,15 @@ const a = process.argv.slice(2);
 fs.appendFileSync(L, 'systemctl ' + a.join(' ') + '\\n');
 if (a[0] === 'daemon-reload') { st.reloads = (st.reloads || 0) + 1; st.units['axion-evolve.service'] ??= { enabled: 'disabled', active: 'inactive' }; fs.writeFileSync(S, JSON.stringify(st)); process.exit(0); }
 const u = st.units[a.at(-1)];
+if (a[0] === 'list-units') {
+  if (st.listFails) process.exit(1);
+  const pat = new RegExp('^' + a.at(-1).replace(/[.]/g, '\\\\.').replace(/[*]/g, '.*') + '$');
+  const states = (a.find((x) => x.startsWith('--state=')) || '--state=').slice(8).split(',');
+  const rows = Object.entries(st.units).filter(([n, x]) => pat.test(n) && states.includes(x.active));
+  process.stdout.write(rows.map(([n, x]) => n + '.service loaded ' + x.active + ' running ' + n + '\\n').join(''));
+  if (!a.includes('--no-legend')) process.stdout.write('\\nLegend: LOAD -> Reflects whether the unit definition was properly loaded.\\n' + rows.length + ' loaded units listed.\\n');
+  process.exit(0);
+}
 if (a[0] === 'list-unit-files') { if (u) process.stdout.write(a.at(-1) + ' ' + u.enabled + '\\n'); process.exit(0); }
 if (!u) process.exit(1);
 if (a[0] === 'is-enabled') { process.stdout.write(u.enabled + '\\n'); process.exit(u.enabled === 'enabled' ? 0 : 1); }
@@ -331,6 +340,23 @@ test('install_runner_unit (R36): installed + daemon-reload, NOT enabled and neve
   assert.match(b.out, /already done: .*axion-evolve\.service/);
   assert.equal(w.state().reloads, 1);
   assert.ok(!w.log().some((l) => /systemctl (enable|start|restart)/.test(l)));
+});
+
+test('final review M3 build_unit_running: a step build unit active, activating or deactivating, or systemd that cannot list, refuses the install (rc 0 + reason); none, or an inactive one, is rc 1', () => {
+  const q = (w: ReturnType<typeof world>) => w.run('if why=$(build_unit_running); then echo "busy: $why"; else echo free; fi').out.trim();
+  for (const active of ['active', 'activating', 'deactivating']) {
+    const w = world({ networks: {}, containers: {}, units: { 'axion-step16-f2-1': { enabled: 'static', active } } });
+    assert.match(q(w), /^busy: a step build unit \(axion-step\*-f2-\*\) is running/, active);
+    assert.ok(w.log().includes("systemctl list-units --state=active,activating,deactivating --plain --no-legend axion-step*-f2-*"), 'the exact list call (no legend on no match)');
+  }
+  assert.equal(q(world({ networks: {}, containers: {} })), 'free');
+  assert.equal(q(world({ networks: {}, containers: {}, units: { 'axion-step16-f2-1': { enabled: 'static', active: 'inactive' }, 'axion-evolve.service': { enabled: 'enabled', active: 'inactive' } } })), 'free');
+  assert.equal(q(world({ networks: {}, containers: {}, units: { 'axion-evolve.service': { enabled: 'enabled', active: 'active' } } })), 'free', 'another unit is no build');
+  assert.match(q(world({ networks: {}, containers: {}, listFails: true } as never)), /^busy: systemd cannot list the step build units/);
+  assert.match(readFileSync(new URL('../install.sh', import.meta.url), 'utf8'), /if why=\$\(build_unit_running\); then echo "install: refused: \$why" >&2; exit 2; fi/);
+  // the check comes before anything is changed (right after the runner and Guard deploy checks)
+  const sh = readFileSync(new URL('../install.sh', import.meta.url), 'utf8');
+  assert.ok(sh.indexOf('build_unit_running') < sh.indexOf('retire_native_units'));
 });
 
 test('runner_running: install.sh refuses while axion-evolve.service is active', () => {

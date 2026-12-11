@@ -4,8 +4,8 @@
 # containers. It retires the native site's systemd units (step 0). Step 2 adds the runner (axion-evolve): the non-login
 # system users axion-ws (Workshop, typecheck, the Guard's checks and web build) and axion-egress (the egress proxy), the
 # Workshop network, image and token file, its directories and its systemd unit (installed, NOT enabled and NOT started:
-# Claude Code enables and starts it after the smoke; R36). It refuses while axion-evolve.service runs or a Guard deploy runs
-# or was left unfinished (the Guard copy and the egress proxy are replaced here). Usage:
+# Claude Code enables and starts it after the smoke; R36). It refuses while axion-evolve.service runs, a Guard deploy runs
+# or was left unfinished, or a step's build unit runs (the Guard copy and the egress proxy are replaced here). Usage:
 #   evolve/install.sh [--recreate-live-network] <git-dir-of-the-AXION-repo> <commit>
 #     e.g. evolve/install.sh /home/luca/AXION/.git evolve-step1
 #   --recreate-live-network  recreate an existing live network that lacks the host isolation (inhibit_ipv4): the front,
@@ -29,6 +29,8 @@ if runner_running "$ROOT/runner.lock"; then echo "install: the runner is running
 # I2: a Guard deploy the runner started keeps running after the runner stops (KillMode=process); replacing the Guard copy
 # or the egress proxy under it would break that deploy
 if why=$(guard_deploying "$ROOT"); then echo "install: refused: $why" >&2; exit 2; fi
+# step 16 (final review M3): a step's build unit runs the Guard copy's tree; replacing it under the build would run the new tree in its later children
+if why=$(build_unit_running); then echo "install: refused: $why" >&2; exit 2; fi
 done_() { echo "  already done: $*"; }
 step() { echo "== $*"; }
 SHA=$(git --git-dir="$GIT_SRC" rev-parse --verify "$REV^{commit}")

@@ -46,6 +46,9 @@
 #                                   names a live pid of this boot (or holds no pid), or state.json has `deploying` (or cannot be
 #                                   read); 1 = no deploy. The Guard runs detached and survives a stop of the runner
 #                                   (KillMode=process), so runner_running alone does not see it.
+#   build_unit_running              step 16 (final review M3): 0 (the reason on stdout) while a step's build unit (axion-step*-f2-*) is active,
+#                                   activating or deactivating, or when systemd cannot list them (fail closed); 1 = none. A reinstall would swap the
+#                                   Guard copy under a running build, whose later children would run the new tree
 #   prune_workshop_images <keep>    M9: removes every axion-workshop:<tag> image except <keep> (never -f, never another
 #                                   repository); an image still in use is kept with a warning
 
@@ -260,6 +263,17 @@ require_nologin_user() {
   esac
   echo "  refusing: uid $uid ($name) resolves to the account ${line%%:*} with the login shell ${shell:-?}: its processes could read" >&2
   echo "  the environment of a container running as that uid (/proc/<pid>/environ) and write into it. Give $name its own non-login uid." >&2
+  return 1
+}
+
+build_unit_running() {
+  local out
+  if ! out=$(systemctl list-units --state=active,activating,deactivating --plain --no-legend 'axion-step*-f2-*' 2>/dev/null); then
+    echo "systemd cannot list the step build units (axion-step*-f2-*); check systemctl before installing"; return 0
+  fi
+  if [ -n "$(printf '%s' "$out" | tr -d '[:space:]')" ]; then
+    echo "a step build unit (axion-step*-f2-*) is running; wait until its build ends, or stop it on the site (Stop build), then install"; return 0
+  fi
   return 1
 }
 
