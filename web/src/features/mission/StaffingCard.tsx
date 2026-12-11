@@ -39,7 +39,7 @@ export function StaffingCard({ m }: { m: Mission }) {
         {done ? <CheckCircle2 size={16} className="good" /> : stalled ? <OctagonAlert size={16} className="bad" aria-hidden /> : <Loader2 size={16} className="spin warn" />}
         <b>{done ? 'Staffed' : stalled ? 'Staffing stopped' : 'Staffing the mission'}</b><HelpTrigger k="mission.staffing" />
         <span className="spacer" />
-        <Chip hue={done ? 150 : 38} size="sm">{done ? `${s.plan.length + 1} agents` : `${pct}%`}</Chip>
+        <Chip hue={done ? 150 : 38} size="sm">{done ? `${s.plan.length + 1} ${s.plan.length + 1 === 1 ? 'agent' : 'agents'}` : `${pct}%`}</Chip>
       </div>
       {stalled && (
         <div className="stf-stalled" role="alert" data-testid="staffing-stalled">
