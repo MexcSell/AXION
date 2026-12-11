@@ -140,6 +140,9 @@ export function SitesPane({ sel, onSel }: { sel?: JobSite; onSel: (id: string) =
     const next = i < 0 ? undefined : (list[i + 1] ?? list[i - 1]);
     const r = removeSite(id);
     if (!r) return;
+    // the removed site was the selected one: select the row focus moves to, so the preview and agents pane match it
+    // (no site left: the selection stays empty)
+    if (id === sel?.id && next) onSel(next.id);
     const target = (next && rowEls.current.get(next.id)) || urlInput.current;
     target?.focus();
     toast({ tone: 'info', title: `${r.site.domain} removed`, body: `Its ${r.jobs.length} job${r.jobs.length === 1 ? ' was' : 's were'} removed too.`, action: { label: 'Undo', run: () => {
