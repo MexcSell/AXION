@@ -86,6 +86,15 @@ function seedJobs(): Job[] {
   return out;
 }
 
+/** the jobs that are saved: the newest `max` by foundAt, in their list order. Undo of a removed site (restoreSite) puts
+ *  its jobs at the end, so a plain slice(0, max) could drop them after a reload even when they are newer than the ones kept. */
+export function newestJobs(jobs: Job[], max = 200): Job[] {
+  if (jobs.length <= max) return jobs;
+  // stable: jobs found at the same time keep their list order
+  const keep = new Set(jobs.map((j, i) => ({ j, i })).sort((a, b) => b.j.foundAt - a.j.foundAt || a.i - b.i).slice(0, max).map((e) => e.j));
+  return jobs.filter((j) => keep.has(j));
+}
+
 interface JobsState {
   sites: JobSite[];
   jobs: Job[];
@@ -236,6 +245,6 @@ export const useJobs = create<JobsState>()(persist((set, get) => ({
     const open = get().jobs.find((j) => j.siteId === siteId && j.status === 'bid' && j.bidAt && now - j.bidAt > 20_000);
     if (open && r > .7) set((s) => ({ jobs: s.jobs.map((j) => (j.id === open.id ? { ...j, status: r > .85 ? 'won' : 'lost', decidedAt: now } : j)), steps: [...s.steps, step('result', `${r > .85 ? 'Won' : 'Not selected for'} “${open.title}”`)].slice(-120) }));
   },
-}), { name: 'axion.jobs.v1', version: 1, storage: createJSONStorage(() => localStorage), partialize: (s) => ({ sites: s.sites, jobs: s.jobs.slice(0, 200), profile: s.profile, steps: s.steps.slice(-60) }) as unknown as JobsState }));
+}), { name: 'axion.jobs.v1', version: 1, storage: createJSONStorage(() => localStorage), partialize: (s) => ({ sites: s.sites, jobs: newestJobs(s.jobs), profile: s.profile, steps: s.steps.slice(-60) }) as unknown as JobsState }));
 
 if (typeof window !== 'undefined') window.addEventListener('storage', (e) => { if (e.key === 'axion.jobs.v1') void useJobs.persist.rehydrate(); });
