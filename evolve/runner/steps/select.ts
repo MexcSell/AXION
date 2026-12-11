@@ -8,7 +8,7 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { StepRules, StepRules2 } from '../../../shared/contracts/src/evolve-steps.ts';
-import { seededOrder, SPLIT_SEED } from '../../bench/build-tasks.ts';
+import { seededOrder, SPLIT_SEED } from '../../bench/seeded.ts';
 import { BAR_SETS, calibrationTable } from '../calibrate.ts';
 import type { Calibration, CalibrationRow, SimActive } from '../calibrate.ts';
 import { parseTaskSet } from '../bench.ts';

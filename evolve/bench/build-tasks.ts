@@ -50,10 +50,14 @@ import { BENCH_DROP_PATHS, benchRemovedPath, fileKind, judgeArgs, parseTaskSet, 
 import { parseTestEnd } from '../runner/proof.ts';
 import { KNOWN_INJECTED_MISSIONS } from '../runner/selfimprove.ts';
 import type { BenchTask, BenchTaskSet } from '../runner/bench.ts';
+import { prng, seededOrder, SPLIT_SEED } from './seeded.ts';
+
+// re-exported so every importer of the builder keeps working; the definitions live in the leaf module seeded.ts (it imports nothing from
+// the runner, which breaks the cycle runner/bench.ts -> ... -> steps/select.ts -> build-tasks.ts -> runner/bench.ts)
+export { seededOrder, SPLIT_SEED };
 
 /** the candidate missions (spec §6.3) */
 export const CANDIDATES = ['M-138', 'M-139', 'M-140', 'M-142', ...Array.from({ length: 10 }, (_, i) => `M-${147 + i}`), 'M-158', 'M-159', 'M-160'];
-export const SPLIT_SEED = 0x5eed4;
 export const TRAIN_SHARE = 0.7;
 export const BUILD_REF_PREFIX = 'incoming/bench-build-';
 /** the builder's floor: with --version, the went-live record's missions are candidates from this mission number on (selectCandidates' default `from`) */
@@ -125,18 +129,6 @@ function changedFiles(git: Git, sha: string, parent: string): { status: string; 
 
 const existsAt = (git: Git, rev: string, path: string) => git.run(['cat-file', '-e', `${rev}:${path}`]).code === 0;
 
-/** a seeded PRNG (mulberry32): the split is the same on every build of the same task ids */
-function prng(seed: number): () => number {
-  let a = seed >>> 0;
-  return () => {
-    a = (a + 0x6d2b79f5) >>> 0;
-    let t = a;
-    t = Math.imul(t ^ (t >>> 15), t | 1);
-    t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
-    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
-  };
-}
-
 /** 70/30 by a seeded Fisher–Yates shuffle of the ids in sorted order (6 tasks → 4 train, 2 holdout) */
 export function splitOf(ids: string[], seed = SPLIT_SEED): Map<string, 'train' | 'holdout'> {
   const order = [...new Set(ids)].sort();
@@ -157,18 +149,6 @@ export function splitStratified(ids: string[], hard: ReadonlySet<string>, seed =
 
 /** a task is hard when any of its missions is (a stack of missions) */
 const isHardTask = (t: { missions: string[] }, hard: ReadonlySet<string>) => t.missions.some((m) => hard.has(m));
-
-/** the tasks in the seeded Fisher–Yates order of their ids (sorted first, so the same tasks give the same order whatever order they arrive in) */
-export function seededOrder<T extends { id: string }>(xs: T[], seed = SPLIT_SEED): T[] {
-  const byId = new Map(xs.map((t) => [t.id, t]));
-  const order = [...byId.keys()].sort();
-  const rnd = prng(seed);
-  for (let i = order.length - 1; i > 0; i--) {
-    const j = Math.floor(rnd() * (i + 1));
-    [order[i], order[j]] = [order[j], order[i]];
-  }
-  return order.map((id) => byId.get(id)!);
-}
 
 /**
  * S7-R20: at most `max` tasks. More than that: the hard tasks first, then the rest by the seeded shuffle (of the ids in sorted
