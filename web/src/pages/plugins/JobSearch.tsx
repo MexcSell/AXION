@@ -19,7 +19,7 @@ import { RobotAvatar } from '@/components/art/RobotAvatar';
 import { useTab } from '@/hooks/useTab';
 import { slug } from '@/config/nav';
 import { AGENT_BY_ID } from '@/data/agents';
-import { useJobs, type Job, type JobSite, type JobStatus, type ProfileDoc, type InvestigationStep } from '@/store/jobs';
+import { useJobs, resultLost, type Job, type JobSite, type JobStatus, type ProfileDoc, type InvestigationStep } from '@/store/jobs';
 import { channelId } from '@/store/chat';
 import { useMe } from '@/store/auth';
 import { toast, openDialog } from '@/store/ui';
@@ -267,8 +267,8 @@ export function Preview({ site, onViewJobs }: { site: JobSite; onViewJobs?: (sit
         <ol className="js-step-list">
           <AnimatePresence initial={false}>
             {steps.length === 0 && <li className="dim" style={{ fontSize: 12.5 }}>Steps appear here as the agent works.</li>}
-            {steps.map((s) => { const I = STEP_ICON[s.kind]; return (
-              <motion.li key={s.at + s.text} className={cx('js-step', s.kind)} layout initial={{ opacity: 0, x: -8 }} animate={{ opacity: 1, x: 0 }}>
+            {steps.map((s) => { const lost = resultLost(s); const I = lost ? XCircle : STEP_ICON[s.kind]; return (
+              <motion.li key={s.at + s.text} className={cx('js-step', s.kind, lost && 'lost')} layout initial={{ opacity: 0, x: -8 }} animate={{ opacity: 1, x: 0 }}>
                 <span className="js-step-ico"><I size={12} /></span><span className="grow">{s.text}</span><span className="dim tnum">{agoFromTs(s.at)}</span>
               </motion.li>
             ); })}

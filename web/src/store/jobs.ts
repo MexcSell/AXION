@@ -20,8 +20,11 @@ export interface Job {
 }
 export interface ProfileDoc { id: string; name: string; kind: 'pdf' | 'doc' | 'txt' | 'image' | 'file'; size: number; addedAt: number }
 export interface JobProfile { headline: string; text: string; docs: ProfileDoc[]; updatedAt: number }
-/** `by: 'you'` marks a step the user took (Pause, Start, Reload, Skip, Bid now); without it the site's agent took it. */
-export interface InvestigationStep { at: number; siteId: string; text: string; kind: 'open' | 'read' | 'match' | 'draft' | 'bid' | 'result' | 'learn' | 'control'; by?: 'you' }
+/** `by: 'you'` marks a step the user took (Pause, Start, Reload, Skip, Bid now); without it the site's agent took it.
+ *  `outcome` tells a 'result' step's answer (won or lost); older saved steps lack it, see resultLost(). */
+export interface InvestigationStep { at: number; siteId: string; text: string; kind: 'open' | 'read' | 'match' | 'draft' | 'bid' | 'result' | 'learn' | 'control'; by?: 'you'; outcome?: 'won' | 'lost' }
+/** a 'result' step for a lost bid: its outcome, or for older saved steps without one, text starting with "Not selected" */
+export const resultLost = (s: InvestigationStep) => s.kind === 'result' && (s.outcome ? s.outcome === 'lost' : s.text.startsWith('Not selected'));
 
 const SITE_AGENT: Record<string, string> = { 'upwork.com': 'site-upwork', 'freelancer.com': 'site-freelancer', 'wanted.co.kr': 'site-wanted' };
 export const agentForDomain = (d: string) => SITE_AGENT[d] ?? 'homepage-01';
@@ -302,7 +305,7 @@ export const useJobs = create<JobsState>()(persist((set, get) => ({
     const open = get().jobs
       .filter((j) => j.siteId === siteId && j.status === 'bid' && j.bidAt && now - j.bidAt > 20_000)
       .reduce<Job | undefined>((a, j) => (!a || (j.bidAt ?? 0) < (a.bidAt ?? 0) ? j : a), undefined);
-    if (open && r > .7) set((s) => ({ jobs: s.jobs.map((j) => (j.id === open.id ? { ...j, status: r > .85 ? 'won' : 'lost', decidedAt: now } : j)), steps: newestSteps([...s.steps, step('result', `${r > .85 ? 'Won' : 'Not selected for'} “${open.title}”`)]) }));
+    if (open && r > .7) set((s) => ({ jobs: s.jobs.map((j) => (j.id === open.id ? { ...j, status: r > .85 ? 'won' : 'lost', decidedAt: now } : j)), steps: newestSteps([...s.steps, { ...step('result', `${r > .85 ? 'Won' : 'Not selected for'} “${open.title}”`), outcome: r > .85 ? 'won' : 'lost' }]) }));
   },
 }), { name: 'axion.jobs.v1', version: 1, storage: createJSONStorage(() => localStorage), partialize: (s) => ({ sites: s.sites, jobs: newestJobs(s.jobs), profile: s.profile, steps: newestSteps(s.steps, SAVED_STEPS_PER_SITE) }) as unknown as JobsState }));
 
