@@ -113,6 +113,15 @@ export function newestSteps(steps: InvestigationStep[], perSite = STEPS_PER_SITE
   return keep.every(Boolean) ? steps : steps.filter((_, i) => keep[i]);
 }
 
+/** what a site's agent can learn on a page-turning tick (rolls r >= .8) */
+export const LEARN_LESSONS = ['this site lazy-loads more jobs on scroll', 'filters reset after login', 'remote filter is in the second menu'] as const;
+/** the lesson for a roll r in [.8, 1): that range is split into three equal parts, one per lesson. Math.floor(r * 10) % 3
+ *  only gave 2 (r in [.8, .9)) or 0 (r in [.9, 1)), so 'filters reset after login' never appeared. Out-of-range rolls are clamped. */
+export function learnLesson(r: number): string {
+  const i = Math.floor(((r - .8) / .2) * LEARN_LESSONS.length);
+  return LEARN_LESSONS[Math.min(LEARN_LESSONS.length - 1, Math.max(0, Number.isFinite(i) ? i : 0))];
+}
+
 interface JobsState {
   sites: JobSite[];
   jobs: Job[];
@@ -285,7 +294,7 @@ export const useJobs = create<JobsState>()(persist((set, get) => ({
     } else {
       set((s) => ({
         sites: s.sites.map((x) => (x.id === siteId ? { ...x, page: x.page + 1, lastRunAt: now } : x)),
-        steps: newestSteps([...s.steps, step(r < .8 ? 'open' : 'learn', r < .8 ? `Opened results page ${site.page + 1}` : `Learned: ${['this site lazy-loads more jobs on scroll', 'filters reset after login', 'remote filter is in the second menu'][Math.floor(r * 10) % 3]} — shared with Homepage-01`)]),
+        steps: newestSteps([...s.steps, step(r < .8 ? 'open' : 'learn', r < .8 ? `Opened results page ${site.page + 1}` : `Learned: ${learnLesson(r)} — shared with Homepage-01`)]),
       }));
     }
     // older bids get an answer now and then, the earliest sent first (jobs are added to the front of the list, so a
