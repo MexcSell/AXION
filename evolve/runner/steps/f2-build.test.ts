@@ -9,6 +9,7 @@ import { cleanupTrial, runF2, run, scanTexts, trialPaths } from './f2-build.ts';
 import { VERSION_FLOOR } from '../../bench/build-tasks.ts';
 import type { Docker, F2Deps, Spawner } from './f2-build.ts';
 import type { RunnerEffects } from '../loop.ts';
+import type { Proc } from '../effects.ts';
 
 const BASE = 'b'.repeat(40);
 const SECRET = 'Zq7Lm2Xp9Rk4Vt8Wn3Hd6Bc1';
@@ -362,5 +363,258 @@ test('two runs reclaiming one stale lock: the one that loses the create refuses 
     assert.match(t.err.join('\n'), /another F2 run/);
     assert.equal(t.spawned.length, 0);
     assert.equal(readFileSync(join(t.outDir, 'f2.lock'), 'utf8').trim(), String(process.pid), 'the winner\'s lock is not removed');
+  } finally { t.done(); }
+});
+
+// ---- step 16 (S16-R3, R4): `build --step <n> --attempt <k>`, every value from the step's frozen rules; run as its own unit ----
+
+const LIVE_BASE = 'e'.repeat(40);
+const sha = (c: string) => c.repeat(40);
+const RULES2 = (o: { build?: Record<string, unknown>; pool?: Record<string, unknown> } = {}) => ({
+  schema: 2, plan: { kind: 'measure', phases: ['build', 'batchA', 'select'] },
+  pool: { source: 'build', build: { base: LIVE_BASE, missionFrom: VERSION_FLOOR - 1, missionTo: 960, excludeCommitted: true, maxCandidates: 2, ...o.build }, ...o.pool },
+  screening: { maxResults: 9, earlyStopSame: 6, countEarlierScreen: false, batchBResults: 6, capMin: 600, dailyCapMin: 240 },
+  select: { pickLow: 0.2, pickHigh: 0.85, trainSize: 16, powerBound: 0.5, currentSet: { version: 3, base: LIVE_BASE } },
+  calibration: { trainRuns: 16 }, reviews: { perDay: 3 },
+});
+const qtask = (id: string, mission: string) => ({ id, missions: [mission], request: 'r', revertPatch: 'p', judgeTests: [], judgeFiles: {}, hiddenTests: [], checkNames: [] });
+
+/**
+ * A step-16 world: step 916 frozen with a build pool; a went-live file; a fake git over the live repo (ancestry, the base's committed sets); a fake
+ * child (build-tasks writes qualified.json, reserve.ts writes pool.json); a fake docker. Went-live (all M-9xx but the one below the floor):
+ *   M-901 kept · M-902 in tasks-v2.json · M-903 not an ancestor · M-904 a revert · M-905 kept · M-906 cut by maxCandidates 2 · M-907 in reserve-v1.json
+ *   · M-970 out of range · M-<floor-1> below the floor
+ */
+function setup16(o: { rules?: unknown; state?: string; number?: number; qualifying?: unknown[]; gitFail?: string; spawn?: Spawner; hang?: 'git'; noAttributes?: boolean } = {}) {
+  const t = setup({ texts: { 'M-901': 'make the thing faster', 'M-905': 'fix the other thing' } });
+  const live = join(t.dir, 'live', 'repo.git');
+  const wentLive = join(t.dir, 'live', 'went-live.jsonl');
+  mkdirSync(live, { recursive: true });
+  mkdirSync(join(t.trial, 'repo.git', 'info'), { recursive: true });
+  if (!o.noAttributes) writeFileSync(join(t.trial, 'repo.git', 'info', 'attributes'), '* -export-ignore -export-subst\n');
+  mkdirSync(join(t.tree, 'evolve', 'bench'), { recursive: true });
+  writeFileSync(join(t.tree, 'evolve', 'bench', 'reserve.ts'), '// fake\n');
+  const wl: [string, string][] = [['M-901', sha('1')], ['M-902', sha('2')], ['M-903', sha('3')], ['M-904', sha('4')], ['M-905', sha('5')], ['M-906', sha('6')], ['M-907', sha('7')], ['M-970', sha('8')], [`M-${VERSION_FLOOR - 1}`, sha('9')]];
+  writeFileSync(wentLive, `${wl.map(([m, c]) => JSON.stringify({ at: 'x', mission: m, commit: c })).join('\n')}\n{torn\n`);
+  const committed: Record<string, unknown> = {
+    'evolve/bench/tasks.json': { version: 4, tasks: [task('t990', 'M-990')] },
+    'evolve/bench/tasks-v1.json': { tasks: [task('t991', 'M-991')] },
+    'evolve/bench/tasks-v2.json': { version: 2, tasks: [{ ...task('t992', 'M-902'), missions: ['M-902', 'M-992'] }] },
+    'evolve/bench/reserve-v1.json': { version: 1, tasks: [task('t997', 'M-907')] },
+    'evolve/bench/calibration.json': { tasks: [task('t995', 'M-905')] },
+  };
+  const gitCalls: string[][] = [];
+  let release: (() => void) | null = null;
+  const proc: Proc = async (cmd, args) => {
+    gitCalls.push([cmd, ...args]);
+    assert.equal(cmd, 'git');
+    assert.deepEqual(args.slice(0, 2), ['--git-dir', live], 'git runs only against the live repo given');
+    const a = args.slice(2);
+    if (o.hang === 'git') await new Promise<void>((r) => { release = r; });
+    if (o.gitFail && a[0] === o.gitFail) return { code: 128, stdout: '', stderr: 'fatal: synthetic', truncated: false };
+    if (a[0] === 'merge-base') return { code: [sha('3'), sha('8')].includes(a[2]) ? 1 : 0, stdout: '', stderr: '', truncated: false };
+    if (a[0] === 'ls-tree') return { code: 0, stdout: `${[...Object.keys(committed), 'evolve/bench/build-tasks.ts'].join('\n')}\n`, stderr: '', truncated: false };
+    if (a[0] === 'show') { const f = a[1].slice(LIVE_BASE.length + 1); return f in committed ? { code: 0, stdout: JSON.stringify(committed[f]), stderr: '', truncated: false } : { code: 128, stdout: '', stderr: '', truncated: false }; }
+    return { code: 1, stdout: '', stderr: '', truncated: false };
+  };
+  const qualifying = o.qualifying ?? [qtask('t911', 'M-901'), qtask('t915', 'M-905'), qtask('t912', 'M-902')];
+  const spawn16: Spawner = async (cmd, args, so) => {
+    t.spawned.push({ cmd, args, ...so });
+    if (args[0].endsWith('build-tasks.ts')) {
+      t.state.containers.add('axion-t916t-built');
+      writeFileSync(args[args.indexOf('--qualified-out') + 1], JSON.stringify({ version: 3, benchBase: LIVE_BASE, dropTests: [], qualifying }));
+      writeFileSync(so.log, '{"out":"x","version":3,"hard":0}\n');
+      return 0;
+    }
+    const q = JSON.parse(readFileSync(args[args.indexOf('--qualified') + 1], 'utf8')) as { qualifying: { id: string }[] };
+    writeFileSync(args[args.indexOf('--out') + 1], JSON.stringify({ version: 3, benchBase: LIVE_BASE, built: 'x', dropTests: [], tasks: q.qualifying.map((x) => ({ ...x, split: 'train' })) }));
+    return 0;
+  };
+  const outDir = join(t.dir, 'steps', '916');
+  const fx = t.fx as unknown as { missions: Record<string, unknown> };
+  fx.missions.stepState = async () => ({
+    step: { number: o.number ?? 916, state: o.state ?? 'frozen', title: 't', goal: 'g', designMd: null, designState: 'published', golive: null },
+    rules: { version: 1, rules: o.rules ?? RULES2(), sha256: 'f'.repeat(64), codePins: {}, frozenAt: '2026-12-11T00:00:00.000Z' }, requests: [], claimed: [], ended: [], planRequests: [],
+  });
+  (t.fx as unknown as { readHistory: () => Promise<unknown[]> }).readHistory = async () => [{ at: 'x', event: 'claim', mission: 'M-904', origin: 'revert' }];
+  for (const name of ['axion-t915t-web', 'axion-t915t-db']) t.state.containers.delete(name);
+  t.state.containers.add('axion-t916t-left');
+  const go16 = (args: string[], x: F2Deps = {}) => t.go(args, { proc, liveRepo: live, wentLiveFile: wentLive, outDir, spawn: o.spawn ?? spawn16, heartbeatMs: 60_000, ...x });
+  return { ...t, live, outDir16: outDir, gitCalls, go16, spawn16, release: () => release?.() };
+}
+const STEP = ['build', '--step', '916', '--attempt', '2'];
+
+test('--step: the candidates come from the went-live file and git: in range, ancestors of base, no revert, no committed mission, the lowest maxCandidates', async () => {
+  const t = setup16();
+  try {
+    assert.equal(await t.go16(STEP), 0, t.err.join('\n'));
+    assert.deepEqual(t.requested, [['M-901', 'M-905']], 'M-906 is cut by maxCandidates; M-902, M-907 are committed; M-903 is no ancestor; M-904 a revert');
+    const anc = t.gitCalls.filter((c) => c[3] === 'merge-base');
+    assert.ok(anc.every((c) => c.slice(3, 5).join(' ') === 'merge-base --is-ancestor' && c[6] === LIVE_BASE));
+    assert.ok(!anc.some((c) => c[5] === sha('8') || c[5] === sha('9')), 'out of range and below the floor are never asked');
+    assert.deepEqual(t.gitCalls.find((c) => c[3] === 'ls-tree'), ['git', '--git-dir', t.live, 'ls-tree', '--name-only', LIVE_BASE, 'evolve/bench/']);
+    const shown = t.gitCalls.filter((c) => c[3] === 'show').map((c) => c[4]);
+    for (const f of ['tasks.json', 'tasks-v1.json', 'tasks-v2.json', 'reserve-v1.json']) assert.ok(shown.includes(`${LIVE_BASE}:evolve/bench/${f}`), f);
+    assert.ok(!shown.includes(`${LIVE_BASE}:evolve/bench/calibration.json`), 'only tasks*.json and reserve*.json');
+    const start = t.events.find((e) => e.summary.stage === 'start')!.summary;
+    assert.deepEqual([start.attempt, start.wentLive, start.belowFloor, start.notAncestor, start.excluded, start.committed, start.leftOut, start.candidates], [2, 8, 1, 1, 1, 2, 1, 2]);
+  } finally { t.done(); }
+});
+
+test('--step: build-tasks runs in version 3 --qualified-only mode with the base\'s old sets; then reserve.ts --pool writes pool.json; the files are 0600', async () => {
+  const t = setup16();
+  try {
+    assert.equal(await t.go16(STEP), 0, t.err.join('\n'));
+    assert.equal(t.spawned.length, 2);
+    const [b, r] = t.spawned;
+    const v1 = join(t.outDir16, 'old-tasks-v1.json'), v2 = join(t.outDir16, 'old-tasks-v2.json');
+    assert.deepEqual(b.args, [join(t.tree, 'evolve', 'bench', 'build-tasks.ts'), '--repo', join(t.trial, 'repo.git'), '--base', LIVE_BASE, '--requests', join(t.outDir16, 'requests.json'),
+      '--out', join(t.outDir16, 'tasks.json'), '--guard-cli', join(t.tree, 'evolve', 'guard', 'cli.ts'), '--from-went-live', join(t.outDir16, 'went-live.jsonl'), '--history', join(t.outDir16, 'history.jsonl'),
+      '--version', '3', '--old-sets', `${v1},${v2}`, '--qualified-out', join(t.outDir16, 'qualified.json'), '--qualified-only']);
+    assert.equal(b.env.AXION_GUARD_ROOT, t.trial);
+    assert.equal(b.env.AXION_GUARD_PREFIX, 'axion-t916t');
+    assert.deepEqual(JSON.parse(readFileSync(v2, 'utf8')).version, 2, 'the old sets are the base\'s committed files');
+    assert.deepEqual(r.args, [join(t.tree, 'evolve', 'bench', 'reserve.ts'), '--pool', '--qualified', join(t.outDir16, 'qualified.json'), '--base', LIVE_BASE, '--out', join(t.outDir16, 'pool.json')]);
+    for (const f of ['pool.json', 'qualified.json', 'requests.json', 'went-live.jsonl', 'history.jsonl', 'old-tasks-v1.json', 'old-tasks-v2.json', 'f2.heartbeat']) assert.equal(statSync(join(t.outDir16, f)).mode & 0o777, 0o600, f);
+    assert.equal(statSync(t.outDir16).mode & 0o777, 0o700);
+    const q = JSON.parse(readFileSync(join(t.outDir16, 'qualified.json'), 'utf8')) as { qualifying: { missions: string[] }[] };
+    assert.deepEqual(q.qualifying.map((x) => x.missions[0]), ['M-901', 'M-905'], 'an entry of a mission that is not a candidate (build-tasks\' own additions) is dropped');
+    assert.equal(JSON.parse(readFileSync(join(t.outDir16, 'pool.json'), 'utf8')).tasks.length, 2);
+  } finally { t.done(); }
+});
+
+test('--step: every event is the runner\'s, counts only, and the last is end {ok, qualified, left}', async () => {
+  const t = setup16();
+  try {
+    assert.equal(await t.go16(STEP), 0, t.err.join('\n'));
+    assert.ok(t.events.length >= 3);
+    assert.ok(t.events.every((e) => e.fn === 'F2' && e.actor === 'runner'));
+    assert.ok(t.events.every((e) => e.summary.attempt === 2));
+    assert.deepEqual(t.events.map((e) => e.summary.stage), ['start', 'build', 'cleanup', 'end']);
+    const b = t.events[1].summary;
+    assert.deepEqual([b.qualified, b.notCandidate], [2, 1]);
+    const end = t.events.at(-1)!.summary;
+    assert.deepEqual([end.ok, end.qualified, end.left], [true, 2, 0]);
+    assert.ok(!t.state.containers.has('axion-t916t-left'), 'the leftover of an earlier run is removed by the pre-clean');
+    assert.ok(!JSON.stringify([t.events, t.out, t.err]).match(/t9\d\d|M-9\d\d/), 'no id in events or output');
+    assert.ok(!existsSync(join(t.outDir16, 'f2.lock')));
+  } finally { t.done(); }
+});
+
+test('--step: 0 qualified is ok:false, reserve.ts is not run, an older pool.json is removed first', async () => {
+  const t = setup16({ qualifying: [qtask('t912', 'M-902')] });
+  try {
+    mkdirSync(t.outDir16, { recursive: true });
+    writeFileSync(join(t.outDir16, 'pool.json'), '{"version":3,"tasks":[{"id":"t999"}]}');
+    assert.equal(await t.go16(STEP), 1);
+    assert.equal(t.spawned.length, 1, 'only build-tasks');
+    assert.ok(!existsSync(join(t.outDir16, 'pool.json')));
+    const end = t.events.at(-1)!.summary;
+    assert.deepEqual([end.stage, end.ok, end.qualified, end.left], ['end', false, 0, 0]);
+  } finally { t.done(); }
+});
+
+test('--step: a failing child, a git failure, no candidate or a missing trial attributes file still ends with the end event (ok:false)', async () => {
+  for (const [what, o, x] of [
+    ['child exit 3', {}, { spawn: (async () => 3) as Spawner }],
+    ['ls-tree fails', { gitFail: 'ls-tree' }, {}],
+    ['merge-base fails', { gitFail: 'merge-base' }, {}],
+    ['no candidate', { rules: RULES2({ build: { missionFrom: 980, missionTo: 990 } }) }, {}],
+    ['no info/attributes', { noAttributes: true }, {}],
+  ] as const) {
+    const t = setup16(o);
+    try {
+      assert.equal(await t.go16(STEP, x), 1, what);
+      const end = t.events.at(-1)!.summary;
+      assert.deepEqual([end.stage, end.ok], ['end', false], what);
+      assert.ok(t.events.every((e) => e.actor === 'runner'), what);
+      assert.ok(!JSON.stringify([t.events, t.out, t.err]).match(/t9\d\d|M-9\d\d|synthetic/), `${what}: no id or git text`);
+    } finally { t.done(); }
+  }
+});
+
+test('--step: SIGTERM during the build stops the child, the cleanup runs, then the end event, and the run returns 143', async () => {
+  const t = setup16();
+  try {
+    const sig = fakeSignals();
+    let killed = 0;
+    const spawn: Spawner = (_c, args, so) => new Promise((done) => {
+      t.spawned.push({ cmd: _c, args, ...so });
+      t.state.containers.add('axion-t916t-mid');
+      so.onKill(() => { killed++; done(143); });
+      setImmediate(() => sig.fire('SIGTERM'));
+    });
+    assert.equal(await t.go16(STEP, { spawn, signals: sig }), 143);
+    assert.equal(killed, 1);
+    assert.deepEqual(t.events.slice(-2).map((e) => e.summary.stage), ['cleanup', 'end']);
+    assert.equal(t.events.at(-2)!.summary.phase, 'after');
+    const end = t.events.at(-1)!.summary;
+    assert.deepEqual([end.ok, end.left], [false, 0]);
+    assert.ok(!t.state.containers.has('axion-t916t-mid'));
+    assert.equal(sig.count(), 0, 'the handlers are removed');
+    assert.ok(!existsSync(join(t.outDir16, 'f2.lock')));
+  } finally { t.done(); }
+});
+
+test('--step: SIGTERM before the build (while git is read) builds nothing and still ends with the end event', async () => {
+  const t = setup16({ hang: 'git' });
+  try {
+    const sig = fakeSignals();
+    const run = t.go16(STEP, { signals: sig });
+    await new Promise((r) => setTimeout(r, 20));
+    sig.fire('SIGTERM');
+    t.release();
+    assert.equal(await run, 143);
+    assert.equal(t.spawned.length, 0);
+    assert.deepEqual(t.events.at(-1)!.summary.stage, 'end');
+    assert.equal(t.events.at(-1)!.summary.ok, false);
+  } finally { t.done(); }
+});
+
+test('--step: the heartbeat file is written at the start and again while the build runs', async () => {
+  const t = setup16();
+  try {
+    const seen: string[] = [];
+    const hb = join(t.outDir16, 'f2.heartbeat');
+    const spawn: Spawner = async (c, a, so) => {
+      seen.push(readFileSync(hb, 'utf8'));
+      await new Promise((r) => setTimeout(r, 60));
+      seen.push(readFileSync(hb, 'utf8'));
+      return t.spawn16(c, a, so);
+    };
+    assert.equal(await t.go16(STEP, { spawn, heartbeatMs: 10 }), 0, t.err.join('\n'));
+    assert.match(seen[0], /^\d{4}-\d\d-\d\dT/);
+    assert.notEqual(seen[0], seen[1], 'rewritten while running');
+  } finally { t.done(); }
+});
+
+test('--step usage (exit 2, nothing written): not frozen, another step, schema 1, a reserve pool, already pinned, bad flags', async () => {
+  const pinned = RULES2({ pool: { poolSha256: 'a'.repeat(64), poolCount: 3, poolFileSha256: 'b'.repeat(64) } });
+  const reserve = { ...RULES2(), plan: { kind: 'measure', phases: ['batchA'] }, pool: { source: 'reserve', reserveFile: 'reserve.json', reserveVersion: 1, benchBase: LIVE_BASE, excludeSet: { file: 'tasks.json', version: 3, splits: ['train'] }, poolSha256: 'a'.repeat(64), poolCount: 3 } };
+  const schema1 = { schema: 1, pool: { reserveFile: 'reserve.json', reserveVersion: 1, benchBase: LIVE_BASE, excludeSet: { file: 'tasks.json', version: 3, splits: ['train'] }, poolSha256: 'a'.repeat(64), poolCount: 3 },
+    screening: { maxResults: 9, earlyStopSame: 6, countEarlierScreen: true, batchBResults: 6, capMin: 600, dailyCapMin: 240 }, select: { pickLow: 0.2, pickHigh: 0.85, trainSize: 16, powerBound: 0.5 }, calibration: { trainRuns: 16 }, reviews: { perDay: 3 } };
+  for (const [what, o] of [['draft', { state: 'draft' }], ['other step', { number: 915 }], ['schema 1', { rules: schema1 }], ['reserve', { rules: reserve }], ['pinned', { rules: pinned }]] as const) {
+    const t = setup16(o);
+    try {
+      assert.equal(await t.go16(STEP), 2, what);
+      assert.deepEqual([t.events.length, t.spawned.length, t.gitCalls.length, existsSync(t.outDir16)], [0, 0, 0, false], what);
+    } finally { t.done(); }
+  }
+  const t = setup16();
+  try {
+    for (const a of [['build', '--step', '916'], ['build', '--step', '916', '--attempt', '4'], ['build', '--step', '916', '--attempt', '0'], ['build', '--step', 'x', '--attempt', '1'],
+      ['build', '--step', '916', '--attempt', '1', '--base', BASE], ['build', '--step', '916', '--step', '916', '--attempt', '1'], ['build', '--step', '0916', '--attempt', '1'], ['build', '--step', '916', '--attempt', '1.5']]) assert.equal(await t.go16(a), 2, a.join(' '));
+    assert.deepEqual([t.events.length, t.spawned.length], [0, 0]);
+  } finally { t.done(); }
+});
+
+test('--step: a lock held by a live run refuses with exit 1 and writes no event (that run is still going)', async () => {
+  const t = setup16();
+  try {
+    mkdirSync(t.outDir16, { recursive: true });
+    writeFileSync(join(t.outDir16, 'f2.lock'), `${process.pid}\n`);
+    assert.equal(await t.go16(STEP), 1);
+    assert.deepEqual([t.events.length, t.spawned.length], [0, 0]);
+    assert.ok(existsSync(join(t.outDir16, 'f2.lock')));
   } finally { t.done(); }
 });
