@@ -264,7 +264,12 @@ export const useJobs = create<JobsState>()(persist((set, get) => ({
       }));
       return;
     }
-    const r = seeded(siteId + mine.length + ':' + Math.floor(now / 4000))();
+    // ticks run every 2.6 s but the roll's time bucket is 4 s: when this site already ran in the same bucket (e.g. the
+    // last tick only opened a page, so the job count is unchanged), the site's page is added to the seed, so the tick
+    // gets a fresh roll instead of repeating the same 'Learned: …' step or won/lost roll
+    const bucket = Math.floor(now / 4000);
+    const again = Math.floor(site.lastRunAt / 4000) === bucket;
+    const r = seeded(siteId + mine.length + ':' + bucket + (again ? ':p' + site.page : ''))();
     if (r < .55) {
       // only the newest 200 jobs are saved, so a site's job count can drop after a reload: add 1 until no listed job has the id (M-345)
       const taken = new Set(st.jobs.map((j) => j.id));
