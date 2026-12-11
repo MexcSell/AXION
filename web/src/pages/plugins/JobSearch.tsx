@@ -146,7 +146,7 @@ export function SitesPane({ sel, onSel }: { sel?: JobSite; onSel: (id: string) =
     if (wasSel && next) onSel(next.id);
     const target = (next && rowEls.current.get(next.id)) || urlInput.current;
     target?.focus();
-    toast({ tone: 'info', title: `${r.site.domain} removed`, body: `Its ${r.jobs.length} job${r.jobs.length === 1 ? ' was' : 's were'} removed too.`, action: { label: 'Undo', run: () => {
+    toast({ tone: 'info', title: `${r.site.domain} removed`, body: r.jobs.length ? `Its ${r.jobs.length} job${r.jobs.length === 1 ? ' was' : 's were'} removed too.` : 'It had no jobs yet.', action: { label: 'Undo', run: () => {
       if (!restoreSite(r.site, r.index, r.jobs, r.steps)) { toast({ tone: 'info', title: `${r.site.domain} is already listed`, body: 'It was added again since it was removed.' }); return; }
       // the restored site was the selected one: select it again, so the preview and agents pane show it (M-377 moved the selection away)
       if (wasSel) onSel(r.site.id);
