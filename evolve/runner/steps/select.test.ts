@@ -1,7 +1,7 @@
 // Evolution step 15 (S15-R4, R10): the selection helpers on synthetic counts (9xx ids; nothing real is named).
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, renameSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { batchAState, MID_NEEDED, pickA, selectCandidate, selectPhase, v6Candidate } from './select.ts';
@@ -137,7 +137,7 @@ function phaseSetup(over: { version?: number; base?: string; rules?: StepRules2;
   writeFileSync(join(root, 'evolve', 'bench', 'tasks.json'), JSON.stringify(setOf(over.version ?? 5, over.base ?? CUR_BASE, input.currentRates.length)));
   mkdirSync(stepDir, { recursive: true });
   const poolIds = input.batchA.map((_, i) => `t${950 + i}`);
-  writeFileSync(join(stepDir, 'tasks.json'), JSON.stringify({ tasks: poolIds.map((id) => ({ id })) }));
+  writeFileSync(join(stepDir, 'pool.json'), JSON.stringify({ tasks: poolIds.map((id) => ({ id })) }));
   const calls: { cmd: string; arg?: unknown }[] = [];
   // v5's runs: one column per train task; the rate of column t is currentRates[t] (n = 16 runs: round(rate * 16) ones)
   const nRuns = over.runs ?? 16;
@@ -215,6 +215,17 @@ test('selectPhase: a step that is not frozen, rules of schema 1, or too few runs
   try {
     assert.equal(await quiet(t.go), 1);
     assert.equal(t.events().length, 1);
+    assert.ok(!t.calls.some((c) => c.cmd === 'benchTaskCounts'));
+  } finally { t.done(); }
+});
+
+test('selectPhase: a build pool step with only a tasks.json in its directory (no pool.json) refuses with one event, no counts read', async () => {
+  const t = phaseSetup();
+  try {
+    renameSync(join(t.stepDir, 'pool.json'), join(t.stepDir, 'tasks.json'));
+    assert.equal(await quiet(t.go), 1);
+    assert.equal(t.events().length, 1);
+    assert.equal(t.events()[0]!.summary.refused, true);
     assert.ok(!t.calls.some((c) => c.cmd === 'benchTaskCounts'));
   } finally { t.done(); }
 });

@@ -204,14 +204,14 @@ export async function selectPhase(fx: RunnerEffects, n: number, attempt: number,
   if (use.some((r) => r.solved.length !== train.length) || train.length === 0) return refuse(SELECT_REASONS.currentWidth);
   const currentRates = train.map((_, t) => use.reduce((sum, r) => sum + r.solved[t]!, 0) / need);
 
-  // the pool: a build pool's tasks are in the build's task file in the step's directory, a reserve pool's resolve from the committed files
+  // the pool: a build pool's tasks are in the step's pool.json (the all-train task set the build wrote), a reserve pool's resolve from the committed files
   const dir = join(stepsDir, String(n));
   let ids: string[];
   let base: string;
   try {
     if (rules.pool.source === 'build') {
       base = rules.pool.build.base;
-      const built = JSON.parse(readFileSync(join(dir, 'tasks.json'), 'utf8')) as { tasks?: { id?: unknown }[] };
+      const built = JSON.parse(readFileSync(join(dir, 'pool.json'), 'utf8')) as { tasks?: { id?: unknown }[] };
       ids = [...new Set((built.tasks ?? []).map((t) => t.id).filter((id): id is string => typeof id === 'string'))].sort();
     } else {
       base = rules.pool.benchBase;
