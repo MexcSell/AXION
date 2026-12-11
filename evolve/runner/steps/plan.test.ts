@@ -210,7 +210,7 @@ function procOf(w: World): Proc {
     if (cmd === 'systemd-run') {
       const unit = args[1]!;
       // the argv is the step number and the attempt only (S16-R4)
-      assert.match(a, /^--unit axion-step\d+-f2-[1-3] --collect --property=KillMode=mixed --property=TimeoutStopSec=300 node \/opt\/axion\/evolve\/runner\/cli\.ts step run F2 build --step \d+ --attempt [1-3]$/);
+      assert.match(a, /^--unit axion-step\d+-f2-[1-3] --collect --property=KillMode=mixed --property=TimeoutStopSec=300 --property=RuntimeMaxSec=86400 node \/opt\/axion\/evolve\/runner\/cli\.ts step run F2 build --step \d+ --attempt [1-3]$/);
       write(w, `systemd-run ${unit}`);
       if (w.runAnswer === 'fail') return { code: 1, stdout: '', stderr: '', truncated: false };
       w.starts.push(unit);
@@ -902,5 +902,109 @@ test('a stored failed mark whose reason is not a fixed text refuses its request 
     const row = w.rows.find((r) => r.phase === 'build')!;
     assert.equal(row.state, 'refused');
     assert.equal(row.reason, PLAN_REASONS.refused);
+  } finally { done(w); }
+});
+
+// ---- final review fix wave ----
+
+test('final review I-1: a running build whose request ended (refused or done by another hand) with no mark: its unit is stopped, the leftovers removed, then failed; Retry builds again', async () => {
+  const w = newWorld();
+  try {
+    const fx = effects(w);
+    await tickOf(w, fx); await tickOf(w, fx);
+    beat(w);
+    // the claimed F2 is refused outside the plan (a stale-claim refusal, a manual step-request) while its unit still runs
+    const row = w.rows.find((r) => r.phase === 'build' && r.attempt === 1)!;
+    row.state = 'refused'; row.reason = 'the runner restarted while serving it';
+    w.docker.containers.push(`axion-t${N}t-guard-1`);
+    // systemd that answers nothing: a wait, no mark
+    w.systemdDown = true;
+    assert.equal(await tickOf(w, fx), 'none');
+    assert.ok(!markOf(w, 'build', 1, 'failed'));
+    w.systemdDown = false;
+    const n = w.writes.length;
+    assert.equal(await tickOf(w, fx), 'served');
+    assert.deepEqual(w.writes.slice(n), [`systemctl stop axion-step${N}-f2-1`, `docker rm axion-t${N}t-guard-1`, 'mark build 1 failed']);
+    assert.deepEqual(markOf(w, 'build', 1, 'failed')!.summary, { phase: 'build', attempt: 1, mark: 'failed', waitingOn: 'owner-retry', reason: PLAN_REASONS.requestEnded, left: 0 });
+    assert.equal(w.units[`axion-step${N}-f2-1`], 'inactive');
+    assert.equal(await tickOf(w, fx), 'none', 'once: nothing more until the owner acts');
+    retry(w, 'build', 2);
+    assert.equal(await tickOf(w, fx), 'served');
+    assert.equal(w.rows.find((r) => r.phase === 'build' && r.attempt === 2)!.state, 'claimed');
+    invariants(w);
+  } finally { done(w); }
+  // a unit that stays after the stop: asked again next tick, no mark yet
+  const u = newWorld();
+  try {
+    const fx = effects(u);
+    await tickOf(u, fx); await tickOf(u, fx);
+    u.rows.find((r) => r.phase === 'build')!.state = 'done';
+    u.stopSticks = true;
+    assert.equal(await tickOf(u, fx), 'none');
+    assert.ok(!markOf(u, 'build', 1, 'failed'));
+    u.stopSticks = false;
+    assert.equal(await tickOf(u, fx), 'served');
+    assert.equal(markOf(u, 'build', 1, 'failed')!.summary.reason, PLAN_REASONS.requestEnded);
+  } finally { done(u); }
+});
+
+test('final review I-1: a select or report that started and whose request ended with no event or mark is failed once; a batch whose request is done at its start keeps running', async () => {
+  for (const phase of ['select', 'report'] as const) {
+    const w = newWorld({ phases: [phase] });
+    try {
+      const fx = effects(w);
+      addEvent(w, 'plan', { phase, attempt: 1, mark: 'start', waitingOn: 'runner' });
+      w.rows.push({ id: 'r-x', fn: phase === 'select' ? 'F3' : 'F6', params: {}, requestedBy: 'runner', at: iso(w.now), phase, attempt: 1, state: 'refused', reason: 'the runner restarted while serving it', claimedAt: iso(w.now) });
+      assert.equal(await tickOf(w, fx), 'served', phase);
+      assert.equal(markOf(w, phase, 1, 'failed')!.summary.reason, PLAN_REASONS.requestEnded, phase);
+      assert.equal(await tickOf(w, fx), 'none', phase);
+      invariants(w);
+    } finally { done(w); }
+  }
+  // batch A at attempt 2: its `plan` request is done at its start (by design), only the start mark: it screens on, never failed
+  const b = newWorld({ phases: ['batchA'] });
+  try {
+    const fx = effects(b);
+    addEvent(b, 'plan', { phase: 'batchA', attempt: 1, mark: 'start', waitingOn: 'runner' });
+    addEvent(b, 'plan', { phase: 'batchA', attempt: 1, mark: 'failed', waitingOn: 'owner-retry', reason: PLAN_REASONS.poolDiffers });
+    b.rows.push({ id: 'r-a2', fn: 'plan', params: { phase: 'batchA', attempt: 2 }, requestedBy: 'u-owner', at: iso(b.now), phase: 'batchA', attempt: 2, state: 'done', reason: null, claimedAt: iso(b.now) });
+    addEvent(b, 'plan', { phase: 'batchA', attempt: 2, mark: 'start', waitingOn: 'runner' });
+    for (let i = 0; i < 3; i++) assert.equal(await tickOf(b, fx), 'none');
+    assert.ok(!markOf(b, 'batchA', 2, 'failed'));
+    b.batch.A = { ...DONE, batch: 'A' };
+    assert.equal(await tickOf(b, fx), 'served');
+    assert.ok(markOf(b, 'batchA', 2, 'done'));
+  } finally { done(b); }
+});
+
+test('final review M2: a stale f2.lock is removed before the unit starts when no build unit runs on the host; with another unit running it stays', async () => {
+  const w = newWorld();
+  try {
+    const fx = effects(w);
+    const lock = join(paths(w).stepDir, 'f2.lock');
+    writeFileSync(lock, '1\n'); // a pid that is alive but no F2 (pid reuse after a power loss)
+    w.units[`axion-step${N + 1}-f2-1`] = 'active';
+    await tickOf(w, fx); // files build attempt 1
+    assert.equal(await tickOf(w, fx), 'none');
+    assert.ok(existsSync(lock), 'another unit runs: nothing is touched');
+    w.units[`axion-step${N + 1}-f2-1`] = 'inactive';
+    assert.equal(await tickOf(w, fx), 'served');
+    assert.ok(!existsSync(lock), 'no unit on the host: the lock is stale and removed');
+    assert.deepEqual(w.starts, [`axion-step${N}-f2-1`]);
+  } finally { done(w); }
+});
+
+test('final review (Task 8 minor): a stop or an end whose time does not parse proves no order: the owner\'s stop wins over an ok end', async () => {
+  const w = newWorld();
+  try {
+    const fx = effects(w);
+    await tickOf(w, fx); await tickOf(w, fx);
+    finishBuild(w, 1);
+    w.units[`axion-step${N}-f2-1`] = 'active';
+    w.rows.push({ id: 'r-stop', fn: 'stop', params: {}, requestedBy: 'u-owner', at: 'not a time', phase: null, attempt: null, state: 'pending', reason: null, claimedAt: null });
+    assert.equal(await tickOf(w, fx), 'served');
+    assert.equal(markOf(w, 'build', 1, 'failed')!.summary.reason, PLAN_REASONS.stopped);
+    assert.equal(w.rows.find((r) => r.id === 'r-stop')!.state, 'done');
+    assert.equal(w.pins, 0);
   } finally { done(w); }
 });

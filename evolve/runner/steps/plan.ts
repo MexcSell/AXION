@@ -15,7 +15,7 @@
 // A rejection from systemd or docker (unitActive, trialLeftovers, removeTrialLeftovers) is never read as "gone" or "clean": the action waits a tick.
 // Import cycle: selfimprove.ts → tick.ts → this module → screen.ts → selfimprove.ts. No imported binding is used at the top level here.
 
-import { existsSync } from 'node:fs';
+import { existsSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { RunnerEffects } from '../loop.ts';
@@ -70,6 +70,7 @@ export const PLAN_REASONS = {
   refused: 'the phase request was refused',
   notRunning: 'the build is not running',
   noPlan: 'the step has no frozen plan',
+  requestEnded: 'the phase request ended without a result',
 } as const;
 
 const KNOWN_REASONS: readonly string[] = Object.values(PLAN_REASONS);
@@ -86,6 +87,7 @@ const TEXTS = {
   rootFailed: (n: number) => `plan: step ${n}: the trial root of the ended step could not be removed (details withheld); tried again later`,
   fileRefused: (n: number, word: string) => `plan: step ${n}: the next phase could not be filed (${word}); tried again later`,
   batch: (n: number) => `plan: step ${n}: the screening batch state cannot be read (details withheld); asked again later`,
+  lock: (n: number) => `plan: step ${n}: the stale build lock could not be removed (details withheld); tried again later`,
 };
 
 /** the phase's function, and the request the plan files for its attempt (built from the phase and the attempt alone: contract words and an integer) */
@@ -331,10 +333,12 @@ class Plan {
       if (await this.active(k)) return pending ? 'served' : 'none';
     }
     // an ok end from before the stop was filed (a pending stop: its filing time; a held one: its claim, the latest it can have been filed) is the build's
-    // own end: a late stop never fails it, and the pin (3) follows. An end after the filing is the owner's stop: it wins (equal times: the build's end)
+    // own end: a late stop never fails it, and the pin (3) follows. An end after the filing is the owner's stop: it wins (equal times: the build's end).
+    // A time that does not parse (either one) proves nothing about the order: the owner's stop wins (final review, Task 8 minor)
     const end = eventOf(await eventsOf(this.fx, this.n, 'F2'), 'F2', { stage: 'end', attempt: k });
     const filed = Date.parse(pending ? pending.at : held!.claimedAt);
-    if (end?.summary.ok === true && !(Date.parse(end.at) > filed)) {
+    const endAt = end ? Date.parse(end.at) : NaN;
+    if (end?.summary.ok === true && Number.isFinite(endAt) && Number.isFinite(filed) && endAt <= filed) {
       await this.finish(id, 'stop', PLAN_REASONS.notRunning);
       return 'served';
     }
@@ -446,6 +450,9 @@ class Plan {
       let busy: boolean;
       try { busy = await buildUnitBusy(this.proc); } catch { onceADay(this.fx, `plan-unit-${this.n}`, TEXTS.unit(this.n)); throw new Wait(); }
       if (busy) { onceADay(this.fx, `plan-busy-${this.n}`, TEXTS.busy(this.n)); return null; }
+      // final review M2: no build unit runs on the host (systemd said so just now), so no F2 holds the step's f2.lock: one left behind (a SIGKILL, an OOM or a
+      // power loss mid-build; its pid may be reused since) is stale and would refuse every attempt. A removal that fails waits a tick.
+      try { rmSync(join(this.stepDir, 'f2.lock'), { force: true }); } catch { onceADay(this.fx, `plan-lock-${this.n}`, TEXTS.lock(this.n)); throw new Wait(); }
       if ((await this.left(false)) > 0) {
         const still = await this.left(true);
         if (still > 0) { onceADay(this.fx, `plan-left-${this.n}`, TEXTS.leftoversStay(this.n, still)); return 'none'; }
@@ -527,6 +534,24 @@ class Plan {
       if (v.state === 'failed') return this.fail(run.phase, run.attempt, v.reason ?? PLAN_REASONS.refused, null, run.phase);
       if (v.state === 'done') { await this.mark(run.phase, run.attempt, 'done', 'runner', { counts: { capped: st.capped, unscreened: st.unscreened } }); return 'served'; }
       return 'none';
+    }
+    // final review I-1: a build, select or report that runs at attempt k from its start mark while its request at k has ended (refused or done by another
+    // hand: the stale-claim refusal, a manual step-request) with no done or failed mark. Nothing would ever end it, so it fails, and Retry or Abandon is
+    // possible again. A build's unit is asked first and stopped if it is still there (a rejection waits), and its trial leftovers are removed. A batch is
+    // apart: its request is done at its start by design, and its end comes from batchStatus (6).
+    const ended = views.find((v) => v.state === 'running' && v.phase !== 'batchA' && v.phase !== 'batchB'
+      && this.marks.some((m) => m.phase === v.phase && m.attempt === v.attempt && m.mark === 'start')
+      && this.requests.some((q) => q.phase === v.phase && q.attempt === v.attempt && (q.state === 'refused' || q.state === 'done'))
+      && !this.requests.some((q) => q.phase === v.phase && q.attempt === v.attempt && (q.state === 'pending' || q.state === 'claimed')));
+    if (ended) {
+      const k = ended.attempt;
+      if (ended.phase !== 'build') return this.fail(ended.phase, k, PLAN_REASONS.requestEnded, null, ended.phase);
+      if (await this.active(k)) {
+        await stopBuildUnit(this.proc, this.n, k);
+        if (await this.active(k)) return 'none';
+      }
+      const left = await this.left(true);
+      return this.fail('build', k, PLAN_REASONS.requestEnded, null, 'F2', { left });
     }
     // a failed phase that has no failed mark yet (a refused request the mark did not reach): the mark, so Retry can file the next attempt
     const unmarked = views.find((v) => v.state === 'failed' && !this.marks.some((m) => m.phase === v.phase && m.attempt === v.attempt && m.mark === 'failed'));
