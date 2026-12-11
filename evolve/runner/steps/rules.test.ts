@@ -6,8 +6,8 @@ import { createHash } from 'node:crypto';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
-import { checkPins, checkPool, codePins, PINNED, resolvePool, rulesSha256 } from './rules.ts';
-import type { StepRules } from '../../../shared/contracts/src/evolve-steps.ts';
+import { buildPoolOf, checkPins, checkPool, codePins, PINNED, POOL_UNREADABLE, resolveBuildPool, resolvePool, rulesSha256, stepPoolPath } from './rules.ts';
+import type { StepRules, StepRules2 } from '../../../shared/contracts/src/evolve-steps.ts';
 
 const BASE = 'a'.repeat(40);
 const task = (id: string, split: 'train' | 'holdout') => ({ id, split, missions: ['M-9'], request: 'r', revertPatch: 'p', judgeTests: [], judgeFiles: {}, hiddenTests: [] });
@@ -115,4 +115,79 @@ test('checkPins({}) names every pinned path (an empty pin set is never ok)', () 
     PINNED.forEach((p) => { mkdirSync(dirname(join(root, p)), { recursive: true }); writeFileSync(join(root, p), 'x\n'); });
     assert.deepEqual(checkPins({}, root), [...PINNED].sort());
   } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+// ---- step 16 (S16-R3): a build pool is the step's pool file ----
+
+const PBASE = 'c'.repeat(40);
+const POOL_IDS = ['t923', 't921', 't922', 't924'];
+const poolFile = (o: { ids?: string[]; base?: string; version?: number; split?: string } = {}) => JSON.stringify({ version: o.version ?? 3, benchBase: o.base ?? PBASE, tasks: (o.ids ?? POOL_IDS).map((id) => ({ ...task(id, 'train'), split: o.split ?? 'train' })) });
+const buildRules = (pin: boolean, bytes = poolFile()): StepRules2 => ({
+  schema: 2, plan: { kind: 'measure', phases: ['build', 'batchA'] },
+  pool: { source: 'build', build: { base: PBASE, missionFrom: 900, missionTo: 950, excludeCommitted: true, maxCandidates: 50 },
+    ...(pin ? { poolSha256: sha([...POOL_IDS].sort()), poolCount: POOL_IDS.length, poolFileSha256: createHash('sha256').update(bytes).digest('hex') } : {}) },
+  screening: { maxResults: 9, earlyStopSame: 6, countEarlierScreen: false, batchBResults: 6, capMin: 600, dailyCapMin: 240 },
+  select: { pickLow: 0.2, pickHigh: 0.85, trainSize: 8, powerBound: 0.5, currentSet: { version: 5, base: BASE } }, calibration: { trainRuns: 16 }, reviews: { perDay: 0 },
+});
+/** a runner root with <root>/steps/<n>/pool.json */
+function runnerRoot(n: number, bytes: string | null): string {
+  const root = mkdtempSync(join(tmpdir(), 'rules-runner-root-'));
+  if (bytes !== null) { mkdirSync(dirname(stepPoolPath(root, n)), { recursive: true }); writeFileSync(stepPoolPath(root, n), bytes); }
+  return root;
+}
+
+test('step 16: resolvePool on a build pool reads <root>/steps/<n>/pool.json: sorted ids, the ids\' hash, the count; checkPool is ok only for the pinned file', () => {
+  const bytes = poolFile();
+  const root = runnerRoot(916, bytes);
+  try {
+    assert.equal(stepPoolPath(root, 916), join(root, 'steps', '916', 'pool.json'));
+    assert.deepEqual(buildPoolOf(buildRules(true))?.build.base, PBASE);
+    assert.equal(buildPoolOf(rules()), null);
+    const r = resolvePool(buildRules(true), root, 916);
+    assert.deepEqual(r.ids, [...POOL_IDS].sort());
+    assert.deepEqual([r.count, r.sha256], [4, sha([...POOL_IDS].sort())]);
+    assert.equal(checkPool(buildRules(true), root, 916), 'ok');
+    // the step number is part of the path; without it, or for another step, there is no pool
+    assert.equal(checkPool(buildRules(true), root), 'pool-changed');
+    assert.equal(checkPool(buildRules(true), root, 917), 'pool-changed');
+    assert.throws(() => resolvePool(buildRules(true), root), new RegExp(POOL_UNREADABLE.slice(0, 20)));
+    // an unpinned build pool has no pool yet: never ok, never resolved
+    assert.equal(checkPool(buildRules(false), root, 916), 'pool-changed');
+    assert.throws(() => resolvePool(buildRules(false), root, 916), /cannot be resolved/);
+    // a reserve pool ignores `step`
+    assert.equal(checkPool(rules(), tree(), 916), 'ok');
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test('step 16: a build pool file that differs from its pins, or is not a pool, is pool-changed with a fixed text (no id, no content)', () => {
+  const pinnedOn = poolFile();
+  const cases: [string, string | null, StepRules2][] = [
+    ['the bytes changed (same ids)', pinnedOn.replace('"version":3', '"version": 3'), buildRules(true, pinnedOn)],
+    ['an id added (the file hash is its own, the ids\' hash and the count are the pinned ones)', poolFile({ ids: [...POOL_IDS, 't925'] }), buildRules(true, poolFile({ ids: [...POOL_IDS, 't925'] }))],
+    ['another base', poolFile({ base: 'd'.repeat(40) }), buildRules(true, poolFile({ base: 'd'.repeat(40) }))],
+    ['version 4', poolFile({ version: 4 }), buildRules(true, poolFile({ version: 4 }))],
+    ['a holdout task', poolFile({ split: 'holdout' }), buildRules(true, poolFile({ split: 'holdout' }))],
+    ['a repeated id', poolFile({ ids: ['t921', 't921', 't922', 't923'] }), buildRules(true, poolFile({ ids: ['t921', 't921', 't922', 't923'] }))],
+    ['not JSON', '{"tasks":[{"id":"t921', buildRules(true)],
+    ['missing', null, buildRules(true)],
+  ];
+  for (const [name, bytes, rules] of cases) {
+    const root = runnerRoot(916, bytes);
+    try {
+      assert.equal(checkPool(rules, root, 916), 'pool-changed', name);
+      try { resolvePool(rules, root, 916); assert.fail(`${name}: resolved`); } catch (e) { assert.equal((e as Error).message, POOL_UNREADABLE, name); }
+    } finally { rmSync(root, { recursive: true, force: true }); }
+  }
+  // the pure checker takes what fx.stepPool answers
+  const r = buildRules(true);
+  const raw = JSON.parse(poolFile()) as unknown;
+  const fileSha = (r.pool as { poolFileSha256: string }).poolFileSha256;
+  assert.equal(resolveBuildPool(r, { raw, sha256: fileSha }).count, 4);
+  assert.throws(() => resolveBuildPool(r, { raw, sha256: 'f'.repeat(64) }), new RegExp(POOL_UNREADABLE.slice(0, 20)));
+  assert.throws(() => resolveBuildPool(rules(), { raw, sha256: fileSha }), /cannot be resolved/);
+});
+
+test('step 16: rulesSha256 takes schema 2 rules; the pin fields are part of a version\'s hash', () => {
+  assert.notEqual(rulesSha256(buildRules(true)), rulesSha256(buildRules(false)));
+  assert.equal(rulesSha256(buildRules(true)), rulesSha256(structuredClone(buildRules(true))));
 });

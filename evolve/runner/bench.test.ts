@@ -6,7 +6,7 @@ import { appendFileSync, chmodSync, existsSync, mkdirSync, mkdtempSync, readFile
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
-import { randomBytes } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import { APPROVE_WAITING, benchStopReason, CHECK_NAMES_LINE, RESERVE_UNUSABLE, TASK_SET_UNUSABLE, closeLeftoverBenchRuns, judgeArgs, MANUAL_BENCH_PER_DAY, missionText, MISSION_CLAIMABLE, parseTaskSet, runBench } from './bench.ts';
 import { HANG_GUARD_MS } from './limits.ts';
 import { parseTestEnd } from './proof.ts';
@@ -1077,6 +1077,21 @@ test('step 13 (S13-R2): benchReserve reads reserve.json (parsed) and answers nul
   assert.deepEqual(await mk(join(root, 'reserve.json')).benchReserve(), { benchBase: 'a'.repeat(40), version: 3, tasks: [] });
   writeFileSync(join(root, 'torn.json'), '{"benchBase');
   await assert.rejects(() => mk(join(root, 'torn.json')).benchReserve());
+});
+
+test('step 16 (S16-R3): stepPool(n) reads <root>/steps/<n>/pool.json once: parsed, with the sha256 of the same bytes; null when missing; a torn file throws a fixed text; n is 1 to 9999', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'axion-t16-sp-'));
+  const proc: Proc = async () => ({ code: 0, stdout: '', stderr: '', truncated: false });
+  const fx = testEffects({ paths: runnerPaths({ AXION_GUARD_ROOT: root }), proc, log: () => {}, uidGid: '999:999', workerIds: '64999:64998' });
+  assert.equal(await fx.stepPool(916), null);
+  mkdirSync(join(root, 'steps', '916'), { recursive: true });
+  const text = `${JSON.stringify({ benchBase: 'a'.repeat(40), version: 3, tasks: [] }, null, 1)}\n`;
+  writeFileSync(join(root, 'steps', '916', 'pool.json'), text);
+  assert.deepEqual(await fx.stepPool(916), { raw: { benchBase: 'a'.repeat(40), version: 3, tasks: [] }, sha256: createHash('sha256').update(text).digest('hex') });
+  mkdirSync(join(root, 'steps', '917'), { recursive: true });
+  writeFileSync(join(root, 'steps', '917', 'pool.json'), '{"tasks":[{"id":"t921');
+  await assert.rejects(() => fx.stepPool(917), (e: Error) => e.message === 'the step pool file is not valid JSON');
+  for (const n of [0, 10_000, 1.5, -1]) await assert.rejects(() => fx.stepPool(n), /invalid step number/);
 });
 
 test('step 14 (S14-R2): benchReserveOld(k) reads reserve-v<k>.json (parsed) through reserveOldFile and answers null when the file is missing; a torn file throws; k is 1 to 99', async () => {

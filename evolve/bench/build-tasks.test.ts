@@ -3,7 +3,7 @@
 // only when <path> holds <token> at that commit (a test with no `needs` line always passes).
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, mkdirSync, readFileSync, writeFileSync, chmodSync } from 'node:fs';
+import { existsSync, mkdtempSync, mkdirSync, readFileSync, writeFileSync, chmodSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
@@ -1054,4 +1054,85 @@ test('main --version 3: the old sets are read, version 3 written with checkNames
   assert.equal(await main([...args, '--max', '20'], env), 2);
   assert.equal(await main([...args.slice(0, -1), `${v2},${v2}`], env), 2);
   assert.equal(await main([...args.slice(0, -1), `${v1},${join(root, 'missing.json')}`], env), 2);
+});
+
+// ---- step 16 (S16-R3): --qualified-only ----
+
+test('v3 qualifiedOnly: the selection is not run (more tasks qualify than train + holdout would take): every qualifying task is told, the set holds none', async () => {
+  const w = v3World(3, 9801);
+  const summaries: V3Summary[] = [];
+  const log: string[] = [];
+  const opts = { repo: w.repo, base: w.base, requests: w.requests, judge: fakeJudge(w.repo), missions: w.missions, log: (m: string) => log.push(m), v3Summary: (x: V3Summary) => summaries.push(x) };
+  // train 1 + holdout 1 would keep two of the three; qualifiedOnly keeps none and tells all three
+  const sel = await buildTasks({ ...opts, ...v3Opts, train: 1, holdout: 1 });
+  assert.equal(sel.tasks.length, 2);
+  assert.equal(summaries[0].qualifying.length, 3);
+  summaries.length = 0;
+  const set = await buildTasks({ ...opts, ...v3Opts, train: 1, holdout: 1, qualifiedOnly: true });
+  assert.deepEqual([set.version, set.tasks.length, set.benchBase], [3, 0, w.base]);
+  assert.equal(summaries.length, 1);
+  assert.deepEqual(summaries[0].qualifying.map((t) => t.id).sort(), ['t9801', 't9802', 't9803']);
+  assert.ok(summaries[0].qualifying.every((t) => Array.isArray(t.checkNames) && !('split' in t)));
+  assert.equal(summaries[0].withNames, summaries[0].qualifying.filter((t) => (t.checkNames ?? []).length > 0).length);
+  assert.ok(log.some((l) => l.includes('no selection (qualified only)')) && !log.slice(log.indexOf(log.find((l) => l.includes('no selection'))!)).some((l) => l.includes('the v3 selection')));
+  // train and holdout are not needed without a selection
+  const bare = await buildTasks({ ...opts, ...v3Opts, train: undefined, holdout: undefined, qualifiedOnly: true });
+  assert.equal(bare.tasks.length, 0);
+});
+
+test('parseArgs --qualified-only: a flag with --version 3 and --qualified-out; --out is optional; no --train or --holdout', () => {
+  const base = ['--repo', 'r', '--base', 'a'.repeat(40), '--requests', 'q', '--from-went-live', 'w', '--history', 'h', '--version', '3', '--old-sets', 'a,b', '--qualified-out', 'q.json'];
+  const p = parseArgs([...base, '--qualified-only']);
+  assert.deepEqual([p.qualifiedOnly, p.out, p.qualifiedOut], [true, undefined, 'q.json']);
+  assert.equal(parseArgs([...base, '--out', 'o', '--qualified-only']).out, 'o');
+  assert.equal(parseArgs(['--qualified-only', ...base]).qualifiedOnly, true, 'the flag may come first');
+  assert.equal(parseArgs([...base, '--out', 'o']).qualifiedOnly, undefined);
+  assert.throws(() => parseArgs([...base, '--qualified-only', '--qualified-only']), /repeated/);
+  assert.throws(() => parseArgs([...base.slice(0, -2), '--qualified-only']), /--qualified-out/);
+  assert.throws(() => parseArgs([...base.filter((x, i) => i < 10 || i > 11), '--qualified-only']), /--version 3/);
+  assert.throws(() => parseArgs([...base, '--train', '4', '--qualified-only']), /--train/);
+  assert.throws(() => parseArgs([...base, '--holdout', '4', '--qualified-only']), /--train/);
+  // without the flag --out is still required
+  assert.throws(() => parseArgs(base), /--out/);
+});
+
+test('main --qualified-only: writes the qualified file and no tasks file (even when --out is named); the summary line holds counts only', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'bench-trial-'));
+  const w = v3World(3, 9811, join(root, 'repo.git'));
+  const wl = join(root, 'went-live.jsonl');
+  writeFileSync(wl, jsonl(w.missions.map((m) => ({ at: '2026-12-04T00:00:00.000Z', mission: m, commit: git(w.repo, ['log', '-1', '--format=%H', `--grep=^evolve(${m})`, w.base]) }))));
+  const hist = join(root, 'runner-history.jsonl');
+  writeFileSync(hist, jsonl([{ mission: 'M-9812', event: 'claim', attempt: 1 }]));
+  const guardCli = join(root, 'fake-guard.mjs');
+  writeFileSync(guardCli, FAKE_GUARD);
+  const req = join(root, 'requests.json');
+  writeFileSync(req, JSON.stringify(w.requests));
+  const v1 = join(root, 'tasks-v1.json');
+  const v2 = join(root, 'tasks-v2.json');
+  writeFileSync(v1, JSON.stringify(oldSet(undefined, [])));
+  writeFileSync(v2, JSON.stringify(oldSet(2, [])));
+  const env = { AXION_GUARD_ROOT: root, AXION_GUARD_PREFIX: 'axion-t5' };
+  const qualified = join(root, 'qualified.json');
+  const out = join(root, 'tasks.json');
+  const args = ['--repo', w.repo, '--base', w.base, '--requests', req, '--from-went-live', wl, '--history', hist, '--guard-cli', guardCli, '--version', '3', '--old-sets', `${v1},${v2}`, '--qualified-out', qualified, '--qualified-only'];
+  const stdout: string[] = [];
+  const write = process.stdout.write.bind(process.stdout);
+  process.stdout.write = ((c: string | Uint8Array, ...rest: unknown[]) => {
+    if (typeof c === 'string' && c.startsWith('{"benchBase":')) { stdout.push(c); return true; }
+    return (write as (...a: unknown[]) => boolean)(c, ...rest);
+  }) as typeof process.stdout.write;
+  let code: number;
+  try { code = await main(args, env); } finally { process.stdout.write = write; }
+  assert.equal(code, 0);
+  assert.ok(!existsSync(out), 'no tasks file');
+  const q = JSON.parse(readFileSync(qualified, 'utf8')) as { version: number; benchBase: string; qualifying: { id: string }[] };
+  assert.deepEqual([q.version, q.benchBase, q.qualifying.map((t) => t.id).sort()], [3, w.base, ['t9811', 't9812', 't9813']]);
+  const line = JSON.parse(stdout.join('')) as Record<string, unknown>;
+  assert.deepEqual([line.qualified, line.version, line.benchBase], [3, 3, w.base]);
+  assert.ok(!/\bt98\d\d\b|M-98/.test(stdout.join('')), stdout.join(''));
+  // --out named: still not written
+  assert.equal(await main([...args, '--out', out], env), 0);
+  assert.ok(!existsSync(out), 'no tasks file even with --out');
+  // usage errors exit 2: no --qualified-out
+  assert.equal(await main(args.filter((x, i) => i < args.length - 3 || i === args.length - 1), env), 2);
 });
