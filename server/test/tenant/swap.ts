@@ -106,6 +106,10 @@ export const SWAP_ID_EXTRA: Record<string, SwapCase> = {
   'PUT /evolve/steps/:n': jsonCase('PUT', () => ({ url: '/evolve/steps/1', body: { title: 'Swap step', goal: 'The tenant swap relation.', designMd: '# Swap step' } })),
   'POST /evolve/steps/:n/freeze': jsonCase('POST', () => ({ url: '/evolve/steps/3/freeze', body: { rules: SWAP_STEP_RULES } })),
   'POST /evolve/steps/:n/requests': jsonCase('POST', () => ({ url: '/evolve/steps/2/requests', body: { fn: 'F5' } })),
+  // evolution step 16: retry, stop and close name steps no case creates (4, 5, 6), so each answers 404 on every run (or 403 when the viewer is not its tenant's owner)
+  'POST /evolve/steps/:n/retry': jsonCase('POST', () => ({ url: '/evolve/steps/4/retry', body: { phase: 'batchA' } })),
+  'POST /evolve/steps/:n/stop': jsonCase('POST', () => ({ url: '/evolve/steps/5/stop', body: {} })),
+  'POST /evolve/steps/:n/close': jsonCase('POST', () => ({ url: '/evolve/steps/6/close', body: { outcome: 'abandoned' } })),
   'POST /organization/revisions/:seq/rollback-proposal': jsonCase('POST', (t) => ({ url: `/organization/revisions/${t.ids.revision}/rollback-proposal`, body: { why: 'swap' }, headers: idem() })),
 };
 /** Every write route is either a swap case or a listed exception (none today); the inventory test fails on anything else. */
