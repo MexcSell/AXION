@@ -94,7 +94,8 @@ describe('the runner\'s host copies of the rules checks equal the contract', () 
   it('parseStepRequest for the plan: the same copy or the same refusal', () => {
     const samples: unknown[] = [{ fn: 'F2', phase: 'build', attempt: 1 }, { fn: 'F2', phase: 'build', attempt: 4 }, { fn: 'F3', mode: 'select', phase: 'select', attempt: 2 }, { fn: 'F3', mode: 'select', phase: 'select' },
       { fn: 'F6', kind: 'result' }, { fn: 'F6', kind: 'result', phase: 'report', attempt: 1 }, { fn: 'F6', kind: 'result', phase: 'report' }, { fn: 'plan', phase: 'batchB', attempt: 3 }, { fn: 'plan', phase: 'select', attempt: 1 },
-      { fn: 'stop' }, { fn: 'stop', x: 1 }, { fn: 'F1', rules: BUILD() }, { fn: 'F1', rules: PINNED() }];
+      { fn: 'stop' }, { fn: 'stop', x: 1 }, { fn: 'F1', rules: BUILD() }, { fn: 'F1', rules: PINNED() },
+      { fn: 'F1', rules: (() => { const r = RESERVE2(); delete r.pool.poolSha256; delete r.pool.poolCount; return r; })() }, { fn: 'F1', rules: RESERVE2() }];
     for (const x of samples) expect(outcome(() => parseStepRequest(x)), JSON.stringify(x)).toEqual(outcome(() => contractRequest(x)));
   });
 

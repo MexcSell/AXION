@@ -92,12 +92,15 @@ test('the host copy answers as the contract: the same copy or the same refusal a
     mut(reserve, (r) => { r.pool.poolFileSha256 = 'd'.repeat(64); }), mut(reserve, (r) => { r.screening.countEarlierScreen = true; }), mut(buildRules, (r) => { delete r.select.currentSet; })];
   for (const x of samples) for (const form of [undefined, 'draft', 'frozen', 'pinned'] as const)
     assert.deepEqual(outcome(() => parseStepRules(x, form)), outcome(() => contract.parseStepRules(x, form)), `${JSON.stringify(x)?.slice(0, 60)} ${form}`);
-  const requests: unknown[] = [{ fn: 'F1', rules: buildRules() }, { fn: 'F1', rules: pinned() }, { fn: 'F2', phase: 'build', attempt: 1 }, { fn: 'F2', phase: 'build', attempt: 4 }, { fn: 'F2', phase: 'batchA', attempt: 1 },
+  const noPins = mut(reserve, (r) => { delete r.pool.poolSha256; delete r.pool.poolCount; });
+  const requests: unknown[] = [{ fn: 'F1', rules: buildRules() }, { fn: 'F1', rules: pinned() }, { fn: 'F1', rules: noPins }, { fn: 'F1', rules: reserve() }, { fn: 'F2', phase: 'build', attempt: 1 }, { fn: 'F2', phase: 'build', attempt: 4 }, { fn: 'F2', phase: 'batchA', attempt: 1 },
     { fn: 'F2' }, { fn: 'F3', base: BASE, n: 16 }, { fn: 'F3', mode: 'select', phase: 'select', attempt: 3 }, { fn: 'F3', mode: 'select', phase: 'build', attempt: 3 }, { fn: 'F3', mode: 'x', phase: 'select', attempt: 3 },
     { fn: 'F3', base: BASE, n: 16, mode: 'select' }, { fn: 'F4', model: true }, { fn: 'F5' }, { fn: 'F6' }, { fn: 'F6', kind: 'result' }, { fn: 'F6', kind: 'result', phase: 'report', attempt: 2 },
     { fn: 'F6', kind: 'result', phase: 'report' }, { fn: 'F6', kind: 'result', attempt: 1 }, { fn: 'F6', kind: 'release' }, { fn: 'plan', phase: 'batchA', attempt: 1 }, { fn: 'plan', phase: 'batchB', attempt: 3 },
     { fn: 'plan', phase: 'select', attempt: 1 }, { fn: 'plan', phase: 'batchA', attempt: 0 }, { fn: 'stop' }, { fn: 'stop', x: 1 }, { fn: 'F9' }, null, 'stop', []];
   for (const x of requests) assert.deepEqual(outcome(() => parseStepRequest(x)), outcome(() => contract.parseStepRequest(x)), JSON.stringify(x)?.slice(0, 80));
+  assert.deepEqual(parseStepRequest({ fn: 'F1', rules: noPins }), { fn: 'F1', rules: noPins }); // schema 2 as a draft: a reserve pool without its pins
+  assert.equal(refusal(() => parseStepRequest({ fn: 'F1', rules: reserve() })).field, 'rules'); // with its pins: refused
   assert.equal(refusal(() => parseStepRequest({ fn: 'F2', phase: 'build', attempt: 4 })).message, STEP_REQUEST_INVALID);
   assert.equal(refusal(() => parseStepRequest({ fn: 'stop', x: 1 })).message, STEP_REQUEST_INVALID);
 });

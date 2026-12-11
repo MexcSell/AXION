@@ -317,7 +317,8 @@ export function parseStepRequest(x: unknown): StepRequestParams {
     case 'F1': {
       const o = exact(x, ['fn', 'rules'], M, 'request');
       let rules: AnyStepRules;
-      try { rules = parseStepRules(o.rules); } catch { return bad('rules'); }
+      // schema 2 in the draft form: the site never sends a reserve pool's poolSha256 and poolCount, the tick's freeze fills them in (S16-R2); schema 1 as in step 15
+      try { rules = parseStepRules(o.rules, isObj(o.rules) && o.rules.schema === 2 ? 'draft' : 'frozen'); } catch { return bad('rules'); }
       return { fn: 'F1', rules };
     }
     case 'F2': {

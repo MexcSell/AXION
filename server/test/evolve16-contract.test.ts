@@ -199,6 +199,12 @@ describe('requests (S16-R1, S16-R7)', () => {
   it('F1 takes either schema; F4 and F5 are as before', () => {
     expect(req({ fn: 'F1', rules: buildRules() })).toEqual({ fn: 'F1', rules: buildRules() });
     expect(bad({ fn: 'F1', rules: pinnedRules() })).toBe('rules');
+    // schema 2 parses as a draft (S16-R2: the site never sends a reserve pool's two pins; the tick fills them in), schema 1 as frozen
+    const noPins = mutate(reserveRules, (r) => { delete r.pool.poolSha256; delete r.pool.poolCount; });
+    expect(req({ fn: 'F1', rules: noPins })).toEqual({ fn: 'F1', rules: noPins });
+    expect(bad({ fn: 'F1', rules: reserveRules() })).toBe('rules');
+    expect(bad({ fn: 'F1', rules: mutate(buildRules, (r) => { r.pool.poolSha256 = 'c'.repeat(64); }) })).toBe('rules');
+    expect(req({ fn: 'F1', rules: JSON.parse(readFileSync(new URL('../../evolve/runner/steps/fixtures/step15-rules.json', import.meta.url), 'utf8')) }).fn).toBe('F1');
     expect(bad({ fn: 'F1', rules: mutate(buildRules, (r) => { r.plan.phases = ['select']; }) })).toBe('rules');
     expect(req({ fn: 'F5' })).toEqual({ fn: 'F5' });
     expect(req({ fn: 'F4', model: false })).toEqual({ fn: 'F4', model: false });

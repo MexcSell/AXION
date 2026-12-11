@@ -454,7 +454,7 @@ describe('the routes /evolve/steps', () => {
     const { owner, kai } = await routeSetup();
     const r = await owner.req('PUT', '/evolve/steps/15', DRAFT);
     expect(r.status).toBe(200);
-    expect(r.body).toEqual({ number: 15, title: DRAFT.title, goal: DRAFT.goal, state: 'draft', designMd: DRAFT.designMd, designState: 'pending-scrub', rules: null, events: [], requests: [], golive: null });
+    expect(r.body).toEqual({ number: 15, title: DRAFT.title, goal: DRAFT.goal, state: 'draft', designMd: DRAFT.designMd, designState: 'pending-scrub', rules: null, events: [], requests: [], golive: null, draftRules: null, phases: [], waitingOn: null, attention: false });
     expect((await q(`select design_state, design_by from evolve_steps where number = 15`)).rows[0].design_state).toBe('pending-scrub');
     // another administrator sees neither the design nor its title and goal (all unscrubbed free text) until the scrub publishes it
     const other = (await kai.req('GET', '/evolve/steps/15')).body;

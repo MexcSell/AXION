@@ -115,16 +115,21 @@ const installedRoot = (): string => fileURLToPath(new URL('../..', import.meta.u
 
 type GoverningStep = { number: number; sha256: string; rules: StepRules; codePins: Record<string, string>; hashOk: boolean };
 
-/** step 15: the step whose rules govern screening (frozen, with rules that have a pool), or null; rules that do not parse throw (a fixed text) */
-async function governingStep(fx: RunnerEffects): Promise<GoverningStep | null> {
+/**
+ * step 15: the step whose rules govern screening (frozen, with rules that have a pool), or null; rules that do not parse throw (a fixed text).
+ * 'plan': the governing step's rules are schema 2 (step 16's plan, any form including the pinned version 2): this code does not screen them and,
+ * as S16-R3 requires, never falls through to step 14's reserve path either; the caller answers off.
+ */
+async function governingStep(fx: RunnerEffects): Promise<GoverningStep | 'plan' | null> {
   const s = await fx.missions.stepState();
   if (s.step === null || s.step.state !== 'frozen' || s.rules === null) return null;
   const raw = s.rules.rules as unknown;
   if (raw === null || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  if ((raw as Record<string, unknown>).schema !== 1) return 'plan'; // checked before parsing: a pinned version 2 would not parse in the frozen form
   const pool = (raw as Record<string, unknown>).pool;
   if (pool === null || typeof pool !== 'object' || Array.isArray(pool)) return null;
   const rules = parseStepRules(raw);
-  if (rules.schema !== 1) return null; // schema 2 (step 16's plan) is screened by the plan's own code, not here
+  if (rules.schema !== 1) return 'plan';
   // fix round 1 (M4): the rules screened under must hash (host canonicalJson) to the frozen sha256 every chunk is stamped with
   return { number: s.step.number, sha256: s.rules.sha256, rules, codePins: s.rules.codePins, hashOk: rulesSha256(rules) === s.rules.sha256 };
 }
@@ -214,6 +219,7 @@ async function readState(fx: RunnerEffects, set: BenchTaskSet, o: ScreeningOptio
   // step 15: a governing step replaces the version pairing (asked only of an image whose config reports steps)
   if (o.steps === true) {
     const g = await governingStep(fx);
+    if (g === 'plan') return { state: { kind: 'off' }, noFlag: false };
     if (g !== null) return { state: await stepReadState(fx, g, o.root ?? installedRoot()), noFlag: false };
   }
   const off = (noFlag = false) => ({ state: { kind: 'off' } as const, noFlag });

@@ -324,7 +324,8 @@ export function canonicalJson(x: unknown): string {
 }
 
 /**
- * The allow-list of requests (S15-R1, S16-R1, R7): a function name plus typed parameters with ranges, nothing else. F1's rules pass parseStepRules;
+ * The allow-list of requests (S15-R1, S16-R1, R7): a function name plus typed parameters with ranges, nothing else. F1's rules pass parseStepRules (schema 2 in
+ * the `draft` form, schema 1 as before);
  * shas are 40 lowercase hex; F3's n lies within STEP_RULE_RANGES.trainRuns (or F3 names `mode: 'select'` with its phase and attempt); F4's range
  * is both shas or neither; F2 (the build), `plan` (a retry of a screening phase) and F6 `result` carry a phase and an attempt of 1 to 3 (F6's are
  * optional, both or neither); `stop` has none. Throws a StepInputError (STEP_REQUEST_INVALID) otherwise.
@@ -338,7 +339,8 @@ export function parseStepRequest(x: unknown): StepRequestParams {
     case 'F1': {
       const o = exact(x, ['fn', 'rules'], M, 'request');
       let rules: AnyStepRules;
-      try { rules = parseStepRules(o.rules); } catch { return bad('rules'); }
+      // schema 2 in the draft form: the site never sends a reserve pool's poolSha256 and poolCount, the tick's freeze fills them in (S16-R2); schema 1 as in step 15
+      try { rules = parseStepRules(o.rules, isObj(o.rules) && o.rules.schema === 2 ? 'draft' : 'frozen'); } catch { return bad('rules'); }
       return { fn: 'F1', rules };
     }
     case 'F2': {
