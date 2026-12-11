@@ -342,16 +342,19 @@ export function JobsTab() {
   const emptySite = site !== 'all' && f === 'all' && !query && !jobs.some((j) => j.siteId === site) ? sites.find((s) => s.id === site) : undefined;
   const rowEls = useRef(new Map<string, HTMLDivElement>());
   const listEl = useRef<HTMLDivElement>(null);
-  const skip = (j: Job) => {
-    // under a filter that hides skipped jobs the row (and the detail with the clicked button) goes away:
-    // select and focus the next row (else the previous, else the list); otherwise keep focus on this job's row
+  // Skip and Bid now unmount the clicked button. Under a filter that hides the job's new status the row (and the detail)
+  // goes away too: select and focus the next row (else the previous, else the list); otherwise keep focus on this job's row
+  const setStatusKeepFocus = (j: Job, status: JobStatus, stays: boolean) => {
     const i = list.findIndex((x) => x.id === j.id);
-    const stays = f === 'all' || f === 'skipped';
     const next = stays ? j : i < 0 ? undefined : (list[i + 1] ?? list[i - 1]);
-    useJobs.getState().setJobStatus(j.id, 'skipped');
+    useJobs.getState().setJobStatus(j.id, status);
     if (next) setSel(next.id);
     const target = (next && rowEls.current.get(next.id)) || listEl.current;
     target?.focus();
+  };
+  const bidNow = (j: Job) => setStatusKeepFocus(j, 'bid', f === 'all' || f === 'sent' || f === 'bid');
+  const skip = (j: Job) => {
+    setStatusKeepFocus(j, 'skipped', f === 'all' || f === 'skipped');
     toast({ tone: 'info', title: `Skipped ${j.title}`, action: { label: 'Undo', run: () => {
       // a stale toast must not reverse a later action (e.g. Bid now on the skipped job): restore only while still skipped
       const now = useJobs.getState().jobs.find((x) => x.id === j.id);
@@ -392,16 +395,15 @@ export function JobsTab() {
             : <EmptyState icon={Briefcase} title="No jobs here yet" body="Agents add jobs as they investigate your sites." />)}
         </div>
       </div>
-      <AnimatePresence mode="wait">{cur && <JobDetail key={cur.id} j={cur} onSkip={skip} />}</AnimatePresence>
+      <AnimatePresence mode="wait">{cur && <JobDetail key={cur.id} j={cur} onSkip={skip} onBid={bidNow} />}</AnimatePresence>
     </div>
   );
 }
 
-function JobDetail({ j, onSkip }: { j: Job; onSkip: (j: Job) => void }) {
+function JobDetail({ j, onSkip, onBid }: { j: Job; onSkip: (j: Job) => void; onBid: (j: Job) => void }) {
   const S = STATUS[j.status];
   const site = useJobs((s) => s.sites.find((x) => x.id === j.siteId));
   const profile = useJobs((s) => s.profile);
-  const setStatus = useJobs((s) => s.setJobStatus);
   const ag = AGENT_BY_ID[site?.agentId ?? 'homepage-01'];
   const timeline = [
     { t: j.foundAt, l: `Found by ${ag?.name}`, i: Eye, on: true },
@@ -427,7 +429,7 @@ function JobDetail({ j, onSkip }: { j: Job; onSkip: (j: Job) => void }) {
       </div>
       <div className="row wrap" style={{ gap: 6, marginTop: 'auto', paddingTop: 10 }}>
         {/* drafting too: only a scanning site's tick submits a drafted bid, so on an idle or paused site it would stay in Drafting */}
-        {(j.status === 'found' || j.status === 'skipped' || j.status === 'drafting') && <button className="btn primary sm" onClick={() => { setStatus(j.id, 'bid'); toast({ tone: 'success', title: 'Bid sent (demo)', body: `${ag?.name} tailored your profile to “${j.title}”.` }); }}><Send size={13} />Bid now</button>}
+        {(j.status === 'found' || j.status === 'skipped' || j.status === 'drafting') && <button className="btn primary sm" onClick={() => { onBid(j); toast({ tone: 'success', title: 'Bid sent (demo)', body: `${ag?.name} tailored your profile to “${j.title}”.` }); }}><Send size={13} />Bid now</button>}
         {j.status === 'found' && <button className="btn sm" onClick={() => onSkip(j)}><SkipForward size={13} />Skip</button>}
         <button className="btn ghost sm" onClick={() => openDialog('mission-create', { text: `Prepare a stronger application for “${j.title}” at ${j.company} (${j.url}).` })}><Target size={13} />Make a mission</button>
       </div>
