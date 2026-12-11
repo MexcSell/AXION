@@ -616,6 +616,22 @@ test('S16-R4: a stale heartbeat with the unit still active: the unit is stopped 
     assert.ok(!markOf(u, 'build', 1, 'failed'));
     assert.equal(u.rows[0]!.state, 'claimed');
   } finally { done(u); }
+  // the end says ok but the unit lingers past the stale limit: it is stopped first, then the pin and done (never pinned while it runs)
+  const o = newWorld();
+  try {
+    const fx = effects(o);
+    await tickOf(o, fx); await tickOf(o, fx);
+    finishBuild(o, 1);
+    o.units[`axion-step${N}-f2-1`] = 'active';
+    beat(o, HEARTBEAT_STALE_MS + 60_000);
+    o.now += HEARTBEAT_STALE_MS + 60_000;
+    const n = o.writes.length;
+    assert.equal(await tickOf(o, fx), 'served');
+    assert.equal(o.writes[n], `systemctl stop axion-step${N}-f2-1`);
+    assert.ok(markOf(o, 'build', 1, 'done'));
+    assert.ok(!markOf(o, 'build', 1, 'failed'));
+    invariants(o);
+  } finally { done(o); }
 });
 
 test('a rejection is never read as clean or gone: systemd or docker that answer nothing mark nothing, start nothing and claim nothing', async () => {

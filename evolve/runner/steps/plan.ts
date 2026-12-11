@@ -373,11 +373,12 @@ class Plan {
     const stale = age !== null && age > HEARTBEAT_STALE_MS;
     if (active && !stale) return 'none'; // the build runs (or writes its last lines): wait
     const v = phaseViews(this.rules, [...this.planEvents, ...f2], this.requests, {}, { active, heartbeatAgeMs: age }).find((x) => x.phase === 'build')!;
+    // a unit still active here is stale (a failed view, or an ok end whose unit lingers): it is stopped first, and asked again next tick if it stays
+    if (active) {
+      await stopBuildUnit(this.proc, this.n, k);
+      if (await this.active(k)) return 'served';
+    }
     if (v.state === 'failed') {
-      if (active) {
-        await stopBuildUnit(this.proc, this.n, k);
-        if (await this.active(k)) return 'served';
-      }
       const left = await this.left(true);
       return this.fail('build', k, v.reason ?? PLAN_REASONS.stoppedWithout, q.id, 'F2', { left });
     }
