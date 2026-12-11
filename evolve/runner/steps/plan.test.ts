@@ -1008,3 +1008,24 @@ test('final review (Task 8 minor): a stop or an end whose time does not parse pr
     assert.equal(w.pins, 0);
   } finally { done(w); }
 });
+
+test('final review M8 at select: a build pool read that fails for a while (an IO error) waits before the claim; a torn file goes on to select, which refuses it', async () => {
+  const w = newWorld({ phases: ['select'] });
+  try {
+    const fx = effects(w);
+    let mode: 'io' | 'torn' = 'io';
+    fx.stepPool = async () => {
+      if (mode === 'io') throw Object.assign(new Error('the step pool file cannot be read'), { transient: true });
+      throw new SyntaxError('not JSON');
+    };
+    assert.equal(await tickOf(w, fx), 'served'); // files select attempt 1
+    for (let i = 0; i < 3; i++) assert.equal(await tickOf(w, fx), 'none');
+    assert.deepEqual(w.selects, [], 'nothing ran');
+    assert.ok(!markOf(w, 'select', 1, 'start'), 'no attempt spent');
+    assert.equal(w.rows.filter((r) => r.phase === 'select' && r.state === 'pending').length, 1, 'the request still waits');
+    mode = 'torn';
+    assert.equal(await tickOf(w, fx), 'served');
+    assert.deepEqual(w.selects, [1], 'an unmarked error is no wait: select runs (and refuses the pool itself)');
+    invariants(w);
+  } finally { done(w); }
+});

@@ -88,6 +88,7 @@ const TEXTS = {
   fileRefused: (n: number, word: string) => `plan: step ${n}: the next phase could not be filed (${word}); tried again later`,
   batch: (n: number) => `plan: step ${n}: the screening batch state cannot be read (details withheld); asked again later`,
   lock: (n: number) => `plan: step ${n}: the stale build lock could not be removed (details withheld); tried again later`,
+  pool: (n: number) => `plan: step ${n}: the step pool file cannot be read (details withheld); select waits`,
 };
 
 /** the phase's function, and the request the plan files for its attempt (built from the phase and the attempt alone: contract words and an integer) */
@@ -458,6 +459,13 @@ class Plan {
         if (still > 0) { onceADay(this.fx, `plan-left-${this.n}`, TEXTS.leftoversStay(this.n, still)); return 'none'; }
         this.fx.log(`plan: step ${this.n}: the trial images and containers left from before are removed; the build starts next tick`);
         return 'served';
+      }
+    }
+    // final review (M8, at select): select reads the build pool once and refuses it on any error; a read that fails for a while (an IO error, the
+    // `transient` mark of stepPool) is a wait before the claim, so no attempt is spent on it. A missing or torn file goes on: select refuses it (`pool`)
+    if (p.fn === 'F3' && this.rules.pool.source === 'build') {
+      try { await this.fx.stepPool(this.n); } catch (e) {
+        if ((e as { transient?: unknown } | null)?.transient === true) { onceADay(this.fx, `plan-pool-${this.n}`, TEXTS.pool(this.n)); return null; }
       }
     }
     const c = await this.fx.missions.stepRequest({ id: q.id, state: 'claimed' });
