@@ -283,8 +283,11 @@ export const useJobs = create<JobsState>()(persist((set, get) => ({
         steps: newestSteps([...s.steps, step(r < .8 ? 'open' : 'learn', r < .8 ? `Opened results page ${site.page + 1}` : `Learned: ${['this site lazy-loads more jobs on scroll', 'filters reset after login', 'remote filter is in the second menu'][Math.floor(r * 10) % 3]} — shared with Homepage-01`)]),
       }));
     }
-    // older bids get an answer now and then
-    const open = get().jobs.find((j) => j.siteId === siteId && j.status === 'bid' && j.bidAt && now - j.bidAt > 20_000);
+    // older bids get an answer now and then, the earliest sent first (jobs are added to the front of the list, so a
+    // plain find() answered the newest bid and an early one could wait forever)
+    const open = get().jobs
+      .filter((j) => j.siteId === siteId && j.status === 'bid' && j.bidAt && now - j.bidAt > 20_000)
+      .reduce<Job | undefined>((a, j) => (!a || (j.bidAt ?? 0) < (a.bidAt ?? 0) ? j : a), undefined);
     if (open && r > .7) set((s) => ({ jobs: s.jobs.map((j) => (j.id === open.id ? { ...j, status: r > .85 ? 'won' : 'lost', decidedAt: now } : j)), steps: newestSteps([...s.steps, step('result', `${r > .85 ? 'Won' : 'Not selected for'} “${open.title}”`)]) }));
   },
 }), { name: 'axion.jobs.v1', version: 1, storage: createJSONStorage(() => localStorage), partialize: (s) => ({ sites: s.sites, jobs: newestJobs(s.jobs), profile: s.profile, steps: newestSteps(s.steps, SAVED_STEPS_PER_SITE) }) as unknown as JobsState }));
