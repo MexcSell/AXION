@@ -162,8 +162,12 @@ describe('step-file (S16-R1, R4)', () => {
     ok(await file(901, 'F2', BUILD));
     await q(`update evolve_steps set state = 'closed' where number = 901`);
     expect(await file(901, 'F2', { phase: 'build', attempt: 2 })).toMatchObject({ code: 1, out: { error: 'step_closed' } });
-    await q(`update evolve_steps set state = 'abandoned' where number = 901`);
-    expect(await file(901, 'F2', { phase: 'build', attempt: 3 })).toMatchObject({ code: 1, out: { error: 'step_closed' } });
+    // the key that exists is still answered on the ended step (the existing-key check comes before the closed check, so a restart replays safely)
+    expect(ok(await file(901, 'F2', BUILD))).toEqual({ ok: true, existed: true });
+    // a closed step never moves to abandoned (the state guard), so an abandoned one is another step: frozen -> abandoned
+    await buildStep(903);
+    await q(`update evolve_steps set state = 'abandoned' where number = 903`);
+    expect(await file(903, 'F2', BUILD)).toMatchObject({ code: 1, out: { error: 'step_closed' } });
     await buildStep(902);
     for (let i = 0; i < 10; i++) await q(`insert into evolve_step_requests (id, tenant_id, step_number, fn, params, requested_by) values ($1, $2, 902, 'F5', '{}'::jsonb, $3)`, [`open-${i}`, TENANT, A.adminId]);
     expect(await file(902, 'F2', BUILD)).toMatchObject({ code: 1, out: { error: 'busy' } });

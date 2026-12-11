@@ -38,7 +38,7 @@ const STEP = { number: 916, state: 'frozen', title: 'A step', goal: 'A goal', de
 const PINS = { 'evolve/runner/screen.ts': '1'.repeat(40) };
 const buildRules = (pinned = false): Record<string, any> => ({
   schema: 2, plan: { kind: 'measure', phases: ['build', 'batchA', 'batchB', 'select', 'report'] },
-  pool: { source: 'build', build: { base: BASE, missionFrom: 314, missionTo: 400, excludeCommitted: true, maxCandidates: 200 }, ...(pinned ? { poolSha256: SHA('c'), poolCount: 38, poolFileSha256: SHA('d') } : {}) },
+  pool: { source: 'build', build: { base: BASE, missionFrom: 901, missionTo: 950, excludeCommitted: true, maxCandidates: 200 }, ...(pinned ? { poolSha256: SHA('c'), poolCount: 38, poolFileSha256: SHA('d') } : {}) },
   screening: { maxResults: 9, earlyStopSame: 6, countEarlierScreen: false, batchBResults: 6, capMin: 720, dailyCapMin: 240 },
   select: { pickLow: 0.2, pickHigh: 0.85, trainSize: 16, powerBound: 0.5, currentSet: { version: 5, base: 'b'.repeat(40) } },
   calibration: { trainRuns: 16 }, reviews: { perDay: 0 },
