@@ -333,14 +333,19 @@ export function JobsTab() {
   // the selected job lives in ?job= so a reload or shared link reopens it; an unknown or filtered-out id falls back to the first row
   const sel = sp.get('job');
   const setSel = (id: string) => setSp((p) => { const n = new URLSearchParams(p); n.set('job', id); return n; }, { replace: true });
-  // match the query inside one field (title, company or a single skill), never across their joined text;
-  // the trimmed query is used, so outer spaces don't hide matches and a spaces-only query filters nothing
+  // match the query inside one field (title, company, a single skill or the site's domain shown on the row), never across
+  // their joined text; the trimmed query is used, so outer spaces don't hide matches and a spaces-only query filters nothing.
+  // One matcher serves both the rows and the counts, so each count keeps matching the rows it opens.
   const query = q.trim().toLowerCase();
-  const list = useMemo(() => jobs.filter((j) => (f === 'all' || (f === 'sent' ? SENT.includes(j.status) : j.status === f)) && (site === 'all' || j.siteId === site) && (!query || [j.title, j.company, ...j.skills].some((t) => t.toLowerCase().includes(query))))
-    .sort((a, b) => (b.bidAt ?? b.foundAt) - (a.bidAt ?? a.foundAt)), [jobs, f, site, query]);
+  const matchesQuery = useMemo(() => {
+    const domainOf = new Map(sites.map((s) => [s.id, s.domain]));
+    return (j: Job) => !query || [j.title, j.company, ...j.skills, domainOf.get(j.siteId) ?? ''].some((t) => t.toLowerCase().includes(query));
+  }, [sites, query]);
+  const list = useMemo(() => jobs.filter((j) => (f === 'all' || (f === 'sent' ? SENT.includes(j.status) : j.status === f)) && (site === 'all' || j.siteId === site) && matchesQuery(j))
+    .sort((a, b) => (b.bidAt ?? b.foundAt) - (a.bidAt ?? a.foundAt)), [jobs, f, site, matchesQuery]);
   const cur = list.find((j) => j.id === sel) ?? list[0];
   // counts follow the chosen site and the search text, so each button's count matches the rows it would show
-  const siteJobs = useMemo(() => jobs.filter((j) => (site === 'all' || j.siteId === site) && (!query || [j.title, j.company, ...j.skills].some((t) => t.toLowerCase().includes(query)))), [jobs, site, query]);
+  const siteJobs = useMemo(() => jobs.filter((j) => (site === 'all' || j.siteId === site) && matchesQuery(j)), [jobs, site, matchesQuery]);
   const count = (s: JobStatus) => siteJobs.filter((j) => j.status === s).length;
   // the chosen site, when it is the only active filter and has no jobs at all (e.g. a newly added site)
   const emptySite = site !== 'all' && f === 'all' && !query && !jobs.some((j) => j.siteId === site) ? sites.find((s) => s.id === site) : undefined;
