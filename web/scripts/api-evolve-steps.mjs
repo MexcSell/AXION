@@ -394,7 +394,7 @@ try {
   check('Admin (not the owner): no owner button, no attention badge, New is available', (await mp.locator('[data-owner-actions]').count()) === 0 && (await mp.locator('[data-freeze]').count()) === 0 && (await mp.locator('[data-evolve-attention]').count()) === 0 && (await mp.locator('[data-step-attention]').count()) === 0 && (await mp.locator('[data-new-step]').count()) === 1);
   // the list is newest first, so the failed step 17 is selected: its strip names the owner's retry; the draft 16 names the owner's freeze
   await mp.locator('[data-step="16"]').click();
-  check('Admin (not the owner): the strip still says who the step waits for', await until(async () => /owner \(freeze\)/.test(await mp.locator('[data-strip]').innerText())), (await mp.locator('[data-strip]').innerText().catch(() => '')).replace(/\s+/g, ' '));
+  check('Admin (not the owner): the strip still says who the step waits for', await until(async () => { const t = (await mp.locator('[data-strip]').innerText()).replace(/\s+/g, ' '); return /owner \(freeze\)/.test(t) && /now draft next freeze/i.test(t); }), (await mp.locator('[data-strip]').innerText().catch(() => '')).replace(/\s+/g, ' '));
   seenText.push(await mp.evaluate(() => document.body.innerText).catch(() => ''));
   const demo = mira ? await p.request.patch(base + `/api/v1/users/${mira.id}`, { headers: { 'x-csrf': csrf }, data: { role: 'member' } }) : null;
   check('Admin: Mira is a member again (the database stays as found)', (demo?.status() ?? 0) === 200, String(demo?.status()));
