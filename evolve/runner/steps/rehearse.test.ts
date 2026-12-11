@@ -1,8 +1,10 @@
-// Evolution step 16 (S16-R9): the rehearsal driver's guards. It refuses the live root, the trial base and any database that is not an e2e one, and the
-// install never copies it (nor this test). Synthetic values only: no real path of a host, no credential, no id.
+// Evolution step 16 (S16-R9): the rehearsal driver's guards. It refuses the live root, the trial base (as written and through symlinks), a root that is
+// not empty and any database that is not an e2e one, and the install never copies it (nor this test). Synthetic values only: no real path of a host, no credential, no id.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { createHash } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { parseTaskSet } from '../bench.ts';
@@ -25,6 +27,49 @@ test('the rehearsal refuses an unset, relative, live or trial root, and any data
   assert.equal(e2eDatabaseOf('postgres://u:p@127.0.0.1/axion_e2e?sslmode=disable'), 'axion_e2e');
   // the refusals quote nothing
   for (const t of Object.values(REHEARSE_REFUSALS)) assert.ok(!/postgres:|axion_e2e927|rehearse-root/.test(t));
+});
+
+test('the root is checked through symlinks: a link (or a link inside a link) to a stand-in for the live root is refused, a link to a fresh directory is not', () => {
+  const t = mkdtempSync(join(tmpdir(), 'rehearse-test-'));
+  try {
+    const live = join(t, 'live'), trial = join(t, 'trial'), fresh = join(t, 'fresh');
+    for (const d of [live, trial, fresh]) mkdirSync(d);
+    const forbidden = [live, trial];
+    symlinkSync(live, join(t, 'to-live'));
+    symlinkSync(join(t, 'to-live'), join(t, 'to-to-live'));
+    symlinkSync(t, join(t, 'to-top'));
+    symlinkSync(fresh, join(t, 'to-fresh'));
+    symlinkSync(join(t, 'nowhere'), join(t, 'dangling'));
+    const refusal = (root: string) => rehearsalRefusal({ AXION_GUARD_ROOT: root, REHEARSE_DATABASE_URL: E2E }, forbidden);
+    for (const root of [live, join(live, 'x'), join(t, 'to-live'), join(t, 'to-to-live'), join(t, 'to-live', 'steps'), join(t, 'to-top', 'live'),
+      join(t, 'to-top', 'trial', '9x'), join(t, 'dangling'), join(t, 'dangling', 'x'), t, join(t, 'to-top')]) {
+      assert.equal(refusal(root), REHEARSE_REFUSALS.root, root.slice(t.length));
+    }
+    assert.equal(refusal(join(t, 'to-fresh')), null);
+    assert.equal(refusal(join(t, 'to-fresh', 'not-yet')), null);
+    assert.equal(refusal(join(t, 'not-yet')), null);
+  } finally { rmSync(t, { recursive: true, force: true }); }
+});
+
+test('the root must be new or empty: one that holds anything (a state.json, secrets/, guard/, repo.git or any file) is refused, through a link too', () => {
+  const t = mkdtempSync(join(tmpdir(), 'rehearse-test-'));
+  try {
+    const forbidden = [join(t, 'live-stand-in')];
+    const refusal = (root: string) => rehearsalRefusal({ AXION_GUARD_ROOT: root, REHEARSE_DATABASE_URL: E2E }, forbidden);
+    for (const [name, make] of [['state.json', 'file'], ['secrets', 'dir'], ['guard', 'dir'], ['repo.git', 'dir'], ['anything', 'file']] as const) {
+      const root = join(t, `used-${name}`);
+      mkdirSync(root);
+      if (make === 'dir') mkdirSync(join(root, name)); else writeFileSync(join(root, name), '{}\n');
+      assert.equal(refusal(root), REHEARSE_REFUSALS.used, name);
+      symlinkSync(root, join(t, `link-${name}`));
+      assert.equal(refusal(join(t, `link-${name}`)), REHEARSE_REFUSALS.used, `link ${name}`);
+    }
+    writeFileSync(join(t, 'a-file'), 'x\n');
+    assert.equal(refusal(join(t, 'a-file')), REHEARSE_REFUSALS.used);
+    mkdirSync(join(t, 'empty'));
+    assert.equal(refusal(join(t, 'empty')), null);
+    for (const v of Object.values(REHEARSE_REFUSALS)) assert.ok(!v.includes(t));
+  } finally { rmSync(t, { recursive: true, force: true }); }
 });
 
 test('the install removes the rehearsal driver and its test from the Guard copy (the archive line stays as pinned)', () => {

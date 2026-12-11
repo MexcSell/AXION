@@ -327,7 +327,10 @@ describe('the DB rules of 0075 (triggers)', () => {
       await a.query('commit');
       expect(await second).toMatch(/rules are final/);
       await b.query('rollback');
-    } finally { a.release(); b.release(); }
+    } finally {
+      await a.query('rollback').catch(() => {}); await b.query('rollback').catch(() => {});
+      a.release(); b.release();
+    }
     expect((await versions(904)).length).toBe(1);
   });
 
@@ -341,11 +344,16 @@ describe('the DB rules of 0075 (triggers)', () => {
       const waiter = (await b.query('select pg_backend_pid() as pid')).rows[0].pid as number;
       expect(await freezeRules(a, TENANT, 905, RULES2, 'u-owner', PINS)).toMatchObject({ kind: 'ok', version: 2 });
       const second = freezeRules(b, TENANT, 905, RULES3, 'u-owner', PINS);
+      second.catch(() => {}); // when blockedOnLock throws first, the waiter's later rejection is not an unhandled one (the await below still sees it)
       await blockedOnLock(waiter);
       await a.query('commit');
       expect(await second).toMatchObject({ kind: 'ok', version: 3, previous: rulesSha256(RULES2) });
       await b.query('commit');
-    } finally { a.release(); b.release(); }
+    } finally {
+      // on a failure before the commits: end a first (it holds the lock b waits on), then b; after the commits both are no-ops
+      await a.query('rollback').catch(() => {}); await b.query('rollback').catch(() => {});
+      a.release(); b.release();
+    }
     expect((await versions(905)).map((r) => r.version)).toEqual([1, 2, 3]);
   });
 

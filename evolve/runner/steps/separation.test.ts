@@ -308,7 +308,7 @@ const RULES16 = parseStepRules({
   calibration: { trainRuns: 16 }, reviews: { perDay: 0 },
 }, 'frozen') as StepRules2;
 
-test('separation (3): a 9xx fixture through step 16\'s writers (plan marks, the pin, F2\'s end event, the select summary and text, the F6 result) leaves no id', async () => {
+test('separation (3): a 9xx fixture through step 16\'s writers (plan marks, a failed mark and its reason, the pin, F2\'s end events, the select summary and text, the F6 result) leaves no id', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'step-separation-16-'));
   try {
     const tree = join(dir, 'tree'), stepsDir = join(dir, 'steps'), stepDir = join(stepsDir, String(N16)), trialBase = join(dir, 'trial'), live = join(dir, 'live.git');
@@ -416,26 +416,35 @@ test('separation (3): a 9xx fixture through step 16\'s writers (plan marks, the 
       if (g[0] === 'show') return ok(JSON.stringify({ version: 2, tasks: [task16('t999')] }));
       return { code: 1, stdout: '', stderr: '', truncated: false };
     };
+    // the failing pass: attempt 1's pool child fails after the qualified file (with its ids) is written, so the build ends not ok and the plan marks it
+    // failed; the owner's Retry (emulated below, as the store files it) runs attempt 2, which writes the pool
+    const pass = { poolFails: true };
     const spawn16: Spawner = async (_cmd, args, so) => {
       writeFileSync(so.log, '{"out":"t901 qualified","version":3,"hard":0}\n');
       if (args[0]!.endsWith('build-tasks.ts')) {
         writeFileSync(args[args.indexOf('--qualified-out') + 1]!, JSON.stringify({ version: 3, benchBase: LIVE16, dropTests: [], qualifying: POOL16.map((id) => { const { split: _s, ...t } = task16(id); return t; }) }));
         return 0;
       }
+      if (pass.poolFails) { pass.poolFails = false; writeFileSync(so.log, '{"error":"t902 could not be reserved"}\n'); return 1; }
       const qf = JSON.parse(readFileSync(args[args.indexOf('--qualified') + 1]!, 'utf8')) as { qualifying: object[] };
       writeFileSync(args[args.indexOf('--out') + 1]!, JSON.stringify({ version: 3, benchBase: LIVE16, built: 'x', skipped: [], dropTests: [], tasks: qf.qualifying.map((t) => ({ ...t, split: 'train' })) }));
       return 0;
     };
     const noSignals = { on() {}, off() {} };
     const deps = { proc: host, root: tree, stepsDir, trialBase, liveRepo: live, cli: '/opt/axion/evolve/runner/cli.ts' };
-    for (let i = 0; i < 40 && !events.some((e) => e.kind === 'plan' && e.summary.mark === 'ready'); i++) {
+    const failedMark = () => events.find((e) => e.kind === 'plan' && e.summary.phase === 'build' && e.summary.attempt === 1 && e.summary.mark === 'failed');
+    for (let i = 0; i < 60 && !events.some((e) => e.kind === 'plan' && e.summary.mark === 'ready'); i++) {
+      // the owner's Retry once the failed mark is there: the store files the build's request at attempt 2 (server retryPhase)
+      if (failedMark() && !rows.some((r) => r.phase === 'build' && r.attempt === 2)) {
+        rows.push({ id: `r-${++seq}`, fn: 'F2', params: { phase: 'build', attempt: 2 }, phase: 'build', attempt: 2, state: 'pending', reason: null, at: new Date().toISOString(), claimedAt: null });
+      }
       await planTick(fx, await fx.missions.stepState() as never, deps);
       const u = started.next;
       if (u !== null) {
         started.next = null;
         const code = await runF2(fx, ['build', '--step', String(u.n), '--attempt', String(u.k)], (x) => shown.push(x), (x) => shown.push(x),
           { uid: () => 0, spawn: spawn16, docker: async () => ({ code: 0, stdout: '' }), trialRoot: join(trialBase, String(u.n)), outDir: stepDir, installedRoot: tree, proc: gitLive, liveRepo: live, wentLiveFile: wentLive, signals: noSignals, heartbeatMs: 60_000 });
-        assert.equal(code, 0, shown.join('\n'));
+        assert.equal(code, u.k === 1 ? 1 : 0, shown.join('\n'));
         units.set(`axion-step${u.n}-f2-${u.k}`, 'inactive');
       }
     }
@@ -443,6 +452,11 @@ test('separation (3): a 9xx fixture through step 16\'s writers (plan marks, the 
     assert.ok(marks.includes('report ready'), `the plan reached ready: ${marks.join(', ')} | ${logs.join(' | ')}`);
     for (const fn of ['F1', 'F2', 'F3', 'F6']) assert.ok(events.some((e) => e.kind === fn), `${fn} wrote its event`);
     assert.ok(events.some((e) => e.kind === 'F2' && e.summary.stage === 'end' && e.summary.ok === true), 'F2\'s end event (ok)');
+    // the failing pass happened: a not-ok end at attempt 1 after the qualified file, the failed mark with a fixed reason, then attempt 2 done
+    assert.ok(events.some((e) => e.kind === 'F2' && e.summary.stage === 'end' && e.summary.ok === false && e.summary.attempt === 1), 'F2\'s end event (not ok) of attempt 1');
+    const fm = failedMark();
+    assert.ok(fm && typeof fm.summary.reason === 'string' && (Object.values(PLAN_REASONS) as string[]).includes(fm.summary.reason), `the failed mark has a fixed reason: ${marks.join(', ')}`);
+    assert.ok(marks.includes('build done') && events.some((e) => e.kind === 'plan' && e.summary.phase === 'build' && e.summary.attempt === 2 && e.summary.mark === 'done'), 'the retried build is done at attempt 2');
     assert.ok(events.some((e) => e.kind === 'F3' && e.summary.kind === 'select' && e.textMd !== null), 'the select summary and its text');
     assert.ok(events.some((e) => e.kind === 'F6' && e.summary.kind === 'result' && e.textMd !== null), 'the F6 result and its text');
     assert.equal(pins.length, 1);

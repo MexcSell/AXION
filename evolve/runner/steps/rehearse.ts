@@ -1,26 +1,29 @@
 // Evolution step 16 (S16-R9; exit check 2): the whole-step rehearsal's runner, for the test stack only. It is NEVER installed: evolve/install.sh removes it
-// (and its test) from the Guard copy, and it refuses to start unless AXION_GUARD_ROOT is a scratch root (never /srv/axion-evolve or the trial base) and
-// REHEARSE_DATABASE_URL names an e2e database (axion_e2e or axion_e2e<N>).
+// (and its test) from the Guard copy, and it refuses to start unless AXION_GUARD_ROOT is a new, empty scratch root (never /srv/axion-evolve or the trial
+// base, checked as written and through every symlink) and REHEARSE_DATABASE_URL names an e2e database (axion_e2e or axion_e2e<N>).
 // What it runs is the runner's own step tick (steps/tick.ts stepTick, both parts, as selfimprove.ts calls it): the publish of a draft, the owner's F1
 // freeze of schema 2 rules, the plan (steps/plan.ts planTick, at most one action a tick) and the unphased requests (the owner's F6 `result` in process),
 // with the real effects (effects.ts makeEffects) and the REAL mission CLI (server/src/cli/evolve-missions.ts, run locally with node and tsx against the e2e
 // database instead of in the live image). The real batchStatus, selectPhase and runResult run too. Faked are only:
 //  - the host: systemctl and systemd-run (a simulated build unit), docker (a list of trial containers) and the trial root's git clone (a directory); any
-//    other program throws (fail closed: nothing reaches the real host);
+//    other program asked of the fake host throws (fail closed). Not through the fake host: F4 and F5, were one ever requested from the site, run in
+//    process with their own read-only `git` of the scratch repo and `tmux ls`; this rehearsal requests neither;
 //  - the build unit itself: it beats, writes its F2 start event, then (mode `ok`) a 9xx pool.json and its F2 end event and goes inactive; `die` goes
 //    inactive after the start event with no end (a trial container left behind); `hold` beats until `systemctl stop`, then writes an end event that is
 //    not ok (stopped) and goes inactive;
 //  - the bench: bench-task-counts answers fixed counts for the pool's 9xx tasks, step-train-runs fixed 0/1 lists for the synthetic current set.
 // The installed tree is synthetic too (<root>/tree: the pinned modules copied, a 9xx tasks.json as the current set), so no real bench file is read for a
 // pool, a count or a selection. Each tick gets a fresh effects wrapper (the tick's quiet memo is per effects object), on a fixed cadence; the clock is real.
+// So the quiet memo and the live cadence are NOT rehearsed here (tick.test.ts covers the memo).
 // stdin takes fixed words: `unit ok|die|hold` (the next build unit's behaviour), `file outside-plan <n>` (files a phase the frozen plan of step <n> does not
 // name, as the runner's CLI would, to show its refusal), `quit`. stdout: `rehearse: …` lines (fixed texts, the runner's own log lines, counts) and, at the
-// end, one `rehearse: summary {…}` line of counts. Anti-gaming: fixture ids are 9xx only; nothing here prints a file's content, an id or a credential.
+// end, one `rehearse: summary {…}` line of counts, with who filed the requests it moved (by class and function).
+// Anti-gaming: fixture ids are 9xx only; nothing here prints a file's content, an id or a credential.
 
 import { spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { chmodSync, copyFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
-import { dirname, isAbsolute, join, resolve } from 'node:path';
+import { chmodSync, copyFileSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, statSync, writeFileSync } from 'node:fs';
+import { basename, dirname, isAbsolute, join, resolve } from 'node:path';
 import { createInterface } from 'node:readline';
 import { fileURLToPath } from 'node:url';
 import type { RunnerEffects } from '../loop.ts';
@@ -38,6 +41,7 @@ import type { StepPoolBuild } from '../../../shared/contracts/src/evolve-steps.t
 export const REHEARSE_REFUSALS = {
   root: 'rehearse: refused: AXION_GUARD_ROOT must be set to an absolute scratch root (never /srv/axion-evolve or the trial base)',
   db: 'rehearse: refused: REHEARSE_DATABASE_URL must name an e2e database (axion_e2e or axion_e2e<N>)',
+  used: 'rehearse: refused: AXION_GUARD_ROOT must be a new, empty scratch directory (or not exist yet)',
 } as const;
 
 const LIVE_ROOT = '/srv/axion-evolve';
@@ -51,12 +55,36 @@ export function e2eDatabaseOf(url: string | undefined): string | null {
   try { const name = decodeURIComponent(new URL(url).pathname.replace(/^\//, '')); return E2E_DB.test(name) ? name : null; } catch { return null; }
 }
 
-/** null when the rehearsal may run with this environment, else the fixed refusal */
-export function rehearsalRefusal(env: Record<string, string | undefined>): string | null {
+/** the real path of p: its nearest existing ancestor resolved through every symlink (a bind mount or a link to the live root shows as what it is),
+ *  then the rest of p; null when a part of p is a link that does not resolve (a dangling link could still lead anywhere) */
+function realOf(p: string): string | null {
+  let head = resolve(p);
+  const rest: string[] = [];
+  for (;;) {
+    let exists = true;
+    try { lstatSync(head); } catch { exists = false; }
+    if (exists) { try { return join(realpathSync(head), ...rest); } catch { return null; } }
+    const up = dirname(head);
+    if (up === head) return resolve(p);
+    rest.unshift(basename(head));
+    head = up;
+  }
+}
+
+/** null when the rehearsal may run with this environment, else the fixed refusal. The root is checked as written AND as its real path, against the
+ *  forbidden roots as written and as their real paths; a root that already holds anything (a live root's state.json, secrets/, guard/, repo.git, or
+ *  any file at all) is refused, so the rehearsal can never overwrite one. `forbidden` is for the tests (a temporary stand-in for the live root). */
+export function rehearsalRefusal(env: Record<string, string | undefined>, forbidden: readonly string[] = [LIVE_ROOT, TRIAL_ROOT]): string | null {
   const raw = env.AXION_GUARD_ROOT?.trim();
   if (!raw || !isAbsolute(raw)) return REHEARSE_REFUSALS.root;
-  const root = resolve(raw);
-  if (root === '/' || within(root, LIVE_ROOT) || within(LIVE_ROOT, root) || within(root, TRIAL_ROOT) || within(TRIAL_ROOT, root)) return REHEARSE_REFUSALS.root;
+  const real = realOf(raw);
+  if (real === null) return REHEARSE_REFUSALS.root;
+  const roots = [resolve(raw), real];
+  const tops = forbidden.flatMap((f) => [resolve(f), realOf(f) ?? resolve(f)]);
+  if (roots.some((r) => r === '/' || tops.some((t) => within(r, t) || within(t, r)))) return REHEARSE_REFUSALS.root;
+  let used = false;
+  try { used = !statSync(real).isDirectory() || readdirSync(real).length > 0; } catch (e) { used = (e as NodeJS.ErrnoException).code !== 'ENOENT'; }
+  if (used) return REHEARSE_REFUSALS.used;
   if (e2eDatabaseOf(env.REHEARSE_DATABASE_URL) === null) return REHEARSE_REFUSALS.db;
   return null;
 }
@@ -137,6 +165,23 @@ async function main(): Promise<number> {
   const counts = { cli: {} as Record<string, number>, unitStarts: 0, unitStops: 0, ticks: 0, served: 0, published: 0 };
   const ok = (stdout = ''): ProcResult => ({ code: 0, stdout, stderr: '', truncated: false });
 
+  /** who filed each request the runner moved (claimed, done or refused), from the CLI's own answer: `runner`, a user (an account id, `u-` and 12 hex: the owner's) or anyone else
+   *  (a controller would be that); only counts by class and function leave this process, never an id */
+  const requesters = new Map<string, { fn: string; by: 'runner' | 'user' | 'other' }>();
+  const noteRequester = (stdout: string) => {
+    try {
+      const r = JSON.parse(stdout) as { ok?: boolean; id?: unknown; fn?: unknown; requestedBy?: unknown };
+      if (r.ok !== true || typeof r.id !== 'string' || typeof r.fn !== 'string' || typeof r.requestedBy !== 'string') return;
+      const by = r.requestedBy === 'runner' ? 'runner' : /^u-[0-9a-f]{12}$/.test(r.requestedBy) ? 'user' : 'other';
+      requesters.set(r.id, { fn: r.fn, by });
+    } catch { /* not an answer */ }
+  };
+  const requesterCounts = () => {
+    const o: Record<string, Record<string, number>> = { runner: {}, user: {}, other: {} };
+    for (const { fn, by } of requesters.values()) o[by]![fn] = (o[by]![fn] ?? 0) + 1;
+    return o;
+  };
+
   /** the mission CLI, locally: the e2e URL from this process's environment, checked against the env file's database name */
   const missionCli = (args: string[], input: string | undefined, envFile: string): Promise<ProcResult> => {
     let name: string | null = null;
@@ -151,7 +196,7 @@ async function main(): Promise<number> {
       c.stdout.on('data', (d) => { stdout += d; });
       c.stderr.on('data', (d) => { stderr += d; });
       c.on('error', (e) => { clearTimeout(timer); reject(e); });
-      c.on('close', (code) => { clearTimeout(timer); done({ code: code ?? 1, stdout, stderr: stderr.slice(-2000), truncated: false }); });
+      c.on('close', (code) => { clearTimeout(timer); if (args[0] === 'step-request' && code === 0) noteRequester(stdout); done({ code: code ?? 1, stdout, stderr: stderr.slice(-2000), truncated: false }); });
       c.stdin.end(input ?? '');
     });
   };
@@ -285,7 +330,7 @@ async function main(): Promise<number> {
     await sleep(TICK_MS);
   }
   for (const [name] of [...units].filter(([, s]) => s === 'active')) { const s = stops.get(name); if (s) await s(); units.set(name, 'inactive'); }
-  out(`summary ${JSON.stringify({ ...counts, unitsActive: [...units.values()].filter((s) => s === 'active').length, containersLeft: containers.size, failures: failures.length, ceiling: Date.now() >= until })}`);
+  out(`summary ${JSON.stringify({ ...counts, requesters: requesterCounts(), unitsActive: [...units.values()].filter((s) => s === 'active').length, containersLeft: containers.size, failures: failures.length, ceiling: Date.now() >= until })}`);
   return failures.length === 0 ? 0 : 1;
 }
 

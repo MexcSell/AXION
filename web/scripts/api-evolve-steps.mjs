@@ -21,6 +21,8 @@
 import { chromium } from 'playwright';
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join as joinPath } from 'node:path';
 import { signIn, settle } from './_session.mjs';
 import { resolveBase } from './_base.mjs';
 const base = resolveBase();
@@ -388,12 +390,26 @@ try {
   const promo = mira ? await p.request.patch(base + `/api/v1/users/${mira.id}`, { headers: { 'x-csrf': csrf }, data: { role: 'admin' } }) : null;
   check('Admin: Mira was made an administrator (not the owner)', (promo?.status() ?? 0) === 200, String(promo?.status()));
   state.steps = [step16draft(), step17failed(), step15(), step14()];
+  // the page boots from /me: wait until the server reports the new role before opening it; every /me answer of the navigation is kept for a failure
+  const meNow = async () => { const r = await mp.request.get(base + '/api/v1/me'); return { status: r.status(), role: r.status() === 200 ? (await r.json()).me?.account?.role ?? null : null }; };
+  check('Admin: /me reports the administrator role before the page opens', await until(async () => (await meNow()).role === 'admin', 10000));
+  const meSeen = [];
+  mp.on('response', (r) => { if (/\/api\/v1\/me(\?|$)/.test(r.url())) meSeen.push(r.status()); });
+  mp.on('requestfailed', (r) => { if (/\/api\/v1\/me(\?|$)/.test(r.url())) meSeen.push('failed'); });
   await mp.route(stepsRe, stub);
   await mp.goto(base + '/evolve?tab=steps', { waitUntil: 'domcontentloaded' }); await settle(mp);
-  check('Admin (not the owner): the Steps tab shows the list and the plan card', await until(async () => (await mp.locator('[data-steps-list]').count()) === 1 && (await mp.locator('[data-phases-card]').count()) === 1, 15000));
+  const listed = await until(async () => (await mp.locator('[data-steps-list]').count()) === 1 && (await mp.locator('[data-phases-card]').count()) === 1, 15000);
+  let why = '';
+  if (!listed) {
+    const shot = joinPath(process.env.OUT || tmpdir(), 'evolve-steps-admin-failure.png');
+    await mp.screenshot({ path: shot }).catch(() => {});
+    const main = (await mp.locator('main').innerText().catch(() => '(no main)')).replace(/\s+/g, ' ').slice(0, 300);
+    why = `main: ${main} | /me during the navigation: ${JSON.stringify(meSeen)} | /me now: ${JSON.stringify(await meNow().catch(() => null))} | screenshot: ${shot}`;
+  }
+  check('Admin (not the owner): the Steps tab shows the list and the plan card', listed, why);
   check('Admin (not the owner): no owner button, no attention badge, New is available', (await mp.locator('[data-owner-actions]').count()) === 0 && (await mp.locator('[data-freeze]').count()) === 0 && (await mp.locator('[data-evolve-attention]').count()) === 0 && (await mp.locator('[data-step-attention]').count()) === 0 && (await mp.locator('[data-new-step]').count()) === 1);
   // the list is newest first, so the failed step 17 is selected: its strip names the owner's retry; the draft 16 names the owner's freeze
-  await mp.locator('[data-step="16"]').click();
+  if (listed) await mp.locator('[data-step="16"]').click({ timeout: 10000 });
   check('Admin (not the owner): the strip still says who the step waits for', await until(async () => { const t = (await mp.locator('[data-strip]').innerText()).replace(/\s+/g, ' '); return /owner \(freeze\)/.test(t) && /now draft next freeze/i.test(t); }), (await mp.locator('[data-strip]').innerText().catch(() => '')).replace(/\s+/g, ' '));
   seenText.push(await mp.evaluate(() => document.body.innerText).catch(() => ''));
   const demo = mira ? await p.request.patch(base + `/api/v1/users/${mira.id}`, { headers: { 'x-csrf': csrf }, data: { role: 'member' } }) : null;

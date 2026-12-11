@@ -1,4 +1,4 @@
-// Evolution step 15 (S15-R1, R3, R7, rulings R6, R9 and T10 I2): the step tick, in two parts, only when the image's config reports `steps: true`.
+// Evolution step 15 (S15-R1, R3, R7, ruling R6 of S15, rulings R9 and T10 I2): the step tick, in two parts, only when the image's config reports `steps: true`.
 // The early part (no bench time, no model quota) runs from selfimprove.ts selfImproveTick before that function's gates (self-improvement off, the
 // courtesy, the cooling-off, a bench stop, the one-off work, screening). It runs only when the daemon's tick reaches selfImproveTick, so whatever
 // holds that tick holds the early part too (ruling T10 N1): a Settings pause, PAUSED, the quota pause, a run halt, a waiting approve, a Guard deploy,
@@ -9,7 +9,7 @@
 //     the requests are still served; a publish the CLI refuses ends the part's tick);
 //   - the oldest pending request the early part answers: F2 is refused (CLI only, design I7), F6 is refused (ruling T10 c3: it runs from the command
 //     line in this step), a request that fails the allow-list check (parseStepRequest, the host copy) is refused; all three unclaimed. An F1 or F5
-//     request is claimed, F1 is frozen with the pool and the code pins of the installed tree by the requesting owner (ruling R6), F5 runs in process;
+//     request is claimed, F1 is frozen with the pool and the code pins of the installed tree by the requesting owner (ruling R6 of S15), F5 runs in process;
 //   - every F5_REFRESH_MS while the step has a golive record, F5's timed refresh (S15-R7, ruling T10 c6: it writes an event only on a difference).
 //   Before that, a request claimed more than STALE_CLAIM_MS ago (a restart left it behind) is refused (ruling R9), each on its own.
 // The late part runs where populationTick ran the whole tick (after screening, before the re-judge, behind every gate): the oldest F3 or F4
