@@ -122,6 +122,8 @@ interface JobsState {
   /** puts a removed site back at its old index with its jobs and steps (steps merged in time order); no-op (returns false) if that site or domain is already listed */
   restoreSite: (site: JobSite, index: number, jobs: Job[], steps?: InvestigationStep[]) => boolean;
   setSiteState: (id: string, state: SiteState) => void;
+  /** the user reloaded the site's preview: logs a 'control' step "You reloaded results page N" for that site */
+  reloadSite: (id: string) => void;
   setProfile: (p: Partial<JobProfile>) => void;
   addDocs: (docs: ProfileDoc[]) => void;
   /** removes a document; returns it and its old index so it can be restored (Undo), or null if it was not there */
@@ -198,6 +200,13 @@ export const useJobs = create<JobsState>()(persist((set, get) => ({
     if (!was || was.state === state || !text) return { sites };
     const step: InvestigationStep = { at: Date.now(), siteId: id, kind: 'control', text };
     return { sites, steps: newestSteps([...s.steps, step]) };
+  }),
+  reloadSite: (id) => set((s) => {
+    // Reload is logged like Pause, Start and Skip, so the preview's process list and banner match the toast
+    const site = s.sites.find((x) => x.id === id);
+    if (!site) return {};
+    const step: InvestigationStep = { at: Date.now(), siteId: id, kind: 'control', text: `You reloaded results page ${site.page}` };
+    return { steps: newestSteps([...s.steps, step]) };
   }),
   setProfile: (p) => set((s) => ({ profile: { ...s.profile, ...p, updatedAt: Date.now() } })),
   addDocs: (docs) => set((s) => ({ profile: { ...s.profile, docs: [...s.profile.docs, ...docs], updatedAt: Date.now() } })),

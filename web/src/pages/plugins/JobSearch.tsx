@@ -221,7 +221,7 @@ export function Preview({ site, onViewJobs }: { site: JobSite; onViewJobs?: (sit
         <div className="js-chrome">
           <span className="js-dots"><i /><i /><i /></span>
           <IconButton size="xs" icon={ArrowLeft} label="Back (agent controlled)" disabled /><IconButton size="xs" icon={ArrowRight} label="Forward (agent controlled)" disabled />
-          <IconButton size="xs" icon={RefreshCw} label="Reload" onClick={() => toast({ tone: 'info', title: `${ag?.name} reloads ${site.domain}` })} />
+          <IconButton size="xs" icon={RefreshCw} label="Reload" onClick={() => { useJobs.getState().reloadSite(site.id); toast({ tone: 'info', title: `${ag?.name} reloads ${site.domain}` }); }} />
           <div className="js-url"><Lock size={11} className="good" /><span className="ellipsis">{site.url}</span></div>
           <span className={cx('js-live', site.state)}>{site.state === 'scanning' ? <><i />LIVE</> : site.state.toUpperCase()}</span>
           {onViewJobs && <button type="button" className="btn ghost sm" data-js-view-jobs onClick={() => onViewJobs(site.id)}><Briefcase size={13} />View {allMine.length} job{allMine.length === 1 ? '' : 's'}</button>}
