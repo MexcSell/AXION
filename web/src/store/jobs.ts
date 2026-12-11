@@ -20,8 +20,11 @@ export interface Job {
 }
 export interface ProfileDoc { id: string; name: string; kind: 'pdf' | 'doc' | 'txt' | 'image' | 'file'; size: number; addedAt: number }
 export interface JobProfile { headline: string; text: string; docs: ProfileDoc[]; updatedAt: number }
-/** `by: 'you'` marks a step the user took (Pause, Start, Reload, Skip, Bid now); without it the site's agent took it. */
-export interface InvestigationStep { at: number; siteId: string; text: string; kind: 'open' | 'read' | 'match' | 'draft' | 'bid' | 'result' | 'learn' | 'control'; by?: 'you' }
+/** `by: 'you'` marks a step the user took (Pause, Start, Reload, Skip, Bid now); without it the site's agent took it.
+ *  `outcome` tells a 'result' step's answer (won or lost); older saved steps lack it, see resultLost(). */
+export interface InvestigationStep { at: number; siteId: string; text: string; kind: 'open' | 'read' | 'match' | 'draft' | 'bid' | 'result' | 'learn' | 'control'; by?: 'you'; outcome?: 'won' | 'lost' }
+/** a 'result' step for a lost bid: its outcome, or for older saved steps without one, text starting with "Not selected" */
+export const resultLost = (s: InvestigationStep) => s.kind === 'result' && (s.outcome ? s.outcome === 'lost' : s.text.startsWith('Not selected'));
 
 const SITE_AGENT: Record<string, string> = { 'upwork.com': 'site-upwork', 'freelancer.com': 'site-freelancer', 'wanted.co.kr': 'site-wanted' };
 export const agentForDomain = (d: string) => SITE_AGENT[d] ?? 'homepage-01';
@@ -111,6 +114,15 @@ export function newestSteps(steps: InvestigationStep[], perSite = STEPS_PER_SITE
     if (c < n) { keep[i] = true; count.set(steps[i].siteId, c + 1); }
   }
   return keep.every(Boolean) ? steps : steps.filter((_, i) => keep[i]);
+}
+
+/** what a site's agent can learn on a page-turning tick (rolls r >= .8) */
+export const LEARN_LESSONS = ['this site lazy-loads more jobs on scroll', 'filters reset after login', 'remote filter is in the second menu'] as const;
+/** the lesson for a roll r in [.8, 1): that range is split into three equal parts, one per lesson. Math.floor(r * 10) % 3
+ *  only gave 2 (r in [.8, .9)) or 0 (r in [.9, 1)), so 'filters reset after login' never appeared. Out-of-range rolls are clamped. */
+export function learnLesson(r: number): string {
+  const i = Math.floor(((r - .8) / .2) * LEARN_LESSONS.length);
+  return LEARN_LESSONS[Math.min(LEARN_LESSONS.length - 1, Math.max(0, Number.isFinite(i) ? i : 0))];
 }
 
 interface JobsState {
@@ -264,7 +276,12 @@ export const useJobs = create<JobsState>()(persist((set, get) => ({
       }));
       return;
     }
-    const r = seeded(siteId + mine.length + ':' + Math.floor(now / 4000))();
+    // ticks run every 2.6 s but the roll's time bucket is 4 s: when this site already ran in the same bucket (e.g. the
+    // last tick only opened a page, so the job count is unchanged), the site's page is added to the seed, so the tick
+    // gets a fresh roll instead of repeating the same 'Learned: …' step or won/lost roll
+    const bucket = Math.floor(now / 4000);
+    const again = Math.floor(site.lastRunAt / 4000) === bucket;
+    const r = seeded(siteId + mine.length + ':' + bucket + (again ? ':p' + site.page : ''))();
     if (r < .55) {
       // only the newest 200 jobs are saved, so a site's job count can drop after a reload: add 1 until no listed job has the id (M-345)
       const taken = new Set(st.jobs.map((j) => j.id));
@@ -280,12 +297,15 @@ export const useJobs = create<JobsState>()(persist((set, get) => ({
     } else {
       set((s) => ({
         sites: s.sites.map((x) => (x.id === siteId ? { ...x, page: x.page + 1, lastRunAt: now } : x)),
-        steps: newestSteps([...s.steps, step(r < .8 ? 'open' : 'learn', r < .8 ? `Opened results page ${site.page + 1}` : `Learned: ${['this site lazy-loads more jobs on scroll', 'filters reset after login', 'remote filter is in the second menu'][Math.floor(r * 10) % 3]} — shared with Homepage-01`)]),
+        steps: newestSteps([...s.steps, step(r < .8 ? 'open' : 'learn', r < .8 ? `Opened results page ${site.page + 1}` : `Learned: ${learnLesson(r)} — shared with Homepage-01`)]),
       }));
     }
-    // older bids get an answer now and then
-    const open = get().jobs.find((j) => j.siteId === siteId && j.status === 'bid' && j.bidAt && now - j.bidAt > 20_000);
-    if (open && r > .7) set((s) => ({ jobs: s.jobs.map((j) => (j.id === open.id ? { ...j, status: r > .85 ? 'won' : 'lost', decidedAt: now } : j)), steps: newestSteps([...s.steps, step('result', `${r > .85 ? 'Won' : 'Not selected for'} “${open.title}”`)]) }));
+    // older bids get an answer now and then, the earliest sent first (jobs are added to the front of the list, so a
+    // plain find() answered the newest bid and an early one could wait forever)
+    const open = get().jobs
+      .filter((j) => j.siteId === siteId && j.status === 'bid' && j.bidAt && now - j.bidAt > 20_000)
+      .reduce<Job | undefined>((a, j) => (!a || (j.bidAt ?? 0) < (a.bidAt ?? 0) ? j : a), undefined);
+    if (open && r > .7) set((s) => ({ jobs: s.jobs.map((j) => (j.id === open.id ? { ...j, status: r > .85 ? 'won' : 'lost', decidedAt: now } : j)), steps: newestSteps([...s.steps, { ...step('result', `${r > .85 ? 'Won' : 'Not selected for'} “${open.title}”`), outcome: r > .85 ? 'won' : 'lost' }]) }));
   },
 }), { name: 'axion.jobs.v1', version: 1, storage: createJSONStorage(() => localStorage), partialize: (s) => ({ sites: s.sites, jobs: newestJobs(s.jobs), profile: s.profile, steps: newestSteps(s.steps, SAVED_STEPS_PER_SITE) }) as unknown as JobsState }));
 

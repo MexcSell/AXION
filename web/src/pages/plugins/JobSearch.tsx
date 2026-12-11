@@ -19,7 +19,7 @@ import { RobotAvatar } from '@/components/art/RobotAvatar';
 import { useTab } from '@/hooks/useTab';
 import { slug } from '@/config/nav';
 import { AGENT_BY_ID } from '@/data/agents';
-import { useJobs, type Job, type JobSite, type JobStatus, type ProfileDoc, type InvestigationStep } from '@/store/jobs';
+import { useJobs, resultLost, type Job, type JobSite, type JobStatus, type ProfileDoc, type InvestigationStep } from '@/store/jobs';
 import { channelId } from '@/store/chat';
 import { useMe } from '@/store/auth';
 import { toast, openDialog } from '@/store/ui';
@@ -44,12 +44,19 @@ const ICONS = [Radar, Briefcase, UserRound];
 const SENT: JobStatus[] = ['bid', 'won', 'lost'];
 type JobFilter = 'all' | 'sent' | JobStatus;
 
-/** Simulation driver: every scanning site advances while the plug-in is open. */
-function useInvestigation() {
+/**
+ * Simulation driver: every scanning site advances while the plug-in is open.
+ * Only a visible tab ticks: all tabs share one saved store (axion.jobs.v1), so a hidden tab skips its ticks and
+ * follows the visible one through the store's storage listener, instead of running a second simulation over it.
+ */
+export function useInvestigation() {
   const sites = useJobs((s) => s.sites);
   const tick = useJobs((s) => s.tick);
   useEffect(() => {
-    const t = window.setInterval(() => { for (const s of useJobs.getState().sites) if (s.state === 'scanning') tick(s.id); }, 2600);
+    const t = window.setInterval(() => {
+      if (document.hidden) return;
+      for (const s of useJobs.getState().sites) if (s.state === 'scanning') tick(s.id);
+    }, 2600);
     return () => window.clearInterval(t);
   }, [tick, sites.length]);
 }
@@ -260,8 +267,8 @@ export function Preview({ site, onViewJobs }: { site: JobSite; onViewJobs?: (sit
         <ol className="js-step-list">
           <AnimatePresence initial={false}>
             {steps.length === 0 && <li className="dim" style={{ fontSize: 12.5 }}>Steps appear here as the agent works.</li>}
-            {steps.map((s) => { const I = STEP_ICON[s.kind]; return (
-              <motion.li key={s.at + s.text} className={cx('js-step', s.kind)} layout initial={{ opacity: 0, x: -8 }} animate={{ opacity: 1, x: 0 }}>
+            {steps.map((s) => { const lost = resultLost(s); const I = lost ? XCircle : STEP_ICON[s.kind]; return (
+              <motion.li key={s.at + s.text} className={cx('js-step', s.kind, lost && 'lost')} layout initial={{ opacity: 0, x: -8 }} animate={{ opacity: 1, x: 0 }}>
                 <span className="js-step-ico"><I size={12} /></span><span className="grow">{s.text}</span><span className="dim tnum">{agoFromTs(s.at)}</span>
               </motion.li>
             ); })}

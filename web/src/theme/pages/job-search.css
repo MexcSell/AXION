@@ -44,7 +44,7 @@
 .js-step { display: flex; align-items: center; gap: 8px; font-size: 12.5px; padding: 4px 6px; border-radius: 8px; }
 .js-step:first-child { background: rgba(var(--accent-rgb), .1); }
 .js-step-ico { width: 22px; height: 22px; flex: none; border-radius: 7px; display: grid; place-items: center; color: var(--accent-2); background: var(--panel-3); }
-.js-step.bid .js-step-ico { color: var(--violet); } .js-step.result .js-step-ico { color: var(--good); } .js-step.learn .js-step-ico { color: var(--info); } .js-step.draft .js-step-ico { color: var(--warn); }
+.js-step.bid .js-step-ico { color: var(--violet); } .js-step.result .js-step-ico { color: var(--good); } .js-step.result.lost .js-step-ico { color: var(--bad); } .js-step.learn .js-step-ico { color: var(--info); } .js-step.draft .js-step-ico { color: var(--warn); }
 .js-team { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 6px; }
 .js-mate { position: relative; display: flex; flex-direction: column; align-items: center; gap: 2px; padding: 6px 2px; border-radius: 12px; font-size: 11px; font-weight: 600; color: var(--text-2); background: var(--panel-2); border: 1px solid transparent; min-width: 0; }
 .js-mate span.ellipsis { max-width: 100%; }
