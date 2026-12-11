@@ -1,18 +1,19 @@
 import { motion, useReducedMotion } from 'motion/react';
 import { useEffect, useMemo, useState } from 'react';
-import { Footprints, Plus, PencilLine, Loader2, RefreshCw, Hourglass, ScrollText, Snowflake, Lock, CircleCheck, Archive, Ban, ShieldAlert, Save, type LucideIcon } from 'lucide-react';
+import { Footprints, Plus, PencilLine, Loader2, RefreshCw, Hourglass, ScrollText, Snowflake, Lock, CircleCheck, Archive, Ban, OctagonX, type LucideIcon } from 'lucide-react';
 import { HelpTrigger } from '@/components/ui/HelpTrigger';
 import { LiveStatus } from '@/components/ui/LiveStatus';
-import { Modal } from '@/components/ui/Modal';
 import { EmptyState } from '@/components/ui/EmptyState';
 import { cx } from '@/lib/format';
 import { plainError } from '@/lib/plainError';
 import { useAuth, useMe } from '@/store/auth';
 import { useUI } from '@/store/ui';
-import { STEP_NUMBER, STEP_TEXT_LIMITS, STEP_FUNCTIONS, type StepDto, type StepRequestParams, type StepRules, type StepState } from '@contracts';
-import { freezeStep, requestStepFunction, saveStepDraft, useEvolveStep, useEvolveSteps } from './api';
+import { STEP_FUNCTIONS, type StepDto, type StepPhase, type StepRequestParams, type StepRules2, type StepState } from '@contracts';
+import { closeStep, freezeStep, requestStepFunction, retryStepPhase, saveStepDraft, stopStepBuild, useEvolveStep, type useEvolveSteps } from './api';
 import { StepMarkdown } from './StepMarkdown';
-import { StepRulesCard, openFreeze } from './StepRules';
+import { StepRulesCard, FreezeModal, openFreeze } from './StepRules';
+import { StepForm, nextStepNumber } from './StepForm';
+import { StepPhasesCard, needsOwner } from './StepPhases';
 import { StepTimeline, FN_INFO } from './StepTimeline';
 import { StepGoliveCard } from './StepGolive';
 
@@ -48,7 +49,7 @@ function StateChip({ state }: { state: StepState }) {
 }
 
 /** The step list: number, title, state, the functions that have an event as six small dots. */
-function StepList({ steps, selected, onSelect, onNew }: { steps: StepDto[]; selected: number | null; onSelect: (n: number) => void; onNew: () => void }) {
+function StepList({ steps, selected, onSelect, onNew, owner }: { steps: StepDto[]; selected: number | null; onSelect: (n: number) => void; onNew: () => void; owner: boolean }) {
   const reduce = useReducedMotion();
   return (
     <section className="subpanel evo-card stp-card stp-list" aria-label="Steps" data-steps-list="">
@@ -64,6 +65,7 @@ function StepList({ steps, selected, onSelect, onNew }: { steps: StepDto[]; sele
                   <span className="stp-item-t">{s.title || 'Untitled'}</span>
                   <span className="stp-item-m">
                     <StateChip state={s.state} />
+                    {owner && needsOwner(s) && <span className="stp-attn-dot" title="Waits for you" data-step-attention=""><OctagonX size={11} aria-hidden /></span>}
                     {s.designState === 'pending-scrub' && <span className="dim stp-wait" title="The design waits for the scrub"><Hourglass size={11} aria-hidden /></span>}
                     <span className="stp-dots" aria-label={`Functions with an event: ${STEP_FUNCTIONS.filter((f) => s.events.some((e) => e.fn === f)).join(', ') || 'none'}`}>
                       {STEP_FUNCTIONS.map((f) => <i key={f} className={s.events.some((e) => e.fn === f) ? 'on' : undefined} style={{ ['--h' as string]: FN_INFO[f].hue }} />)}
@@ -76,46 +78,6 @@ function StepList({ steps, selected, onSelect, onNew }: { steps: StepDto[]; sele
         </ul>
       )}
     </section>
-  );
-}
-
-/** The draft form: new (a number to choose) or an edit of a draft. Saving stores the design as waiting for the scrub (S15-R3). */
-function DraftModal({ step, nextNumber, onClose, onSave }: { step: StepDto | null; nextNumber: number; onClose: () => void; onSave: (n: number, d: { title: string; goal: string; designMd: string }) => Promise<void> }) {
-  const [num, setNum] = useState(String(step?.number ?? nextNumber));
-  const [title, setTitle] = useState(step?.designMd == null && step ? '' : step?.title ?? '');
-  const [goal, setGoal] = useState(step?.goal ?? '');
-  const [md, setMd] = useState(step?.designMd ?? '');
-  const [busy, setBusy] = useState(false);
-  const [err, setErr] = useState<string | null>(null);
-  const n = Number(num);
-  const valid = Number.isInteger(n) && n >= STEP_NUMBER.min && n <= STEP_NUMBER.max && title.trim() !== '' && goal.trim() !== '' && md.trim() !== '';
-  const L = STEP_TEXT_LIMITS;
-  const go = async () => {
-    if (!valid || busy) return;
-    setBusy(true); setErr(null);
-    try { await onSave(n, { title: title.trim(), goal: goal.trim(), designMd: md }); onClose(); }
-    catch (e) { setErr(e instanceof Error ? e.message : String(e)); }
-    finally { setBusy(false); }
-  };
-  return (
-    <Modal title={step ? `Edit the draft of step ${step.number}` : 'New step draft'} icon={ScrollText} help="evolve.steps.design" size="lg" onClose={() => { if (!busy) onClose(); }}
-      sub="The design is scrubbed by the runner before others can read it; you see your own text meanwhile."
-      footer={<><button type="button" className="btn" disabled={busy} onClick={onClose}>Cancel</button>
-        <button type="button" className="btn primary" disabled={!valid || busy} onClick={() => { void go(); }} data-draft-save="">{busy ? <Loader2 size={14} className="spin" aria-hidden /> : <Save size={14} aria-hidden />}Save draft</button></>}>
-      <div className="col" style={{ gap: 10 }}>
-        <div className="row" style={{ gap: 10, alignItems: 'end' }}>
-          <label className="stp-fld" style={{ width: 90 }}><span className="evo-limit-l">Number</span>
-            <input className="input" type="number" min={STEP_NUMBER.min} max={STEP_NUMBER.max} value={num} disabled={!!step || busy} onChange={(e) => setNum(e.target.value)} data-draft-number="" /></label>
-          <label className="stp-fld" style={{ flex: 1 }}><span className="evo-limit-l">Title</span>
-            <input className="input" value={title} maxLength={L.title} disabled={busy} onChange={(e) => setTitle(e.target.value)} data-autofocus="" data-draft-title="" /></label>
-        </div>
-        <label className="stp-fld"><span className="evo-limit-l">Goal</span>
-          <textarea className="input" rows={2} value={goal} maxLength={L.goal} disabled={busy} onChange={(e) => setGoal(e.target.value)} data-draft-goal="" /></label>
-        <label className="stp-fld"><span className="evo-limit-l">Design (markdown)</span>
-          <textarea className="input stp-json" rows={12} value={md} maxLength={L.designMd} spellCheck={false} disabled={busy} onChange={(e) => setMd(e.target.value)} data-draft-design="" /></label>
-        {err && <div className="oa-banner" role="alert" data-draft-error=""><ShieldAlert size={15} aria-hidden /><span>{err}</span></div>}
-      </div>
-    </Modal>
   );
 }
 
@@ -138,17 +100,17 @@ function DesignCard({ step, canEdit, onEdit }: { step: StepDto; canEdit: boolean
 }
 
 /** The Steps tab body. */
-export function StepsPanel() {
+export function StepsPanel({ list }: { list: ReturnType<typeof useEvolveSteps> }) {
   const reduce = useReducedMotion();
   const toast = useUI((s) => s.toast);
   const owner = useIsOwner();
-  const list = useEvolveSteps();
   const [picked, setPicked] = useState<number | null>(null);
   const [editing, setEditing] = useState<'new' | 'edit' | null>(null);
+  const [freezing, setFreezing] = useState(false);
   const steps = list.data ?? [];
   const selected = picked != null && steps.some((s) => s.number === picked) ? picked : steps[0]?.number ?? null;
   const fromList = steps.find((s) => s.number === selected) ?? null;
-  const open = fromList != null && (fromList.requests.some((r) => r.state === 'pending' || r.state === 'claimed'));
+  const open = fromList != null && (fromList.requests.some((r) => r.state === 'pending' || r.state === 'claimed') || fromList.waitingOn === 'runner' || (fromList.phases ?? []).some((p) => p.state === 'running'));
   const detail = useEvolveStep(selected, open);
   const step = detail.data && detail.data.number === selected ? detail.data : fromList;
   // keep the list as fresh as the detail (its dots and chips)
@@ -156,22 +118,29 @@ export function StepsPanel() {
   useEffect(() => { if (detail.data) applyToList(detail.data); }, [detail.data, applyToList]);
 
   const took = (s: StepDto) => { list.apply(s); detail.apply(s); };
-  const onFreeze = async (rules: StepRules) => {
+  const act = async (run: () => Promise<StepDto>, done: { title: string; body: string }) => {
+    try { took(await run()); }
+    catch (e) { list.refresh(); throw new Error(plainError(e)); } // the step may have moved on: read the list again, and show the server's fixed text
+    toast({ tone: 'success', ...done });
+  };
+  const onFreeze = async () => {
     if (!step) return;
-    try { took(await freezeStep(step.number, rules)); }
-    catch (e) { throw new Error(plainError(e)); }
-    toast({ tone: 'success', title: 'Freeze requested', body: 'The runner records it within a minute.' });
+    await act(() => freezeStep(step.number), { title: 'Freeze requested', body: 'The runner records it within a minute.' });
   };
   const onRun = async (p: Exclude<StepRequestParams, { fn: 'F1' }>) => {
     if (!step) return;
-    try { took(await requestStepFunction(step.number, p)); }
-    catch (e) { throw new Error(plainError(e)); }
-    toast({ tone: 'success', title: `${p.fn} requested`, body: 'The runner serves it in an idle tick.' });
+    await act(() => requestStepFunction(step.number, p), { title: `${p.fn} requested`, body: 'The runner serves it in an idle tick.' });
   };
-  const onSave = async (n: number, d: { title: string; goal: string; designMd: string }) => {
+  const onSave = async (n: number, d: { title: string; goal: string; designMd: string; rules: StepRules2 }) => {
     try { const s = await saveStepDraft(n, d); took(s); setPicked(n); }
     catch (e) { throw new Error(plainError(e)); }
     toast({ tone: 'success', title: 'Draft saved', body: 'The design waits for the scrub.' });
+  };
+  const actions = {
+    freeze: () => setFreezing(true),
+    retry: async (phase: StepPhase) => { if (step) await act(() => retryStepPhase(step.number, phase), { title: 'Retry requested', body: 'The runner files the next attempt in its next tick.' }); },
+    stop: async () => { if (step) await act(() => stopStepBuild(step.number), { title: 'Stop requested', body: 'The build ends in a moment.' }); },
+    close: async (outcome: 'closed' | 'abandoned') => { if (step) await act(() => closeStep(step.number, outcome), outcome === 'closed' ? { title: 'Step closed', body: 'It accepts no more requests.' } : { title: 'Step abandoned', body: 'It accepts no more requests.' }); },
   };
 
   if (list.forbidden) {
@@ -186,14 +155,14 @@ export function StepsPanel() {
       )
       : <LiveStatus className="dim" data-steps-loading="">Loading…</LiveStatus>;
   }
-  const nextNumber = Math.min(STEP_NUMBER.max, (steps[0]?.number ?? 0) + 1);
+  const nextNumber = nextStepNumber(steps);
   const pendingFreeze = step ? openFreeze(step) : null;
   const hidden = step?.designState === 'pending-scrub' && step.designMd == null;
   return (
     <div className="stp-root" data-steps-ready="" data-journey="steps-ready">
       {list.error && <LiveStatus kind="error" className="dim stp-err" data-steps-refresh-error="">Could not refresh: {list.error} <button type="button" className="btn sm ghost" onClick={list.refresh}><RefreshCw size={12} aria-hidden /><span>Retry</span></button></LiveStatus>}
       <div className="stp-grid">
-        <StepList steps={steps} selected={selected} onSelect={setPicked} onNew={() => setEditing('new')} />
+        <StepList steps={steps} selected={selected} onSelect={setPicked} onNew={() => setEditing('new')} owner={owner} />
         {step ? (
           <>
             <motion.header className="stp-head" key={step.number} initial={reduce ? false : { opacity: 0, y: -4 }} animate={{ opacity: 1, y: 0 }} data-step-head={step.number}>
@@ -206,7 +175,8 @@ export function StepsPanel() {
               <span className="stp-head-g dim" title={step.goal}>{hidden ? '' : step.goal}{step.rules ? ` · frozen ${dayOf(step.rules.frozenAt)}` : ''}</span>
             </motion.header>
             <DesignCard step={step} canEdit={step.state === 'draft'} onEdit={() => setEditing('edit')} />
-            <StepRulesCard step={step} owner={owner} onFreeze={onFreeze} />
+            <StepPhasesCard step={step} owner={owner} actions={actions} />
+            <StepRulesCard step={step} />
             <StepTimeline key={step.number} step={step} onRun={onRun} />
             <StepGoliveCard golive={step.golive} stepNumber={step.number} />
           </>
@@ -214,7 +184,8 @@ export function StepsPanel() {
           <div className="stp-empty"><EmptyState icon={Footprints} title="No step yet" body="Start a draft with New, or wait for the controller to create the step records." /></div>
         )}
       </div>
-      {editing && <DraftModal key={editing} step={editing === 'edit' ? step : null} nextNumber={nextNumber} onClose={() => setEditing(null)} onSave={onSave} />}
+      {editing && <StepForm key={editing} step={editing === 'edit' ? step : null} nextNumber={nextNumber} onClose={() => setEditing(null)} onSave={onSave} />}
+      {freezing && step && <FreezeModal step={step} owner={owner} onClose={() => setFreezing(false)} onFreeze={onFreeze} />}
     </div>
   );
 }

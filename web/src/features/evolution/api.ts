@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from 'react';
-import type { BenchRunDto, EvolveChangeDto, EvolveScorecardDto, EvolveSettingsDto, EvolveSettingsPatch, EvolveVote, PopulationDto, StepDto, StepRequestParams, StepRules, StrategyActivateDto, StrategyDto } from '@contracts';
+import type { BenchRunDto, EvolveChangeDto, EvolveScorecardDto, EvolveSettingsDto, EvolveSettingsPatch, EvolveVote, PopulationDto, StepDto, StepPhase, StepRequestParams, StepRules2, StrategyActivateDto, StrategyDto } from '@contracts';
 import { api, ApiFailure } from '@/api/client';
 import { plainError } from '@/lib/plainError';
 import { mergeVote } from './Scorecard';
@@ -97,13 +97,22 @@ export function useEvolvePopulation() {
 
 /* Evolution step 15 (Task 11): the steps of the evolution process (/evolve/steps, administrators only; the shapes are the contract's). */
 
-/** PUT /evolve/steps/:n: creates or edits a draft (the design waits for the scrub; 409 once the step is past draft). */
-export const saveStepDraft = (n: number, d: { title: string; goal: string; designMd: string }) => api<StepDto>('PUT', `/evolve/steps/${encodeURIComponent(String(n))}`, d);
 /**
- * POST /evolve/steps/:n/freeze: files the owner's F1 request (ruling R6); the runner records the rules and the code pins within a tick.
- * 403 for anyone but the first administrator, 409 while the design waits for the scrub or the rules are final, 400 invalid rules.
+ * PUT /evolve/steps/:n: creates or edits a draft (the design waits for the scrub; 409 once the step is past draft). Step 16 (S16-R2): `rules` is the draft's
+ * rules (schema 2, no pin field); the server checks them again with the contract.
  */
-export const freezeStep = (n: number, rules: StepRules) => api<StepDto>('POST', `/evolve/steps/${encodeURIComponent(String(n))}/freeze`, { rules });
+export const saveStepDraft = (n: number, d: { title: string; goal: string; designMd: string; rules?: StepRules2 }) => api<StepDto>('PUT', `/evolve/steps/${encodeURIComponent(String(n))}`, d);
+/**
+ * POST /evolve/steps/:n/freeze (body {}): the owner's freeze of the draft's stored rules; files the F1 request, and the runner records the rules and
+ * the code pins within a tick. 403 for anyone but the first administrator, 409 in any other state (a fixed text), 400 invalid rules.
+ */
+export const freezeStep = (n: number) => api<StepDto>('POST', `/evolve/steps/${encodeURIComponent(String(n))}/freeze`, {});
+/** POST /evolve/steps/:n/retry: the owner's retry of a failed phase (attempt below 3); the runner files the next attempt. 409 in any other state. */
+export const retryStepPhase = (n: number, phase: StepPhase) => api<StepDto>('POST', `/evolve/steps/${encodeURIComponent(String(n))}/retry`, { phase });
+/** POST /evolve/steps/:n/stop: the owner's stop of a running build (409 when `build` is not running). */
+export const stopStepBuild = (n: number) => api<StepDto>('POST', `/evolve/steps/${encodeURIComponent(String(n))}/stop`, {});
+/** POST /evolve/steps/:n/close: the owner's close (the step is ready) or abandon (a draft or a frozen step; 409 while a build runs). */
+export const closeStep = (n: number, outcome: 'closed' | 'abandoned') => api<StepDto>('POST', `/evolve/steps/${encodeURIComponent(String(n))}/close`, { outcome });
 /** POST /evolve/steps/:n/requests: a function request for the runner (F3..F6 only; F1 goes through freezeStep). Answers the step. */
 export const requestStepFunction = (n: number, p: Exclude<StepRequestParams, { fn: 'F1' }>) => api<StepDto>('POST', `/evolve/steps/${encodeURIComponent(String(n))}/requests`, p);
 
