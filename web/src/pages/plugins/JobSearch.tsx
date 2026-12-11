@@ -280,7 +280,7 @@ export function Preview({ site, onViewJobs }: { site: JobSite; onViewJobs?: (sit
 }
 
 /** The agents mobilized for this site, and a chat to instruct, teach and control them. */
-function AgentsPane({ site }: { site: JobSite }) {
+export function AgentsPane({ site }: { site: JobSite }) {
   const me = useMe();
   const team = [
     { id: site.agentId, task: site.agentId === 'homepage-01' ? `Investigates ${site.domain} (a site agent will be derived)` : `Investigates ${site.domain}` },
@@ -289,8 +289,13 @@ function AgentsPane({ site }: { site: JobSite }) {
     { id: 'researcher-01', task: 'Checks clients and job details' },
   ].filter((x, i, arr) => arr.findIndex((y) => y.id === x.id) === i);
   const [pick, setPick] = useState(team[0].id);
-  const cur = team.some((t) => t.id === pick) ? pick : team[0].id;
-  useEffect(() => { setPick(team[0].id); }, [site.id]); // eslint-disable-line react-hooks/exhaustive-deps
+  // another site is shown (the component is not recreated): go back to its site agent in this same render, so the old pick
+  // (Writer-01, Researcher-01 and Homepage-01 are on every team) is never drawn and its chat never opens for the new site
+  const [pickSite, setPickSite] = useState(site.id);
+  const siteChanged = pickSite !== site.id;
+  if (siteChanged) { setPickSite(site.id); setPick(team[0].id); }
+  const want = siteChanged ? team[0].id : pick;
+  const cur = team.some((t) => t.id === want) ? want : team[0].id;
   return (
     <div className="js-agents-in">
       <div className="js-pane-h"><UserRound size={15} className="info" /><b>Mobilized agents</b><HelpTrigger k="jobs.agents" /></div>
