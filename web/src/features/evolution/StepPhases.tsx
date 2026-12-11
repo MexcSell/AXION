@@ -20,8 +20,24 @@ import { ago, summaryItems } from './StepTimeline';
 export const WAITING_TEXT: Record<StepWaitingOn, string> = {
   runner: 'runner', 'owner-freeze': 'owner (freeze)', 'owner-retry': 'owner (retry or abandon)', 'owner-close': 'owner (close)', controller: 'controller (code go-live)',
 };
-/** Whether a step waits on the owner (a draft to freeze, a failed phase, ready to close): the attention badge's rule (S16-R8). */
-export const needsOwner = (s: StepDto): boolean => s.attention || s.waitingOn === 'owner-freeze' || s.waitingOn === 'owner-retry' || s.waitingOn === 'owner-close';
+/** What the page says while a filed Retry waits for the runner (final review M6): a fixed text. */
+export const RETRY_WAITING_TEXT = 'Retry filed. It waits for the runner (a build: the next UTC day or a free build unit).';
+/**
+ * The failed phase whose next attempt is already filed (a Retry, or the plan's request, pending or claimed): the owner has nothing to do for it until the
+ * runner moves it. null when no phase has failed or nothing is filed for it.
+ */
+export function retryWaiting(s: StepDto): StepPhaseDto | null {
+  const failed = phasesOf(s).find((p) => p.state === 'failed');
+  if (!failed) return null;
+  const filed = s.requests.some((r) => r.phase === failed.phase && typeof r.attempt === 'number' && r.attempt > failed.attempt && (r.state === 'pending' || r.state === 'claimed'));
+  return filed ? failed : null;
+}
+/**
+ * Whether a step waits on the owner (a draft to freeze, a failed phase, ready to close): the attention badge's rule (S16-R8). A failed phase whose Retry is
+ * filed waits on the runner, not on the owner (final review M6), so the list dot, the toolbar count and the plan card's chip agree.
+ */
+export const needsOwner = (s: StepDto): boolean =>
+  !(s.waitingOn === 'owner-retry' && retryWaiting(s) !== null) && (s.attention || s.waitingOn === 'owner-freeze' || s.waitingOn === 'owner-retry' || s.waitingOn === 'owner-close');
 
 const STATE_ICON: Record<StepPhaseDto['state'], LucideIcon> = { todo: Circle, running: Loader2, done: CircleCheck, failed: CircleX };
 const STATE_WORD: Record<StepPhaseDto['state'], string> = { todo: 'to do', running: 'running', done: 'done', failed: 'failed' };
@@ -65,6 +81,7 @@ export function ownerButtons(step: StepDto, owner: boolean, stopping: boolean): 
   const phases = phasesOf(step);
   const closed = step.state === 'closed' || step.state === 'abandoned';
   const failed = phases.find((p) => p.state === 'failed');
+  const filed = retryWaiting(step) !== null;
   const build = phases.find((p) => p.phase === 'build');
   const buildRuns = build?.state === 'running';
   const ready = step.waitingOn === 'owner-close' || step.waitingOn === 'controller';
@@ -72,7 +89,7 @@ export function ownerButtons(step: StepDto, owner: boolean, stopping: boolean): 
   return [
     { act: 'freeze', label: 'Freeze', icon: Snowflake, tone: 'primary', reason: freezeBlocked(step, owner), what: FREEZE_HELP },
     { act: 'retry', label: failed ? `Retry ${PHASE_LABEL[failed.phase]}` : 'Retry phase', icon: RotateCcw,
-      reason: done ?? (!failed ? 'No phase has failed.' : failed.attempt >= STEP_ATTEMPTS.max ? `${PHASE_LABEL[failed.phase]} has failed ${STEP_ATTEMPTS.max} times. Only Close or Abandon remain.` : null),
+      reason: done ?? (!failed ? 'No phase has failed.' : filed ? RETRY_WAITING_TEXT : failed.attempt >= STEP_ATTEMPTS.max ? `${PHASE_LABEL[failed.phase]} has failed ${STEP_ATTEMPTS.max} times. Only Close or Abandon remain.` : null),
       what: 'Files the next attempt of the phase that failed. It runs again with the frozen rules and nothing else; at most 3 attempts a phase.' },
     { act: 'stop', label: 'Stop build', icon: OctagonX, reason: done ?? (!buildRuns ? 'The build is not running.' : stopping ? 'The stop is filed. The build ends in a moment.' : null),
       what: 'Asks the runner to end the build that is running. The phase then shows failed (stopped); Retry runs it again.' },
@@ -112,7 +129,8 @@ export function StepPhasesCard({ step, owner, actions }: { step: StepDto; owner:
   const stopping = buildRuns && (stopped || stopOpen);
   useEffect(() => { if (!buildRuns) setStopped(false); }, [buildRuns]);
   const { now, next } = standing(step, phases);
-  const waiting = step.waitingOn ? WAITING_TEXT[step.waitingOn] : step.state === 'closed' || step.state === 'abandoned' ? 'nobody' : '—';
+  const filedRetry = retryWaiting(step);
+  const waiting = filedRetry && step.waitingOn === 'owner-retry' ? WAITING_TEXT.runner : step.waitingOn ? WAITING_TEXT[step.waitingOn] : step.state === 'closed' || step.state === 'abandoned' ? 'nobody' : '—';
   const attention = needsOwner(step);
   const btns = owner ? ownerButtons(step, owner, stopping) : [];
   const failed = phases.find((p) => p.state === 'failed');
@@ -143,7 +161,7 @@ export function StepPhasesCard({ step, owner, actions }: { step: StepDto; owner:
           <span className="stp-strip-i" data-strip-now=""><Radio size={12} aria-hidden /><em>Now</em><AnimatePresence mode="wait" initial={false}><motion.b key={now} initial={reduce ? false : { opacity: 0, y: 3 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0 }} transition={{ duration: .15 }}>{now}</motion.b></AnimatePresence></span>
           <ArrowRight size={12} className="dim" aria-hidden />
           <span className="stp-strip-i" data-strip-next=""><em>Next</em><b>{next}</b></span>
-          <span className={cx('stp-strip-i wait', attention && 'attn')} data-strip-waiting={step.waitingOn ?? ''}>{step.waitingOn?.startsWith('owner') ? <UserRound size={12} aria-hidden /> : <Hourglass size={12} aria-hidden />}<em>Waiting on</em><b>{waiting}</b></span>
+          <span className={cx('stp-strip-i wait', attention && 'attn')} data-strip-waiting={step.waitingOn ?? ''}>{attention ? <UserRound size={12} aria-hidden /> : <Hourglass size={12} aria-hidden />}<em>Waiting on</em><b>{waiting}</b></span>
         </div>
         <span className="spacer" />
         {attention && <motion.span className="chip sm stp-attn" style={{ ['--h' as string]: 38 }} initial={reduce ? false : { scale: .8, opacity: 0 }} animate={{ scale: 1, opacity: 1 }} data-attention-chip=""><OctagonX size={11} aria-hidden />Needs you</motion.span>}
@@ -173,6 +191,9 @@ export function StepPhasesCard({ step, owner, actions }: { step: StepDto; owner:
             );
           })}
         </ol>
+      )}
+      {filedRetry && (
+        <div className="stp-none dim" role="status" data-retry-waiting={filedRetry.phase}><Hourglass size={14} aria-hidden /><span>{RETRY_WAITING_TEXT}</span></div>
       )}
       {btns.length > 0 && (
         <div className="stp-actions" role="group" aria-label="Owner actions" data-owner-actions="">
