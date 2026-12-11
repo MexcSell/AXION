@@ -98,6 +98,11 @@ const ctx = await b.newContext({ viewport: { width: 1440, height: 900 }, permiss
 await ctx.addInitScript(() => { try { localStorage.setItem('axion.data-mode', 'api'); localStorage.setItem('axion.settings.v1', JSON.stringify({ state: { themeMode: 'dark', motion: 'reduced' }, version: 0 })); } catch { /* ignore */ } });
 await signIn(ctx, 'Luca');
 const p = await ctx.newPage();
+// the boot's /me and Steps list answers (status, or `failed`) of the owner's page, for a failure line: a page that never shows the Steps list after a navigation
+const meLog = [];
+const bootUrl = (u) => (/\/api\/v1\/me(\?|$)/.test(u) ? 'me' : /\/api\/v1\/evolve\/steps(\?|$)/.test(u) ? 'steps' : null);
+p.on('response', (r) => { const k = bootUrl(r.url()); if (k) meLog.push(`${k} ${r.status()}`); });
+p.on('requestfailed', (r) => { const k = bootUrl(r.url()); if (k) meLog.push(`${k} failed`); });
 p.on('pageerror', (e) => errors.push(e.message));
 const goto = async (path) => { await p.goto(base + path, { waitUntil: 'domcontentloaded' }); await settle(p); };
 const fits = () => p.evaluate(() => { const m = document.querySelector('main'); return m ? m.scrollHeight - m.clientHeight : 999; });
@@ -212,7 +217,20 @@ try {
   await grabText();
 
   // 6b. step 16: the plan of a draft, the owner's buttons in their valid states, the attention badge
-  const pickStep = async (n) => { await goto('/evolve?tab=steps'); await p.waitForSelector(`[data-step="${n}"]`, { timeout: 15000 }); await p.locator(`[data-step="${n}"]`).click(); await p.waitForSelector(`[data-step-head="${n}"]`, { timeout: 5000 }); };
+  const pickStep = async (n) => {
+    const from = meLog.length;
+    await goto('/evolve?tab=steps');
+    try { await p.waitForSelector(`[data-step="${n}"]`, { timeout: 15000 }); } catch (e) {
+      // no retry (it would hide an app fault): the failure says what the page showed and what /me answered, then the script stops as before
+      const shot = joinPath(process.env.OUT || tmpdir(), `evolve-steps-pick-${n}-failure.png`);
+      await p.screenshot({ path: shot }).catch(() => {});
+      const main = (await p.locator('main').innerText().catch(() => '(no main)')).replace(/\s+/g, ' ').slice(0, 300);
+      const me = await p.request.get(base + '/api/v1/me').then((r) => r.status(), () => 'failed');
+      console.log(`DIAG the Steps list did not show step ${n}: main: ${main} | /me and the list during the navigation: ${JSON.stringify(meLog.slice(from))} | /me now: ${me} | screenshot: ${shot}`);
+      throw e;
+    }
+    await p.locator(`[data-step="${n}"]`).click(); await p.waitForSelector(`[data-step-head="${n}"]`, { timeout: 5000 });
+  };
   const act = (a) => p.locator(`[data-act="${a}"]`);
   const states = async () => Object.fromEntries(await Promise.all(['freeze', 'retry', 'stop', 'close', 'abandon'].map(async (a) => [a, (await act(a).count()) === 1 && !(await act(a).isDisabled())])));
   // 6a2. a published draft without rules: no phase map; the strip says Now Draft, Next Freeze, Waiting on owner (freeze)
