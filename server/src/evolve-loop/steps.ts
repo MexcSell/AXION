@@ -208,7 +208,7 @@ export type FreezeResult =
   | { kind: 'unknown' | 'closed' | 'pending' | 'unchanged' };
 
 /**
- * Freezes the step's rules (the mission CLI's path, ruling R6): the next rules version (immutable), its F1 event, and a draft becomes frozen.
+ * Freezes the step's rules (the mission CLI's path, ruling R6 of S15): the next rules version (immutable), its F1 event, and a draft becomes frozen.
  * `rules` must come from parseStepRules; `by` is the user id of who froze them (for a site request, the requesting owner); `codePins` maps each
  * pinned path to its git blob sha (S15-R2). Empty or malformed pins throw a StepInputError (STEP_PINS_INVALID): a version is immutable, so it
  * could never get pins later. Refused (a result): an unknown step, a closed or abandoned one, a design that waits for the scrub (S15-R3), rules

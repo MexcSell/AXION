@@ -66,6 +66,8 @@ if [ "$cur" = "$SHA" ]; then done_ "guard at $SHA"
 else
   tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
   git --git-dir="$GIT_SRC" archive "$SHA" evolve .dockerignore | tar -x -C "$tmp"
+  # step 16 (S16-R9): the test-stack rehearsal driver and its test are never installed (they drive a fake host against an e2e database only)
+  rm -f "$tmp/evolve/runner/steps/rehearse.ts" "$tmp/evolve/runner/steps/rehearse.test.ts"
   install -d -m 755 "$tmp/tools"
   git --git-dir="$GIT_SRC" show "$SHA:server/scripts/db-backup.mjs" > "$tmp/tools/db-backup.mjs"
   pgv=$(git --git-dir="$GIT_SRC" show "$SHA:server/package-lock.json" | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{const l=JSON.parse(s);process.stdout.write(l.packages["node_modules/pg"].version)})')

@@ -58,7 +58,8 @@ const step15 = (over = {}) => ({
   draftRules: null, phases: [], waitingOn: null, attention: false,
   ...over,
 });
-const step14 = () => ({ number: 14, title: 'Waiting for the scrub', goal: '', state: 'draft', designMd: null, designState: 'pending-scrub', rules: null, events: [], requests: [], golive: null, draftRules: null, phases: [], waitingOn: null, attention: false });
+// a draft waits for the runner while its design waits for the scrub, then for the owner's freeze (the server's waitingOn of a draft, S16-R8)
+const step14 = () => ({ number: 14, title: 'Waiting for the scrub', goal: '', state: 'draft', designMd: null, designState: 'pending-scrub', rules: null, events: [], requests: [], golive: null, draftRules: null, phases: [], waitingOn: 'runner', attention: false });
 // step 16 fixtures (synthetic: no task, no id, no per-task number)
 const rules2 = (over = {}) => ({
   schema: 2, plan: { kind: 'measure', phases: ['build', 'batchA', 'batchB', 'select', 'report'] },
@@ -68,13 +69,17 @@ const rules2 = (over = {}) => ({
   calibration: { trainRuns: 16 }, reviews: { perDay: 3 }, ...over,
 });
 const PHASES = ['build', 'batchA', 'batchB', 'select', 'report'];
-const phaseList = (states) => PHASES.map((phase, i) => ({ phase, state: states[i] ?? 'todo', attempt: 1, at: states[i] && states[i] !== 'todo' ? new Date(Date.now() - 600_000).toISOString() : null, reason: null }));
+// as the server answers them: a phase without a mark is todo at attempt 0 with no `at`; `at` and `reason` are absent (not null) when there is none
+const phaseList = (states) => PHASES.map((phase, i) => (states[i] && states[i] !== 'todo' ? { phase, state: states[i], attempt: 1, at: new Date(Date.now() - 600_000).toISOString() } : { phase, state: 'todo', attempt: 0 }));
+const todoOf = (r) => r.plan.phases.map((phase) => ({ phase, state: 'todo', attempt: 0 }));
 const planEv = (phase, summary) => ({ at: now, fn: 'plan', actor: 'runner', summary: { phase, attempt: 1, mark: 'done', ...summary }, textMd: null });
 const mkStep = (number, over = {}) => ({
   number, title: `Measure ${number}`, goal: 'Measure a candidate against the rules.', state: 'frozen', designState: 'published', designMd: '# Design\n\nA plan of phases.', rules: null,
   events: [], requests: [], golive: null, draftRules: null, phases: [], waitingOn: null, attention: false, ...over,
 });
-const step16draft = () => mkStep(16, { state: 'draft', draftRules: rules2(), waitingOn: 'owner-freeze', attention: true });
+const step16draft = () => mkStep(16, { state: 'draft', draftRules: rules2(), phases: todoOf(rules2()), waitingOn: 'owner-freeze', attention: true });
+// a published draft without rules: no plan to draw, and it waits for the owner's freeze (StepPhases `standing` without phases: Next is Freeze)
+const step13plain = () => mkStep(13, { title: 'A draft without rules', state: 'draft', waitingOn: 'owner-freeze', attention: true });
 const step17failed = () => mkStep(17, { phases: phaseList(['done', 'failed']).map((x) => (x.phase === 'batchA' ? { ...x, reason: 'The screening phase did not finish.' } : x)), waitingOn: 'owner-retry', attention: true, events: [planEv('build', { built: 118, left: 2 })], rules: { version: 1, rules: rules2(), sha256: sha(rules2()), frozenAt: now, frozenBy: 'Luca' } });
 const step18building = () => mkStep(18, { phases: phaseList(['running']), waitingOn: 'runner', rules: { version: 1, rules: rules2(), sha256: sha(rules2()), frozenAt: now, frozenBy: 'Luca' } });
 const step19ready = () => mkStep(19, { phases: phaseList(['done', 'done', 'done', 'done', 'done']), waitingOn: 'owner-close', attention: true,
@@ -108,7 +113,8 @@ const stub = async (route) => {
   if (state.conflict) return json(409, { code: 'CONFLICT', message: state.conflict });
   if (req.method() === 'PUT') {
     const old = state.steps.find((s) => s.number === n);
-    const next = mkStep(n, { ...(old ?? {}), title: body.title, goal: body.goal, designMd: body.designMd, state: 'draft', draftRules: body.rules ?? null, waitingOn: body.rules ? 'owner-freeze' : null, attention: !!body.rules, rules: null, phases: [] });
+    // a saved draft's design waits for the scrub again (the server stores it pending-scrub): it waits for the runner, and its plan is the draft rules' todo nodes
+    const next = mkStep(n, { ...(old ?? {}), title: body.title, goal: body.goal, designMd: body.designMd, designState: 'pending-scrub', state: 'draft', draftRules: body.rules ?? null, waitingOn: 'runner', attention: false, rules: null, phases: body.rules ? todoOf(body.rules) : [] });
     state.steps = [next, ...state.steps.filter((s) => s.number !== n)].sort((a, b) => b.number - a.number);
     return json(200, next);
   }
@@ -116,7 +122,7 @@ const stub = async (route) => {
   const rq = (fn) => ({ id: 'r' + posted.length, fn, state: 'pending', reason: null, at: new Date().toISOString() });
   if (m?.[4] === 'freeze') cur.requests = [{ id: 'r1', fn: 'F1', state: 'pending', reason: null, at: new Date().toISOString() }, ...cur.requests];
   if (m?.[4] === 'requests') cur.requests = [rq(body.fn), ...cur.requests];
-  if (m?.[4] === 'retry') { cur.phases = cur.phases.map((x) => (x.phase === body.phase ? { ...x, state: 'running', attempt: x.attempt + 1, reason: null } : x)); cur.waitingOn = 'runner'; cur.attention = false; }
+  if (m?.[4] === 'retry') { cur.phases = cur.phases.map((x) => { if (x.phase !== body.phase) return x; const { reason: _r, ...rest } = x; return { ...rest, state: 'running', attempt: x.attempt + 1, at: new Date().toISOString() }; }); cur.waitingOn = 'runner'; cur.attention = false; }
   if (m?.[4] === 'stop') cur.requests = [rq('stop'), ...cur.requests];
   if (m?.[4] === 'close') { cur.state = body.outcome; cur.waitingOn = null; cur.attention = false; }
   return json(200, cur);
@@ -207,6 +213,18 @@ try {
   const pickStep = async (n) => { await goto('/evolve?tab=steps'); await p.waitForSelector(`[data-step="${n}"]`, { timeout: 15000 }); await p.locator(`[data-step="${n}"]`).click(); await p.waitForSelector(`[data-step-head="${n}"]`, { timeout: 5000 }); };
   const act = (a) => p.locator(`[data-act="${a}"]`);
   const states = async () => Object.fromEntries(await Promise.all(['freeze', 'retry', 'stop', 'close', 'abandon'].map(async (a) => [a, (await act(a).count()) === 1 && !(await act(a).isDisabled())])));
+  // 6a2. a published draft without rules: no phase map; the strip says Now Draft, Next Freeze, Waiting on owner (freeze)
+  state.steps = [step15(), step14(), step13plain()];
+  await pickStep(13);
+  check('Draft 13 (no rules): no phase map, and the strip says Now Draft, Next Freeze, Waiting on owner (freeze)', await until(async () => {
+    const t = await p.locator('[data-strip]').innerText();
+    return (await p.locator('[data-phases-none]').count()) === 1 && (await p.locator('[data-strip-next]').innerText()).includes('Freeze') && /Draft/.test(t) && /owner \(freeze\)/.test(t)
+      && (await p.locator('[data-strip-waiting]').getAttribute('data-strip-waiting')) === 'owner-freeze';
+  }), (await p.locator('[data-strip]').innerText().catch(() => '')).replace(/\s+/g, ' '));
+  await grabText();
+  state.steps = [step15(), step14()];
+  await pickStep(14);
+  check('Draft 14 (waiting for the scrub): the strip waits on the runner', await until(async () => (await p.locator('[data-strip-waiting]').getAttribute('data-strip-waiting')) === 'runner'));
   state.steps = [step16draft(), step15(), step14()];
   await pickStep(16);
   check('Draft 16: the phase map shows the plan of the draft rules as five nodes to do', await until(async () => (await p.locator('[data-phase-map] [data-phase]').count()) === 5 && (await p.locator('[data-phase-state="todo"]').count()) === 5));
@@ -374,7 +392,9 @@ try {
   await mp.goto(base + '/evolve?tab=steps', { waitUntil: 'domcontentloaded' }); await settle(mp);
   check('Admin (not the owner): the Steps tab shows the list and the plan card', await until(async () => (await mp.locator('[data-steps-list]').count()) === 1 && (await mp.locator('[data-phases-card]').count()) === 1, 15000));
   check('Admin (not the owner): no owner button, no attention badge, New is available', (await mp.locator('[data-owner-actions]').count()) === 0 && (await mp.locator('[data-freeze]').count()) === 0 && (await mp.locator('[data-evolve-attention]').count()) === 0 && (await mp.locator('[data-step-attention]').count()) === 0 && (await mp.locator('[data-new-step]').count()) === 1);
-  check('Admin (not the owner): the strip still says who the step waits for', /owner \(freeze\)/.test(await mp.locator('[data-strip]').innerText()));
+  // the list is newest first, so the failed step 17 is selected: its strip names the owner's retry; the draft 16 names the owner's freeze
+  await mp.locator('[data-step="16"]').click();
+  check('Admin (not the owner): the strip still says who the step waits for', await until(async () => /owner \(freeze\)/.test(await mp.locator('[data-strip]').innerText())), (await mp.locator('[data-strip]').innerText().catch(() => '')).replace(/\s+/g, ' '));
   seenText.push(await mp.evaluate(() => document.body.innerText).catch(() => ''));
   const demo = mira ? await p.request.patch(base + `/api/v1/users/${mira.id}`, { headers: { 'x-csrf': csrf }, data: { role: 'member' } }) : null;
   check('Admin: Mira is a member again (the database stays as found)', (demo?.status() ?? 0) === 200, String(demo?.status()));

@@ -719,7 +719,7 @@ describe('API coverage run', () => {
       await call(admin, 'POST', '/evolve/pause', '/evolve/pause', { body: { paused: false } });
       await call(admin, 'GET', '/evolve/settings', '/evolve/settings');
       // step 15: a step (draft, a request refused by the runner, an F5 and a note event, the published design, the runner's freeze with pins,
-      // the owner's amendment request through the freeze route (ruling R6), a second request)
+      // the owner's amendment request through the freeze route (ruling R6 of S15), a second request)
       const stepRules = { schema: 1, pool: { reserveFile: 'reserve.json', reserveVersion: 4, benchBase: 'd'.repeat(40), excludeSet: { file: 'tasks.json', version: 5, splits: ['train', 'holdout'] },
         poolSha256: 'e'.repeat(64), poolCount: 26 }, screening: { maxResults: 9, earlyStopSame: 6, countEarlierScreen: true, batchBResults: 6, capMin: 600, dailyCapMin: 240 },
         select: { pickLow: 0.2, pickHigh: 0.85, trainSize: 16, powerBound: 0.5 }, calibration: { trainRuns: 16 }, reviews: { perDay: 3 } };
