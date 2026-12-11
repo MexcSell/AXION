@@ -293,7 +293,7 @@ function retryParams(phase: StepPhase, attempt: number): StepRequestParams {
   }
 }
 
-export type RetryResult = { kind: 'ok'; id: string; attempt: number } | { kind: 'unknown' | 'closed' | 'not-frozen' | 'not-in-plan' | 'not-failed' | 'cap' | 'filed' | 'busy' };
+export type RetryResult = { kind: 'ok'; id: string; attempt: number } | { kind: 'unknown' | 'closed' | 'not-frozen' | 'not-in-plan' | 'not-failed' | 'cap' | 'filed' | 'pinned' | 'busy' };
 /**
  * The owner's Retry of a failed phase (S16-R1, R2): the phase's latest mark is `failed`, its attempt is below STEP_ATTEMPTS.max, and no request at the next
  * attempt exists (a second Retry before the runner answers is refused). Files the phase's request at attempt + 1.
@@ -307,6 +307,10 @@ export async function retryPhase(c: Tx, tenant: string, n: number, phase: StepPh
   if (!ph) return { kind: 'not-in-plan' };
   if (ph.state !== 'failed') return { kind: 'not-failed' };
   if (ph.attempt >= STEP_ATTEMPTS.max) return { kind: 'cap' };
+  if (phase === 'build') { // S16-R2: F2 is refused once the pool is pinned (the rules are final)
+    const top = (await c.query(`select rules from evolve_step_rules where tenant_id = $1 and step_number = $2 order by version desc limit 1`, [tenant, n])).rows[0]?.rules as AnyStepRules | undefined;
+    if (top && top.schema === 2 && top.pool.source === 'build' && top.pool.poolFileSha256 !== undefined) return { kind: 'pinned' };
+  }
   const attempt = ph.attempt + 1;
   if ((await c.query(`select 1 from evolve_step_requests where tenant_id = $1 and step_number = $2 and phase = $3 and attempt >= $4 limit 1`, [tenant, n, phase, attempt])).rowCount) return { kind: 'filed' };
   const params = parseStepRequest(retryParams(phase, attempt)); // the allow-list again: a bug here cannot file a shape the runner would refuse
@@ -468,6 +472,7 @@ export default async function evolveStepRoutes(app: FastifyInstance) {
         if (r.kind === 'not-failed') conflict('This phase has not failed, so there is nothing to retry.');
         if (r.kind === 'cap') conflict(`This phase has used its ${STEP_ATTEMPTS.max} attempts; only closing or abandoning the step remains.`);
         if (r.kind === 'filed') conflict('A retry of this phase is already filed; wait for the runner.');
+        if (r.kind === 'pinned') conflict('The pool is pinned, so the build cannot run again.');
         conflict(OPEN_FULL);
       }
       if (r.kind === 'ok') await audit(c, { tenantId: ctx.tenantId, actor: ctx.user.id, action: 'evolve.step.retry', subject: `step-${n}`, result: 'ok', correlationId: ctx.correlationId,

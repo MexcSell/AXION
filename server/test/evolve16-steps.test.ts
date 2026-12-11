@@ -180,6 +180,10 @@ describe('the step 15 image keeps running on schema 76 (Review Focus 2)', () => 
     await q(`update evolve_steps set state = 'frozen', updated_at = now() where tenant_id = $1 and number = $2`, [TENANT, 901]);
     await q(`insert into evolve_step_events (tenant_id, step_number, fn, actor, summary, text_md) values ($1, $2, $3, $4, $5::jsonb, $6)`, [TENANT, 901, 'F1', 'runner', JSON.stringify({ version: 1, pins: 1 }), null]);
     for (const [id, fn] of [['r-a', 'F5'], ['r-b', 'F3']]) await q(`insert into evolve_step_requests (id, tenant_id, step_number, fn, params, requested_by) values ($1, $2, $3, $4, $5::jsonb, $6)`, [id, TENANT, 901, fn, fn === 'F3' ? JSON.stringify({ base: BASE, n: 16 }) : '{}', 'u-1']);
+    // step 16's rows beside them, before any of the old queries below: a plan request with its phase columns and a plan event
+    const filed = await tx(t.pool, (c) => fileRequest(c, TENANT, 901, { fn: 'F2', phase: 'build', attempt: 1 }, 'runner'));
+    expect(filed.kind).toBe('ok');
+    await mark(901, 'build', 'start');
     // step-request: pending -> claimed
     const r = (await q(`select state, fn, params, requested_by from evolve_step_requests where tenant_id = $1 and id = $2 for update`, [TENANT, 'r-b'])).rows[0];
     expect(r).toEqual({ state: 'pending', fn: 'F3', params: { base: BASE, n: 16 }, requested_by: 'u-1' });
@@ -195,17 +199,19 @@ describe('the step 15 image keeps running on schema 76 (Review Focus 2)', () => 
     expect(rr).toEqual({ version: 1, rules: rules1, rules_sha256: sha(rules1), code_pins: PINS });
     const pend = (await q(`select id, fn, params, requested_by, created_at from evolve_step_requests where tenant_id = $1 and step_number = $2 and state = 'pending'
       order by created_at, id`, [TENANT, s.number])).rows;
-    expect(pend.map((x) => x.id)).toEqual(['r-a']);
+    expect(pend.map((x) => [x.id, x.fn, x.params, x.requested_by])).toEqual([['r-a', 'F5', {}, 'u-1'], [(filed as { id: string }).id, 'F2', { phase: 'build', attempt: 1 }, 'runner']]); // the old read sees the plan request with its old columns
     const claimed = (await q(`select id, fn, updated_at from evolve_step_requests where tenant_id = $1 and step_number = $2 and state = 'claimed'
       order by updated_at, id`, [TENANT, s.number])).rows;
     expect(claimed.map((x) => x.id)).toEqual(['r-b']);
-    // a plan event and a phase request exist beside them: the old queries still answer the same rows (the new rows are invisible to a pending-only read of F-requests it does not know)
-    await mark(901, 'build', 'start');
     // step-events
     const rows = (await q(`select id::text as id, fn, actor, at, summary from evolve_step_events
       where tenant_id = $1 and step_number = $2 and ($3::text is null or fn = $3) and ($4::timestamptz is null or at >= $4::timestamptz)
       order by at desc, id desc limit $5`, [TENANT, 901, 'F1', null, 500])).rows;
     expect(rows.map((x) => [x.fn, x.actor, x.summary])).toEqual([['F1', 'runner', { version: 1, pins: 1 }]]);
+    const all = (await q(`select id::text as id, fn, actor, at, summary from evolve_step_events
+      where tenant_id = $1 and step_number = $2 and ($3::text is null or fn = $3) and ($4::timestamptz is null or at >= $4::timestamptz)
+      order by at desc, id desc limit $5`, [TENANT, 901, null, null, 500])).rows; // no kind filter: the plan event is returned as one more row of the same shape
+    expect(all.map((x) => [x.fn, x.summary.mark ?? null])).toEqual([['plan', 'start'], ['F1', null]]);
     expect((await q(`select min(at) as at from evolve_step_events where tenant_id = $1 and step_number = $2`, [TENANT, 901])).rows[0].at).toBeInstanceOf(Date);
     // step-close of the step 15 image (frozen -> closed) works too
     await q(`update evolve_steps set state = $3, updated_at = now() where tenant_id = $1 and number = $2`, [TENANT, 901, 'closed']);
@@ -533,6 +539,16 @@ describe('retry (S16-R1, R2)', () => {
     expect(await retry(901, 'batchB')).toEqual([409, 'This step is closed or abandoned; nothing can be retried.']);
     expect(await count(`select count(*)::int as n from evolve_step_requests`)).toBe(2);
     expect((await audits('evolve.step.retry')).length).toBe(2);
+  });
+
+  it('a build retry is refused once the pool is pinned (S16-R2), and files nothing', async () => {
+    const { owner } = await routeSetup();
+    await frozen(901, BUILD);
+    await addRules(901, 2, PINNED, 'runner');
+    await mark(901, 'build', 'failed');
+    const r = await owner.req('POST', '/evolve/steps/901/retry', { phase: 'build' });
+    expect([r.status, r.body.message]).toEqual([409, 'The pool is pinned, so the build cannot run again.']);
+    expect(await count(`select count(*)::int as n from evolve_step_requests`)).toBe(0);
   });
 
   it('the open-request cap answers 409 and files nothing', async () => {
