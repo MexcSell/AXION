@@ -163,7 +163,8 @@ async function readState(fx: RunnerEffects): Promise<StepStateAnswer | null> {
 type Kind = 'f2' | 'f6' | 'invalid' | 'early' | 'late';
 function kindOf(q: StepPendingRequest): Kind {
   if (q.fn === 'F2') return 'f2';
-  if (parsed(q.fn, q.params) === null) return 'invalid';
+  // F6 now carries a `kind` (S16-R7): a step 15 request with no parameters at all is still refused as F6, not as invalid
+  if (parsed(q.fn, q.params) === null) return q.fn === 'F6' && Object.keys(q.params).length === 0 ? 'f6' : 'invalid';
   if (q.fn === 'F6') return 'f6';
   return q.fn === 'F3' || q.fn === 'F4' ? 'late' : 'early';
 }
@@ -246,13 +247,19 @@ async function publish(fx: RunnerEffects, root: string, stepsDir: string, step: 
 }
 
 /** the request as the allow-list reads it: the row's function with its stored parameters (a parameter named fn is no parameter); null when it fails */
-function parsed(fn: string, params: Record<string, unknown>): StepRequestParams | null {
+function parsed(fn: string, params: Record<string, unknown>): Req15 | null {
   if (Object.hasOwn(params, 'fn')) return null;
   try {
     const p = parseStepRequest({ ...params, fn });
-    return p.fn === fn ? p : null;
+    if (p.fn !== fn) return null;
+    // schema 2 rules and the plan's requests (F2's build, F3 select, `plan`, `stop`) are not served here yet: as in step 15 they are outside the allow-list
+    if (p.fn === 'F1') return p.rules.schema === 1 ? { fn: 'F1', rules: p.rules } : null;
+    if (p.fn === 'F2' || p.fn === 'plan' || p.fn === 'stop' || (p.fn === 'F3' && 'mode' in p)) return null;
+    return p;
   } catch { return null; }
 }
+/** the requests step 15's tick serves: schema 1 rules for F1, F3's calibration form */
+type Req15 = { fn: 'F1'; rules: StepRules } | { fn: 'F3'; base: string; n: number } | Extract<StepRequestParams, { fn: 'F4' | 'F5' | 'F6' }>;
 
 async function serve(fx: RunnerEffects, d: StepTickDeps, number: number, q: StepPendingRequest, kind: Kind, m: Memo | null): Promise<void> {
   const finish = async (id: string, reason: string | null, what: string): Promise<void> => {

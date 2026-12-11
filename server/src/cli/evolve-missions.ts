@@ -208,7 +208,7 @@ import { freezeRules, appendStepEvent } from '../evolve-loop/steps.ts';
 import { SettingsIn, PauseReason } from '../evolve-loop/schemas.ts';
 import { EVOLVE_OUTCOMES, EVOLVE_ORIGINS, EVOLVE_ATTACK_OUTCOMES, EVOLVE_PAUSE_REASON_MAX, STRATEGY_SLOT_MAX, BENCH_SPLITS, BENCH_PURPOSES, BENCH_RUN_STATES, EVOLVE_MARGIN, EVOLVE_VERDICTS, EVOLVE_OUTCOME_RULES,
   EVOLVE_OUTCOME_DEMOS, EVOLVE_REVERT_WHY, EVOLVE_CHAT_BOUNDS, EVOLVE_OUTCOME_BOUNDS, EVOLVE_REJUDGE_REASON_MAX, type EvolveRunnerStatus, type EvolveSettings, type EvolveRevertWhy, type StrategyBench } from '../../../shared/contracts/src/evolve-loop.ts';
-import { parseStepRules, parseCodePins, StepInputError, STEP_NUMBER, STEP_TEXT_LIMITS, STEP_EVENT_FNS, STEP_ACTORS, STEP_BATCHES, STEP_RULE_RANGES,
+import { parseStepRules, parseCodePins, StepInputError, STEP_RULES_INVALID, STEP_NUMBER, STEP_TEXT_LIMITS, STEP_EVENT_FNS, STEP_ACTORS, STEP_BATCHES, STEP_RULE_RANGES,
   type StepRules, type StepEventFn, type StepActor } from '../../../shared/contracts/src/evolve-steps.ts';
 import type { EvolveInfo, EvolveState, IdeaInfo } from '../../../web/src/data/types.ts';
 
@@ -1077,7 +1077,7 @@ function stepDbRefusal(e: unknown): never {
 
 async function stepFreeze(io: CliIo) {
   const b = await readJson(io, StepFreezeIn);
-  const rules = contract(() => parseStepRules(b.rules));
+  const rules = contract(() => { const r = parseStepRules(b.rules); if (r.schema !== 1) throw new StepInputError(STEP_RULES_INVALID, 'schema'); return r; }); // schema 2 is stored by a later step 16 task
   const pins = contract(() => parseCodePins(b.codePins)); // empty or malformed pins: exit 2, nothing written (a version is immutable)
   let by: string;
   if (b.by === undefined) by = (await firstAdmin(io.pool)).id;

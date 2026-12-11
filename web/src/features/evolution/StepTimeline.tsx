@@ -57,7 +57,7 @@ export const newestEvent = (events: StepEventDto[], fn: StepFunction): StepEvent
 export function StepTimeline({ step, onRun }: { step: StepDto; onRun: (p: Exclude<StepRequestParams, { fn: 'F1' }>) => Promise<void> }) {
   const reduce = useReducedMotion();
   const [form, setForm] = useState<StepFunction | null>(null);
-  const [base, setBase] = useState(() => step.rules?.rules.pool.benchBase ?? '');
+  const [base, setBase] = useState(() => (step.rules?.rules.schema === 1 ? step.rules.rules.pool.benchBase : ''));
   const [n, setN] = useState(() => String(step.rules?.rules.calibration.trainRuns ?? F3_DEFAULT_N));
   const [model, setModel] = useState(false);
   const [busy, setBusy] = useState<StepFunction | null>(null);
@@ -106,7 +106,7 @@ export function StepTimeline({ step, onRun }: { step: StepDto; onRun: (p: Exclud
                 {runnable && (
                   <button type="button" className="btn sm" disabled={abandoned || !!open || busy != null} data-run={fn} aria-expanded={fn === 'F3' ? form === 'F3' : undefined}
                     title={abandoned ? 'This step is abandoned' : open ? 'A request is already open' : `Ask the runner to run ${fn}`}
-                    onClick={() => { if (fn === 'F3') { setErr(null); setForm(form === 'F3' ? null : 'F3'); } else void run(fn, fn === 'F4' ? { fn: 'F4', model } : fn === 'F5' ? { fn: 'F5' } : { fn: 'F6' }); }}>
+                    onClick={() => { if (fn === 'F3') { setErr(null); setForm(form === 'F3' ? null : 'F3'); } else void run(fn, fn === 'F4' ? { fn: 'F4', model } : fn === 'F5' ? { fn: 'F5' } : { fn: 'F6', kind: 'result' }); }}>
                     {busy === fn ? <Loader2 size={12} className="spin" aria-hidden /> : <Play size={12} aria-hidden />}Run
                   </button>
                 )}

@@ -115,10 +115,10 @@ describe('the step contract (pure)', () => {
     expect(parseStepRequest({ fn: 'F4', from: BASE, to: 'd'.repeat(40), model: false })).toEqual({ fn: 'F4', from: BASE, to: 'd'.repeat(40), model: false });
     expect(parseStepRequest({ fn: 'F5' })).toEqual({ fn: 'F5' });
     expect(parseStepRequest({ fn: 'F1', rules: clone(RULES) })).toEqual({ fn: 'F1', rules: RULES });
-    expect(parseStepRequest({ fn: 'F6' })).toEqual({ fn: 'F6' });
+    expect(parseStepRequest({ fn: 'F6', kind: 'result' })).toEqual({ fn: 'F6', kind: 'result' }); // step 16 (S16-R7): F6 names its kind
     const bad: [string, unknown][] = [
       ['unknown fn', { fn: 'F9' }], ['F1 without rules', { fn: 'F1' }], ['F1 with bad rules', { fn: 'F1', rules: { ...clone(RULES), extra: 1 } }],
-      ['F1 with an extra key', { fn: 'F1', rules: RULES, by: 'u-1' }], ['F1 with uppercase hex', { fn: 'F1', rules: withField('pool', 'benchBase', 'A'.repeat(40)) }], ['F2 (CLI only)', { fn: 'F2' }], ['no fn', {}],
+      ['F1 with an extra key', { fn: 'F1', rules: RULES, by: 'u-1' }], ['F1 with uppercase hex', { fn: 'F1', rules: withField('pool', 'benchBase', 'A'.repeat(40)) }], ['F2 without its phase', { fn: 'F2' }], ['F6 without its kind', { fn: 'F6' }], ['no fn', {}],
       ['n as a string', { fn: 'F3', base: BASE, n: '16' }], ['n below the range', { fn: 'F3', base: BASE, n: STEP_RULE_RANGES.trainRuns[0] - 1 }],
       ['n above the range', { fn: 'F3', base: BASE, n: STEP_RULE_RANGES.trainRuns[1] + 1 }], ['negative n', { fn: 'F3', base: BASE, n: -1 }],
       ['a sha with ;', { fn: 'F3', base: 'a'.repeat(39) + ';', n: 16 }], ['a path', { fn: 'F3', base: '../../etc/passwd', n: 16 }],
@@ -445,7 +445,7 @@ describe('the routes /evolve/steps', () => {
     const r = await kai.req('POST', '/evolve/steps/15/freeze', { rules: RULES });
     expect(r.status).toBe(403);
     expect(r.body.message).toBe('Only the owner (the first administrator) can do this.');
-    expect((await kai.req('POST', '/evolve/steps/15/requests', { fn: 'F6' })).status).toBe(200);
+    expect((await kai.req('POST', '/evolve/steps/15/requests', { fn: 'F6', kind: 'result' })).status).toBe(200);
     expect((await q(`select count(*)::int as n from evolve_step_requests where fn = 'F1'`)).rows[0].n).toBe(0);
     expect((await owner.req('POST', '/evolve/steps/15/freeze', { rules: RULES })).status).toBe(200);
   });

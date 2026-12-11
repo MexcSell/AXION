@@ -124,6 +124,7 @@ async function governingStep(fx: RunnerEffects): Promise<GoverningStep | null> {
   const pool = (raw as Record<string, unknown>).pool;
   if (pool === null || typeof pool !== 'object' || Array.isArray(pool)) return null;
   const rules = parseStepRules(raw);
+  if (rules.schema !== 1) return null; // schema 2 (step 16's plan) is screened by the plan's own code, not here
   // fix round 1 (M4): the rules screened under must hash (host canonicalJson) to the frozen sha256 every chunk is stamped with
   return { number: s.step.number, sha256: s.rules.sha256, rules, codePins: s.rules.codePins, hashOk: rulesSha256(rules) === s.rules.sha256 };
 }

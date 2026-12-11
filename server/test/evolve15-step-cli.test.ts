@@ -267,11 +267,11 @@ describe('step-publish, step-golive, step-event', () => {
 
   it('event appends aggregates; it refuses a summary holding an object, a null, a mixed list or a string over 80 characters (exit 2, nothing stored); an unknown step is exit 1', async () => {
     await create(901);
-    const ev = (o: Record<string, unknown>) => cli(['step-event'], { number: 901, fn: 'F3', actor: 'runner', summary: { runs: 16, power: 0.62, passed: true, rates: [0.5, 0.75], note: 'short' }, textMd: null, ...o });
+    const ev = (o: Record<string, unknown>) => cli(['step-event'], { number: 901, fn: 'F3', actor: 'runner', summary: { runs: 16, power: 0.62, passed: true, rates: [0.5, 0.75], reason: 'short' }, textMd: null, ...o });
     expect(ok(await ev({}))).toEqual({ ok: true, number: 901 });
     expect(ok(await ev({ fn: 'note', actor: 'owner', summary: {}, textMd: 'a note' })).ok).toBe(true);
     expect((await q(`select fn, actor, summary, text_md from evolve_step_events where step_number = 901 order by id`)).rows).toEqual([
-      { fn: 'F3', actor: 'runner', summary: { runs: 16, power: 0.62, passed: true, rates: [0.5, 0.75], note: 'short' }, text_md: null },
+      { fn: 'F3', actor: 'runner', summary: { runs: 16, power: 0.62, passed: true, rates: [0.5, 0.75], reason: 'short' }, text_md: null },
       { fn: 'note', actor: 'owner', summary: {}, text_md: 'a note' },
     ]);
     const n = (await q(`select count(*)::int as n from evolve_step_events`)).rows[0].n;
@@ -280,7 +280,7 @@ describe('step-publish, step-golive, step-event', () => {
       expect([r.code, r.out.error], JSON.stringify(summary).slice(0, 40)).toEqual([2, 'bad_input']);
       expect(String(r.out.detail)).toMatch(/summary/);
     }
-    expect(ok(await ev({ summary: { edge: 'x'.repeat(80) } })).ok).toBe(true); // 80 is allowed
+    expect(ok(await ev({ summary: { reason: 'x'.repeat(80) } })).ok).toBe(true); // 80 is allowed
     for (const bad of [{ fn: 'F9' }, { actor: 'anyone' }, { textMd: undefined }, { textMd: 5 }, { number: 0 }]) expect((await ev(bad)).code, JSON.stringify(bad)).toBe(2);
     expect((await q(`select count(*)::int as n from evolve_step_events`)).rows[0].n).toBe(n + 1);
     expect((await ev({ number: 950 })).out).toEqual({ error: 'no_such_step' });

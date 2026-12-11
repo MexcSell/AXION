@@ -8,8 +8,8 @@ import { tx, type Db, type Tx } from '../db.ts';
 import { audit } from '../audit.ts';
 import {
   parseStepRules, parseStepRequest, parseStepSummary, parseCodePins, canonicalJson, StepInputError, STEP_TEXT_LIMITS, STEP_GOLIVE_CHECKS, STEP_EVENT_FNS, STEP_ACTORS,
-  STEP_OPEN_REQUESTS_MAX, STEP_PENDING_TITLE, STEP_REQUEST_INVALID,
-  type StepDto, type StepEventDto, type StepRequestDto, type StepGoliveDto, type StepRules, type StepRequestParams, type StepSummary, type StepEventFn, type StepActor,
+  STEP_OPEN_REQUESTS_MAX, STEP_PENDING_TITLE, STEP_REQUEST_INVALID, STEP_RULES_INVALID,
+  type StepDto, type StepEventDto, type StepRequestDto, type StepGoliveDto, type StepRules, type AnyStepRules, type StepRequestParams, type StepSummary, type StepEventFn, type StepActor,
 } from '../../../shared/contracts/src/evolve-steps.ts';
 
 /**
@@ -36,7 +36,9 @@ type Q = Db | Tx;
 const iso = (v: unknown): string => new Date(v as string).toISOString();
 const sha256 = (s: string) => createHash('sha256').update(s).digest('hex');
 /** The rules hash (S15-R2): sha256 of the canonical JSON. */
-export const rulesSha256 = (r: StepRules): string => sha256(canonicalJson(r));
+/** Schema 2 rules are not stored yet (the plan's records come with their own code): the freeze takes schema 1 only, as before. */
+const schema1 = (r: AnyStepRules): StepRules => { if (r.schema !== 1) throw new StepInputError(STEP_RULES_INVALID, 'schema'); return r; };
+export const rulesSha256 = (r: AnyStepRules): string => sha256(canonicalJson(r));
 
 // ---- the owner check
 
@@ -91,10 +93,11 @@ async function stepDto(db: Q, tenant: string, row: StepRow, viewer: string | und
   return {
     number: n, title: hidden ? STEP_PENDING_TITLE : row.title, goal: hidden ? '' : row.goal, state: row.state, designMd: hidden ? null : row.design_md ?? null,
     designState: row.design_state,
-    rules: rules ? { version: rules.version, rules: rules.rules as StepRules, sha256: rules.rules_sha256, frozenAt: iso(rules.frozen_at), frozenBy: rules.frozen_by } : null,
+    rules: rules ? { version: rules.version, rules: rules.rules as AnyStepRules, sha256: rules.rules_sha256, frozenAt: iso(rules.frozen_at), frozenBy: rules.frozen_by } : null,
     events: events.map((e): StepEventDto => ({ at: iso(e.at), fn: e.fn, actor: e.actor, summary: summaryOf(e.summary), textMd: e.text_md ?? null })),
     requests: requests.map((r): StepRequestDto => ({ id: r.id, fn: r.fn, state: r.state, reason: r.reason ?? null, at: iso(r.created_at) })),
     golive: goliveOf(f5),
+    draftRules: null, phases: [], waitingOn: null, attention: false,
   };
 }
 
@@ -267,7 +270,7 @@ export default async function evolveStepRoutes(app: FastifyInstance) {
     const ctx = await requireFirstAdmin(req);
     const n = stepNumber(req);
     const b = parse(FreezeIn, req.body);
-    const rules = asBadRequest(() => parseStepRules(b.rules));
+    const rules = asBadRequest(() => schema1(parseStepRules(b.rules)));
     await tx(app.db, async (c) => {
       const r = await requestFreeze(c, ctx.tenantId, n, rules, ctx.user.id);
       if (r.kind !== 'ok') {
@@ -288,7 +291,9 @@ export default async function evolveStepRoutes(app: FastifyInstance) {
     const ctx = await requireAdmin(req);
     const n = stepNumber(req);
     const params = asBadRequest(() => parseStepRequest(req.body));
-    if (params.fn === 'F1') throw badRequest(STEP_REQUEST_INVALID, { fn: 'not valid' }); // F1 only through the owner's freeze
+    // F1 only through the owner's freeze; F2, `plan` and F3's select form are the plan's own (the runner files them), F6 `result` only without a phase (S16-R7)
+    if (params.fn === 'F1' || params.fn === 'F2' || params.fn === 'plan' || params.fn === 'stop' || (params.fn === 'F3' && 'mode' in params) || (params.fn === 'F6' && 'phase' in params))
+      throw badRequest(STEP_REQUEST_INVALID, { fn: 'not valid' });
     await tx(app.db, async (c) => {
       const r = await fileRequest(c, ctx.tenantId, n, params, ctx.user.id);
       if (r.kind !== 'ok') {

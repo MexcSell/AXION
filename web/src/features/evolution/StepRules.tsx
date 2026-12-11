@@ -55,7 +55,11 @@ export function rulesDraft(current: StepRules | null): string {
 export function checkRulesText(text: string): { ok: true; rules: StepRules; hash: string } | { ok: false; field: string } {
   let raw: unknown;
   try { raw = JSON.parse(text); } catch { return { ok: false, field: 'json' }; }
-  try { const rules = parseStepRules(raw); return { ok: true, rules, hash: rulesHash(rules) }; }
+  try {
+    const rules = parseStepRules(raw);
+    if (rules.schema !== 1) return { ok: false, field: 'schema' }; // the freeze form of schema 2 comes with the plan's own page
+    return { ok: true, rules, hash: rulesHash(rules) };
+  }
   catch (e) { return { ok: false, field: e instanceof StepInputError ? e.field : 'rules' }; }
 }
 
@@ -63,7 +67,7 @@ export function checkRulesText(text: string): { ok: true; rules: StepRules; hash
 export const openFreeze = (s: StepDto) => s.requests.find((r) => r.fn === 'F1' && (r.state === 'pending' || r.state === 'claimed')) ?? null;
 
 function FreezeModal({ step, owner, onClose, onFreeze }: { step: StepDto; owner: boolean; onClose: () => void; onFreeze: (rules: StepRules) => Promise<void> }) {
-  const [text, setText] = useState(() => rulesDraft(step.rules?.rules ?? null));
+  const [text, setText] = useState(() => rulesDraft(step.rules?.rules.schema === 1 ? step.rules.rules : null));
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
   const checked = useMemo(() => checkRulesText(text), [text]);
@@ -138,7 +142,7 @@ export function StepRulesCard({ step, owner, onFreeze }: { step: StepDto; owner:
             <div><dt><Clock size={12} aria-hidden />Frozen</dt><dd><span data-frozen-at=""><time dateTime={rules.frozenAt}>{when(rules.frozenAt)}</time></span><span className="dim"> by </span><span className="stp-by" data-frozen-by=""><UserRound size={11} aria-hidden />{rules.frozenBy}</span></dd></div>
           </dl>
           <div className="stp-rules-grid" role="region" aria-label="Frozen rules (scrolls)" tabIndex={0}>
-            {ruleRows(rules.rules).map((g, gi) => (
+            {(rules.rules.schema === 1 ? ruleRows(rules.rules) : []).map((g, gi) => (
               <motion.div key={g.group} className="stp-rg" initial={reduce ? false : { opacity: 0, y: 4 }} animate={{ opacity: 1, y: 0 }} transition={{ delay: gi * .05 }}>
                 <div className="stp-rg-h">{g.group}</div>
                 <table className="stp-rt" aria-label={g.group}><tbody>{g.rows.map(([k, v]) => <tr key={k}><th scope="row">{k}</th><td className={cx('tnum')}>{v}</td></tr>)}</tbody></table>

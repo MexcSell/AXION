@@ -1988,7 +1988,7 @@ test('mission CLI step 15: step-create, -publish, -golive and -event send their 
   assert.deepEqual(last(), { argv: ['step-golive'], body: { number: 915, gitDir: '/srv/x/repo.git', incomingRef: 'evolve-step915' } });
 
   answers['step-event'] = ok1({ ok: true, number: 915 });
-  const ev = { number: 915, fn: 'F3' as const, actor: 'runner' as const, summary: { runs: 16, power: 0.62, ok: true, rates: [0.5, 0.75], note: 'short' }, textMd: null };
+  const ev = { number: 915, fn: 'F3' as const, actor: 'runner' as const, summary: { runs: 16, power: 0.62, ok: true, rates: [0.5, 0.75], reason: 'short' }, textMd: null };
   assert.deepEqual(await w.fx.missions.stepEvent(ev), { ok: true });
   assert.deepEqual(last(), { argv: ['step-event'], body: ev });
   for (const summary of [{ nested: { a: 1 } }, { long: 'x'.repeat(81) }, { bad: null }, { list: [1, 'a'] }, { 'bad key': 1 }]) {
