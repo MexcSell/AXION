@@ -6,7 +6,8 @@ import { mkdtempSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { Proc, ProcResult } from '../effects.ts';
-import { heartbeatAgeMs, installedCli, removeTrialLeftovers, startBuildUnit, stopBuildUnit, trialLeftovers, trialPrefix, unitActive, unitName } from './unit.ts';
+import { heartbeatAgeMs, installedCli, removeTrialLeftovers, startBuildUnit, stopBuildUnit, sweepTrial, trialLeftovers, trialPrefix, unitActive, unitName, withDeadline } from './unit.ts';
+import type { Docker } from './unit.ts';
 
 const CLI = '/opt/synthetic/guard/evolve/runner/cli.ts';
 const ok = (stdout = ''): ProcResult => ({ code: 0, stdout, stderr: '', truncated: false });
@@ -84,6 +85,9 @@ test('unitActive asks systemctl is-active for the one unit; activating and deact
   }
   await assert.rejects(() => unitActive(fakeProc(() => new Error('no systemctl')).p, 916, 2));
   await assert.rejects(() => unitActive(fakeProc(() => ({ code: 1, stdout: '', stderr: 'bus', truncated: false })).p, 916, 2));
+  const f = fakeProc(() => ok('active'));
+  for (const [n, k] of [[0, 1], [916, 0], [916, 4], [1.5, 1]]) await assert.rejects(() => unitActive(f.p, n, k), `${n}/${k} is never read as gone`);
+  assert.equal(f.calls.length, 0);
 });
 
 test('stopBuildUnit runs systemctl stop on the unit', async () => {
@@ -124,4 +128,19 @@ test('heartbeatAgeMs: now minus the file mtime, null without a file', () => {
     utimesSync(join(dir, 'f2.heartbeat'), t / 1000, t / 1000);
     assert.equal(heartbeatAgeMs(dir, t + 61_000), 61_000);
   } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('withDeadline: a call past the deadline is not made, and a call that runs into it answers 124; sweepTrial then stops in time with ok false', async () => {
+  let now = 1000;
+  const calls: string[][] = [];
+  const hang: Docker = (args) => { calls.push(args); return args[0] === 'rm' ? new Promise(() => { /* never answers */ }) : Promise.resolve({ code: 0, stdout: 'axion-t916t-a\naxion-t916t-b\n' }); };
+  const late = withDeadline(hang, () => 999, () => now);
+  assert.deepEqual(await late(['ps']), { code: 124, stdout: '' });
+  assert.equal(calls.length, 0);
+  now = Date.now();
+  const t0 = Date.now();
+  const r = await sweepTrial('axion-t916t', withDeadline(hang, () => t0 + 40));
+  assert.ok(Date.now() - t0 < 2000, 'the sweep returns at its deadline');
+  assert.equal(r.ok, false);
+  assert.equal(calls.filter((c) => c[0] === 'rm').length, 1, 'no call is started after the deadline');
 });

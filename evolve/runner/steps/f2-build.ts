@@ -20,6 +20,9 @@
 // qualified file keeps only the candidates' tasks (build-tasks adds fixed missions of its own); reserve.ts --pool turns it into pool.json. It writes
 // <step dir>/f2.heartbeat every minute. Its events are the runner's (actor `runner`, each with the attempt), and the last one, on every path once the lock
 // is taken (a SIGTERM included: the cleanup runs first), is { stage: 'end', ok, qualified, left, cleanupOk, stopped }; 0 qualified is ok: false.
+// A stop: the children run detached in a process group of their own; SIGTERM goes to the whole group (build-tasks, the trial Guard CLI, their docker
+// clients), SIGKILL 15 s later, and the spawn answers only once the group is gone. The final sweep then ends 250 s after the stop at the latest (each
+// docker call at most 60 s); past that it is cut short and only the end event is written, with cleanupOk: false. All of it fits in TimeoutStopSec=300.
 
 import { spawn } from 'node:child_process';
 import { chmodSync, closeSync, existsSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, unlinkSync, writeFileSync } from 'node:fs';
@@ -34,7 +37,7 @@ import { runnerPaths } from '../config.ts';
 import { realProc } from '../effects.ts';
 import type { Proc } from '../effects.ts';
 import { parseStepRules } from '../stepcli.ts';
-import { HEARTBEAT_FILE, HEARTBEAT_MS, sweepTrial, trialPrefix } from './unit.ts';
+import { HEARTBEAT_FILE, HEARTBEAT_MS, sweepTrial, trialPrefix, withDeadline } from './unit.ts';
 import type { CleanupResult, Docker } from './unit.ts';
 import { TRIAL_BASE } from './trial.ts';
 import type { AnyStepRules, StepActor, StepSummary } from '../../../shared/contracts/src/evolve-steps.ts';
@@ -82,27 +85,66 @@ export type F2Deps = {
   uid?: () => number; spawn?: Spawner; docker?: Docker; trialRoot?: string; outDir?: string; installedRoot?: string; signals?: Signals; afterStaleLock?: () => void;
   /** step 16's --step form: git (against the live repo.git only), the live repo.git, the went-live record, the heartbeat interval */
   proc?: Proc; liveRepo?: string; wentLiveFile?: string; heartbeatMs?: number;
+  /** the final sweep's budget after a stop (default SWEEP_BUDGET_MS) */
+  sweepBudgetMs?: number;
 };
+
+/** one docker call may take this long (then SIGKILL, code 124): the final sweep of a stopped build must fit in the unit's TimeoutStopSec */
+const DOCKER_CALL_MS = 60_000;
+/** after a stop: the child's group gets SIGKILL this long after SIGTERM; the final sweep ends at the stop + SWEEP_BUDGET_MS (both inside TimeoutStopSec=300) */
+const KILL_GRACE_MS = 15_000;
+const SWEEP_BUDGET_MS = 250_000;
 
 const defaultDocker: Docker = (args) => new Promise((done) => {
   const c = spawn('docker', args, { stdio: ['ignore', 'pipe', 'ignore'] });
-  let stdout = '';
+  let stdout = '', timedOut = false;
+  const timer = setTimeout(() => { timedOut = true; c.kill('SIGKILL'); }, DOCKER_CALL_MS);
   c.stdout.on('data', (b: Buffer) => { stdout += b.toString('utf8'); });
-  c.on('error', () => done({ code: 127, stdout: '' }));
-  c.on('close', (code) => done({ code: code ?? 1, stdout }));
+  c.on('error', () => { clearTimeout(timer); done({ code: 127, stdout: '' }); });
+  c.on('close', (code) => { clearTimeout(timer); done(timedOut ? { code: 124, stdout: '' } : { code: code ?? 1, stdout }); });
 });
 
-const defaultSpawn: Spawner = (cmd, args, o) => new Promise((done) => {
-  const fd = openSync(o.log, 'a', 0o600);
-  chmodSync(o.log, 0o600);
-  const c = spawn(cmd, args, { env: o.env, cwd: o.cwd, stdio: ['ignore', fd, fd] });
-  let timer: NodeJS.Timeout | undefined;
-  const end = (code: number) => { clearTimeout(timer); try { closeSync(fd); } catch { /* closed already */ } done(code); };
-  // SIGTERM to the child, SIGKILL when it is still there after 10 s
-  o.onKill(() => { c.kill('SIGTERM'); timer = setTimeout(() => { c.kill('SIGKILL'); }, 10_000); timer.unref(); });
-  c.on('error', () => end(1));
-  c.on('close', (code) => end(code ?? 1));
-});
+/** what groupSpawner needs of a started child (node's ChildProcess has it) */
+type ChildLike = { pid?: number; on(ev: 'close', fn: (code: number | null) => void): unknown; on(ev: 'error', fn: (e: Error) => void): unknown };
+type SpawnFn = (cmd: string, args: string[], opts: { env: Record<string, string>; cwd: string; stdio: ['ignore', number, number]; detached: true }) => ChildLike;
+type KillFn = (pid: number, sig: NodeJS.Signals | 0) => unknown;
+
+/**
+ * The child runs detached, in a process group of its own (its pid), so a stop reaches everything it started: build-tasks, the trial Guard CLI and their
+ * docker clients. A stop (onKill) sends SIGTERM to the whole group and SIGKILL `graceMs` later. When the child itself has closed, the spawn answers only
+ * once its group is gone too (a member left behind is stopped the same way), at most `graceMs` + 5 s after the close, so the final sweep never races a
+ * docker client that is still at work. stdout and stderr go to `log` (0600). Exported for tests (a faked spawn and kill).
+ */
+export function groupSpawner(o: { spawn: SpawnFn; kill: KillFn; graceMs: number; pollMs: number }): Spawner {
+  return (cmd, args, so) => new Promise((done) => {
+    const fd = openSync(so.log, 'a', 0o600);
+    chmodSync(so.log, 0o600);
+    let c: ChildLike;
+    try { c = o.spawn(cmd, args, { env: so.env, cwd: so.cwd, stdio: ['ignore', fd, fd], detached: true }); } catch { try { closeSync(fd); } catch { /* closed */ } done(1); return; }
+    const pid = c.pid;
+    /** signals the group; false when it is gone (or there never was one) */
+    const group = (sig: NodeJS.Signals | 0): boolean => {
+      if (!pid) return false;
+      try { o.kill(-pid, sig); return true; } catch (e) { return (e as NodeJS.ErrnoException)?.code === 'EPERM'; }
+    };
+    let termed = false, killTimer: NodeJS.Timeout | undefined, ended = false;
+    const term = (): void => { if (termed) return; termed = true; group('SIGTERM'); killTimer = setTimeout(() => { group('SIGKILL'); }, o.graceMs); };
+    const finish = (code: number): void => { if (ended) return; ended = true; clearTimeout(killTimer); try { closeSync(fd); } catch { /* closed already */ } done(code); };
+    so.onKill(term);
+    c.on('error', () => finish(1));
+    c.on('close', (code) => {
+      const until = Date.now() + o.graceMs + 5_000;
+      const poll = (): void => {
+        if (!group(0) || Date.now() >= until) { finish(code ?? 1); return; }
+        term();
+        setTimeout(poll, o.pollMs);
+      };
+      poll();
+    });
+  });
+}
+
+const defaultSpawn: Spawner = groupSpawner({ spawn: spawn as unknown as SpawnFn, kill: process.kill.bind(process) as KillFn, graceMs: KILL_GRACE_MS, pollMs: 250 });
 
 /**
  * Removes the docker containers and then the images whose names start with `prefix` (a trial prefix `axion-t<n>t`: any other prefix throws). The core
@@ -538,8 +580,10 @@ async function runStep(fx: RunnerEffects, a: StepArgs, out: (s: string) => void,
 
   // from here on every path ends with the cleanup and the end event: a signal is remembered (the child is stopped) and handled by the finally below
   const sigs: Signals = deps.signals ?? process;
-  let stopping = 0, killChild: (() => void) | null = null;
-  const onSignal = (code: number) => () => { if (stopping) return; stopping = code; killChild?.(); };
+  let stopping = 0, killChild: (() => void) | null = null, stoppedAt: number | null = null;
+  const onSignal = (code: number) => () => { if (stopping) return; stopping = code; stoppedAt = Date.now(); killChild?.(); };
+  /** the sweeps end by this time once a stop came (it fits in TimeoutStopSec with the group's grace and the end event); none before */
+  const sweepDeadline = (): number => (stoppedAt === null ? Infinity : stoppedAt + (deps.sweepBudgetMs ?? SWEEP_BUDGET_MS));
   const onInt = onSignal(130), onTerm = onSignal(143);
   sigs.on('SIGINT', onInt);
   sigs.on('SIGTERM', onTerm);
@@ -648,7 +692,7 @@ async function runStep(fx: RunnerEffects, a: StepArgs, out: (s: string) => void,
     out(`F2 build done: ${qualified} qualified; the pool is ${poolFile}`);
   };
   const cleanup = async (): Promise<CleanupResult> => {
-    try { return await cleanupTrial(fx, prefix, deps.docker); } catch { return { images: 0, containers: 0, imagesLeft: 0, containersLeft: 0, ok: false }; }
+    try { return await cleanupTrial(fx, prefix, withDeadline(deps.docker ?? defaultDocker, sweepDeadline)); } catch { return { images: 0, containers: 0, imagesLeft: 0, containersLeft: 0, ok: false }; }
   };
 
   let cleaned: CleanupResult = { images: 0, containers: 0, imagesLeft: 0, containersLeft: 0, ok: false };
@@ -658,8 +702,11 @@ async function runStep(fx: RunnerEffects, a: StepArgs, out: (s: string) => void,
     // the cleanup first (a stop included: KillMode=mixed signals this process only), then the end event, then the handlers and the lock go
     dropTorn();
     cleaned = await cleanup();
+    // past the deadline the sweep is cut short: not clean, and only the end event is written (the time left belongs to it)
+    const late = Date.now() >= sweepDeadline();
+    if (late) cleaned = { ...cleaned, ok: false };
     const left = cleaned.imagesLeft + cleaned.containersLeft;
-    await emit({ stage: 'cleanup', phase: 'after', images: cleaned.images, containers: cleaned.containers, imagesLeft: cleaned.imagesLeft, containersLeft: cleaned.containersLeft, cleanupOk: cleaned.ok },
+    if (!late) await emit({ stage: 'cleanup', phase: 'after', images: cleaned.images, containers: cleaned.containers, imagesLeft: cleaned.imagesLeft, containersLeft: cleaned.containersLeft, cleanupOk: cleaned.ok },
       `F2 build cleanup: ${cleaned.images} images and ${cleaned.containers} containers removed; ${cleaned.imagesLeft} images and ${cleaned.containersLeft} containers left.`);
     if (!cleaned.ok) err(`${NAME}: the trial images or containers could not be fully removed (counts are in the event)`);
     if (!ok) rmSync(poolFile, { force: true });

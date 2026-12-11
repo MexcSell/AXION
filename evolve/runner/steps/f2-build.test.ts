@@ -5,7 +5,8 @@ import assert from 'node:assert/strict';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { cleanupTrial, runF2, run, scanTexts, trialPaths } from './f2-build.ts';
+import { cleanupTrial, groupSpawner, runF2, run, scanTexts, trialPaths } from './f2-build.ts';
+import { EventEmitter } from 'node:events';
 import { VERSION_FLOOR } from '../../bench/build-tasks.ts';
 import type { Docker, F2Deps, Spawner } from './f2-build.ts';
 import type { RunnerEffects } from '../loop.ts';
@@ -497,6 +498,7 @@ test('--step: every event is the runner\'s, counts only, and the last is end {ok
     assert.deepEqual([end.ok, end.qualified, end.left], [true, 2, 0]);
     assert.ok(!t.state.containers.has('axion-t916t-left'), 'the leftover of an earlier run is removed by the pre-clean');
     assert.ok(!JSON.stringify([t.events, t.out, t.err]).match(/t9\d\d|M-9\d\d/), 'no id in events or output');
+    assert.ok(!JSON.stringify([t.events, t.out, t.err]).includes(`M-${VERSION_FLOOR - 1}`), 'the below-floor fixture id is in no event and no output');
     assert.ok(!existsSync(join(t.outDir16, 'f2.lock')));
   } finally { t.done(); }
 });
@@ -638,5 +640,91 @@ test('--step: a lock held by a live run refuses with exit 1 and writes no event 
     assert.equal(await t.go16(STEP), 1);
     assert.deepEqual([t.events.length, t.spawned.length], [0, 0]);
     assert.ok(existsSync(join(t.outDir16, 'f2.lock')));
+  } finally { t.done(); }
+});
+
+// ---- fix round 1 (I-1, m2): a stop reaches the child's whole process group; the final sweep has a deadline ----
+
+/** a fake child process group: `members` processes alive in the group; SIGTERM ends `onTerm` of them, SIGKILL ends all; the leader closes when its turn comes */
+function fakeGroup(o: { ignoreTerm?: number; orphan?: boolean } = {}) {
+  const kills: [number, string | number][] = [];
+  const child = new EventEmitter() as EventEmitter & { pid: number };
+  child.pid = 4242;
+  let alive = 1 + (o.ignoreTerm ?? 0) + (o.orphan ? 1 : 0);
+  let leaderUp = true;
+  const closeLeader = () => { if (leaderUp) { leaderUp = false; alive--; setImmediate(() => child.emit('close', 143)); } };
+  const kill = (pid: number, sig: string | number) => {
+    kills.push([pid, sig]);
+    if (pid !== -4242) throw Object.assign(new Error('only the group is signalled'), { code: 'EINVAL' });
+    if (alive <= 0) throw Object.assign(new Error('no such group'), { code: 'ESRCH' });
+    if (sig === 'SIGTERM') { closeLeader(); if (o.orphan && !o.ignoreTerm) alive = leaderUp ? 1 : 0; }
+    if (sig === 'SIGKILL') { closeLeader(); alive = 0; }
+  };
+  const spawned: { opts: Record<string, unknown> }[] = [];
+  const spawnFn = (_c: string, _a: string[], opts: Record<string, unknown>) => { spawned.push({ opts }); return child; };
+  return { kills, child, spawnFn, kill, spawned, exitLeader: (code: number) => { leaderUp = false; alive--; child.emit('close', code); }, alive: () => alive };
+}
+
+test('groupSpawner: the child starts detached; a stop sends SIGTERM to its whole group, SIGKILL after the grace, and the spawn answers only once the group is gone', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'f2-group-'));
+  try {
+    const g = fakeGroup({ ignoreTerm: 1 });
+    const sp = groupSpawner({ spawn: g.spawnFn as never, kill: g.kill, graceMs: 30, pollMs: 5 });
+    let kill: (() => void) | null = null;
+    const run = sp('node', ['x'], { env: {}, cwd: dir, log: join(dir, 'build.log'), onKill: (k) => { kill = k; } });
+    assert.equal(g.spawned[0].opts.detached, true);
+    kill!();
+    const code = await run;
+    assert.equal(code, 143);
+    assert.deepEqual(g.kills.filter(([, s]) => s !== 0), [[-4242, 'SIGTERM'], [-4242, 'SIGKILL']], 'the group, never the bare pid');
+    assert.equal(g.alive(), 0, 'nothing of the group is left when the spawn answers');
+    assert.equal(statSync(join(dir, 'build.log')).mode & 0o777, 0o600);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('groupSpawner: a group that ends on SIGTERM gets no SIGKILL; a normal exit that leaves a group member behind has it stopped too', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'f2-group-'));
+  try {
+    const g = fakeGroup();
+    const sp = groupSpawner({ spawn: g.spawnFn as never, kill: g.kill, graceMs: 30, pollMs: 5 });
+    let kill: (() => void) | null = null;
+    const run = sp('node', ['x'], { env: {}, cwd: dir, log: join(dir, 'a.log'), onKill: (k) => { kill = k; } });
+    kill!();
+    assert.equal(await run, 143);
+    await new Promise((r) => setTimeout(r, 50));
+    assert.deepEqual(g.kills.filter(([, s]) => s !== 0), [[-4242, 'SIGTERM']]);
+    const h = fakeGroup({ orphan: true });
+    const sp2 = groupSpawner({ spawn: h.spawnFn as never, kill: h.kill, graceMs: 30, pollMs: 5 });
+    const run2 = sp2('node', ['x'], { env: {}, cwd: dir, log: join(dir, 'b.log'), onKill: () => {} });
+    h.exitLeader(0);
+    assert.equal(await run2, 0);
+    assert.equal(h.alive(), 0);
+    assert.deepEqual(h.kills.filter(([, s]) => s !== 0)[0], [-4242, 'SIGTERM']);
+    const q = fakeGroup();
+    const sp3 = groupSpawner({ spawn: q.spawnFn as never, kill: q.kill, graceMs: 30, pollMs: 5 });
+    const run3 = sp3('node', ['x'], { env: {}, cwd: dir, log: join(dir, 'c.log'), onKill: () => {} });
+    q.exitLeader(0);
+    assert.equal(await run3, 0);
+    assert.deepEqual(q.kills.filter(([, s]) => s !== 0), [], 'a clean exit signals nothing');
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('--step: after a stop the final sweep has a deadline: a docker that hangs still gives the end event, with cleanupOk false', async () => {
+  const t = setup16();
+  try {
+    const sig = fakeSignals();
+    let stopped = false;
+    const spawn: Spawner = (_c, args, so) => new Promise((done) => {
+      t.spawned.push({ cmd: _c, args, ...so });
+      t.state.containers.add('axion-t916t-mid');
+      so.onKill(() => { stopped = true; done(143); });
+      setImmediate(() => sig.fire('SIGTERM'));
+    });
+    const docker: Docker = async (args) => (stopped && args[0] !== 'ps' && args[0] !== 'images' ? new Promise(() => { /* hangs */ }) : t.docker(args));
+    const t0 = Date.now();
+    assert.equal(await t.go16(STEP, { spawn, signals: sig, docker, sweepBudgetMs: 60 }), 143);
+    assert.ok(Date.now() - t0 < 5000);
+    const end = t.events.at(-1)!.summary;
+    assert.deepEqual([end.stage, end.ok, end.cleanupOk, end.stopped], ['end', false, false, true]);
   } finally { t.done(); }
 });

@@ -2,8 +2,10 @@
 // time), liveness (systemd's answer, and the heartbeat file the build writes every minute), stop, and the trial images and containers it may leave.
 // The unit's argv is built from the step number, the attempt and the runner's own installed cli.ts only, never from a request string:
 //   systemd-run --unit axion-step<n>-f2-<k> --collect --property=KillMode=mixed --property=TimeoutStopSec=300 node <installed runner>/cli.ts step run F2 build --step <n> --attempt <k>
-// KillMode=mixed: a stop sends SIGTERM to the build's main process only (its handler stops the child, cleans up and writes the `end` event); whatever is
-// still there after TimeoutStopSec gets SIGKILL. Every program runs through the injectable Proc (argument arrays, no shell). Fixed texts only.
+// KillMode=mixed: a stop sends SIGTERM to the build's main process only. Its handler sends SIGTERM to the child's whole process group (the child is
+// started detached: build-tasks, the trial Guard CLI it starts and their docker clients), SIGKILL to the group after a grace, waits until the group is
+// gone, then sweeps the trial prefix within a deadline (250 s from the stop) and writes the `end` event; whatever is still in the unit's cgroup after
+// TimeoutStopSec gets SIGKILL from systemd. Every program runs through the injectable Proc (argument arrays, no shell). Fixed texts only.
 // The docker core (list and sweep by a trial prefix) lives here; f2-build.ts uses it for its own cleanup.
 
 import { statSync } from 'node:fs';
@@ -57,10 +59,11 @@ export async function startBuildUnit(p: Proc, o: { n: number; attempt: number; c
 
 /**
  * whether the unit is still there (active, activating, deactivating or reloading); a gone unit answers `inactive` (or `failed`). Rejects (a fixed text)
- * when systemctl cannot run or answers nothing: no answer is never read as "gone" (that would end a healthy build's phase and sweep its prefix)
+ * when systemctl cannot run or answers nothing, and throws on an out-of-range step or attempt: neither is ever read as "gone" (that would end a healthy
+ * build's phase and sweep its prefix)
  */
 export async function unitActive(p: Proc, n: number, attempt: number): Promise<boolean> {
-  if (!isStep(n) || !isAttempt(attempt)) return false;
+  if (!isStep(n) || !isAttempt(attempt)) throw new Error('unitActive: not a step number or an attempt'); // never read as "gone"
   let state = '';
   try { state = (await p('systemctl', ['is-active', unitName(n, attempt)], { timeoutMs: SYSTEMCTL_MS })).stdout.trim(); } catch { /* below */ }
   if (state === '') throw new Error('systemd cannot say whether the build unit is active');
@@ -75,6 +78,21 @@ export async function stopBuildUnit(p: Proc, n: number, attempt: number): Promis
 
 /** `docker <args>`: the exit code and stdout (stderr is dropped) */
 export type Docker = (args: string[]) => Promise<{ code: number; stdout: string }>;
+
+/**
+ * `docker` bounded by `deadline()` (epoch ms, read at each call: a stop can move it): a call when the deadline has passed is not made, and a call still
+ * running at the deadline answers 124 (it is left to its own timeout). An infinite deadline adds nothing. Answers code 124 and no stdout for both.
+ */
+export function withDeadline(docker: Docker, deadline: () => number, now: () => number = Date.now): Docker {
+  return async (args) => {
+    const left = deadline() - now();
+    if (!Number.isFinite(left)) return docker(args);
+    if (left <= 0) return { code: 124, stdout: '' };
+    let timer: NodeJS.Timeout | undefined;
+    const late = new Promise<{ code: number; stdout: string }>((r) => { timer = setTimeout(() => r({ code: 124, stdout: '' }), left); });
+    try { return await Promise.race([docker(args), late]); } finally { clearTimeout(timer); }
+  };
+}
 
 /** docker through a Proc: a program that cannot run, times out or answers too much is a failure (code 127 or 1), never an empty list */
 export function dockerOf(p: Proc): Docker {
