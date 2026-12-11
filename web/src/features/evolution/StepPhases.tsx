@@ -46,7 +46,8 @@ export function standing(step: StepDto, phases: StepPhaseDto[]): { now: string; 
   const name = (p: StepPhaseDto) => PHASE_LABEL[p.phase];
   if (at >= 0) return { now: `${name(phases[at])} ${STATE_WORD[phases[at].state]}`, next: nextTodo >= 0 ? name(phases[nextTodo]) : step.state === 'closed' || step.state === 'abandoned' ? '—' : 'Ready to close' };
   if (first < 0) return { now: step.state === 'closed' ? 'Closed' : step.state === 'abandoned' ? 'Abandoned' : 'Ready', next: step.state === 'frozen' ? 'Close' : '—' };
-  return { now: step.state === 'draft' ? 'Draft' : `Starting ${name(phases[first])}`, next: nextTodo >= 0 ? name(phases[nextTodo]) : '—' };
+  if (step.state === 'draft') return { now: 'Draft', next: 'Freeze' };
+  return { now: `Starting ${name(phases[first])}`, next: nextTodo >= 0 ? name(phases[nextTodo]) : '—' };
 }
 
 /** One line of counts of a phase: the numbers of its newest `plan` event (the keys that name the phase, the mark and the reason are left out). */
@@ -181,7 +182,7 @@ export function StepPhasesCard({ step, owner, actions }: { step: StepDto; owner:
                 onClick={() => { setErr(null); if (b.act === 'freeze') actions.freeze(); else setAsking(b.act); }}>
                 {b.act === 'stop' && stopping ? <Loader2 size={13} className="spin" aria-hidden /> : <b.icon size={13} aria-hidden />}{b.label}
               </button>
-              <HelpTrigger entry={helpOf(b)} />
+              <HelpTrigger k={b.act === 'freeze' ? 'evolve.steps.freeze' : undefined} entry={helpOf(b)} />
             </span>
           ))}
         </div>

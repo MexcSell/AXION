@@ -8,7 +8,7 @@ import { cx } from '@/lib/format';
 import { plainError } from '@/lib/plainError';
 import { useAuth, useMe } from '@/store/auth';
 import { useUI } from '@/store/ui';
-import { STEP_FUNCTIONS, type AnyStepRules, type StepDto, type StepPhase, type StepRequestParams, type StepRules2, type StepState } from '@contracts';
+import { STEP_FUNCTIONS, type StepDto, type StepPhase, type StepRequestParams, type StepRules2, type StepState } from '@contracts';
 import { closeStep, freezeStep, requestStepFunction, retryStepPhase, saveStepDraft, stopStepBuild, useEvolveStep, type useEvolveSteps } from './api';
 import { StepMarkdown } from './StepMarkdown';
 import { StepRulesCard, FreezeModal, openFreeze } from './StepRules';
@@ -123,9 +123,9 @@ export function StepsPanel({ list }: { list: ReturnType<typeof useEvolveSteps> }
     catch (e) { list.refresh(); throw new Error(plainError(e)); } // the step may have moved on: read the list again, and show the server's fixed text
     toast({ tone: 'success', ...done });
   };
-  const onFreeze = async (rules?: AnyStepRules) => {
+  const onFreeze = async () => {
     if (!step) return;
-    await act(() => freezeStep(step.number, rules), { title: 'Freeze requested', body: 'The runner records it within a minute.' });
+    await act(() => freezeStep(step.number), { title: 'Freeze requested', body: 'The runner records it within a minute.' });
   };
   const onRun = async (p: Exclude<StepRequestParams, { fn: 'F1' }>) => {
     if (!step) return;

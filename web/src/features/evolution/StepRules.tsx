@@ -1,11 +1,10 @@
 import { motion, useReducedMotion } from 'motion/react';
-import { useMemo, useState } from 'react';
+import { useState } from 'react';
 import { Snowflake, Loader2, ShieldAlert, Hash, Clock, UserRound, Lock, ListTree } from 'lucide-react';
 import { HelpTrigger } from '@/components/ui/HelpTrigger';
 import { Modal } from '@/components/ui/Modal';
 import { cx } from '@/lib/format';
-import { parseStepRules, StepInputError, type AnyStepRules, type StepDto, type StepPhase, type StepPoolReserve, type StepRules } from '@contracts';
-import { rulesHash } from './stepHash';
+import { type AnyStepRules, type StepDto, type StepPhase, type StepPoolReserve, type StepRules } from '@contracts';
 
 /**
  * Evolution step 15 (Task 11): the rules card of the Steps tab (S15-R2, R3): the frozen rules as a compact table with the hash, the freeze
@@ -53,52 +52,26 @@ export function ruleRows(r: AnyStepRules): { group: string; rows: [string, strin
   return out;
 }
 
-/** The rules to start the Freeze form from: the current ones, or the step 15 workload's constants with an empty pool (the owner fills in the base and the pool). */
-export function rulesDraft(current: AnyStepRules | null): string {
-  const r = current ?? {
-    schema: 1,
-    pool: { reserveFile: 'reserve.json', reserveVersion: 1, benchBase: '', excludeSet: { file: 'tasks.json', version: 1, splits: ['train', 'holdout'] }, poolSha256: '', poolCount: 1 },
-    screening: { maxResults: 9, earlyStopSame: 6, countEarlierScreen: true, batchBResults: 6, capMin: 600, dailyCapMin: 240 },
-    select: { pickLow: 0.2, pickHigh: 0.85, trainSize: 16, powerBound: 0.5 },
-    calibration: { trainRuns: 16 }, reviews: { perDay: 3 },
-  };
-  return JSON.stringify(r, null, 2);
-}
-
-/** Parses the Freeze form's text: the rules and their hash, or the field the contract names (never the text). */
-export function checkRulesText(text: string): { ok: true; rules: AnyStepRules; hash: string } | { ok: false; field: string } {
-  let raw: unknown;
-  try { raw = JSON.parse(text); } catch { return { ok: false, field: 'json' }; }
-  try {
-    const rules = parseStepRules(raw);
-    return { ok: true, rules, hash: rulesHash(rules) };
-  }
-  catch (e) { return { ok: false, field: e instanceof StepInputError ? e.field : 'rules' }; }
-}
-
 /** An F1 request the runner has not finished (pending or claimed). */
 export const openFreeze = (s: StepDto) => s.requests.find((r) => r.fn === 'F1' && (r.state === 'pending' || r.state === 'claimed')) ?? null;
 
-/** Why Freeze is off for this step, or null when the owner may press it. */
+/** Why Freeze is off for this step, or null when the owner may press it. Only a draft with stored rules freezes (POST freeze with an empty body: the server freezes the stored rules). */
 export function freezeBlocked(step: StepDto, owner: boolean): string | null {
   const closed = step.state === 'closed' || step.state === 'abandoned';
-  return !owner ? 'Only the owner can freeze rules.' : step.designState === 'pending-scrub' ? 'The design is waiting for the scrub.' : closed ? 'This step is closed.'
-    : openFreeze(step) ? FREEZE_PENDING_TEXT : step.state === 'frozen' && step.rules?.rules.schema === 2 ? 'These rules are frozen. A later version only adds the pool pin.' : null;
+  return !owner ? 'Only the owner can freeze rules.' : closed ? 'This step is closed.' : step.state === 'frozen' ? 'The rules are frozen. A later version only adds the pool pin.'
+    : step.designState === 'pending-scrub' ? 'The design is waiting for the scrub.' : openFreeze(step) ? FREEZE_PENDING_TEXT : !step.draftRules ? 'This draft has no rules. Edit the draft and fill in the rules form.' : null;
 }
 
-/** The freeze confirmation: a draft with stored rules shows them and freezes them; any other step keeps step 15's form (the rules as JSON). */
-export function FreezeModal({ step, owner, onClose, onFreeze }: { step: StepDto; owner: boolean; onClose: () => void; onFreeze: (rules?: AnyStepRules) => Promise<void> }) {
-  const stored = step.state === 'draft' ? step.draftRules : null;
-  const [text, setText] = useState(() => rulesDraft(step.rules?.rules ?? null));
+/** The freeze confirmation: the draft's stored rules as a table, the help text, and the owner's Freeze. */
+export function FreezeModal({ step, owner, onClose, onFreeze }: { step: StepDto; owner: boolean; onClose: () => void; onFreeze: () => Promise<void> }) {
+  const stored = step.draftRules;
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
-  const checked = useMemo(() => (stored ? null : checkRulesText(text)), [text, stored]);
-  const same = checked?.ok === true && step.rules?.sha256 === checked.hash;
-  const can = owner && !busy && (stored != null || (checked?.ok === true && !same));
+  const can = owner && !busy && stored != null;
   const go = async () => {
     if (!can) return;
     setBusy(true); setErr(null);
-    try { await onFreeze(stored ? undefined : checked?.ok ? checked.rules : undefined); onClose(); }
+    try { await onFreeze(); onClose(); }
     catch (e) { setErr(e instanceof Error ? e.message : String(e)); }
     finally { setBusy(false); }
   };
@@ -108,27 +81,16 @@ export function FreezeModal({ step, owner, onClose, onFreeze }: { step: StepDto;
       footer={<>
         <button type="button" className="btn" disabled={busy} onClick={onClose}>Cancel</button>
         <button type="button" className="btn primary" disabled={!can} onClick={() => { void go(); }} data-freeze-confirm="">
-          {busy ? <Loader2 size={14} className="spin" aria-hidden /> : <Snowflake size={14} aria-hidden />}{checked?.ok ? `Freeze ${checked.hash.slice(0, HASH_SHOWN)}` : 'Freeze'}
+          {busy ? <Loader2 size={14} className="spin" aria-hidden /> : <Snowflake size={14} aria-hidden />}Freeze
         </button></>}>
       <div className="col" style={{ gap: 10 }}>
-        {stored ? (
+        {stored && (
           <div className="stp-rules-grid stp-freeze-rules" data-freeze-draft="">
             {ruleRows(stored).map((g) => (
               <div key={g.group} className="stp-rg"><div className="stp-rg-h">{g.group}</div>
                 <table className="stp-rt" aria-label={g.group}><tbody>{g.rows.map(([k, v]) => <tr key={k}><th scope="row">{k}</th><td className="tnum">{v}</td></tr>)}</tbody></table></div>
             ))}
           </div>
-        ) : (
-          <>
-            <label htmlFor="stp-rules-json" className="evo-limit-l">Rules (JSON)</label>
-            <textarea id="stp-rules-json" className="input stp-json" rows={14} spellCheck={false} value={text} disabled={busy} onChange={(e) => { setErr(null); setText(e.target.value); }} data-autofocus="" data-rules-json="" />
-            <div className="stp-hash-line" aria-live="polite" data-freeze-hash="">
-              <Hash size={13} aria-hidden />
-              {checked?.ok
-                ? <>Hash <code>{checked.hash.slice(0, HASH_SHOWN)}</code><span className="dim">{checked.hash.slice(HASH_SHOWN)}</span>{same && <span className="dim"> — equal to the current version</span>}</>
-                : <span className="bad">Not valid at <code>{checked && !checked.ok ? checked.field : 'rules'}</code>. Fix the rules to see their hash.</span>}
-            </div>
-          </>
         )}
         <div className="stp-hash-line dim"><Snowflake size={13} aria-hidden />{FREEZE_HELP}</div>
         {!owner && <div className="oa-banner" role="note"><Lock size={15} aria-hidden /><span>Only the owner (the first administrator) can freeze rules.</span></div>}

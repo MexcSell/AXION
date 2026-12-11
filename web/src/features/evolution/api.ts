@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from 'react';
-import type { BenchRunDto, EvolveChangeDto, EvolveScorecardDto, EvolveSettingsDto, EvolveSettingsPatch, EvolveVote, PopulationDto, AnyStepRules, StepDto, StepPhase, StepRequestParams, StepRules2, StrategyActivateDto, StrategyDto } from '@contracts';
+import type { BenchRunDto, EvolveChangeDto, EvolveScorecardDto, EvolveSettingsDto, EvolveSettingsPatch, EvolveVote, PopulationDto, StepDto, StepPhase, StepRequestParams, StepRules2, StrategyActivateDto, StrategyDto } from '@contracts';
 import { api, ApiFailure } from '@/api/client';
 import { plainError } from '@/lib/plainError';
 import { mergeVote } from './Scorecard';
@@ -103,11 +103,10 @@ export function useEvolvePopulation() {
  */
 export const saveStepDraft = (n: number, d: { title: string; goal: string; designMd: string; rules?: StepRules2 }) => api<StepDto>('PUT', `/evolve/steps/${encodeURIComponent(String(n))}`, d);
 /**
- * POST /evolve/steps/:n/freeze: files the owner's F1 request (ruling R6); the runner records the rules and the code pins within a tick.
- * Without `rules` it freezes the draft's stored rules (step 16); with them, the typed rules (step 15's form). 403 for anyone but the first
- * administrator, 409 while the design waits for the scrub or the rules are final, 400 invalid rules.
+ * POST /evolve/steps/:n/freeze (body {}): the owner's freeze of the draft's stored rules; files the F1 request, and the runner records the rules and
+ * the code pins within a tick. 403 for anyone but the first administrator, 409 in any other state (a fixed text), 400 invalid rules.
  */
-export const freezeStep = (n: number, rules?: AnyStepRules) => api<StepDto>('POST', `/evolve/steps/${encodeURIComponent(String(n))}/freeze`, rules ? { rules } : {});
+export const freezeStep = (n: number) => api<StepDto>('POST', `/evolve/steps/${encodeURIComponent(String(n))}/freeze`, {});
 /** POST /evolve/steps/:n/retry: the owner's retry of a failed phase (attempt below 3); the runner files the next attempt. 409 in any other state. */
 export const retryStepPhase = (n: number, phase: StepPhase) => api<StepDto>('POST', `/evolve/steps/${encodeURIComponent(String(n))}/retry`, { phase });
 /** POST /evolve/steps/:n/stop: the owner's stop of a running build (409 when `build` is not running). */

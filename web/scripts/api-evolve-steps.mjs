@@ -6,8 +6,7 @@
 //    card, a ? help on each card; the page fits one screen at 1440x900;
 //  - the go-live line in a monospace box, a copy button that puts the line on the clipboard, a red "stale" badge only when golive.stale;
 //  - Run F3 asks for the base and n and files {fn:'F3', base, n}; Run F5 files {fn:'F5'}; a pending request shows as "requested";
-//  - Freeze: the confirmation names the first 12 hex of the rules' hash (computed here the way the server does), the request carries the
-//    edited rules, and the card shows "Freeze requested" until the rules appear; a draft whose design waits for the scrub says so, and Freeze is off;
+//  - Freeze (step 16: the draft's stored rules, an empty body; a frozen step's Freeze is off); a draft whose design waits for the scrub says so, and Freeze is off;
 //  - a 403 from the API shows the access message (and a real member never sees the tab); no page errors;
 //  - the page text contains no string of the FORBIDDEN_FILE list (one per line; the controller supplies it).
 // Step 16 (Task 9, S16-R2, R7, R8) adds, on the same stubbed network:
@@ -145,7 +144,7 @@ try {
   check('Functions: F3 shows its newest event as numbers (train runs 16, picked 12)', /train runs 16/.test(await fn('F3').innerText()) && /picked 12/.test(await fn('F3').innerText()));
   check('Functions: F4 shows no event yet and F2 says CLI', /no event yet/.test(await fn('F4').innerText()) && /CLI/.test(await fn('F2').innerText()));
   check('Functions: Run buttons exist for F3, F4, F5, F6 and not for F1, F2', (await p.locator('[data-run]').evaluateAll((els) => els.map((e) => e.getAttribute('data-run')).join(','))) === 'F3,F4,F5,F6');
-  check('Help: every card has a ? (steps tab, list, design, rules, freeze, functions, go-live)', (await Promise.all(['evolve.steps', 'evolve.steps.list', 'evolve.steps.design', 'evolve.steps.rules', 'evolve.steps.freeze', 'evolve.steps.functions', 'evolve.steps.golive'].map((k) => p.locator(`[data-help-key="${k}"]`).count()))).every((c) => c >= 1));
+  check('Help: every card has a ? (steps tab, list, design, rules, plan, functions, go-live)', (await Promise.all(['evolve.steps', 'evolve.steps.list', 'evolve.steps.design', 'evolve.steps.rules', 'evolve.steps.phases', 'evolve.steps.functions', 'evolve.steps.golive'].map((k) => p.locator(`[data-help-key="${k}"]`).count()))).every((c) => c >= 1));
   check('Steps: the page fits one screen at 1440×900 (main does not scroll)', (await fits()) <= 2, String(await fits()));
   const box = await p.locator('[data-golive-card]').boundingBox();
   check('Go-live: the card is on screen without scrolling', !!box && box.y + box.height <= 900 + 1, box ? `bottom ${Math.round(box.y + box.height)}` : 'no box');
@@ -185,25 +184,14 @@ try {
   await p.locator('[data-run="F5"]').click();
   check('Run F5: files {fn:"F5"}', await until(async () => JSON.stringify(posted.at(-1)?.body) === '{"fn":"F5"}'), JSON.stringify(posted.at(-1)));
 
-  // 5. Freeze (the owner): the confirmation names the first 12 hex of the hash of the rules typed
+  // 5. Freeze on a step that is already frozen (step 15): off, with its reason; the freeze of a draft is checked in 6b
   await goto('/evolve?tab=steps');
   await p.waitForSelector('[data-freeze]', { timeout: 15000 });
-  check('Freeze: the owner (the first administrator) can press Freeze', await until(async () => !(await p.locator('[data-freeze]').isDisabled())));
-  await p.locator('[data-freeze]').click();
-  const edited = structuredClone(rules); edited.screening.capMin = 601;
-  const want = sha(edited).slice(0, 12);
-  const ta = p.locator('[data-rules-json]');
-  await ta.waitFor({ timeout: 5000 });
-  check('Freeze: the form starts from the current rules; with them unchanged Freeze is off', await until(async () => (await p.locator('[data-freeze-hash]').innerText()).includes(HASH.slice(0, 12)) && (await p.locator('[data-freeze-confirm]').isDisabled())));
-  await ta.fill(JSON.stringify(edited, null, 2));
-  check('Freeze: the confirmation names the first 12 hex of the edited rules\' hash', await until(async () => (await p.locator('[data-freeze-confirm]').innerText()).includes(want) && (await p.locator('[data-freeze-hash] code').innerText()) === want), want);
-  await ta.fill('{"schema":1}');
-  check('Freeze: invalid rules name the field and disable Freeze', await until(async () => /Not valid at/.test(await p.locator('[data-freeze-hash]').innerText()) && (await p.locator('[data-freeze-confirm]').isDisabled())));
-  await ta.fill(JSON.stringify(edited, null, 2));
-  await p.locator('[data-freeze-confirm]').click();
-  check('Freeze: the request carries the edited rules', await until(async () => posted.at(-1)?.path === 'freeze' && sha(posted.at(-1).body.rules) === sha(edited)), JSON.stringify(posted.at(-1))?.slice(0, 120));
-  check('Freeze: the card shows "Freeze requested — the runner records it within a minute"', await until(async () => /Freeze requested — the runner records it within a minute/.test(await p.locator('[data-freeze-pending]').innerText()), 8000));
-  check('Freeze: Freeze is off while the request is open', await p.locator('[data-freeze]').isDisabled());
+  check('Freeze: on a frozen step the owner\'s Freeze is off and says why', await until(async () => (await p.locator('[data-freeze]').isDisabled()) && /frozen/.test((await p.locator('[data-freeze]').getAttribute('title')) ?? '')));
+  check('Freeze: its ? help is on the page and gives the help text word for word', (await p.locator('[data-help-key="evolve.steps.freeze"]').count()) >= 1);
+  await p.locator('[data-help-key="evolve.steps.freeze"]').first().click();
+  check('Freeze: the help says "Freezing fixes these rules before any data. They cannot change after the first screening run, or after the pool is pinned."', await until(async () => (await p.locator('.help-pop').innerText()).includes('Freezing fixes these rules before any data. They cannot change after the first screening run, or after the pool is pinned.')));
+  await p.keyboard.press('Escape');
   await grabText();
 
   // 6. a draft whose design waits for the scrub
@@ -294,6 +282,7 @@ try {
   check('Ready 19: five nodes done; the strip waits on owner (close); Close and Abandon are on', await until(async () => (await p.locator('[data-phase-state="done"]').count()) === 5 && /owner \(close\)/.test(await p.locator('[data-strip]').innerText()) && JSON.stringify(await states()) === JSON.stringify({ freeze: false, retry: false, stop: false, close: true, abandon: true })), JSON.stringify(await states()));
   await p.locator('[data-fn-text-btn="F6"]').click();
   check('Result text: the F6 text is rendered as markdown (heading, bold, list)', await until(async () => { const t = p.locator('[data-fn-text="F6"]'); return (await t.locator('h3').count()) === 1 && (await t.locator('strong').count()) === 1 && (await t.locator('li').count()) === 2; }));
+  await grabText();
   await p.locator('[data-fn-text-btn="F4"]').click();
   check('Review text: the F4 text is rendered as markdown (heading, code)', await until(async () => { const t = p.locator('[data-fn-text="F4"]'); return (await t.locator('h4').count()) === 1 && (await t.locator('code').count()) === 1; }));
   await grabText();
@@ -387,6 +376,8 @@ try {
   check('Admin (not the owner): no owner button, no attention badge, New is available', (await mp.locator('[data-owner-actions]').count()) === 0 && (await mp.locator('[data-freeze]').count()) === 0 && (await mp.locator('[data-evolve-attention]').count()) === 0 && (await mp.locator('[data-step-attention]').count()) === 0 && (await mp.locator('[data-new-step]').count()) === 1);
   check('Admin (not the owner): the strip still says who the step waits for', /owner \(freeze\)/.test(await mp.locator('[data-strip]').innerText()));
   seenText.push(await mp.evaluate(() => document.body.innerText).catch(() => ''));
+  const demo = mira ? await p.request.patch(base + `/api/v1/users/${mira.id}`, { headers: { 'x-csrf': csrf }, data: { role: 'member' } }) : null;
+  check('Admin: Mira is a member again (the database stays as found)', (demo?.status() ?? 0) === 200, String(demo?.status()));
   await mctx.close();
 
   // 9. nothing from the forbidden list appears on any page state seen
