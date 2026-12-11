@@ -1,0 +1,39 @@
+# Task 9 report: F2, the build on a trial Guard (S15-R4)
+
+Status: DONE_WITH_CONCERNS. Commit b193b3fd on s15-t9 (evolve/runner/steps/f2-build.ts, f2-build.test.ts; nothing else touched).
+
+## What it is
+- `run(fx, args, out, err)` keeps its signature and calls `runF2(fx, args, out, err, deps)`. `deps` (uid, spawn, docker, trialRoot, outDir, installedRoot) exists so tests never reach /srv/axion-evolve, /var/lib/axion-trial or docker.
+- Exports: `scanTexts`, `trialPaths`, `cleanupTrial(fx, prefix, docker?)`, `runF2`, `run`.
+- Args: `build --base <40-hex> --missions <M-a..M-b | M-x,M-y> [--version 2|3 [--old-sets <abs v1>,<abs v2>]]`. Each match /^M-\d{1,6}$/; range up to 2000 missions; anything else exit 2.
+- Order: usage (2), root (1), step frozen via stepState (1), installed build-tasks.ts and guard cli.ts exist, `<trial>/repo.git` exists, secrets non-empty (fail closed) -> out dir 0700.
+- Candidates: asked-for missions with a went-live commit (`fx.wentLive`), minus KNOWN_INJECTED_MISSIONS and history lines with injected / origin revert / revertOf (`fx.readHistory`).
+- Texts: `stepRequestsText`, `scanTexts` (every `secretForms` of each secret, the three gate markers, token shapes, emails). Any hit: event with counts, exit 1, requests.json is never written.
+- Build: child `process.execPath build-tasks.ts ...` (argv array, no shell), env = process.env + AXION_GUARD_ROOT / AXION_GUARD_PREFIX, cwd = installed tree; stdout+stderr go to `<out>/build.log` (0600). `--guard-cli` is the installed `evolve/guard/cli.ts` (build-tasks runs it as `node <cli>`, so a shell wrapper cannot be passed).
+- After the child: outputs (tasks.json, qualified.json, build.log) are scanned for secrets before counting (hit = count-only event, exit 1). Counts: candidates, tasks, qualified, hard (the child's stdout JSON line, a number), skipped, plus skipped in 9 fixed buckets (skipNoCommit, skipMerge, skipNoRequest, skipTestOnly, skipNoOwnTest, skipRevert, skipJudgeFails, skipCredential, skipLeftOut, skipOther); the reason text is never kept.
+- `cleanupTrial` runs in a `finally` once the child starts. It validates the prefix against /^axion-t\d{1,4}t$/ (so `axion` can never match), `docker rm -f` containers, then `docker rmi -f` images, names starting with the prefix only. Events: start, build (or scan / failed), cleanup; each text and summary goes through a fresh `stepScrubber` and `scrubSummary`; never takes runner.lock.
+
+## Tests
+`steps/f2-build.test.ts`: 12 tests (11 run, 1 skipped when running as root): scanTexts, trialPaths(15), cleanup prefix-only (`axion-t915t-*` yes, `axion-x`, `axion-t91t-z` no), root refusal, not-frozen / no trial repo, usage errors, scan hit builds nothing, empty secrets, full build (env, argv, modes, events, counts, no ids), --version 3, failing child still cleans, secret in outputs. Full runner suite: 886 pass, 1 fail (see concern 2). `cd server && npx tsc --noEmit -p .` clean.
+
+## Concerns
+1. build-tasks.ts conflict with the brief's flag set: its parseArgs refuses `--version` (and `--old-sets`, `--qualified-out`) together with `--missions`, and `--version` needs `--from-went-live` + `--history`. I did not edit build-tasks.ts. Without `--version`, F2 passes `--missions <filtered candidates>` (no qualified file; qualified = tasks). With `--version 3`, F2 writes `<out>/went-live.jsonl` and `<out>/history.jsonl` (candidates only, 0600) and passes `--from-went-live --history --version 3 --old-sets --qualified-out`. In that mode build-tasks' own selection applies: floor [task] and the fixed CANDIDATES ([task]..[task] subset) are always added (those get "no request text" skips, counted in skipNoRequest), so the range does not strictly bound the candidates. `--version 2` works the same way (default --max 20). If the controller wants the range to be binding in v3, build-tasks needs a change (not in my files).
+2. `steps/command.test.ts` first test expects every F2..F6 stub to answer "not built" / exit 2; F2 now answers with its own usage error (exit 2, different text), so that test fails on this branch. I did not edit it (Tasks 4-8 will hit the same line; the controller should change the loop to the still-stubbed functions once at merge).
+3. `scrub.ts` `leniently` reads `tasks` or `qualified`, but build-tasks' `--qualified-out` file uses `qualifying`, so unselected candidates' ids from qualified.json are not in the scrubber's union (report only; not my file). Event texts here carry only counts and fixed words anyway.
+4. Candidate filtering uses history (injected, origin revert, revertOf) and KNOWN_INJECTED_MISSIONS only; the went-live commit subject check (`Revert...`/injected) needs git on the trial repo and is not repeated here (build-tasks does it itself in the --version modes).
+5. Email scan covers the request texts only; outputs are scanned for secrets, not emails (revert patches may legitimately hold addresses).
+6. Installed tree assumption: `<root>/evolve/bench/build-tasks.ts` and `<root>/evolve/guard/cli.ts` exist under the tree command.ts resolves (install.sh puts the whole evolve dir at `$ROOT/guard/evolve`); F2 refuses with a fixed text otherwise.
+
+## Fix round 1
+Commit: see the hand-back (branch s15-t9, after b193b3fd). Files: f2-build.ts, f2-build.test.ts. 17 tests in f2-build.test.ts, all pass (1 skip as root not hit; it runs non-root only). Full runner suite: 890 pass, 1 fail (the known command.test.ts stub loop, M9, merge-handled). server tsc clean.
+- I1: with --version, a mission below 161 is a usage error (exit 2); `countsOf` counts only skips of F2's own candidates. Tests for both (v2 and v3).
+- I2: EMAIL needs an alphabetic TLD (pins like react@18.2.0 do not match); outputs (tasks/qualified) are scanned for emails and the outputs plus log for secrets; a hit gives a count-only event (outputEmailHits/outputSecretHits), exit 1.
+- I3: `cleanupTrial` now returns {images, containers, imagesLeft, containersLeft, ok}: containers `rm -f -v`, an untagged prefix image removed by id, a second listing after removal, a failed list is not ok. F2 cleans before the spawn (refuses, exit 1, if that fails), after it always (event: phase, images, containers, imagesLeft, containersLeft, cleanupOk), and from a SIGINT/SIGTERM handler (exit 130/143). Exit 1 when anything is left.
+- M1: `<out>/candidates.json` = {tasks: [], skipped: [{mission}...]} (0600) before the spawn. M2: tasks.json and qualified.json chmod 0600 after the child. M5: string-valued `injected` excludes. M6: child env drops every inherited AXION_GUARD_* except the two. M7: `<out>/f2.lock` (wx, pid; a dead pid is stale), removed at the end. M8: usage and comment mention --version 2|3 (v2 caps at 20).
+- Left as told: M3, M4, M9.
+
+## Fix round 2
+- N1: the Spawner gets `onKill(register)`; the default spawn registers SIGTERM then SIGKILL after 10 s. The first SIGINT/SIGTERM sets `stopping` (130/143) and kills the child; later signals do nothing; the handler never cleans. The single `finally` does the one cleanup and its event, removes the handlers, and the run returns the signal's code (the lock goes in the outer finally). A signal before the spawn skips the build. Signal source injectable (`deps.signals`). Tests: SIGTERM -> child killed once, one cleanup (6 `docker ps` = pre-clean + one), lock removed, 143; SIGTERM plus extra signals -> still one cleanup; SIGINT -> 130.
+- N2: an image listed `<prefix...>:<none>` is removed with `rmi <id>` (no -f); tagged names keep `-f`. Test: a live tag sharing the id stays, imagesLeft 1, not ok.
+- Minor: a stale lock is unlinked only if it still holds the pid seen dead, then the O_EXCL create is retried once; the loser refuses and the winner's lock stays (test via `deps.afterStaleLock`).
+- Tests: f2-build.test.ts 20 tests, all pass; runner suite 893 tests, only the known command.test.ts stub-loop failure; server tsc clean.

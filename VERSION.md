@@ -1,7 +1,7 @@
 # AXION versions
 
-**Current release:** 1.11.0 (2026-12-10, tag `release_1.11.0`)
-**In progress:** 1.12.0, evolution step 15 (see [Unreleased](#unreleased-1120))
+**Current release:** 1.12.0 (2026-12-11, tag `release_1.12.0`)
+**In progress:** 1.13.0, evolution step 16 (see [Unreleased](#unreleased-1130))
 
 ## How versions work
 
@@ -15,16 +15,25 @@
 
 ### At every release
 
-1. Move the [Unreleased](#unreleased-1120) section below to a new dated entry, and start a new empty Unreleased section.
+1. Move the [Unreleased](#unreleased-1130) section below to a new dated entry, and start a new empty Unreleased section.
 2. Update **Current release** above and the version line in [README.md](README.md).
 3. Update anything in [README.md](README.md) that the release changed (features, layout, how to run).
 4. Push `main`, tag `release_<version>`, and publish the GitHub release with the same notes.
 
-## Unreleased (1.12.0)
+## Unreleased (1.13.0)
 
-**Evolution step 15: the parts of a step move into AXION.** Not started. Planned: a design whose rules are fixed before any data
-comes in, building and screening benchmark tasks on a trial Guard, the calibration math, code review, preparing a go-live
-(the root command stays the owner's), and writing the release. The power problem step 14 found is its first job.
+**Evolution step 16.** Not started. Planned: steps continue from the website on their own (the site files every step function, F6 with typed parameters), then AXION runs its own steps.
+
+## 1.12.0 (2026-12-11)
+
+**Evolution step 15: The parts of a step move into AXION.** All ten exit checks pass. Report: `web/docs/evolve/step15-report.md`.
+
+- The six parts of a step run inside AXION: the design and its rules frozen before data (F1), the trial-Guard build and screening (F2), the calibration (F3), the scope report and model review (F4), the go-live line (F5) and the release texts (F6)
+- Evolution › Steps shows each step, its frozen rules, the function timeline and the go-live line; an administrator can request a freeze or a run, and the runner carries it out
+- The step tables are append-only where it matters: rules versions cannot change, no new version after a stamped run, states only move forward (migration 0075)
+- Screening under a step's rules: batches A and B with early stop, a 600-minute total cap and a 240-minute daily cap
+- Measured: the pool had 3 mid-range tasks (1 confirmed), so no task set v6 ships; the power problem from step 14 remains
+- **Runner-built improvements** since the previous release: 21 changes, all measured as kept after they went live.
 
 ## 1.11.0 (2026-12-10)
 
@@ -49,6 +58,7 @@ so plainly. Report: `web/docs/evolve/step14-report.md`. Design: `web/docs/evolve
 
 | Version | Date | What it brought |
 | --- | --- | --- |
+| [1.12.0](https://github.com/MexcSell/AXION/releases/tag/release_1.12.0) | 2026-12-11 | Evolution step 15: the six parts of a step run inside AXION (rules frozen before data, trial build and screening, calibration, review, go-live line, release texts) and show in Evolution › Steps; no v6 (too few mid-range tasks) |
 | [1.11.0](https://github.com/MexcSell/AXION/releases/tag/release_1.11.0) | 2026-12-10 | Evolution step 14: fresh benchmark tasks (reserve v2), screening, task set v5, budget fixes; the power check failed and is reported |
 | [1.10.0](https://github.com/MexcSell/AXION/releases/tag/release_1.10.0) | 2026-12-06 | Evolution step 13: an informative train set (v4), screening of reserve tasks, a re-judge budget sized for 16 tasks, power as a stated goal |
 | [1.9.0](https://github.com/MexcSell/AXION/releases/tag/release_1.9.0) | 2026-12-05 | Evolution step 12: task set v3 (16 train, 8 holdout), every older set off-limits, stricter judge bars |
