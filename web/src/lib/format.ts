@@ -1,12 +1,15 @@
 export function ago(min: number): string {
   if (min < 0.5) return 'just now';
-  if (min < 1) return `${Math.round(min * 60)}s ago`;
-  if (min < 60) return `${Math.round(min)} min ago`;
-  const h = min / 60;
-  if (h < 24) return `${Math.round(h)} h ago`;
-  const d = h / 24;
-  if (d < 30) return `${Math.round(d)} d ago`;
-  return `${Math.round(d / 30)} mo ago`;
+  // Each limit is checked on the rounded value, so a time just under a limit moves up a unit ('1 min ago', never '60s ago').
+  const s = Math.round(min * 60);
+  if (s < 60) return `${s}s ago`;
+  const m = Math.round(min);
+  if (m < 60) return `${m} min ago`;
+  const h = Math.round(min / 60);
+  if (h < 24) return `${h} h ago`;
+  const d = Math.round(min / 1440);
+  if (d < 30) return `${d} d ago`;
+  return `${Math.round(min / 1440 / 30)} mo ago`;
 }
 
 /** Clock label for a timestamp N minutes before page load. */

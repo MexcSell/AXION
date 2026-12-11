@@ -180,6 +180,7 @@ export function SitesPane({ sel, onSel }: { sel?: JobSite; onSel: (id: string) =
         <AnimatePresence initial={false}>
           {sites.map((s, i) => {
             const mine = jobs.filter((j) => j.siteId === s.id);
+            const sent = mine.filter((j) => SENT.includes(j.status)).length;
             const ag = AGENT_BY_ID[s.agentId];
             const on = s.id === sel?.id;
             return (
@@ -192,7 +193,7 @@ export function SitesPane({ sel, onSel }: { sel?: JobSite; onSel: (id: string) =
                 <span className="js-fav" style={{ ['--h' as string]: (s.domain.charCodeAt(0) * 37) % 360 }}>{s.name[0]}</span>
                 <div className="grow" style={{ minWidth: 0 }}>
                   <b className="ellipsis">{s.domain}</b>
-                  <div className="dim ellipsis" style={{ fontSize: 11.5 }}>{mine.length} jobs · {mine.filter((j) => ['bid', 'won', 'lost'].includes(j.status)).length} bids · {ag?.name}</div>
+                  <div className="dim ellipsis" style={{ fontSize: 11.5 }}>{mine.length} job{mine.length === 1 ? '' : 's'} · {sent} bid{sent === 1 ? '' : 's'} · {ag?.name}</div>
                 </div>
                 <span className={cx('js-state', s.state)} title={s.state}>{s.state === 'scanning' ? <Radar size={13} /> : s.state === 'paused' ? <Pause size={12} /> : <CircleDot size={12} />}</span>
                 <span className="js-site-act">
