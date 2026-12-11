@@ -14,7 +14,7 @@ import { useAgentsCatalog } from '@/api/agents';
 import type { Attachment, Message, MessageKind } from '@/data/types';
 import { useAuth, useMe } from '@/store/auth';
 import { openDialog } from '@/store/ui';
-import { clock, cx } from '@/lib/format';
+import { clock, cx, fmtSize } from '@/lib/format';
 import { layoutRows, learn, mapRows, newEstimate, rangeFor, relearn, type RowGeo } from './threadWindow';
 import { fileKind } from '@/features/mission/staffing';
 import { ThreadMinimap } from '@/features/mission/ThreadMinimap';
@@ -142,7 +142,7 @@ export function ChatComposer({ modes, initialMode, toName, draftKey, disabled, d
     const draft = { text, files, mode };
     const r = onSend(text.trim() || '(attachment)', mode, files.map((f) => {
       const k = fileKind(f.name, f.type);
-      return { id: f.id, name: f.name, kind: k === 'image' || k === 'audio' || k === 'video' ? k : k === 'doc' || k === 'pdf' ? 'doc' : 'file', url: f.url, size: `${Math.max(1, Math.round(f.size / 1024))} KB`, blob: f.file };
+      return { id: f.id, name: f.name, kind: k === 'image' || k === 'audio' || k === 'video' ? k : k === 'doc' || k === 'pdf' ? 'doc' : 'file', url: f.url, size: fmtSize(f.size), blob: f.file };
     }));
     setText(''); setFiles([]); waiting.current = [];
     // not sent: the draft comes back (unless something new was typed meanwhile; then the files still come back)

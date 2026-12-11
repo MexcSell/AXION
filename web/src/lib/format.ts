@@ -24,6 +24,8 @@ export function dateLabel(minAgo: number, ts?: number): string {
 export function agoFromTs(ts: number): string { return ago((Date.now() - ts) / 60_000); }
 
 export const pct = (n: number, digits = 0) => `${n.toFixed(digits)}%`;
-export const compact = (n: number) => Intl.NumberFormat(undefined, { notation: 'compact', maximumFractionDigits: 1 }).format(n);
+/** File size for people: at least '1 KB' (never '0 KB'), whole KB below 1 MiB, 'x.x MB' from 1 MiB. */
+export const fmtSize = (n: number) => (n >= 1 << 20 ? `${(n / (1 << 20)).toFixed(1)} MB` : `${Math.max(1, Math.round(n / 1024))} KB`);
+export const compact =(n: number) => Intl.NumberFormat(undefined, { notation: 'compact', maximumFractionDigits: 1 }).format(n);
 
 export function cx(...parts: (string | false | null | undefined)[]) { return parts.filter(Boolean).join(' '); }

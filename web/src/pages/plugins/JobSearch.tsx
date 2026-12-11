@@ -24,7 +24,7 @@ import { channelId } from '@/store/chat';
 import { useMe } from '@/store/auth';
 import { toast, openDialog } from '@/store/ui';
 import { ChannelChat } from '@/features/chat/ChannelChat';
-import { agoFromTs, cx } from '@/lib/format';
+import { agoFromTs, cx, fmtSize } from '@/lib/format';
 import { newKey } from '@/api/client';
 import '@/theme/pages/job-search.css';
 
@@ -518,7 +518,7 @@ export function ProfileTab() {
           <AnimatePresence initial={false}>
             {profile.docs.map((d) => { const I = DOC_ICON[d.kind]; return (
               <motion.div key={d.id} layout className="js-doc" initial={{ opacity: 0, x: -8 }} animate={{ opacity: 1, x: 0 }} exit={{ opacity: 0, x: 10 }}>
-                <span className="js-doc-ico"><I size={16} /></span><div className="grow" style={{ minWidth: 0 }}><b className="ellipsis">{d.name}</b><div className="dim" style={{ fontSize: 11.5 }}>{d.kind.toUpperCase()} · {Math.max(1, Math.round(d.size / 1024))} KB · added {agoFromTs(d.addedAt)}</div></div>
+                <span className="js-doc-ico"><I size={16} /></span><div className="grow" style={{ minWidth: 0 }}><b className="ellipsis">{d.name}</b><div className="dim" style={{ fontSize: 11.5 }}>{d.kind.toUpperCase()} · {fmtSize(d.size)} · added {agoFromTs(d.addedAt)}</div></div>
                 <IconButton size="xs" icon={Trash2} label={`Remove ${d.name}`} onClick={() => remove(d.id)}
                   ref={(el) => { if (el) removeBtns.current.set(d.id, el); else removeBtns.current.delete(d.id); }} />
               </motion.div>

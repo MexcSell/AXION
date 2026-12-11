@@ -25,7 +25,7 @@ import { TaskForecast } from '@/features/review/TaskForecast';
 import { ROLES } from '@/data/roles';
 import type { Mission, Attachment } from '@/data/types';
 import { KIND_META } from '@/features/mission/MissionBits';
-import { ago, clock, cx } from '@/lib/format';
+import { ago, clock, cx, fmtSize } from '@/lib/format';
 import '@/theme/pages/missions.css';
 import { Messenger } from '@/features/mission/Messenger';
 import { usePartStatus, usePartStale } from '@/features/mission/PartStatus';
@@ -67,7 +67,7 @@ export function DropZone({ files, setFiles, compact }: { files: LocalFile[]; set
               <motion.div key={f.id} className="thumb" layout initial={{ scale: .6, opacity: 0 }} animate={{ scale: 1, opacity: 1 }} exit={{ scale: .6, opacity: 0 }}>
                 {f.url ? <img src={f.url} alt={f.name} /> : <FileText size={22} className="info" />}
                 <span className="ellipsis" title={f.name}>{f.name}</span>
-                <span className="dim" style={{ fontSize: 10 }}>{(f.size / 1024).toFixed(0)} KB</span>
+                <span className="dim" style={{ fontSize: 10 }}>{fmtSize(f.size)}</span>
                 <button className="thumb-x" aria-label={`Remove ${f.name}`} onClick={() => { if (f.url) URL.revokeObjectURL(f.url); setFiles(files.filter((x) => x.id !== f.id)); }}><X size={11} /></button>
               </motion.div>
             ))}
@@ -511,7 +511,7 @@ function SendCommand({ close, props }: DialogComponentProps<{ missionId: string;
   const impact = useMemo(() => (text.match(/publish|deploy|delete|submit|purchase|pay/i) ? 'This instruction mentions a consequential action — it will still require a separate approval.' : 'Within current mission scope. No new grants.'), [text]);
   if (!m || !a) return <Missing close={close} />;
   const go = () => {
-    const attachments = files.map((f) => ({ id: f.id, name: f.name, kind: f.type.startsWith('image/') ? 'image' as const : 'file' as const, url: f.url, size: `${(f.size / 1024).toFixed(0)} KB`, blob: f.blob }));
+    const attachments = files.map((f) => ({ id: f.id, name: f.name, kind: f.type.startsWith('image/') ? 'image' as const : 'file' as const, url: f.url, size: fmtSize(f.size), blob: f.blob }));
     if (!me || busy) return;
     setBusy(true); setError('');
     void sendMissionMessage(m, a.id, { kind: isReply ? 'reply' : 'command', text: text.trim() || '(attachment)', replyTo: props.replyTo, attachments }, me).then((r) => {

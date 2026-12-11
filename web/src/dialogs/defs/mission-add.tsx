@@ -22,7 +22,7 @@ import { deriveTitle, fileKind, guessKind, staffingPlan } from '@/features/missi
 import { orgStaffing, type OrgView } from '@/features/mission/staffing-org';
 import { KIND_META } from '@/features/mission/MissionBits';
 import { ImproveOption } from '@/features/mission/EvolveReport';
-import { cx } from '@/lib/format';
+import { cx, fmtSize } from '@/lib/format';
 import '@/theme/pages/mission-add.css';
 
 export const FILE_META: Record<MissionFileKind, { icon: typeof FileText; label: string; hue: number }> = {
@@ -39,7 +39,6 @@ const IDEAS = [
   'Turn the attached recording into meeting notes with action items.',
   'Redesign the landing page from the attached screenshots, mobile first.',
 ];
-const fmtSize = (n: number) => (n >= 1 << 20 ? `${(n / (1 << 20)).toFixed(1)} MB` : `${Math.max(1, Math.round(n / 1024))} KB`);
 let seq = 1;
 /** The organisation as the api-mode catalog holds it (managerId comes from the active org revision). */
 const catalogOrg = (): OrgView => ({
