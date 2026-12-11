@@ -142,11 +142,14 @@ export function SitesPane({ sel, onSel }: { sel?: JobSite; onSel: (id: string) =
     if (!r) return;
     // the removed site was the selected one: select the row focus moves to, so the preview and agents pane match it
     // (no site left: the selection stays empty)
-    if (id === sel?.id && next) onSel(next.id);
+    const wasSel = id === sel?.id;
+    if (wasSel && next) onSel(next.id);
     const target = (next && rowEls.current.get(next.id)) || urlInput.current;
     target?.focus();
     toast({ tone: 'info', title: `${r.site.domain} removed`, body: `Its ${r.jobs.length} job${r.jobs.length === 1 ? ' was' : 's were'} removed too.`, action: { label: 'Undo', run: () => {
-      if (!restoreSite(r.site, r.index, r.jobs, r.steps)) toast({ tone: 'info', title: `${r.site.domain} is already listed`, body: 'It was added again since it was removed.' });
+      if (!restoreSite(r.site, r.index, r.jobs, r.steps)) { toast({ tone: 'info', title: `${r.site.domain} is already listed`, body: 'It was added again since it was removed.' }); return; }
+      // the restored site was the selected one: select it again, so the preview and agents pane show it (M-377 moved the selection away)
+      if (wasSel) onSel(r.site.id);
     } } });
   };
   const add = (e: React.FormEvent) => {
