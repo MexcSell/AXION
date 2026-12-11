@@ -1,7 +1,7 @@
 // Evolution step 16 (S16-R4): F2's build as its own transient system unit, and what the runner needs around it: start (one build unit on the host at a
 // time), liveness (systemd's answer, and the heartbeat file the build writes every minute), stop, and the trial images and containers it may leave.
 // The unit's argv is built from the step number, the attempt and the runner's own installed cli.ts only, never from a request string:
-//   systemd-run --unit axion-step<n>-f2-<k> --collect --property=KillMode=mixed --property=TimeoutStopSec=300 node <installed runner>/cli.ts step run F2 build --step <n> --attempt <k>
+//   systemd-run --unit axion-step<n>-f2-<k> --collect --property=KillMode=mixed --property=TimeoutStopSec=300 --property=RuntimeMaxSec=86400 node <installed runner>/cli.ts step run F2 build --step <n> --attempt <k>
 // KillMode=mixed: a stop sends SIGTERM to the build's main process only. Its handler sends SIGTERM to the child's whole process group (the child is
 // started detached: build-tasks, the trial Guard CLI it starts and their docker clients), SIGKILL to the group after a grace, waits until the group is
 // gone, then sweeps the trial prefix within a deadline (250 s from the stop) and writes the `end` event; whatever is still in the unit's cgroup after
@@ -24,6 +24,14 @@ export const HEARTBEAT_MS = 60_000;
 /** what systemctl and docker may take */
 const SYSTEMCTL_MS = 30_000;
 const STOP_MS = 330_000; // TimeoutStopSec=300 and a margin: `systemctl stop` waits for the build's cleanup
+/**
+ * final review M1: the build unit's wall-clock limit (systemd RuntimeMaxSec), in seconds. A hung child keeps the build's heartbeat fresh, so without a limit
+ * the build phase could run for days. Sized from the builds measured so far (the step designs give no bound for step 16): step 12's estimate was 4 to 8 h
+ * for about 90 candidates (at most about 5.3 min a candidate), step 15's 3 to 4 h for 54 (at most about 4.4 min); the rules allow maxCandidates 200, so
+ * at most about 18 h, and 24 h leaves a margin. At the limit systemd stops the unit as `systemctl stop` does (SIGTERM, the build's cleanup and its end
+ * event, which is not ok; SIGKILL after TimeoutStopSec): the phase then fails through the runner's usual ends (no pool, or no end and the unit gone).
+ */
+export const BUILD_RUNTIME_MAX_SEC = 86_400;
 const DOCKER_MS = 120_000;
 
 export const unitName = (n: number, attempt: number): string => `axion-step${n}-f2-${attempt}`;
@@ -57,7 +65,7 @@ export async function startBuildUnit(p: Proc, o: { n: number; attempt: number; c
   try {
     if (await buildUnitBusy(p)) return 'busy';
     const r = await p('systemd-run', ['--unit', unitName(o.n, o.attempt), '--collect', '--property=KillMode=mixed', '--property=TimeoutStopSec=300',
-      'node', o.cli, 'step', 'run', 'F2', 'build', '--step', String(o.n), '--attempt', String(o.attempt)], { timeoutMs: SYSTEMCTL_MS });
+      `--property=RuntimeMaxSec=${BUILD_RUNTIME_MAX_SEC}`, 'node', o.cli, 'step', 'run', 'F2', 'build', '--step', String(o.n), '--attempt', String(o.attempt)], { timeoutMs: SYSTEMCTL_MS });
     return r.code === 0 ? 'started' : 'failed';
   } catch { return 'failed'; }
 }

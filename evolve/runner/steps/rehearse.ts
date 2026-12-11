@@ -226,7 +226,7 @@ async function main(): Promise<number> {
       return ok();
     }
     if (cmd === 'systemd-run') {
-      const m = /^--unit (axion-step(\d+)-f2-([1-3])) --collect --property=KillMode=mixed --property=TimeoutStopSec=300 node \S+\/evolve\/runner\/cli\.ts step run F2 build --step (\d+) --attempt ([1-3])$/.exec(a);
+      const m = /^--unit (axion-step(\d+)-f2-([1-3])) --collect --property=KillMode=mixed --property=TimeoutStopSec=300 --property=RuntimeMaxSec=86400 node \S+\/evolve\/runner\/cli\.ts step run F2 build --step (\d+) --attempt ([1-3])$/.exec(a);
       if (!m || m[2] !== m[4] || m[3] !== m[5]) { fail('a build unit with arguments other than the step and the attempt'); return { code: 1, stdout: '', stderr: '', truncated: false }; }
       counts.unitStarts++;
       units.set(m[1]!, 'active');
