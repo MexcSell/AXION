@@ -168,7 +168,7 @@ function MissionAdd({ close, props }: DialogComponentProps<{ text?: string; clon
         {[
           { icon: UserCog, t: 'You', s: 'add the content', who: null },
           { icon: Crown, t: 'General Manager', s: 'appoints the executor', who: 'manager' as const },
-          { icon: Bot, t: exec?.name ?? 'Executor', s: `brings ${plan.plan.length} agents`, who: exec?.role ?? null },
+          { icon: Bot, t: exec?.name ?? 'Executor', s: `brings ${plan.plan.length} agent${plan.plan.length === 1 ? '' : 's'}`, who: exec?.role ?? null },
           { icon: Activity, t: 'Agents', s: 'work and record tokens, time, CPU, RAM', who: null },
         ].map((st, i, arr) => (
           <div key={st.t} className="ma-step-wrap">
