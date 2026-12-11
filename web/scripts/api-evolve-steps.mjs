@@ -295,9 +295,11 @@ try {
   check('Retry: POST retry carries the failed phase', await until(async () => posted.at(-1)?.path === 'retry' && JSON.stringify(posted.at(-1).body) === '{"phase":"batchA"}'), JSON.stringify(posted.at(-1)));
   check('Retry filed: the phase stays failed until the runner moves it; Retry is off and says the Retry is filed and waits for the runner', await until(async () => (await p.locator('[data-phase="batchA"]').getAttribute('data-phase-state')) === 'failed'
     && (await act('retry').isDisabled()) && /Retry filed\. It waits for the runner/.test((await act('retry').getAttribute('title')) ?? '')));
-  check('Retry filed: the waiting line shows, the strip waits on the runner, and no "Needs you" chip or list dot is shown for it', await until(async () => (await p.locator('[data-retry-waiting="batchA"]').count()) === 1
-    && /Retry filed\. It waits for the runner/.test(await p.locator('[data-retry-waiting]').innerText()) && /Waiting on\s*runner/.test(await p.locator('[data-strip-waiting]').innerText())
-    && (await p.locator('[data-attention-chip]').count()) === 0 && (await p.locator('[data-phases-card]').getAttribute('data-attention')) === '0' && (await p.locator('[data-step="17"] [data-step-attention]').count()) === 0));
+  const filedView = async () => ({ line: (await p.locator('[data-retry-waiting="batchA"]').count()) === 1 && /Retry filed\. It waits for the runner/.test(await p.locator('[data-retry-waiting]').innerText()),
+    strip: (await p.locator('[data-strip-waiting] b').innerText()).trim(), chip: await p.locator('[data-attention-chip]').count(),
+    card: await p.locator('[data-phases-card]').getAttribute('data-attention'), dot: await p.locator('[data-step="17"] [data-step-attention]').count() });
+  check('Retry filed: the waiting line shows, the strip waits on the runner, and no "Needs you" chip or list dot is shown for it',
+    await until(async () => JSON.stringify(await filedView()) === JSON.stringify({ line: true, strip: 'runner', chip: 0, card: '0', dot: 0 })), JSON.stringify(await filedView()));
   await grabText();
   // the runner claims the request and starts attempt 2: the node runs, Retry stays off, the waiting line goes
   const s17 = state.steps.find((x) => x.number === 17);
