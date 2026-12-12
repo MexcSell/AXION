@@ -94,19 +94,21 @@ try {
   const staffed0 = await staffedFromServer();
   check('c02 fix I1: the agents tile counts staffed agents from the server (live real instances on real active missions): 0 on a fresh database',
     staffed0 === 0 && await until(async () => (await staffedTile(A.p).getAttribute('aria-label')) === `Staffed Agents: ${staffed0}` && (await staffedTile(A.p).locator(`[data-kpi-staffed="${staffed0}"]`).count()) === 1, 8000));
-  // fix round m1: every other fixture-backed panel on the api-mode Overview is tagged DEMO
-  const demoPanels = { pulse: ['Active Agents', 'Recent Verified Outcomes', 'Mission Pipeline', 'Verified Completions'], activity: ['Live Activity', 'Events by type', 'Most active agents'], health: ['System Health', 'Event Freshness', 'Queue Depth', 'Connectivity Checks'] };
-  const untagged = [];
-  for (const [t, titles] of Object.entries(demoPanels)) {
+  // fix round m1, updated after demo data was retired (d637bc6c): the api-mode Overview has no fixture-backed panel left, so no
+  // DEMO tag may appear on its tabs. The old panel titles (Live Activity, Queue Depth, ...) no longer exist; the check now reads the
+  // current tabs (Pulse, Activity, Health) and fails if any DEMO tag shows up in their body.
+  const tabsToCheck = ['pulse', 'activity', 'health'];
+  const demoTagged = [];
+  for (const t of tabsToCheck) {
     await A.p.goto(base + `/overview?tab=${t}`, { waitUntil: 'domcontentloaded' });
     await A.p.locator('[data-scorecard="ready"]').waitFor({ timeout: 15000 });
     await calm(A.p);
-    for (const title of titles) {
-      const panel = A.p.locator('section.panel', { has: A.p.locator('h2.panel-title', { hasText: title }) }).first();
-      if ((await panel.locator('.panel-head .demo-tag').count()) === 0) untagged.push(`${t}: ${title}`);
-    }
+    const bodies = await A.p.locator('.ov-body').count();
+    const tags = bodies > 0 ? await A.p.locator('.ov-body .demo-tag').count() : -1;
+    if (bodies === 0) demoTagged.push(`${t}: no Overview body`);
+    else if (tags !== 0) demoTagged.push(`${t}: ${tags} DEMO tag(s)`);
   }
-  check('c02 fix m1: every fixture-backed Overview panel carries a DEMO tag in api mode', untagged.length === 0, untagged.join(', '));
+  check('c02 fix m1: no fixture-backed DEMO tag remains on the api-mode Overview tabs (Pulse, Activity, Health)', demoTagged.length === 0, demoTagged.join(', ') || 'none');
   await A.p.goto(base + '/overview', { waitUntil: 'domcontentloaded' });
   await A.p.locator('[data-scorecard="ready"]').waitFor({ timeout: 15000 });
   // 8 rows of cycle 2, plus cycle 38's two at the end (approved_by_non_owner, tasks_verified_by_review)
