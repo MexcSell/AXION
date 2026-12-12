@@ -181,6 +181,7 @@ function Lifecycle({ close, props, kind }: DialogComponentProps<{ missionId: str
     retry: { title: 'Retry from checkpoint', icon: RotateCcw, id: 'DL-07', btn: 'Retry from Checkpoint', next: 'running' as Mission['status'], tone: 'default' as const },
   }[kind];
   const mc = getMissionControl(m);
+  const working = mc.nodes.filter((n) => n.state === 'working').length;
   const go = () => {
     setStatus(m.id, cfg.next);
     toast({ tone: kind === 'stop' ? 'warning' : 'success', title: `${cfg.btn}: ${m.id}`, body: kind === 'pause' ? 'Browsers pause before their next action; nothing is replayed on resume.' : kind === 'start' ? 'Pinned agents and grants snapshot recorded.' : kind === 'retry' ? 'Restarting from the last verified checkpoint. Submits are never auto-replayed.' : 'In-flight actions finish safely; downstream tasks are canceled.' });
@@ -195,12 +196,12 @@ function Lifecycle({ close, props, kind }: DialogComponentProps<{ missionId: str
           {m.criteria.map((c) => <div key={c.text} className="row" style={{ gap: 6, fontSize: 13 }}><Check size={14} className="good" />{c.text}</div>)}
           <div className="divider" />
           <div className="row wrap" style={{ gap: 6 }}>{m.agentIds.map((id) => <Chip key={id} hue={ROLES[AGENT_BY_ID[id]?.role ?? 'dev'].hue} size="sm">{AGENT_BY_ID[id]?.name} {AGENT_BY_ID[id]?.version}</Chip>)}</div>
-          <div className="row" style={{ gap: 10, fontSize: 12.5 }}><Users size={14} />{m.agentIds.length} agents<ShieldCheck size={14} className="good" />Mode: prepare + gated execute</div>
+          <div className="row" style={{ gap: 10, fontSize: 12.5 }}><Users size={14} />{m.agentIds.length} {m.agentIds.length === 1 ? 'agent' : 'agents'}<ShieldCheck size={14} className="good" />Mode: prepare + gated execute</div>
         </div>
       )}
       {(kind === 'pause' || kind === 'stop') && (
         <>
-          <div className="callout warn"><Info size={16} /><div>{mc.nodes.filter((n) => n.state === 'working').length} agents are working. {kind === 'pause' ? 'They stop before their next action and keep state. Browser sessions are paused, not closed.' : 'In-flight actions finish at a safe boundary; child jobs are canceled; data is retained.'}</div></div>
+          <div className="callout warn"><Info size={16} /><div>{working} {working === 1 ? 'agent is' : 'agents are'} working. {kind === 'pause' ? 'They stop before their next action and keep state. Browser sessions are paused, not closed.' : 'In-flight actions finish at a safe boundary; child jobs are canceled; data is retained.'}</div></div>
           <Field label="Reason (optional, audited)"><input className="input" data-autofocus={kind === 'pause' || undefined} value={reason} onChange={(e) => setReason(e.target.value)} placeholder="e.g. reprioritizing work" /></Field>
         </>
       )}
