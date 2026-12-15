@@ -60,6 +60,9 @@ const PIPE: { key: string; label: string; icon: LucideIcon; hue: number; match: 
   { key: 'sustain', label: 'Sustain', icon: RefreshCw, hue: 255, match: (m) => m.status === 'paused' || m.status === 'archived' },
 ];
 
+/** "1 mission", otherwise "N missions" (0 and 2+ stay plural). */
+const missionCount = (n: number) => `${n} ${n === 1 ? 'mission' : 'missions'}`;
+
 /** The two quick icons of an Approval Queue row; they follow the server's canDecide flag and never offer a refused decision. */
 function QueueDecide({ a, decide }: { a: Approval; decide: (id: string, d: 'approved' | 'denied') => void }) {
   const gate = useGate(a);
@@ -113,7 +116,7 @@ function Pulse() {
               return (
                 <div key={p.key} className="row" style={{ gap: 4 }}>
                   <motion.button className="oa-pipe-node" style={{ ['--h' as string]: p.hue }} onClick={() => nav(`/missions?filter=${p.key === 'execute' || p.key === 'verify' ? 'active' : p.key === 'sustain' ? 'waiting' : 'all'}`)}
-                    initial={{ opacity: 0, scale: .7 }} animate={{ opacity: 1, scale: 1 }} transition={{ delay: .15 + i * .08, type: 'spring', stiffness: 320, damping: 20 }} aria-label={`${p.label}: ${n} missions`}>
+                    initial={{ opacity: 0, scale: .7 }} animate={{ opacity: 1, scale: 1 }} transition={{ delay: .15 + i * .08, type: 'spring', stiffness: 320, damping: 20 }} aria-label={`${p.label}: ${missionCount(n)}`}>
                     <span className="oa-pipe-ico"><p.icon size={22} strokeWidth={1.8} /></span>
                     <b>{p.label}</b><span className="tnum">({n})</span>
                   </motion.button>
@@ -122,10 +125,10 @@ function Pulse() {
               );
             })}
           </div>
-          <div className="oa-pipe-bar" aria-hidden title={`${total} missions across the company loop`}>
+          <div className="oa-pipe-bar" aria-hidden title={`${missionCount(total)} across the company loop`}>
             {PIPE.map((p) => <motion.i key={p.key} style={{ ['--h' as string]: p.hue }} initial={{ flexGrow: 0 }} animate={{ flexGrow: missions.filter(p.match).length || .2 }} transition={{ duration: 1 }} />)}
           </div>
-          <div className="dim ov-pipe-cap" style={{ fontSize: 12, margin: '6px 0 10px' }}>{total} missions across the company loop. Click a stage to filter Missions.</div>
+          <div className="dim ov-pipe-cap" style={{ fontSize: 12, margin: '6px 0 10px' }}>{missionCount(total)} across the company loop. Click a stage to filter Missions.</div>
           <div className="section-label row" style={{ marginBottom: 4, marginTop: 8 }}>Needs attention{needs.length > nNeed && <button className="oa-link-btn" style={{ marginLeft: 'auto', fontSize: 11 }} onClick={() => nav('/missions?filter=waiting')}>+{needs.length - nNeed} more</button>}</div>
           <div className="col ov-fill" style={{ gap: 2 }} ref={needRef}>
             {needs.slice(0, nNeed).map((m) => (
@@ -277,7 +280,7 @@ function Portfolio() {
         </div>
       )}
       <div className="ov-pager dim">
-        {load.state !== 'loading' && load.state !== 'error' && <span>{rows.length} missions</span>}
+        {load.state !== 'loading' && load.state !== 'error' && <span>{missionCount(rows.length)}</span>}
         <span className="spacer" />
         {pages > 1 && <>
           <span className="tnum">{pg * per + 1}–{Math.min(rows.length, pg * per + per)} of {rows.length}</span>
