@@ -54,7 +54,7 @@ export function ServerHealth() {
 
   const tiles = h ? [
     { icon: Server, label: 'API', value: 'Up', sub: `v${h.version} · up ${dur(h.api.uptimeSec)}`, tone: 'good' as const },
-    { icon: Database, label: 'Database', value: h.db.status === 'up' ? 'Up' : 'Down', sub: `${mb(h.db.sizeBytes)} · ${h.db.missions ?? 0} missions`, tone: h.db.status === 'up' ? 'good' as const : 'bad' as const },
+    { icon: Database, label: 'Database', value: h.db.status === 'up' ? 'Up' : 'Down', sub: `${mb(h.db.sizeBytes)} · ${h.db.missions ?? 0} ${(h.db.missions ?? 0) === 1 ? 'mission' : 'missions'}`, tone: h.db.status === 'up' ? 'good' as const : 'bad' as const },
     { icon: ScrollText, label: 'Event log', value: h.events.count.toLocaleString(), sub: `last ${ago(h.events.lastAt)}`, tone: 'good' as const },
     { icon: Radio, label: 'Live streams', value: String(h.sse.clients), sub: 'open tabs receiving updates', tone: 'good' as const },
     { icon: HardDriveDownload, label: 'Last backup', value: ago(h.backup.last), sub: h.backup.file ? `${h.backup.count} kept · ${h.backup.file}` : 'run npm run db:backup', tone: h.backup.last && Date.now() - new Date(h.backup.last).getTime() < 86400000 * 2 ? 'good' as const : 'warn' as const },
