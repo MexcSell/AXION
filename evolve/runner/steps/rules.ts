@@ -17,7 +17,7 @@ import type { AnyStepRules, StepPoolBuild, StepRules, StepRules2 } from '../../.
  */
 export const PINNED: readonly string[] = [
   'evolve/runner/screen.ts', 'evolve/runner/calibrate.ts', 'evolve/runner/steps/f3-calibrate.ts', 'evolve/runner/steps/select.ts', 'evolve/runner/steps/rules.ts',
-  'evolve/bench/build-tasks.ts', 'evolve/bench/reserve.ts', 'evolve/bench/seeded.ts', 'evolve/runner/steps/f2-build.ts', 'evolve/runner/steps/unit.ts',
+  'evolve/bench/build-tasks.ts', 'evolve/bench/reserve.ts', 'evolve/bench/seeded.ts', 'evolve/runner/steps/seeded.ts', 'evolve/runner/steps/f2-build.ts', 'evolve/runner/steps/unit.ts',
   'evolve/runner/steps/trial.ts', 'evolve/runner/steps/plan.ts', 'evolve/runner/steps/f6-release.ts',
 ];
 
