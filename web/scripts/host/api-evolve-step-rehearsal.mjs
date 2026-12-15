@@ -14,7 +14,9 @@
 //  3. Step C (943): its build unit is held; Abandon files the stop first, the build shows failed (stopped), Abandon again ends the step; the trial root goes.
 //  4. Separation and hands-off: no 9xx fixture id on any page or in any step DTO; no event of the three steps by the controller, and every request the
 //     runner moved was filed by the runner or the owner (the runner's count by class); no page error.
-// Run: E2E_API_PORT=… E2E_WEB_PORT=… E2E_DATABASE_URL=<an axion_e2e* database> DATA_MODE=api ./scripts/api-e2e.sh api-evolve-step-rehearsal.mjs
+// Run: E2E_API_PORT=… E2E_WEB_PORT=… E2E_DATABASE_URL=<an axion_e2e* database> DATA_MODE=api ./scripts/api-e2e.sh host/api-evolve-step-rehearsal.mjs
+// Host only (go-live 1 fix, 2026-12-15): it lives in web/scripts/host/ because the Guard runs every new direct child of web/scripts/ in its checks
+// image, whose evolve/ is the installed copy, and install.sh never installs rehearse.ts (S16-R9): there the runner cannot start.
 import { chromium } from 'playwright';
 import { spawn } from 'node:child_process';
 import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
@@ -22,8 +24,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createInterface } from 'node:readline';
-import { signIn, settle, requireE2eDatabase } from './_session.mjs';
-import { resolveBase } from './_base.mjs';
+import { signIn, settle, requireE2eDatabase } from '../_session.mjs';
+import { resolveBase } from '../_base.mjs';
 
 if (process.env.DATA_MODE !== 'api') { console.error('api-evolve-step-rehearsal: run it in api mode on the e2e stack (DATA_MODE=api ./scripts/api-e2e.sh …)'); process.exit(2); }
 const dbUrl = requireE2eDatabase(); // throws unless an axion_e2e* database
@@ -39,7 +41,7 @@ const PHASES = ['build', 'batchA', 'batchB', 'select', 'report'];
 
 // ---- the rehearsal runner (a scratch root of its own; the e2e database) ----
 const root = mkdtempSync(join(tmpdir(), 'axion-rehearsal-'));
-const rehearse = fileURLToPath(new URL('../../evolve/runner/steps/rehearse.ts', import.meta.url));
+const rehearse = fileURLToPath(new URL('../../../evolve/runner/steps/rehearse.ts', import.meta.url));
 const runner = spawn(process.execPath, ['--experimental-strip-types', '--no-warnings', rehearse], {
   stdio: ['pipe', 'pipe', 'pipe'], env: { PATH: process.env.PATH ?? '/usr/bin:/bin', HOME: process.env.HOME ?? '/tmp', AXION_GUARD_ROOT: root, REHEARSE_DATABASE_URL: dbUrl },
 });
@@ -57,7 +59,10 @@ const seenText = [];
 const dtos = [];
 let ends = [];
 try {
-  check('Runner: the rehearsal runner starts against the e2e database', await until(async () => saw(/^rehearse: ready/), 30000), lines.slice(-3).join(' | '));
+  const started = await until(async () => saw(/^rehearse: ready/), 30000);
+  check('Runner: the rehearsal runner starts against the e2e database', started, lines.slice(-3).join(' | '));
+  // nothing below can pass without the runner: stop here (the finally still cleans up and prints its last lines)
+  if (!started) throw new Error(`api-evolve-step-rehearsal: the rehearsal runner did not start (${rehearse})`);
 
   const ctx = await b.newContext({ viewport: { width: 1440, height: 900 } });
   await ctx.addInitScript(() => { try { localStorage.setItem('axion.settings.v1', JSON.stringify({ state: { themeMode: 'dark', motion: 'reduced' }, version: 0 })); } catch { /* ignore */ } });
