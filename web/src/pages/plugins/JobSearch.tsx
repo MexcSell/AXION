@@ -19,7 +19,7 @@ import { RobotAvatar } from '@/components/art/RobotAvatar';
 import { useTab } from '@/hooks/useTab';
 import { slug } from '@/config/nav';
 import { AGENT_BY_ID } from '@/data/agents';
-import { useJobs, type Job, type JobSite, type JobStatus, type ProfileDoc, type InvestigationStep } from '@/store/jobs';
+import { useJobs, resultLost, type Job, type JobSite, type JobStatus, type ProfileDoc, type InvestigationStep } from '@/store/jobs';
 import { channelId } from '@/store/chat';
 import { useMe } from '@/store/auth';
 import { toast, openDialog } from '@/store/ui';
@@ -44,12 +44,19 @@ const ICONS = [Radar, Briefcase, UserRound];
 const SENT: JobStatus[] = ['bid', 'won', 'lost'];
 type JobFilter = 'all' | 'sent' | JobStatus;
 
-/** Simulation driver: every scanning site advances while the plug-in is open. */
-function useInvestigation() {
+/**
+ * Simulation driver: every scanning site advances while the plug-in is open.
+ * Only a visible tab ticks: all tabs share one saved store (axion.jobs.v1), so a hidden tab skips its ticks and
+ * follows the visible one through the store's storage listener, instead of running a second simulation over it.
+ */
+export function useInvestigation() {
   const sites = useJobs((s) => s.sites);
   const tick = useJobs((s) => s.tick);
   useEffect(() => {
-    const t = window.setInterval(() => { for (const s of useJobs.getState().sites) if (s.state === 'scanning') tick(s.id); }, 2600);
+    const t = window.setInterval(() => {
+      if (document.hidden) return;
+      for (const s of useJobs.getState().sites) if (s.state === 'scanning') tick(s.id);
+    }, 2600);
     return () => window.clearInterval(t);
   }, [tick, sites.length]);
 }
@@ -173,6 +180,7 @@ export function SitesPane({ sel, onSel }: { sel?: JobSite; onSel: (id: string) =
         <AnimatePresence initial={false}>
           {sites.map((s, i) => {
             const mine = jobs.filter((j) => j.siteId === s.id);
+            const sent = mine.filter((j) => SENT.includes(j.status)).length;
             const ag = AGENT_BY_ID[s.agentId];
             const on = s.id === sel?.id;
             return (
@@ -185,7 +193,7 @@ export function SitesPane({ sel, onSel }: { sel?: JobSite; onSel: (id: string) =
                 <span className="js-fav" style={{ ['--h' as string]: (s.domain.charCodeAt(0) * 37) % 360 }}>{s.name[0]}</span>
                 <div className="grow" style={{ minWidth: 0 }}>
                   <b className="ellipsis">{s.domain}</b>
-                  <div className="dim ellipsis" style={{ fontSize: 11.5 }}>{mine.length} jobs · {mine.filter((j) => ['bid', 'won', 'lost'].includes(j.status)).length} bids · {ag?.name}</div>
+                  <div className="dim ellipsis" style={{ fontSize: 11.5 }}>{mine.length} job{mine.length === 1 ? '' : 's'} · {sent} bid{sent === 1 ? '' : 's'} · {ag?.name}</div>
                 </div>
                 <span className={cx('js-state', s.state)} title={s.state}>{s.state === 'scanning' ? <Radar size={13} /> : s.state === 'paused' ? <Pause size={12} /> : <CircleDot size={12} />}</span>
                 <span className="js-site-act">
@@ -260,8 +268,8 @@ export function Preview({ site, onViewJobs }: { site: JobSite; onViewJobs?: (sit
         <ol className="js-step-list">
           <AnimatePresence initial={false}>
             {steps.length === 0 && <li className="dim" style={{ fontSize: 12.5 }}>Steps appear here as the agent works.</li>}
-            {steps.map((s) => { const I = STEP_ICON[s.kind]; return (
-              <motion.li key={s.at + s.text} className={cx('js-step', s.kind)} layout initial={{ opacity: 0, x: -8 }} animate={{ opacity: 1, x: 0 }}>
+            {steps.map((s) => { const lost = resultLost(s); const I = lost ? XCircle : STEP_ICON[s.kind]; return (
+              <motion.li key={s.at + s.text} className={cx('js-step', s.kind, lost && 'lost')} layout initial={{ opacity: 0, x: -8 }} animate={{ opacity: 1, x: 0 }}>
                 <span className="js-step-ico"><I size={12} /></span><span className="grow">{s.text}</span><span className="dim tnum">{agoFromTs(s.at)}</span>
               </motion.li>
             ); })}
@@ -273,7 +281,7 @@ export function Preview({ site, onViewJobs }: { site: JobSite; onViewJobs?: (sit
 }
 
 /** The agents mobilized for this site, and a chat to instruct, teach and control them. */
-function AgentsPane({ site }: { site: JobSite }) {
+export function AgentsPane({ site }: { site: JobSite }) {
   const me = useMe();
   const team = [
     { id: site.agentId, task: site.agentId === 'homepage-01' ? `Investigates ${site.domain} (a site agent will be derived)` : `Investigates ${site.domain}` },
@@ -282,8 +290,13 @@ function AgentsPane({ site }: { site: JobSite }) {
     { id: 'researcher-01', task: 'Checks clients and job details' },
   ].filter((x, i, arr) => arr.findIndex((y) => y.id === x.id) === i);
   const [pick, setPick] = useState(team[0].id);
-  const cur = team.some((t) => t.id === pick) ? pick : team[0].id;
-  useEffect(() => { setPick(team[0].id); }, [site.id]); // eslint-disable-line react-hooks/exhaustive-deps
+  // another site is shown (the component is not recreated): go back to its site agent in this same render, so the old pick
+  // (Writer-01, Researcher-01 and Homepage-01 are on every team) is never drawn and its chat never opens for the new site
+  const [pickSite, setPickSite] = useState(site.id);
+  const siteChanged = pickSite !== site.id;
+  if (siteChanged) { setPickSite(site.id); setPick(team[0].id); }
+  const want = siteChanged ? team[0].id : pick;
+  const cur = team.some((t) => t.id === want) ? want : team[0].id;
   return (
     <div className="js-agents-in">
       <div className="js-pane-h"><UserRound size={15} className="info" /><b>Mobilized agents</b><HelpTrigger k="jobs.agents" /></div>

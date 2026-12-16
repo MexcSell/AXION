@@ -26,6 +26,12 @@ const EDGE_STYLE: Record<EdgeKind, { color: string; label: string }> = {
   mentors: { color: 'var(--gold)', label: 'mentors' },
 };
 
+/** Label on a delegated edge: "1 task" for one (or an unknown count, which falls back to 1), "N tasks" otherwise. */
+export function delegatedEdgeLabel(tasks?: number | null): string {
+  const n = tasks ?? 1;
+  return `${n} ${n === 1 ? 'task' : 'tasks'}`;
+}
+
 interface Pos { x: number; y: number; depth: number; }
 
 /** Tidy-tree layout: leaves spaced evenly, parents centered over children. */
@@ -192,7 +198,7 @@ function HierarchyGraphView({ mission, selected, onSelect, onOpenChat, stale }: 
                       {/* transmitting: colored dots flowing from source to target */}
                       <motion.path d={d} className={cx('hg-edge-flow', !reduce && 'run')} stroke={st.color} filter="url(#hg-glow)"
                         initial={false} animate={{ opacity: hot ? 1 : 0 }} transition={{ duration: hot ? .25 : .6 }} />
-                      {e.kind === 'delegated' && <EdgeLabel d={d} text={`${nodeMap[e.to]?.tasks ?? 1} tasks`} />}
+                      {e.kind === 'delegated' && <EdgeLabel d={d} text={delegatedEdgeLabel(nodeMap[e.to]?.tasks)} />}
                     </motion.g>
                   );
                 })}
