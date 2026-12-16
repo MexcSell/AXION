@@ -43,10 +43,10 @@ export function OverviewTab({ m, onSelectAgent }: { m: Mission; onSelectAgent: (
     <div className="col" style={{ gap: 12 }}>
       <div className="ov-grid">
         {[
-          { l: 'Verified progress', v: `${m.progress}%`, s: `${m.tasksVerified}/${m.tasksTotal} tasks`, c: '#22d3ee', i: BadgeCheck },
+          { l: 'Verified progress', v: `${m.progress}%`, s: `${m.tasksVerified}/${m.tasksTotal} task${m.tasksTotal === 1 ? '' : 's'}`, c: '#22d3ee', i: BadgeCheck },
           { l: 'Active blockers', v: String(blockers.length), s: blockers.length ? blockers.map((b) => AGENT_BY_ID[b.agentId]?.name).join(', ') : 'none', c: blockers.length ? '#fbbf24' : '#2ee98a', i: AlertTriangle },
           { l: 'Pending decisions', v: pendStale ? '?' : String(pend.length), s: pendStale ? 'may be out of date' : pend[0]?.title ?? 'nothing waiting', c: '#a78bfa', i: Gavel },
-          { l: 'Artifacts', v: String(mc.artifacts.length), s: `${mc.artifacts.reduce((s, a) => s + a.versions.length, 0)} immutable versions`, c: '#60a5fa', i: Package },
+          { l: 'Artifacts', v: String(mc.artifacts.length), s: ((n: number) => `${n} immutable version${n === 1 ? '' : 's'}`)(mc.artifacts.reduce((s, a) => s + a.versions.length, 0)), c: '#60a5fa', i: Package },
         ].map((k, i) => (
           <motion.div key={k.l} className="kpi" style={{ ['--kc' as string]: k.c }} initial={{ opacity: 0, y: 8 }} animate={{ opacity: 1, y: 0 }} transition={{ delay: i * .05 }}>
             <k.i size={26} className="kpi-ico" />
