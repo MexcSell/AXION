@@ -179,7 +179,7 @@ export function CommandPalette() {
             </div>
             <div className="row" style={{ padding: '8px 14px', borderTop: '1px solid var(--border-soft)', fontSize: 11.5, color: 'var(--text-dim)', gap: 14 }}>
               <span><span className="kbd">↑↓</span> navigate</span><span><span className="kbd">Enter</span> open</span><span><span className="kbd">Esc</span> close</span>
-              <span style={{ marginLeft: 'auto' }}>{results.length} results</span>
+              <span style={{ marginLeft: 'auto' }} data-palette-count>{results.length} {results.length === 1 ? 'result' : 'results'}</span>
             </div>
           </motion.div>
         </div>
