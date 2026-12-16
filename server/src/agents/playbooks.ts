@@ -123,6 +123,7 @@ const playbookDto = (r: any, agent: { id: string; name: string; role: string }, 
 });
 /** c59: the cap on active items per agent playbook (playbooks are keyed by agent; c41). An operator setting, never a route; a bad value falls back to 25. */
 export const DEFAULT_ACTIVE_CAP = 25;
+const plural = (n: number, one: string, many = one + 's') => `${n} ${n === 1 ? one : many}`;
 export const activeCapOf = (cfg: { playbookActiveCap?: number }): number => (Number.isInteger(cfg.playbookActiveCap) && cfg.playbookActiveCap! >= 1 && cfg.playbookActiveCap! <= 200 ? cfg.playbookActiveCap! : DEFAULT_ACTIVE_CAP);
 const agentOf = async (c: Tx, tenantId: string, id: string) => {
   const a = (await c.query('select id, name, role from agent_definitions where id=$1 and tenant_id=$2', [id, tenantId])).rows[0] as { id: string; name: string; role: string } | undefined;
@@ -381,7 +382,7 @@ export default async function playbookRoutes(app: FastifyInstance) {
         return refuse(c, ctx, A, lid, new ApiError('DUPLICATE_PROPOSAL', 409, 'The playbook already holds this lesson. Reject this candidate.'));
       const cap = activeCapOf(app.cfg);
       if (items.length + 1 > cap)
-        return refuse(c, ctx, A, lid, new ApiError('ACTIVE_CAP_REACHED', 409, `The playbook of ${agent.name} already holds ${items.length} active items and the cap is ${cap}. Roll back or replace an item first.`));
+        return refuse(c, ctx, A, lid, new ApiError('ACTIVE_CAP_REACHED', 409, `The playbook of ${agent.name} already holds ${plural(items.length, 'active item')} and the cap is ${cap}. Roll back or replace an item first.`));
       const clash = findConflicts(l.text, items);
       if (clash.length && !b.overrideNote)
         return refuse(c, ctx, A, lid, new ApiError('CONFLICT', 409, `This lesson seems to contradict ${clash.length === 1 ? 'an item' : clash.length + ' items'} already in the playbook. Accept it only with an override note that says why both can stand.`, { fieldErrors: { overrideNote: 'An override note is required: this contradicts an existing item.' } }));
