@@ -48,6 +48,14 @@ function Fact({ on, icon: I, cov, label, items, ok }: { on: boolean; icon: typeo
   );
 }
 
+/** The server's message with ids turned into labels: the role's label, and the agent's catalog name where the message
+ *  starts with the agent id (MANAGER_ORPHANED: "<id> would manage nobody."). An unknown agent keeps its id. */
+const changeText = (c: OrgCoverageChange) => {
+  let m = c.role ? c.message.replace(`role ${c.role}`, `role ${role(c.role)}`) : c.message;
+  if (c.agentId && m.startsWith(`${c.agentId} `)) m = name(c.agentId) + m.slice(c.agentId.length);
+  return m;
+};
+
 /** What a proposal changes in the coverage (from the server's dry run). Nothing is shown when nothing changes. */
 export function CoverageChanges({ changes }: { changes: OrgCoverageChange[] }) {
   if (!changes.length) return null;
@@ -57,7 +65,7 @@ export function CoverageChanges({ changes }: { changes: OrgCoverageChange[] }) {
       <div className="row" style={{ gap: 6, fontSize: 11.5 }} ><ListChecks size={12} aria-hidden /><b>Roles and structure</b></div>
       {changes.map((c, i) => (
         <motion.div key={c.code + (c.role ?? c.dept ?? c.agentId ?? '') + i} className={'oa-issue ' + (bad(c) ? 'warn' : 'ok')} data-cov-change={c.code} initial={{ opacity: 0, x: -6 }} animate={{ opacity: 1, x: 0 }} transition={{ delay: i * .03 }}>
-          {bad(c) ? <AlertTriangle size={13} aria-hidden /> : <CheckCircle2 size={13} aria-hidden />}<span>{c.role ? c.message.replace(`role ${c.role}`, `role ${role(c.role)}`) : c.message}</span>
+          {bad(c) ? <AlertTriangle size={13} aria-hidden /> : <CheckCircle2 size={13} aria-hidden />}<span>{changeText(c)}</span>
         </motion.div>
       ))}
     </div>
