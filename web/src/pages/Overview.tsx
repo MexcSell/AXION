@@ -62,6 +62,8 @@ const PIPE: { key: string; label: string; icon: LucideIcon; hue: number; match: 
 
 /** "1 mission", otherwise "N missions" (0 and 2+ stay plural). */
 const missionCount = (n: number) => `${n} ${n === 1 ? 'mission' : 'missions'}`;
+/** "1 approval", otherwise "N approvals" (0 and 2+ stay plural). */
+const approvalCount = (n: number) => `${n} ${n === 1 ? 'approval' : 'approvals'}`;
 
 /** The two quick icons of an Approval Queue row; they follow the server's canDecide flag and never offer a refused decision. */
 function QueueDecide({ a, decide }: { a: Approval; decide: (id: string, d: 'approved' | 'denied') => void }) {
@@ -135,7 +137,7 @@ function Pulse() {
               <button key={m.id} className="list-row oa-outcome" onClick={() => nav(`/missions/${m.id}`)}>
                 <AlertTriangle size={15} className="warn" style={{ flex: 'none' }} />
                 <span className="ellipsis" style={{ flex: 1, textAlign: 'left', fontSize: 13 }}>{m.title}</span>
-                <span className="dim tnum" style={{ fontSize: 11.5 }}>{m.pendingApprovals} approvals · {m.blocked} blocked</span>
+                <span className="dim tnum" style={{ fontSize: 11.5 }}>{approvalCount(m.pendingApprovals)} · {m.blocked} blocked</span>
               </button>
             ))}
           </div>
