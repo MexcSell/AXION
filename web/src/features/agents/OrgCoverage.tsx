@@ -31,19 +31,20 @@ export function CoverageFacts({ c, id }: { c: OrgCoverage; id?: string }) {
       </div>
       <ul className="oa-cov-list">
         <Fact on={c.missingRoles.length > 0} icon={Layers} cov="missing" label="No active agent for" items={c.missingRoles.map(role)} ok="Every catalog role has an agent" />
-        <Fact on={c.duplicateRoles.length > 0} icon={Copy} cov="duplicate" label="Role held twice" items={c.duplicateRoles.map((d) => `${role(d.role)} (${d.agentIds.map(name).join(', ')})`)} ok="No role is held twice" />
-        <Fact on={c.deptsWithoutHead.length > 0} icon={Crown} cov="nohead" label="Department without a head" items={c.deptsWithoutHead} ok="Every department has a head" />
-        <Fact on={c.managersWithoutReports.length > 0} icon={Users} cov="noreports" label="Manager with no reports" items={c.managersWithoutReports.map(name)} ok="Every manager has reports" />
-        <Fact on={c.agentsWithoutDuty.length > 0} icon={FileX2} cov="noduty" label="Agent with no duty" items={c.agentsWithoutDuty.map(name)} ok="Every agent has a duty" />
+        <Fact on={c.duplicateRoles.length > 0} icon={Copy} cov="duplicate" label="Role held twice" plural="Roles held twice" items={c.duplicateRoles.map((d) => `${role(d.role)} (${d.agentIds.map(name).join(', ')})`)} ok="No role is held twice" />
+        <Fact on={c.deptsWithoutHead.length > 0} icon={Crown} cov="nohead" label="Department without a head" plural="Departments without a head" items={c.deptsWithoutHead} ok="Every department has a head" />
+        <Fact on={c.managersWithoutReports.length > 0} icon={Users} cov="noreports" label="Manager with no reports" plural="Managers with no reports" items={c.managersWithoutReports.map(name)} ok="Every manager has reports" />
+        <Fact on={c.agentsWithoutDuty.length > 0} icon={FileX2} cov="noduty" label="Agent with no duty" plural="Agents with no duty" items={c.agentsWithoutDuty.map(name)} ok="Every agent has a duty" />
       </ul>
     </div>
   );
 }
-function Fact({ on, icon: I, cov, label, items, ok }: { on: boolean; icon: typeof Users; cov: string; label: string; items: string[]; ok: string }) {
+/** `plural` (when given) is used when more than one item is listed; exactly one item keeps the singular `label`. */
+function Fact({ on, icon: I, cov, label, plural, items, ok }: { on: boolean; icon: typeof Users; cov: string; label: string; plural?: string; items: string[]; ok: string }) {
   return (
     <li className={on ? 'warn' : 'ok'} data-cov-fact={cov} data-cov-on={on ? '1' : '0'}>
       {on ? <I size={13} aria-hidden /> : <CheckCircle2 size={13} aria-hidden />}
-      <span>{on ? <><b>{label}:</b> {items.join(', ')}</> : ok}</span>
+      <span>{on ? <><b>{items.length > 1 && plural ? plural : label}:</b> {items.join(', ')}</> : ok}</span>
     </li>
   );
 }
