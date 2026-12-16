@@ -20,6 +20,7 @@ import { PhaseStepper } from './MissionBits';
 import { ApprovalMini } from './Shared';
 import { EvolveReport } from './EvolveReport';
 import { useMissionControl } from '@/api/missionControl';
+import { instancesLabel } from './HierarchyGraph';
 
 
 /** Workspace tabs of the merged Missions page (formerly Mission Control). */
@@ -96,7 +97,7 @@ export function OverviewTab({ m, onSelectAgent }: { m: Mission; onSelectAgent: (
       </div>
       <div className="grid g-2">
         <div className="subpanel">
-          <div className="row" style={{ marginBottom: 8 }}><Users size={15} className="info" /><b>Delegation</b><span className="dim" style={{ fontSize: 11.5 }}>{mc.nodes.length} instances</span><HelpTrigger k="agent.instance" /><span className="spacer" /><button className="btn sm ghost" onClick={() => setTab('Hierarchy')}>Hierarchy</button></div>
+          <div className="row" style={{ marginBottom: 8 }}><Users size={15} className="info" /><b>Delegation</b><span className="dim" style={{ fontSize: 11.5 }}>{instancesLabel(mc.nodes.length)}</span><HelpTrigger k="agent.instance" /><span className="spacer" /><button className="btn sm ghost" onClick={() => setTab('Hierarchy')}>Hierarchy</button></div>
           <div className="team-strip">
             {mc.nodes.map((n, i) => {
               const a = AGENT_BY_ID[n.agentId];

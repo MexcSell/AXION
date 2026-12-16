@@ -32,6 +32,16 @@ export function delegatedEdgeLabel(tasks?: number | null): string {
   return `${n} ${n === 1 ? 'task' : 'tasks'}`;
 }
 
+/** "1 instance" for one, "N instances" otherwise. */
+export function instancesLabel(n: number): string {
+  return `${n} ${n === 1 ? 'instance' : 'instances'}`;
+}
+
+/** Graph header count: "1 agent instance · 1 link", "3 agent instances · 0 links". */
+export function hierarchyCountLabel(nodes: number, edges: number): string {
+  return `${nodes} agent ${nodes === 1 ? 'instance' : 'instances'} · ${edges} ${edges === 1 ? 'link' : 'links'}`;
+}
+
 interface Pos { x: number; y: number; depth: number; }
 
 /** Tidy-tree layout: leaves spaced evenly, parents centered over children. */
@@ -145,7 +155,7 @@ function HierarchyGraphView({ mission, selected, onSelect, onOpenChat, stale }: 
       {stale}
       <div className="hgraph-bar">
         <span className="section-label" style={{ color: 'var(--accent-2)' }}>Live organization</span>
-        <span className="dim hg-count" style={{ fontSize: 12 }}>{mc.nodes.length} agent instances · {mc.edges.length} links</span>
+        <span className="dim hg-count" style={{ fontSize: 12 }}>{hierarchyCountLabel(mc.nodes.length, mc.edges.length)}</span>
         <HelpTrigger k="hierarchy.delegation" />
         <span className="spacer" />
         <Segmented ariaLabel="Graph or list" size="sm" value={mode} onChange={setMode} options={[{ key: 'graph', label: <><Network size={13} />Graph</> }, { key: 'list', label: <><List size={13} />List</> }]} />
