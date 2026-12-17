@@ -1,0 +1,57 @@
+== host/api-evolve-step-rehearsal.mjs
+PASS Runner: the rehearsal runner starts against the e2e database — rehearse: ready (root set up; the mission CLI runs against the e2e database; tick every 600 ms)
+PASS A: the New step form saves a build-pool draft with the five phases
+PASS A: the draft waits for the runner (its design waits for the scrub); five phases to do — {"phase":"build","state":"todo","attempt":0}
+PASS A: the runner publishes the design and the owner freezes from the site (an F1 request)
+PASS A: the runner's tick freezes the schema 2 rules as version 1 for the owner
+PASS A: the plan reaches ready with no action between the freeze and ready — ["build:done","batchA:done","batchB:done","select:done","report:done"]
+PASS A: every phase is done at attempt 1
+PASS A: the build was seen running before it was done (the map moved by itself)
+PASS A: ready waits on the owner's close (or the controller when the selection ships) — controller
+PASS A: the pool pin is rules version 2, frozen by the runner, with the pool count (F1 pinned event)
+PASS A: the plan marks: start and done of each phase once, then ready once; start and done wait on the runner — report 1 ready, report 1 done, report 1 start, select 1 done, select 1 start, batchB 1 done, batchB 1 start, batchA 1 done, batchA 1 start, build 1 done, build 1 start
+PASS A: the (fake) build unit's F2 end event is served; the select event and the report's F6 result exist (attempt 1)
+PASS A: the plan's requests (F2 build, F3 select, F6 result) were filed by the runner and are done
+PASS A (page): five nodes done; the strip says Ready and waits on the owner (close) or the controller; Close is on
+PASS A: the build's done mark carries the pin's pool count (the runner read it from the pool file)
+PASS A (page): the build node shows the pin's pool count
+PASS A: Run F6 files the unphased result; the tick serves it in process (request done, a new F6 result event without a phase)
+PASS A: its trial root exists before the close
+PASS A: Close ends the step (the owner, from the site)
+PASS A: the runner removes the trial root of the closed step
+PASS B: the New step form saves a draft without the report phase
+PASS B: published and frozen from the site
+PASS B: the build unit that dies fails the build (attempt 1) with its fixed reason; the step waits on the owner (retry) — {"phase":"build","state":"failed","attempt":1,"at":"2026-12-15T21:44:52.554Z","reason":"the build stopped without finishing"}
+PASS B: the trial container the dead build left is removed before its failed mark (which counts 0 left)
+PASS B: a request for a phase outside the frozen plan is refused with its fixed reason
+PASS B: … and it leaves no plan mark (no failed mark) for that phase; the build stays the failed phase
+PASS B (page): the build node is failed with its reason; Retry and Abandon are on
+PASS B: Retry (the owner) files attempt 2 of the build
+PASS B: the retried build recovers: done at attempt 2, and the plan moves on to screening A by itself — [{"phase":"build","state":"done","attempt":2,"at":"2026-12-15T21:45:05.581Z"},{"phase":"batchA","state":"done","attempt":1,"at":"2026-12-15T21:45:08.744Z"},{"phase":"batchB","state":"todo","attempt":0},{"phase":"select","state":"todo","attempt":0}]
+PASS B: attempt 2 of the build was seen running before it was done
+PASS B (page): the build node is done at attempt 2 and screening A has started
+PASS B: after the recovery the plan reaches ready by itself
+PASS B: the marks: build start and failed at attempt 1, start and done at attempt 2; each later phase starts and is done once at attempt 1; ready once — select 1 ready, select 1 done, select 1 start, batchB 1 done, batchB 1 start, batchA 1 done, batchA 1 start, build 2 done, build 2 start, build 1 failed, build 1 start
+PASS B: the pool pin is version 2 with the same pool count; the phases of its plan are done
+PASS B: its trial root exists before the close
+PASS B: Close ends the recovered step
+PASS B: the runner removes the trial root of the closed step
+PASS C: the New step form saves a draft without the report phase
+PASS C: published and frozen from the site
+PASS C: the build runs (its unit is held)
+PASS C (page): during the build Close is off and Stop build and Abandon are on
+PASS C: its trial root exists before the abandon
+PASS C: Abandon during the build asks to stop first
+PASS C: the first Abandon files the owner's stop; the runner stops the unit; the build shows failed (stopped by the owner)
+PASS C: the second Abandon ends the step
+PASS C (page): the step shows Abandoned and every owner button is off
+PASS C: the runner removes the trial root of the abandoned step
+PASS Separation: no 9xx fixture id in any step DTO the site served
+PASS Separation: no 9xx fixture id in any page text seen
+PASS Separation: the step directories hold the pool (9xx ids stay there, root-only)
+PASS No page errors
+PASS Runner: it ends with no fake failure, no unit active and no trial container left — {"cli":{"step-state":140,"step-publish":3,"step-request":25,"step-freeze":3,"step-events":61,"step-file":7,"step-event":37,"step-pin":2},"unitStarts":4,"unitStops":1,"ticks":84,"served":35,"published":3,"requesters":{"runner":{"F2":3,"F3":2,"F6":2},"user":{"F1":3,"F6":1,"F2":1,"stop":1},"other":{}},"unitsActive":0,"containersLeft":0,"failures":0,"ceiling":false}
+PASS Hands-off: no event of the three steps by the controller
+PASS Hands-off: every request the runner moved was filed by the runner or the owner, none by anyone else, as many as the three steps hold: the plan's own (three first builds, two selections, the report's result, the outside-plan one) by the runner; the three freezes, the retry, the stop and Run F6 by the owner — {"requesters":{"runner":{"F2":3,"F3":2,"F6":2},"user":{"F1":3,"F6":1,"F2":1,"stop":1},"other":{}},"moved":13,"held":13}
+  runner: 84 ticks, 35 served, 3 published, 4 unit starts, 1 unit stops, mission CLI calls {"step-state":140,"step-publish":3,"step-request":25,"step-freeze":3,"step-events":61,"step-file":7,"step-event":37,"step-pin":2}
+ALL PASS

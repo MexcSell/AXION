@@ -4,7 +4,7 @@ AXION runs a company of AI agents. You give it missions; a GM agent staffs them 
 the agents plan and work in conversations, and you approve the decisions that matter. AXION also improves itself: its
 agents propose, build and test changes to AXION's own code, and a Guard decides what goes live.
 
-**Version:** 1.12.0 (2026-12-11); 1.13.0 in progress. See [VERSION.md](VERSION.md) for the release history.
+**Version:** 1.13.0 (2026-12-18); 1.14.0 in progress. See [VERSION.md](VERSION.md) for the release history.
 
 ## What it does
 
@@ -43,6 +43,9 @@ The evolution system lives in `evolve/` and runs on the host next to the live si
   before any data comes in; then the runner builds and screens benchmark tasks on a trial Guard, does the calibration math,
   writes scope reports and a model review, prepares the go-live line the owner runs as root, and writes the release texts.
   Evolution › Steps shows each step and lets an administrator request a freeze or a run.
+  A frozen step follows its plan of phases (build, batch A, batch B, select, report) by itself: the build runs in its own
+  systemd unit, the pool it builds is pinned into the step's rules, and the step stops at "ready" for the owner's close.
+  From the page the owner can also retry a failed phase, abandon a step or close it.
 
 Each evolution step has a design, a plan and a report in `web/docs/evolve/`.
 
