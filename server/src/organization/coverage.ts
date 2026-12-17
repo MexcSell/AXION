@@ -65,6 +65,6 @@ export function coverageChanges(before: OrgCoverage, after: OrgCoverage): OrgCov
   const bm = new Set(before.managersWithoutReports);
   for (const agentId of after.managersWithoutReports) if (!bm.has(agentId)) out.push({ code: 'MANAGER_ORPHANED', agentId, message: `${agentId} would manage nobody.` });
   if (after.span.max !== before.span.max) out.push({ code: 'SPAN_CHANGED', agentId: after.span.agentId ?? undefined, message: `The largest span of control goes from ${before.span.max} to ${after.span.max}.` });
-  if (after.depth !== before.depth) out.push({ code: 'DEPTH_CHANGED', message: `The chart depth goes from ${before.depth} to ${after.depth} levels.` });
+  if (after.depth !== before.depth) out.push({ code: 'DEPTH_CHANGED', message: `The chart depth goes from ${before.depth} to ${after.depth} ${after.depth === 1 ? 'level' : 'levels'}.` });
   return out;
 }
