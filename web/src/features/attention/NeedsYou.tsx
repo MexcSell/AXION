@@ -5,6 +5,8 @@ import { BellRing, CheckCircle2, ClipboardCheck, GitPullRequest, Hourglass, Laye
 import type { LucideIcon } from 'lucide-react';
 import { ATTENTION_REASONS, attentionReason, type AttentionIcon, type AttentionMemberDto, type AttentionRowDto } from '@contracts';
 import { useAttention } from '@/api/attention';
+import { useAgentsCatalog } from '@/api/agents';
+import { AGENT_BY_ID } from '@/data/agents';
 import { isApi } from '@/api/mode';
 import { Panel } from '@/components/ui/Panel';
 import { Chip, DemoTag } from '@/components/ui/Chips';
@@ -34,6 +36,29 @@ export function span(sec: number): string {
   if (h < 48) return `${h} h`;
   return `${Math.floor(h / 24)} d`;
 }
+
+/** Reasons whose sentence says "agent <id>" and whose evidence has an "Agent" fact holding that id. */
+const AGENT_REASONS = new Set<string>(['version_proposal_expiring', 'lesson_awaiting_review', 'lesson_system_derived']);
+const agentIdOf = (row: AttentionRowDto): string | null =>
+  AGENT_REASONS.has(row.reason) ? ((row.evidence.facts.find((f) => f.label === 'Agent') ?? row.members[0]?.evidence.facts.find((f) => f.label === 'Agent'))?.value || null) : null;
+/** The server's sentence with "agent <id>" turned into the agent's catalog name (the same client-side swap as OrgCoverage changeText()).
+ *  Done by slicing, never String.replace with the name, so "$&", "$$" or "$'" in a name are kept as written. An unknown id stays. */
+export function whyText(row: AttentionRowDto): string {
+  const id = agentIdOf(row);
+  const name = id ? AGENT_BY_ID[id]?.name : undefined;
+  if (!id || !name) return row.why;
+  const needle = `agent ${id}`;
+  let i = row.why.indexOf(needle);
+  // the id must end there (followed by a space, a full stop or the end), not be the start of a longer id
+  while (i >= 0 && !/^(?:[ .,]|$)/.test(row.why.slice(i + needle.length, i + needle.length + 1))) i = row.why.indexOf(needle, i + 1);
+  return i < 0 ? row.why : row.why.slice(0, i) + name + row.why.slice(i + needle.length);
+}
+/** The "Agent" evidence fact as "Name (id)"; an unknown id stays as it is. */
+const factText = (reason: string, label: string, value: string): string => {
+  if (label !== 'Agent' || !AGENT_REASONS.has(reason) || !value) return value;
+  const name = AGENT_BY_ID[value]?.name;
+  return name ? `${name} (${value})` : value;
+};
 const LEVELS = [{ key: 'activity', label: 'Activity', icon: Activity }, { key: 'action', label: 'Action', icon: MousePointerClick }, { key: 'evidence', label: 'Evidence', icon: SearchCheck }] as const;
 type Level = (typeof LEVELS)[number]['key'];
 
@@ -45,6 +70,7 @@ function Time({ r }: { r: { ageSec: number; expiresInSec: number | null; ageNote
 
 export function NeedsYou() {
   const { data, error, loading, retry } = useAttention();
+  useAgentsCatalog(); // agent names in the sentences follow the live catalog
   const rows = data?.rows ?? [];
   const [sel, setSel] = useState<string | null>(null);
   const [item, setItem] = useState<string | null>(null);
@@ -93,7 +119,7 @@ export function NeedsYou() {
                         <span className="ny-n tnum" aria-hidden>{i + 1}</span>
                         <span className="ny-ico"><Icon size={14} aria-hidden /></span>
                         <span className="ny-kind" style={r.tier ? { ['--h' as string]: TIER_HUE[r.tier] ?? 350 } : undefined}>{r.tier && <b>{r.tier}</b>}{def.short}</span>
-                        <span className="ny-why ellipsis" title={r.why}>{r.why}</span>
+                        <span className="ny-why ellipsis" title={whyText(r)}>{whyText(r)}</span>
                         {isApi() && r.members.every((x) => x.demo) && <span className="ny-demo" title="Demonstration data, not a real request">DEMO</span>}
                         {r.count > 1 && <span className="ny-count tnum" title={`${r.count} items folded into this row`}><span aria-hidden>×</span>{r.count}<span className="vh"> items</span></span>}
                         <Time r={r} />
@@ -114,6 +140,7 @@ export function NeedsYou() {
 
 function Detail({ row, level, setLevel, item, setItem }: { row: AttentionRowDto | null; level: Level; setLevel: (l: Level) => void; item: string | null; setItem: (i: string | null) => void }) {
   const nav = useNavigate();
+  useAgentsCatalog();
   const m: AttentionMemberDto | null = row ? (row.members.find((x) => x.id === item) ?? row.members[0]) : null;
   const def = row ? attentionReason(row.reason) : null;
   const Icon = row ? ICON[row.icon] : BellRing;
@@ -124,7 +151,7 @@ function Detail({ row, level, setLevel, item, setItem }: { row: AttentionRowDto 
       actions={row && row.count > 1 ? <Chip hue={200} size="sm" icon={Layers}>{row.count} items</Chip> : undefined}>
       {!row || !m ? <div className="ov-fill ny-state">Choose a row to see its activity, the action and the evidence.</div> : (
         <>
-          <p className="ny-detail-why">{row.why}</p>
+          <p className="ny-detail-why">{whyText(row)}</p>
           <div className="ny-levels"><Segmented ariaLabel="Level of detail" size="sm" value={level} onChange={setLevel}
             options={LEVELS.map((l) => ({ key: l.key, label: <><l.icon size={13} aria-hidden />{l.label}</>, title: { activity: 'What the row stands for', action: 'What you can do', evidence: 'The check that would expose a defect' }[l.key] }))} /></div>
           <AnimatePresence mode="wait" initial={false}>
@@ -162,7 +189,7 @@ function Detail({ row, level, setLevel, item, setItem }: { row: AttentionRowDto 
               {level === 'evidence' && (
                 <div className="ny-evidence">
                   <div className="ny-check"><SearchCheck size={16} aria-hidden /><p><b>The check</b>{m.evidence.check}</p></div>
-                  <dl className="ny-facts">{m.evidence.facts.map((f) => <Fragment key={f.label}><dt>{f.label}</dt><dd className={cx(f.value.length > 40 && 'long')} title={f.value}>{f.value || 'not recorded'}</dd></Fragment>)}</dl>
+                  <dl className="ny-facts">{m.evidence.facts.map((f) => { const v = factText(row.reason, f.label, f.value); return <Fragment key={f.label}><dt>{f.label}</dt><dd className={cx(v.length > 40 && 'long')} title={v}>{v || 'not recorded'}</dd></Fragment>; })}</dl>
                 </div>
               )}
             </motion.div>
