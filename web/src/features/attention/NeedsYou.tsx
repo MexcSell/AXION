@@ -14,6 +14,7 @@ import { EmptyState } from '@/components/ui/EmptyState';
 import { HelpTrigger } from '@/components/ui/HelpTrigger';
 import { Segmented } from '@/components/ui/Form';
 import { cx } from '@/lib/format';
+import { span } from './span';
 import '@/theme/pages/c68-attention.css';
 
 /**
@@ -26,16 +27,7 @@ const ICON: Record<AttentionIcon, LucideIcon> = { 'shield-check': ShieldCheck, '
 const KIND_HUE: Record<string, number> = { approval: 30, task_review: 175, task_waiting: 205, failure: 350, proposal: 270, lesson: 150 };
 const TIER_HUE: Record<string, number> = { R2: 45, R3: 22, R4: 350 };
 
-/** "12 min", "2 h 5 min", "31 h", "3 days": whole units, short, for a crowded row. */
-export function span(sec: number): string {
-  const m = Math.floor(sec / 60);
-  if (m < 1) return '<1 min';
-  if (m < 60) return `${m} min`;
-  const h = Math.floor(m / 60);
-  if (h < 10) return m % 60 ? `${h} h ${m % 60} m` : `${h} h`;
-  if (h < 48) return `${h} h`;
-  return `${Math.floor(h / 24)} d`;
-}
+export { span };
 
 /** Reasons whose sentence says "agent <id>" and whose evidence has an "Agent" fact holding that id. */
 const AGENT_REASONS = new Set<string>(['version_proposal_expiring', 'lesson_awaiting_review', 'lesson_system_derived']);
