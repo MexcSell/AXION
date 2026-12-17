@@ -38,6 +38,7 @@ function setup() {
   let steps: boolean | undefined = true;
   let state: unknown = { step: null, rules: null, requests: [] };
   let closeAnswer: unknown = null;
+  let planEvents: unknown[] = [];
   const fx = {
     missions: {
       async config() { calls.push({ cmd: 'config' }); return { settings: null, revertRequests: [], queuedIdeas: 0, ...(steps ? { steps: true } : {}) }; },
@@ -46,11 +47,12 @@ function setup() {
       async stepGolive(b: unknown) { calls.push({ cmd: 'stepGolive', arg: b }); return { ok: true as const }; },
       async stepState() { calls.push({ cmd: 'stepState' }); return state; },
       async stepClose(b: { outcome: string }) { calls.push({ cmd: 'stepClose', arg: b }); return closeAnswer ?? { ok: true as const, state: b.outcome, from: 'frozen' }; },
+      async stepEvents(q: unknown) { calls.push({ cmd: 'stepEvents', arg: q }); return { events: planEvents, firstAt: null }; },
     },
   } as unknown as RunnerEffects;
   const out: string[] = [], err: string[] = [];
   const run = (argv: string[]) => stepCommand(fx, argv, (s) => out.push(s), (s) => err.push(s), { root, stepsDir });
-  return { dir, root, stepsDir, calls, out, err, run, fx, setState: (s: unknown) => { state = s; }, setClose: (a: unknown) => { closeAnswer = a; }, noSteps: () => { steps = undefined; }, done: () => rmSync(dir, { recursive: true, force: true }) };
+  return { dir, root, stepsDir, calls, out, err, run, fx, setState: (s: unknown) => { state = s; }, setPlanEvents: (e: unknown[]) => { planEvents = e; }, setClose: (a: unknown) => { closeAnswer = a; }, noSteps: () => { steps = undefined; }, done: () => rmSync(dir, { recursive: true, force: true }) };
 }
 
 test('run F9 exits 2 with a usage line; run F3 and F4 with bad arguments exit 2; an unknown subcommand and none exit 2', async () => {
@@ -212,7 +214,7 @@ test('freeze with matching rules sends the rules and the pins of the installed t
     const c = t.calls.find((x) => x.cmd === 'stepFreeze')!.arg as { number: number; codePins: Record<string, string> };
     assert.equal(c.number, 901);
     assert.deepEqual(Object.keys(c.codePins).sort(), [...PINNED].sort());
-    assert.match(t.out.join('\n'), /pool 2 tasks; 5 code pins/);
+    assert.match(t.out.join('\n'), new RegExp(`pool 2 tasks; ${PINNED.length} code pins`));
     const bad = join(t.dir, 'bad.json');
     writeFileSync(bad, JSON.stringify({ schema: 1 }));
     assert.equal(await t.run(['freeze', '--number', '901', '--rules', bad]), 2);
@@ -267,4 +269,54 @@ test('axion-evolve step goes through main: a usage error is exit 2 without effec
     effects: () => ({ missions: { async config() { throw new Error('must not be called'); } } }) as never });
   assert.equal(code, 2);
   assert.ok(err.some((l) => l.startsWith('usage: axion-evolve step')));
+});
+
+// ---- step 16 (S16-R1, R3): schema 2 in freeze and status ----
+const BUILD2 = {
+  schema: 2, plan: { kind: 'measure', phases: ['build', 'batchA', 'batchB', 'select', 'report'] },
+  pool: { source: 'build', build: { base: BASE, missionFrom: 901, missionTo: 950, excludeCommitted: true, maxCandidates: 40 } },
+  screening: { maxResults: 9, earlyStopSame: 6, countEarlierScreen: false, batchBResults: 6, capMin: 600, dailyCapMin: 240 },
+  select: { pickLow: 0.2, pickHigh: 0.85, trainSize: 16, powerBound: 0.5, currentSet: { version: 5, base: 'b'.repeat(40) } },
+  calibration: { trainRuns: 16 }, reviews: { perDay: 3 },
+};
+
+test('S16-R3: freeze of a build pool sends its rules without a pool hash (nothing to resolve: its build pins it), with the pins of the installed tree', async () => {
+  const t = setup();
+  try {
+    const f = join(t.dir, 'rules2.json');
+    writeFileSync(f, JSON.stringify(BUILD2));
+    assert.equal(await t.run(['freeze', '--number', '931', '--rules', f]), 0);
+    const c = t.calls.find((x) => x.cmd === 'stepFreeze')!.arg as { rules: unknown; codePins: Record<string, string> };
+    assert.deepEqual(c.rules, BUILD2);
+    assert.deepEqual(Object.keys(c.codePins).sort(), [...PINNED].sort());
+    assert.match(t.out.join('\n'), /a build pool \(pinned after its build\)/);
+  } finally { t.done(); }
+});
+
+test('S16-R1, R3: status of a schema 2 step shows the plan phases (the runner\'s marks) and the pool pin state; never schema 1\'s reserve check on a build pool', async () => {
+  const t = setup();
+  try {
+    const step = { number: 931, state: 'frozen', title: 'T', goal: 'G', designMd: 'D', designState: 'published', golive: null };
+    const pins = Object.fromEntries(PINNED.map((p) => [p, '1'.repeat(40)]));
+    const mark = (phase: string, attempt: number, m: string, extra: Record<string, unknown> = {}) => ({ id: '1', kind: 'plan', at: '2026-12-10T08:00:00.000Z', actor: 'runner', summary: { phase, attempt, mark: m, waitingOn: 'runner', ...extra } });
+    t.setState({ step, rules: { version: 1, rules: BUILD2, sha256: 'f'.repeat(64), codePins: pins, frozenAt: null }, requests: [], claimed: [], ended: [],
+      planRequests: [{ id: 'q1', fn: 'F2', phase: 'build', attempt: 1, state: 'claimed', reason: null, at: '2026-12-10T08:00:00.000Z' }] });
+    t.setPlanEvents([mark('build', 1, 'start')]);
+    assert.equal(await t.run(['status']), 0);
+    let text = t.out.join('\n');
+    assert.match(text, /pool: build, not pinned yet/);
+    assert.match(text, /plan: build running \(attempt 1\), batchA todo, batchB todo, select todo, report todo/);
+    assert.ok(!/pool: (ok|pool-changed)/.test(text), 'no schema 1 pool check');
+    // pinned: the pool file is read under the runner root's step directory (missing here: it differs from its pin); a failed phase shows its fixed reason
+    t.out.length = 0;
+    const pinned = { ...BUILD2, pool: { ...BUILD2.pool, poolSha256: 'c'.repeat(64), poolCount: 4, poolFileSha256: 'd'.repeat(64) } };
+    t.setState({ step, rules: { version: 2, rules: pinned, sha256: 'f'.repeat(64), codePins: pins, frozenAt: null }, requests: [], claimed: [], ended: [], planRequests: [] });
+    t.setPlanEvents([mark('batchA', 1, 'failed', { reason: 'the pool file differs from its pin', waitingOn: 'owner-retry' }), mark('batchA', 1, 'start'), mark('build', 1, 'done'), mark('build', 1, 'start')]);
+    assert.equal(await t.run(['status']), 0);
+    text = t.out.join('\n');
+    assert.match(text, /pool: build, pinned \(4 tasks\), the file differs from its pin/);
+    assert.match(text, /plan: build done \(attempt 1\), batchA failed \(attempt 1\), batchB todo/);
+    assert.match(text, /  batchA: the pool file differs from its pin/);
+    assert.deepEqual(t.calls.filter((c) => c.cmd === 'stepEvents').map((c) => c.arg), [{ number: 931, kind: 'plan' }, { number: 931, kind: 'plan' }]);
+  } finally { t.done(); }
 });

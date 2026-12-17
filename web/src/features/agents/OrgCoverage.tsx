@@ -31,22 +31,31 @@ export function CoverageFacts({ c, id }: { c: OrgCoverage; id?: string }) {
       </div>
       <ul className="oa-cov-list">
         <Fact on={c.missingRoles.length > 0} icon={Layers} cov="missing" label="No active agent for" items={c.missingRoles.map(role)} ok="Every catalog role has an agent" />
-        <Fact on={c.duplicateRoles.length > 0} icon={Copy} cov="duplicate" label="Role held twice" items={c.duplicateRoles.map((d) => `${role(d.role)} (${d.agentIds.map(name).join(', ')})`)} ok="No role is held twice" />
-        <Fact on={c.deptsWithoutHead.length > 0} icon={Crown} cov="nohead" label="Department without a head" items={c.deptsWithoutHead} ok="Every department has a head" />
-        <Fact on={c.managersWithoutReports.length > 0} icon={Users} cov="noreports" label="Manager with no reports" items={c.managersWithoutReports.map(name)} ok="Every manager has reports" />
-        <Fact on={c.agentsWithoutDuty.length > 0} icon={FileX2} cov="noduty" label="Agent with no duty" items={c.agentsWithoutDuty.map(name)} ok="Every agent has a duty" />
+        <Fact on={c.duplicateRoles.length > 0} icon={Copy} cov="duplicate" label="Role held twice" plural="Roles held twice" items={c.duplicateRoles.map((d) => `${role(d.role)} (${d.agentIds.map(name).join(', ')})`)} ok="No role is held twice" />
+        <Fact on={c.deptsWithoutHead.length > 0} icon={Crown} cov="nohead" label="Department without a head" plural="Departments without a head" items={c.deptsWithoutHead} ok="Every department has a head" />
+        <Fact on={c.managersWithoutReports.length > 0} icon={Users} cov="noreports" label="Manager with no reports" plural="Managers with no reports" items={c.managersWithoutReports.map(name)} ok="Every manager has reports" />
+        <Fact on={c.agentsWithoutDuty.length > 0} icon={FileX2} cov="noduty" label="Agent with no duty" plural="Agents with no duty" items={c.agentsWithoutDuty.map(name)} ok="Every agent has a duty" />
       </ul>
     </div>
   );
 }
-function Fact({ on, icon: I, cov, label, items, ok }: { on: boolean; icon: typeof Users; cov: string; label: string; items: string[]; ok: string }) {
+/** `plural` (when given) is used when more than one item is listed; exactly one item keeps the singular `label`. */
+function Fact({ on, icon: I, cov, label, plural, items, ok }: { on: boolean; icon: typeof Users; cov: string; label: string; plural?: string; items: string[]; ok: string }) {
   return (
     <li className={on ? 'warn' : 'ok'} data-cov-fact={cov} data-cov-on={on ? '1' : '0'}>
       {on ? <I size={13} aria-hidden /> : <CheckCircle2 size={13} aria-hidden />}
-      <span>{on ? <><b>{label}:</b> {items.join(', ')}</> : ok}</span>
+      <span>{on ? <><b>{items.length > 1 && plural ? plural : label}:</b> {items.join(', ')}</> : ok}</span>
     </li>
   );
 }
+
+/** The server's message with ids turned into labels: the role's label, and the agent's catalog name where the message
+ *  starts with the agent id (MANAGER_ORPHANED: "<id> would manage nobody."). An unknown agent keeps its id. */
+const changeText = (c: OrgCoverageChange) => {
+  let m = c.role ? c.message.replace(`role ${c.role}`, `role ${role(c.role)}`) : c.message;
+  if (c.agentId && m.startsWith(`${c.agentId} `)) m = name(c.agentId) + m.slice(c.agentId.length);
+  return m;
+};
 
 /** What a proposal changes in the coverage (from the server's dry run). Nothing is shown when nothing changes. */
 export function CoverageChanges({ changes }: { changes: OrgCoverageChange[] }) {
@@ -57,7 +66,7 @@ export function CoverageChanges({ changes }: { changes: OrgCoverageChange[] }) {
       <div className="row" style={{ gap: 6, fontSize: 11.5 }} ><ListChecks size={12} aria-hidden /><b>Roles and structure</b></div>
       {changes.map((c, i) => (
         <motion.div key={c.code + (c.role ?? c.dept ?? c.agentId ?? '') + i} className={'oa-issue ' + (bad(c) ? 'warn' : 'ok')} data-cov-change={c.code} initial={{ opacity: 0, x: -6 }} animate={{ opacity: 1, x: 0 }} transition={{ delay: i * .03 }}>
-          {bad(c) ? <AlertTriangle size={13} aria-hidden /> : <CheckCircle2 size={13} aria-hidden />}<span>{c.role ? c.message.replace(`role ${c.role}`, `role ${role(c.role)}`) : c.message}</span>
+          {bad(c) ? <AlertTriangle size={13} aria-hidden /> : <CheckCircle2 size={13} aria-hidden />}<span>{changeText(c)}</span>
         </motion.div>
       ))}
     </div>

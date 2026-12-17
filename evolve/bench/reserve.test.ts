@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { reserveOf, reserveNext, main } from './reserve.ts';
+import { reserveOf, reserveNext, poolOf, parsePoolArgs, main } from './reserve.ts';
 import { parseTaskSet } from '../runner/bench.ts';
 import type { BenchTask, BenchTaskSet } from '../runner/bench.ts';
 
@@ -184,4 +184,66 @@ test('reserve CLI --next: prints counts and the out path only; usage errors are 
   const coll = await run([...ok.slice(0, 5), '--old', wr('o3.json', setOf([mtask('t961', ['M-912'])], 1)), ...ok.slice(7)]);
   assert.equal(coll.code, 1);
   for (const r of [missing, coll]) assert.ok(!/t9\d\d|M-\d\d\d|none/.test(r.err.join('')), r.err.join(''));
+});
+
+// ---- Step 16 (S16-R3): poolOf (synthetic ids t921..; the base is the build's) ----
+const PB = 'e'.repeat(40);
+const pq = (ns: number[], o: { version?: number; benchBase?: string; dropTests?: unknown } = {}) => ({
+  version: o.version ?? 3, benchBase: o.benchBase ?? PB, dropTests: o.dropTests ?? DROP, qualifying: ns.map((n) => noSplit(task(n))),
+});
+const poolO = { benchBase: PB, built: '2026-12-12T00:00:00.000Z' };
+
+test('poolOf: every qualifying task, in file order, all train, version 3 on the build\'s base, the drop list as the file has it; parses', () => {
+  const r = poolOf(pq([925, 921, 923]), poolO);
+  assert.deepEqual(r.tasks.map((t) => t.id), ['t925', 't921', 't923']);
+  assert.ok(r.tasks.every((t) => t.split === 'train'));
+  assert.deepEqual([r.version, r.benchBase, r.built, r.skipped, r.dropTests], [3, PB, poolO.built, [], DROP]);
+  assert.deepEqual(parseTaskSet(JSON.parse(JSON.stringify(r))), r);
+  assert.equal(JSON.stringify(poolOf(pq([921, 922]), poolO)), JSON.stringify(poolOf(pq([921, 922]), poolO)));
+  // a task that arrives with a split is a train task all the same (the file says what the pool is)
+  const withSplit = { ...pq([921]), qualifying: [task(921, 'holdout')] };
+  assert.equal(poolOf(withSplit, poolO).tasks[0].split, 'train');
+});
+
+test('poolOf: a duplicate id, no task, another base, a wrong version or a bad shape throws a fixed text with no id', () => {
+  const text = (f: () => unknown) => { try { f(); } catch (e) { return (e as Error).message; } return assert.fail('did not throw'); };
+  const msgs = [
+    text(() => poolOf(pq([921, 921]), poolO)),
+    text(() => poolOf(pq([]), poolO)),
+    text(() => poolOf(pq([921], { benchBase: 'c'.repeat(40) }), poolO)),
+    text(() => poolOf(pq([921], { version: 2 }), poolO)),
+    text(() => poolOf(pq([921], { dropTests: ['not-a-test-path'] }), poolO)),
+    text(() => poolOf(pq([921], { dropTests: [1] }), poolO)),
+    text(() => poolOf({ version: 3 }, poolO)),
+    text(() => poolOf(null, poolO)),
+    text(() => poolOf(pq([921]), { benchBase: 'nope', built: 'now' })),
+  ];
+  for (const m of msgs) assert.ok(!/t92\d|M-92\d|api-j92|not-a-test-path/.test(m), m);
+  assert.equal(new Set(msgs).size >= 4, true);
+});
+
+test('reserve CLI --pool: writes the pool file and prints a count line only; usage and failures print fixed texts', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'reserve-pool-'));
+  writeFileSync(join(dir, 'q.json'), JSON.stringify(pq([921, 922, 923])));
+  writeFileSync(join(dir, 'q0.json'), JSON.stringify(pq([])));
+  writeFileSync(join(dir, 'qd.json'), JSON.stringify(pq([921, 921])));
+  writeFileSync(join(dir, 'bad.json'), '{ "t921": nope');
+  const run = async (argv: string[]) => { const out: string[] = []; const err: string[] = []; const code = await main(argv, { out: (s) => out.push(s), err: (s) => err.push(s), now: () => 0 }); return { code, out, err }; };
+  const ok = ['--pool', '--qualified', join(dir, 'q.json'), '--base', PB, '--out', join(dir, 'pool.json')];
+  const good = await run(ok);
+  assert.equal(good.code, 0);
+  assert.deepEqual(good.out, [`${JSON.stringify({ out: join(dir, 'pool.json'), tasks: 3 })}\n`]);
+  const text = readFileSync(join(dir, 'pool.json'), 'utf8');
+  assert.equal(text, `${JSON.stringify(JSON.parse(text), null, 1)}\n`);
+  assert.deepEqual(parseTaskSet(JSON.parse(text)).tasks.map((t) => t.id), ['t921', 't922', 't923']);
+  assert.equal(parseTaskSet(JSON.parse(text)).built, '1970-01-01T00:00:00.000Z');
+  assert.equal((await run(ok.slice(0, 5))).code, 2);
+  assert.equal((await run([...ok.slice(0, 3), '--base', 'abc', '--out', 'x'])).code, 2);
+  assert.equal((await run([...ok, '--out', 'y'])).code, 2);
+  assert.equal((await run([...ok, '--tasks', 'z'])).code, 2);
+  assert.throws(() => parsePoolArgs(['--qualified', 'a', '--base', PB, '--out', 'o']));
+  const failures = [await run([...ok.slice(0, 2), join(dir, 'q0.json'), ...ok.slice(3)]), await run([...ok.slice(0, 2), join(dir, 'qd.json'), ...ok.slice(3)]),
+    await run([...ok.slice(0, 2), join(dir, 'bad.json'), ...ok.slice(3)]), await run([...ok.slice(0, 2), join(dir, 'none.json'), ...ok.slice(3)]),
+    await run([...ok.slice(0, 3), '--base', 'c'.repeat(40), '--out', join(dir, 'p2.json')])];
+  for (const r of failures) { assert.equal(r.code, 1); assert.ok(!/t92\d|M-92\d|nope/.test(r.err.join('')), r.err.join('')); }
 });

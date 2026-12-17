@@ -2,7 +2,7 @@ import { motion } from 'motion/react';
 import { Link, useParams } from 'react-router-dom';
 import { ArrowLeft, ArrowRight, Bot, Boxes, CheckCircle2, Dna, Gauge, GitBranchPlus, GraduationCap, MessageCircle, MessagesSquare, PencilLine, RotateCcw, ShieldCheck, UserRound, Wrench } from 'lucide-react';
 import { useAgentsCatalog, useAgentsVersion, useAgentVersions } from '@/api/agents';
-import { partState, retryPart, useMissionControls } from '@/api/missionControl';
+import { findThread, partState, retryPart, useMissionControls } from '@/api/missionControl';
 import { isApi } from '@/api/mode';
 import { ReliabilityStat } from '@/components/agents/Reliability';
 import { RobotAvatar } from '@/components/art/RobotAvatar';
@@ -86,7 +86,9 @@ function ConversationsTab({ a }: { a: Agent }) {
   const threadsFailed = api ? ms.filter((m) => !!mcs[m.id]?.errors?.threads) : [];
   const threads = ms.flatMap((m) => Object.entries(getMissionControl(m).threads).filter(([k, messages]) => messages.length > 0 && k.split('|').includes(a.id)).map(([k, msgs]) => {
     const other = k.split('|').find((x) => x !== a.id) ?? '';
-    return { m, k, other, msgs, last: msgs[msgs.length - 1] };
+    // api mode: an unopened thread holds only its last message, so the server's count is its length (as the chat header shows)
+    const n = Math.max(api ? findThread(mcs[m.id], k)?.count ?? 0 : 0, msgs.length);
+    return { m, k, other, msgs, n, last: msgs[msgs.length - 1] };
   })).sort((x, y) => x.last.agoMin - y.last.agoMin);
   const me = useMe();
   return (
@@ -113,7 +115,7 @@ function ConversationsTab({ a }: { a: Agent }) {
                     <div className="row" style={{ gap: 8 }}><b style={{ fontSize: 13.5 }}>{o?.name ?? 'Owner'}</b><Chip hue={225} size="sm">{t.m.id}</Chip><Chip hue={t.last.kind === 'question' ? 38 : 205} size="sm">{t.last.kind}</Chip></div>
                     <div className="dim ellipsis" style={{ fontSize: 12.5 }}>{t.last.text}</div>
                   </div>
-                  <span className="dim tnum" style={{ fontSize: 12 }}>{t.msgs.length} msgs · {ago(t.last.agoMin)}</span>
+                  <span className="dim tnum" style={{ fontSize: 12 }}>{t.n} {t.n === 1 ? 'msg' : 'msgs'} · {ago(t.last.agoMin)}</span>
                   <ArrowRight size={14} className="dim" />
                 </Link>
               </motion.div>

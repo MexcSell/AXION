@@ -20,6 +20,7 @@ import { PhaseStepper } from './MissionBits';
 import { ApprovalMini } from './Shared';
 import { EvolveReport } from './EvolveReport';
 import { useMissionControl } from '@/api/missionControl';
+import { instancesLabel } from './HierarchyGraph';
 
 
 /** Workspace tabs of the merged Missions page (formerly Mission Control). */
@@ -42,10 +43,10 @@ export function OverviewTab({ m, onSelectAgent }: { m: Mission; onSelectAgent: (
     <div className="col" style={{ gap: 12 }}>
       <div className="ov-grid">
         {[
-          { l: 'Verified progress', v: `${m.progress}%`, s: `${m.tasksVerified}/${m.tasksTotal} tasks`, c: '#22d3ee', i: BadgeCheck },
+          { l: 'Verified progress', v: `${m.progress}%`, s: `${m.tasksVerified}/${m.tasksTotal} task${m.tasksTotal === 1 ? '' : 's'}`, c: '#22d3ee', i: BadgeCheck },
           { l: 'Active blockers', v: String(blockers.length), s: blockers.length ? blockers.map((b) => AGENT_BY_ID[b.agentId]?.name).join(', ') : 'none', c: blockers.length ? '#fbbf24' : '#2ee98a', i: AlertTriangle },
           { l: 'Pending decisions', v: pendStale ? '?' : String(pend.length), s: pendStale ? 'may be out of date' : pend[0]?.title ?? 'nothing waiting', c: '#a78bfa', i: Gavel },
-          { l: 'Artifacts', v: String(mc.artifacts.length), s: `${mc.artifacts.reduce((s, a) => s + a.versions.length, 0)} immutable versions`, c: '#60a5fa', i: Package },
+          { l: 'Artifacts', v: String(mc.artifacts.length), s: ((n: number) => `${n} immutable version${n === 1 ? '' : 's'}`)(mc.artifacts.reduce((s, a) => s + a.versions.length, 0)), c: '#60a5fa', i: Package },
         ].map((k, i) => (
           <motion.div key={k.l} className="kpi" style={{ ['--kc' as string]: k.c }} initial={{ opacity: 0, y: 8 }} animate={{ opacity: 1, y: 0 }} transition={{ delay: i * .05 }}>
             <k.i size={26} className="kpi-ico" />
@@ -96,7 +97,7 @@ export function OverviewTab({ m, onSelectAgent }: { m: Mission; onSelectAgent: (
       </div>
       <div className="grid g-2">
         <div className="subpanel">
-          <div className="row" style={{ marginBottom: 8 }}><Users size={15} className="info" /><b>Delegation</b><span className="dim" style={{ fontSize: 11.5 }}>{mc.nodes.length} instances</span><HelpTrigger k="agent.instance" /><span className="spacer" /><button className="btn sm ghost" onClick={() => setTab('Hierarchy')}>Hierarchy</button></div>
+          <div className="row" style={{ marginBottom: 8 }}><Users size={15} className="info" /><b>Delegation</b><span className="dim" style={{ fontSize: 11.5 }}>{instancesLabel(mc.nodes.length)}</span><HelpTrigger k="agent.instance" /><span className="spacer" /><button className="btn sm ghost" onClick={() => setTab('Hierarchy')}>Hierarchy</button></div>
           <div className="team-strip">
             {mc.nodes.map((n, i) => {
               const a = AGENT_BY_ID[n.agentId];

@@ -211,7 +211,7 @@ export function AgentHierarchy({ agents = AGENTS, highlight }: { agents?: Agent[
         <RobotAvatar role="manager" size={64} animated faceMode="face" status="good" />
         <div style={{ textAlign: 'left', minWidth: 0 }}>
           <div className="row" style={{ gap: 6 }}><Crown size={14} className="warn" /><b className="display" style={{ fontSize: 18 }}>GM</b><span className="mono dim" style={{ fontSize: 11 }}>{gm.version}</span></div>
-          <div className="dim" style={{ fontSize: 11.5 }}>General Manager · {AGENTS.length} agents</div>
+          <div className="dim" style={{ fontSize: 11.5 }}>General Manager · {AGENTS.length} {AGENTS.length === 1 ? 'agent' : 'agents'}</div>
           <div style={{ marginTop: 5 }}><ReliabilityChip agent={gm} /></div>
         </div>
       </motion.button>

@@ -40,6 +40,9 @@
 // task is kept only when one and the same kept test fails in both (a Guard error is tried once more on the same ref); a task
 // whose mission set formed a near-constant v2 train task is left out; then selectV3 (a v1 or v2 train mission is never holdout).
 // `--qualified-out <file>` also writes every qualifying task before the selection (a controller scratch file: never committed).
+// Step 16 (S16-R3): `--qualified-only` (with --version 3 and --qualified-out; --out is optional and never written) writes the qualified file and no
+// tasks file: the selection (selectV3) is not run, so a pool of any size works; the summary line holds counts only. `reserve.ts --pool` turns the
+// qualified file into the step's pool file.
 
 import { spawn, spawnSync } from 'node:child_process';
 import { mkdtempSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
@@ -50,10 +53,14 @@ import { BENCH_DROP_PATHS, benchRemovedPath, fileKind, judgeArgs, parseTaskSet, 
 import { parseTestEnd } from '../runner/proof.ts';
 import { KNOWN_INJECTED_MISSIONS } from '../runner/selfimprove.ts';
 import type { BenchTask, BenchTaskSet } from '../runner/bench.ts';
+import { prng, seededOrder, SPLIT_SEED } from './seeded.ts';
+
+// re-exported so every importer of the builder keeps working; the definitions live in the leaf module seeded.ts (it imports nothing from
+// the runner, which breaks the cycle runner/bench.ts -> ... -> steps/select.ts -> build-tasks.ts -> runner/bench.ts)
+export { seededOrder, SPLIT_SEED };
 
 /** the candidate missions (spec §6.3) */
 export const CANDIDATES = ['M-138', 'M-139', 'M-140', 'M-142', ...Array.from({ length: 10 }, (_, i) => `M-${147 + i}`), 'M-158', 'M-159', 'M-160'];
-export const SPLIT_SEED = 0x5eed4;
 export const TRAIN_SHARE = 0.7;
 export const BUILD_REF_PREFIX = 'incoming/bench-build-';
 /** the builder's floor: with --version, the went-live record's missions are candidates from this mission number on (selectCandidates' default `from`) */
@@ -125,18 +132,6 @@ function changedFiles(git: Git, sha: string, parent: string): { status: string; 
 
 const existsAt = (git: Git, rev: string, path: string) => git.run(['cat-file', '-e', `${rev}:${path}`]).code === 0;
 
-/** a seeded PRNG (mulberry32): the split is the same on every build of the same task ids */
-function prng(seed: number): () => number {
-  let a = seed >>> 0;
-  return () => {
-    a = (a + 0x6d2b79f5) >>> 0;
-    let t = a;
-    t = Math.imul(t ^ (t >>> 15), t | 1);
-    t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
-    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
-  };
-}
-
 /** 70/30 by a seeded Fisher–Yates shuffle of the ids in sorted order (6 tasks → 4 train, 2 holdout) */
 export function splitOf(ids: string[], seed = SPLIT_SEED): Map<string, 'train' | 'holdout'> {
   const order = [...new Set(ids)].sort();
@@ -157,18 +152,6 @@ export function splitStratified(ids: string[], hard: ReadonlySet<string>, seed =
 
 /** a task is hard when any of its missions is (a stack of missions) */
 const isHardTask = (t: { missions: string[] }, hard: ReadonlySet<string>) => t.missions.some((m) => hard.has(m));
-
-/** the tasks in the seeded Fisher–Yates order of their ids (sorted first, so the same tasks give the same order whatever order they arrive in) */
-export function seededOrder<T extends { id: string }>(xs: T[], seed = SPLIT_SEED): T[] {
-  const byId = new Map(xs.map((t) => [t.id, t]));
-  const order = [...byId.keys()].sort();
-  const rnd = prng(seed);
-  for (let i = order.length - 1; i > 0; i--) {
-    const j = Math.floor(rnd() * (i + 1));
-    [order[i], order[j]] = [order[j], order[i]];
-  }
-  return order.map((id) => byId.get(id)!);
-}
 
 /**
  * S7-R20: at most `max` tasks. More than that: the hard tasks first, then the rest by the seeded shuffle (of the ids in sorted
@@ -548,6 +531,8 @@ export type BuildOptions = {
   /** version 3 (S12-R4): at most this many train and holdout tasks */
   train?: number;
   holdout?: number;
+  /** version 3, step 16 (S16-R3): skip the selection (selectV3): every qualifying task goes to `v3Summary` and the set holds no task; train and holdout are not used */
+  qualifiedOnly?: boolean;
   /**
    * version 3: told once, after the selection: every qualifying task (full, before the selection: a re-selection needs no new
    * Guard run) and the check-name counts of the kept tasks (with listed names, with a name built at run time). Ids and texts
@@ -576,6 +561,7 @@ function v3Inputs(o: BuildOptions): { v1: BenchTaskSet; v2: BenchTaskSet; histor
     if (n === undefined || !Number.isInteger(n) || n < 1) throw new Error(`version 3 needs ${what} (a positive integer)`);
     return n;
   };
+  if (o.qualifiedOnly) return { v1: v1[0], v2: v2[0], history: o.history, train: 0, holdout: 0 };
   return { v1: v1[0], v2: v2[0], history: o.history, train: size(o.train, 'train'), holdout: size(o.holdout, 'holdout') };
 }
 
@@ -756,18 +742,26 @@ export async function buildTasks(o: BuildOptions): Promise<BenchTaskSet> {
     for (const t of tasks) if (near.has(missionSetKey(t.missions))) skip(t.missions, 'left out');
     // ---- S12-R4: the hard missions first, then the seeded shuffle; a mission of a v1 or v2 train task is never holdout ----
     const trainOnly = new Set([v3.v1, v3.v2].flatMap((s) => s.tasks.filter((t) => t.split === 'train').flatMap((t) => t.missions)));
-    const sel = selectV3(qualifying, { trainOnly, hard, train: v3.train, holdout: v3.holdout });
-    // a short build (fewer than train + holdout qualify) leaves only what neither part may take
-    const leftWhy = qualifying.length < v3.train + v3.holdout ? 'left out: no room in train or holdout'
-      : `left out: more than ${v3.train} train and ${v3.holdout} holdout tasks qualify (the hard missions first, then the seeded shuffle)`;
-    for (const t of sel.left) skip(t.missions, leftWhy);
-    kept = [...sel.train, ...sel.holdout];
-    split = new Map([...sel.train.map((t) => [t.id, 'train'] as const), ...sel.holdout.map((t) => [t.id, 'holdout'] as const)]);
-    log(`the v3 selection: ${sel.train.length} train and ${sel.holdout.length} holdout (of ${qualifying.length} qualifying; ${tasks.length - qualifying.length} left out as near-constant, ${sel.left.length} left over)`);
+    if (o.qualifiedOnly) {
+      // step 16 (S16-R3): no selection: the qualified tasks are the caller's (the pool); the set holds none
+      kept = [];
+      split = new Map();
+      log(`${qualifying.length} qualifying (${tasks.length - qualifying.length} left out as near-constant); no selection (qualified only)`);
+    } else {
+      const sel = selectV3(qualifying, { trainOnly, hard, train: v3.train, holdout: v3.holdout });
+      // a short build (fewer than train + holdout qualify) leaves only what neither part may take
+      const leftWhy = qualifying.length < v3.train + v3.holdout ? 'left out: no room in train or holdout'
+        : `left out: more than ${v3.train} train and ${v3.holdout} holdout tasks qualify (the hard missions first, then the seeded shuffle)`;
+      for (const t of sel.left) skip(t.missions, leftWhy);
+      kept = [...sel.train, ...sel.holdout];
+      split = new Map([...sel.train.map((t) => [t.id, 'train'] as const), ...sel.holdout.map((t) => [t.id, 'holdout'] as const)]);
+      log(`the v3 selection: ${sel.train.length} train and ${sel.holdout.length} holdout (of ${qualifying.length} qualifying; ${tasks.length - qualifying.length} left out as near-constant, ${sel.left.length} left over)`);
+    }
     // S12-R1: counts only (exit check 5.2), never a name
-    const withNames = kept.filter((t) => (t.checkNames ?? []).length > 0).length;
-    const withDynamicNames = kept.filter((t) => dynamicIds.has(t.id)).length;
-    log(`check names: ${kept.length} tasks; ${withNames} with listed names; ${withDynamicNames} with a name built at run time (counted, not listed)`);
+    const counted = o.qualifiedOnly ? qualifying : kept;
+    const withNames = counted.filter((t) => (t.checkNames ?? []).length > 0).length;
+    const withDynamicNames = counted.filter((t) => dynamicIds.has(t.id)).length;
+    log(`check names: ${counted.length} tasks; ${withNames} with listed names; ${withDynamicNames} with a name built at run time (counted, not listed)`);
     o.v3Summary?.({ qualifying, withNames, withDynamicNames });
   } else {
     // ---- step 7 (S7-R20): over --max: the hard tasks first, then the seeded shuffle; the left-out ones are skipped with why ----
@@ -835,16 +829,20 @@ export function guardJudge(o: { guardCli: string; root: string; prefix: string; 
 
 export class UsageError extends Error {}
 
-export function parseArgs(argv: string[]): { repo: string; base: string; requests: string; out: string; missions?: string[]; guardCli?: string; fromWentLive?: string; history?: string; max: number;
-  version?: 2 | 3; oldSets?: string[]; train?: number; holdout?: number; qualifiedOut?: string } {
+export function parseArgs(argv: string[]): { repo: string; base: string; requests: string; out?: string; missions?: string[]; guardCli?: string; fromWentLive?: string; history?: string; max: number;
+  version?: 2 | 3; oldSets?: string[]; train?: number; holdout?: number; qualifiedOut?: string; qualifiedOnly?: boolean } {
   const o: Record<string, string> = {};
+  // step 16 (S16-R3): --qualified-only is a flag without a value (the rest are pairs)
+  const qualifiedOnly = argv.includes('--qualified-only');
+  if (argv.filter((x) => x === '--qualified-only').length > 1) throw new UsageError('unknown or repeated option "--qualified-only"');
+  argv = argv.filter((x) => x !== '--qualified-only');
   const keys = ['--repo', '--base', '--requests', '--out', '--missions', '--guard-cli', '--from-went-live', '--history', '--max', '--version', '--old-sets', '--train', '--holdout', '--qualified-out'];
   for (let i = 0; i < argv.length; i += 2) {
     const k = argv[i];
     if (!keys.includes(k) || argv[i + 1] === undefined || k in o) throw new UsageError(`unknown or repeated option ${JSON.stringify(k)}`);
     o[k] = argv[i + 1];
   }
-  for (const k of ['--repo', '--base', '--requests', '--out']) if (o[k] === undefined) throw new UsageError(`${k} is required`);
+  for (const k of qualifiedOnly ? ['--repo', '--base', '--requests'] : ['--repo', '--base', '--requests', '--out']) if (o[k] === undefined) throw new UsageError(`${k} is required`);
   if (!/^[0-9a-f]{40}$/.test(o['--base'])) throw new UsageError('--base must be a full 40-hex commit id');
   const missions = o['--missions']?.split(',').map((s) => s.trim()).filter(Boolean);
   if (missions && !missions.every((m) => /^M-\d{1,9}$/.test(m))) throw new UsageError('--missions takes M-<n>,M-<n>,…');
@@ -857,6 +855,8 @@ export function parseArgs(argv: string[]): { repo: string; base: string; request
   const version = o['--version'] === undefined ? undefined : o['--version'] === '2' ? 2 as const : o['--version'] === '3' ? 3 as const : null;
   if (version === null) throw new UsageError('--version takes 2 or 3');
   if (version !== undefined && o['--from-went-live'] === undefined) throw new UsageError('--version belongs to --from-went-live');
+  if (qualifiedOnly && (version !== 3 || o['--qualified-out'] === undefined)) throw new UsageError('--qualified-only needs --version 3 and --qualified-out');
+  if (qualifiedOnly && (o['--train'] !== undefined || o['--holdout'] !== undefined)) throw new UsageError('--train and --holdout are not used with --qualified-only (no selection)');
   let v3: { oldSets: string[]; train: number; holdout: number; qualifiedOut?: string } | null = null;
   if (version === 3) {
     if (o['--max'] !== undefined) throw new UsageError('--max is not used with --version 3 (--train and --holdout are)');
@@ -871,14 +871,15 @@ export function parseArgs(argv: string[]): { repo: string; base: string; request
     if (o['--qualified-out'] === '') throw new UsageError('--qualified-out takes a file');
     v3 = { oldSets, train: size('--train', V3_TRAIN), holdout: size('--holdout', V3_HOLDOUT), ...(o['--qualified-out'] !== undefined ? { qualifiedOut: o['--qualified-out'] } : {}) };
   } else if (['--old-sets', '--train', '--holdout', '--qualified-out'].some((k) => o[k] !== undefined)) throw new UsageError('--old-sets, --train, --holdout and --qualified-out belong to --version 3');
-  return { repo: o['--repo'], base: o['--base'], requests: o['--requests'], out: o['--out'], max, ...(missions ? { missions } : {}), ...(o['--guard-cli'] ? { guardCli: o['--guard-cli'] } : {}),
+  return { repo: o['--repo'], base: o['--base'], requests: o['--requests'], ...(o['--out'] !== undefined ? { out: o['--out'] } : {}), max, ...(qualifiedOnly ? { qualifiedOnly } : {}), ...(missions ? { missions } : {}), ...(o['--guard-cli'] ? { guardCli: o['--guard-cli'] } : {}),
     ...(o['--from-went-live'] !== undefined ? { fromWentLive: o['--from-went-live'], history: o['--history'] } : {}), ...(version !== undefined ? { version } : {}), ...(v3 ?? {}) };
 }
 
 export const USAGE = 'usage: AXION_GUARD_ROOT=<trial root> AXION_GUARD_PREFIX=<trial prefix> node evolve/bench/build-tasks.ts --repo <trial root>/repo.git --base <40-hex> '
   + '--requests <requests.json> --out <tasks.json> [--missions M-1,M-2,…] [--guard-cli <evolve/guard/cli.ts>]\n       or, step 7: … --from-went-live <went-live.jsonl> --history <runner-history.jsonl> [--max 20] (instead of --missions)'
   + '\n       or, step 12: … --from-went-live <went-live.jsonl> --history <runner-history.jsonl> --version 3 --old-sets <tasks-v1.json>,<tasks-v2.json> --train 16 --holdout 8'
-  + ' [--qualified-out <scratch file>] (every qualifying task before the selection, for a re-selection without new Guard runs; names tasks: never commit it)';
+  + ' [--qualified-out <scratch file>] (every qualifying task before the selection, for a re-selection without new Guard runs; names tasks: never commit it)'
+  + '\n       or, step 16: … --version 3 --old-sets <tasks-v1.json>,<tasks-v2.json> --qualified-out <scratch file> --qualified-only (no selection and no tasks file; --out is not written)';
 
 export async function main(argv: string[], env: Record<string, string | undefined> = process.env): Promise<number> {
   let a: ReturnType<typeof parseArgs>;
@@ -956,7 +957,7 @@ export async function main(argv: string[], env: Record<string, string | undefine
     hard = facts.hard;
     log(`${missions.length} candidates; ${[...hard].filter((m) => missions!.includes(m)).length} hard`);
   }
-  const v3 = a.version === 3 && oldSets ? { version: 3 as const, oldSets, history: historyText, train: a.train, holdout: a.holdout } : null;
+  const v3 = a.version === 3 && oldSets ? { version: 3 as const, oldSets, history: historyText, train: a.train, holdout: a.holdout, ...(a.qualifiedOnly ? { qualifiedOnly: true } : {}) } : null;
   let summary: V3Summary | null = null;
   const set = await buildTasks({ repo: a.repo, base: a.base, requests, judge: guardJudge({ guardCli, root, prefix, log }), log, ...(missions ? { missions } : {}),
     ...(hard ? (v3 ? { ...v3, hard, v3Summary: (s: V3Summary) => { summary = s; } } : { version: 2 as const, max: a.max, hard }) : {}) });
@@ -965,7 +966,13 @@ export async function main(argv: string[], env: Record<string, string | undefine
   if (a.qualifiedOut !== undefined && counts) {
     writeFileSync(a.qualifiedOut, `${JSON.stringify({ version: 3, benchBase: set.benchBase, dropTests: set.dropTests, qualifying: counts.qualifying }, null, 1)}\n`);
   }
-  writeFileSync(a.out, `${JSON.stringify(set, null, 1)}\n`);
+  if (a.qualifiedOnly) {
+    // step 16 (S16-R3): no tasks file; counts only (never an id)
+    process.stdout.write(`${JSON.stringify({ benchBase: set.benchBase, version: 3, qualified: counts ? counts.qualifying.length : 0, skipped: set.skipped.length,
+      ...(counts ? { withNames: counts.withNames, withDynamicNames: counts.withDynamicNames } : {}) })}\n`);
+    return 0;
+  }
+  writeFileSync(a.out!, `${JSON.stringify(set, null, 1)}\n`);
   const train = set.tasks.filter((t) => t.split === 'train').length;
   const hardTasks = hard ? set.tasks.filter((t) => t.missions.some((m) => hard!.has(m))).map((t) => t.id) : [];
   // v3: counts only (no task id in its summary)

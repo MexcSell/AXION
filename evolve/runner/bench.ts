@@ -183,6 +183,9 @@ export const TASK_SET_UNUSABLE = 'no usable task set (tasks.json cannot be read 
 
 /** S13-R2: the error text when reserve.json cannot be read or parsed: a fixed text (a parse error can quote a task id or the file's content) */
 export const RESERVE_UNUSABLE = 'the reserve (reserve.json) cannot be read or parsed';
+/** step 16 (S16-R3): the texts of a run on a step's pool: fixed (no id, no content, no hash) */
+export const POOL_UNUSABLE = 'the step pool (pool.json) cannot be read or parsed';
+export const POOL_CHANGED = 'the step pool (pool.json) is not the one the step\'s rules pin';
 
 /** S12-R1: the one fixed line the engineer gets before the check's names (each in backticks, joined by ", ", ending with ".") */
 export const CHECK_NAMES_LINE = 'Use these exact names: ';
@@ -240,6 +243,12 @@ export interface BenchEffects {
   benchTasks(): Promise<unknown>;
   /** step 13 (S13-R2): evolve/bench/reserve.json of the runner's own installed copy, parsed JSON; null when the file is missing */
   benchReserve(): Promise<unknown | null>;
+  /**
+   * step 16 (S16-R3): <runner root>/steps/<n>/pool.json of a build-pool step, parsed, with the sha256 of its bytes (one read: the same bytes are hashed and
+   * parsed); null when the file is missing; a file that is not JSON throws a fixed text (no content); a read that fails (an IO error) throws a fixed text
+   * with `transient: true` (final review M8: screening waits on it, where anything else about the file is a refusal)
+   */
+  stepPool(n: number): Promise<{ raw: unknown; sha256: string } | null>;
   /**
    * C8: the prepared commit on `base` (the revert applied, `drop` and evolve/bench/ removed) built with a temporary index in
    * <root>/bench/<run>/<task> (scratch objects), and its tree exported to <that dir>/tree for the Workshop user
@@ -390,8 +399,14 @@ export type BenchRunOptions = { strategy: { version: number; engineerGuidance: s
   /**
    * step 13 (S13-R2): `reserve` = the run's task set is reserve.json (its benchBase, its tasks); only for purpose screen, which
    * takes nothing else (and a task subset); the drop list is the union of both sets'. Anything else is an error before bench-start.
+   * Step 16 (S16-R3): `pool` = the run's task set is the step's pool file (fx.stepPool(step.number)); only for purpose screen, with the step stamp and `pool`.
    */
-  source?: 'reserve';
+  source?: 'reserve' | 'pool';
+  /**
+   * step 16 (S16-R3): with source `pool`, what the rules pin: the sha256 of pool.json's bytes and the pool's base (the rules' `build.base`). They are checked
+   * against the very read that gives the run its tasks, so a file changed after the caller's own check starts nothing.
+   */
+  pool?: { fileSha256: string; base: string };
   /** step 15 (S15-R2): stamps the run with its step, rules hash and batch (written by `bench-start` in the insert); the step functions pass it */
   step?: BenchStepStamp;
   /**
@@ -421,8 +436,10 @@ async function benchRun(fx: RunnerEffects, o: BenchRunOptions): Promise<BenchOut
   if (secrets.length === 0) return { kind: 'error', text: 'the runner could not read its secrets (secrets/*.env); no bench without redaction' };
   const red = (s: string) => capGuidance(s, secrets);
   // step 13 (S13-R2): which runs may take the reserve (fixed texts, nothing started yet)
-  if (o.purpose === 'screen' && o.source !== 'reserve') return { kind: 'error', text: 'a screening run takes the reserve' };
+  if (o.purpose === 'screen' && o.source !== 'reserve' && o.source !== 'pool') return { kind: 'error', text: 'a screening run takes the reserve' };
   if (o.source === 'reserve' && o.purpose !== 'screen') return { kind: 'error', text: 'the reserve is only for a screening run' };
+  if (o.source === 'pool' && o.purpose !== 'screen') return { kind: 'error', text: 'the step pool is only for a screening run' };
+  if (o.source === 'pool' && (o.step === undefined || o.pool === undefined)) return { kind: 'error', text: 'a step pool run needs its step stamp and the pool pins' };
   if (o.purpose === 'screen' && o.tasks === undefined) return { kind: 'error', text: 'a screening run takes a task subset' };
   let set: BenchTaskSet;
   let drop: string[];
@@ -437,6 +454,19 @@ async function benchRun(fx: RunnerEffects, o: BenchRunOptions): Promise<BenchOut
       drop = [...new Set([...benchDropList(reserve), ...drop])].sort();
       set = reserve;
     } catch { return { kind: 'error', text: RESERVE_UNUSABLE }; }
+  }
+  if (o.source === 'pool') {
+    // step 16 (S16-R3): the run's set is the step's pool file; one read gives the tasks and the sha it is checked with; the base is the rules' base
+    let pool: BenchTaskSet;
+    try {
+      const file = await fx.stepPool(o.step!.number);
+      if (file === null) return { kind: 'error', text: POOL_UNUSABLE };
+      if (file.sha256 !== o.pool!.fileSha256) return { kind: 'error', text: POOL_CHANGED };
+      pool = parseTaskSet(file.raw);
+    } catch { return { kind: 'error', text: POOL_UNUSABLE }; }
+    if (pool.benchBase !== o.pool!.base) return { kind: 'error', text: POOL_CHANGED };
+    drop = [...new Set([...benchDropList(pool), ...drop])].sort();
+    set = pool;
   }
   let tasks = set.tasks.filter((t) => t.split === o.split);
   if (tasks.length === 0) return { kind: 'error', text: `the task set has no ${o.split} task` };

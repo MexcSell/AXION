@@ -1,8 +1,9 @@
 import { motion, useReducedMotion } from 'motion/react';
 import { useState } from 'react';
-import { Play, Loader2, ScrollText, Hammer, Sigma, ScanSearch, Rocket, Newspaper, CircleX, Check, type LucideIcon } from 'lucide-react';
+import { Play, Loader2, ScrollText, Hammer, Sigma, ScanSearch, Rocket, Newspaper, CircleX, Check, FileText, type LucideIcon } from 'lucide-react';
 import { HelpTrigger } from '@/components/ui/HelpTrigger';
 import { cx } from '@/lib/format';
+import { StepMarkdown } from './StepMarkdown';
 import { isHex, STEP_FUNCTIONS, STEP_RULE_RANGES, type StepEventDto, type StepFunction, type StepRequestParams, type StepSummary, type StepDto } from '@contracts';
 
 /**
@@ -23,10 +24,12 @@ export const FN_INFO: Record<StepFunction, { name: string; icon: LucideIcon; hue
 /** The functions a Run button may file (the contract's allow-list for POST /evolve/steps/:n/requests). */
 export const RUNNABLE: readonly StepFunction[] = ['F3', 'F4', 'F5', 'F6'];
 export const F3_DEFAULT_N = 16;
+/** The functions whose event text is markdown shown under the row (F4 the review, F6 the release or result text; F5's line has its own card). */
+const TEXTED: readonly StepFunction[] = ['F4', 'F6'];
 /** How many numbers of an event one row shows; the rest are one "+n" chip with the numbers in its tooltip (a row stays one line). */
 const SHOWN = 2;
 
-const ago = (iso: string): string => {
+export const ago = (iso: string): string => {
   const t = Date.parse(iso);
   if (Number.isNaN(t)) return '—';
   const s = Math.max(0, Math.round((Date.now() - t) / 1000));
@@ -57,7 +60,13 @@ export const newestEvent = (events: StepEventDto[], fn: StepFunction): StepEvent
 export function StepTimeline({ step, onRun }: { step: StepDto; onRun: (p: Exclude<StepRequestParams, { fn: 'F1' }>) => Promise<void> }) {
   const reduce = useReducedMotion();
   const [form, setForm] = useState<StepFunction | null>(null);
-  const [base, setBase] = useState(() => step.rules?.rules.pool.benchBase ?? '');
+  const [base, setBase] = useState(() => {
+    const r = step.rules?.rules;
+    if (!r) return '';
+    if (r.schema === 1) return r.pool.benchBase;
+    return r.pool.source === 'reserve' ? r.pool.benchBase : r.pool.build.base;
+  });
+  const [text, setText] = useState<StepFunction | null>(null);
   const [n, setN] = useState(() => String(step.rules?.rules.calibration.trainRuns ?? F3_DEFAULT_N));
   const [model, setModel] = useState(false);
   const [busy, setBusy] = useState<StepFunction | null>(null);
@@ -106,8 +115,13 @@ export function StepTimeline({ step, onRun }: { step: StepDto; onRun: (p: Exclud
                 {runnable && (
                   <button type="button" className="btn sm" disabled={abandoned || !!open || busy != null} data-run={fn} aria-expanded={fn === 'F3' ? form === 'F3' : undefined}
                     title={abandoned ? 'This step is abandoned' : open ? 'A request is already open' : `Ask the runner to run ${fn}`}
-                    onClick={() => { if (fn === 'F3') { setErr(null); setForm(form === 'F3' ? null : 'F3'); } else void run(fn, fn === 'F4' ? { fn: 'F4', model } : fn === 'F5' ? { fn: 'F5' } : { fn: 'F6' }); }}>
+                    onClick={() => { if (fn === 'F3') { setErr(null); setForm(form === 'F3' ? null : 'F3'); } else void run(fn, fn === 'F4' ? { fn: 'F4', model } : fn === 'F5' ? { fn: 'F5' } : { fn: 'F6', kind: 'result' }); }}>
                     {busy === fn ? <Loader2 size={12} className="spin" aria-hidden /> : <Play size={12} aria-hidden />}Run
+                  </button>
+                )}
+                {TEXTED.includes(fn) && ev?.textMd && (
+                  <button type="button" className="btn sm ghost" aria-expanded={text === fn} onClick={() => setText(text === fn ? null : fn)} data-fn-text-btn={fn} title={text === fn ? 'Hide the text' : 'Show the text this function wrote'}>
+                    <FileText size={12} aria-hidden />Text
                   </button>
                 )}
                 {fn === 'F4' && <label className="stp-model" title="Also ask the model to review (at most 3 a UTC day)"><input type="checkbox" checked={model} onChange={(e) => setModel(e.target.checked)} data-f4-model="" />model</label>}
@@ -121,6 +135,11 @@ export function StepTimeline({ step, onRun }: { step: StepDto; onRun: (p: Exclud
                   <button type="submit" className="btn sm primary" disabled={!f3Ok || busy != null} data-f3-submit="">{busy === 'F3' ? <Loader2 size={12} className="spin" aria-hidden /> : <Check size={12} aria-hidden />}Request F3</button>
                   <span className="dim stp-f3-hint">n {lo} to {hi}</span>
                 </motion.form>
+              )}
+              {text === fn && ev?.textMd && (
+                <motion.div className="stp-fn-text" role="region" aria-label={`${fn} text (scrolls)`} tabIndex={0} data-fn-text={fn} initial={reduce ? false : { opacity: 0, height: 0 }} animate={{ opacity: 1, height: 'auto' }}>
+                  <StepMarkdown text={ev.textMd} />
+                </motion.div>
               )}
               {err?.fn === fn && <div className="stp-fn-err" role="alert" data-run-error="">{err.text}</div>}
             </motion.li>

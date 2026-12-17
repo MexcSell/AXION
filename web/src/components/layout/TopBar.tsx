@@ -123,7 +123,7 @@ export function TopBar() {
         <IconButton icon={Search} label="Search & commands" shortcut="Ctrl K" onClick={() => setPalette(true)} tipSide="bottom" />
         <IconButton icon={ThemeIcon} label={`Theme: ${themeMode} (switch to ${nextTheme})`} tipSide="bottom"
           onClick={() => { set({ themeMode: nextTheme }); toast({ tone: 'info', title: `Theme: ${nextTheme}` }); }} />
-        <IconButton icon={Bell} label={`Notifications (${unread} unread, ${pending} approvals)`} badge={unread || undefined} tipSide="bottom" onClick={() => nav('/notifications')} />
+        <IconButton icon={Bell} label={`Notifications (${unread} unread, ${pending} ${pending === 1 ? 'approval' : 'approvals'})`} badge={unread || undefined} tipSide="bottom" onClick={() => nav('/notifications')} />
         <IconButton icon={MessagesSquare} label={`Chat with the General Manager and administrators${chatUnread ? ` (${chatUnread} unread)` : ''}`} badge={chatUnread || undefined} tipSide="bottom"
           variant={chatOpen ? 'active' : undefined} onClick={() => (chatOpen ? closeChat() : openChat())} data-journey="chat-launch" />
         <Menu

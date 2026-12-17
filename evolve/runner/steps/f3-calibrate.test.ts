@@ -2,7 +2,7 @@
 // earlier base as `step-train-runs` returns them (no ids, task columns permuted into ascending order of their rate).
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync, existsSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync, existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { calibrationFrom, calibrationText, run } from './f3-calibrate.ts';
@@ -61,7 +61,7 @@ test('reproduction: the 16 earlier runs give the committed calibration, chooseBa
 });
 
 // ---- run ----
-function setup(over: { runs?: TrainRun[]; pins?: Record<string, string>; rules?: boolean; step?: boolean; stepState?: string; eventOk?: boolean; trainRuns?: number } = {}) {
+function setup(over: { runs?: TrainRun[]; pins?: Record<string, string>; rules?: boolean; step?: boolean; stepState?: string; eventOk?: boolean; trainRuns?: number; band?: { pickLow: number; pickHigh: number }; eventThrows?: boolean } = {}) {
   const dir = mkdtempSync(join(tmpdir(), 'f3-test-'));
   const root = join(dir, 'tree');
   PINNED.forEach((p, i) => { mkdirSync(dirname(join(root, p)), { recursive: true }); writeFileSync(join(root, p), `// synthetic ${i}\n`); });
@@ -69,14 +69,14 @@ function setup(over: { runs?: TrainRun[]; pins?: Record<string, string>; rules?:
   const calls: { cmd: string; arg?: unknown }[] = [];
   const state = {
     step: over.step === false ? null : { number: 915, state: over.stepState ?? 'frozen', title: 't', goal: 'g', designMd: null, designState: 'published', golive: null },
-    rules: over.rules === false ? null : { version: 1, rules: { calibration: { trainRuns: over.trainRuns ?? 16 } }, sha256: 'f'.repeat(64), codePins: over.pins ?? codePins(root) },
+    rules: over.rules === false ? null : { version: 1, rules: { select: over.band ?? { pickLow: 0.2, pickHigh: 0.85 }, calibration: { trainRuns: over.trainRuns ?? 16 } }, sha256: 'f'.repeat(64), codePins: over.pins ?? codePins(root) },
     requests: [],
   };
   const fx = {
     missions: {
       async stepState() { calls.push({ cmd: 'stepState' }); return state; },
       async stepTrainRuns(q: unknown) { calls.push({ cmd: 'stepTrainRuns', arg: q }); return over.runs ?? fixture(); },
-      async stepEvent(b: unknown) { calls.push({ cmd: 'stepEvent', arg: b }); return { ok: over.eventOk !== false as boolean } as { ok: boolean }; },
+      async stepEvent(b: unknown) { calls.push({ cmd: 'stepEvent', arg: b }); if (over.eventThrows) throw new Error('boom'); return { ok: over.eventOk !== false as boolean } as { ok: boolean }; },
     },
   } as unknown as RunnerEffects;
   const out: string[] = [], err: string[] = [];
@@ -188,4 +188,55 @@ test('run: --n other than the rules\' trainRuns is not binding; a refused event 
     assert.ok(!existsSync(join(t.stepsDir, '915', 'calibration.json')));
     assert.ok(t.err.some((l) => l.includes('the event was refused')));
   } finally { t.done(); }
+});
+
+test('run: the mid band is the rules\' select band (pickLow, pickHigh), both bounds inclusive, not a constant', async () => {
+  const rs = committed().rates;
+  const inBand = (lo: number, hi: number) => rs.filter((x) => x >= lo && x <= hi).length;
+  const bands = [{ pickLow: 0.2, pickHigh: 0.85 }, { pickLow: 0.4, pickHigh: 0.6 }];
+  const seen = new Set<number>();
+  for (const band of bands) {
+    const t = setup({ band });
+    try {
+      assert.equal(await t.go(['--base', B14, '--n', '16']), 0, t.err.join('\n'));
+      const s = t.events()[0]!.summary;
+      const mid = inBand(band.pickLow, band.pickHigh);
+      seen.add(mid);
+      assert.deepEqual([s.mid, s.other], [mid, rs.filter((x) => x !== 0 && x !== 1).length - mid], JSON.stringify(band));
+      assert.equal((s.always as number) + (s.never as number) + (s.mid as number) + (s.other as number), 16);
+    } finally { t.done(); }
+  }
+  assert.ok(seen.size > 1, 'the fixture tells the bands apart');
+});
+
+const EARLIER = `${JSON.stringify({ benchBase: 'c'.repeat(40), runs: 8, rates: [0.5], minutesPerTask: 1 })}\n`; // valid JSON: the step scrubber reads every .json of a step's directory
+test('run: a failed run (the event refused, or its call throwing) never removes an earlier calibration.json candidate', async () => {
+  for (const over of [{ eventOk: false }, { eventThrows: true }]) {
+    const t = setup(over);
+    try {
+      const file = join(t.stepsDir, '915', 'calibration.json');
+      mkdirSync(join(t.stepsDir, '915'), { recursive: true });
+      writeFileSync(file, EARLIER, { mode: 0o600 });
+      await t.go(['--base', B14, '--n', '16']).then((c) => assert.equal(c, 1), () => undefined);
+      assert.equal(readFileSync(file, 'utf8'), EARLIER, JSON.stringify(over));
+      assert.deepEqual(readdirSync(join(t.stepsDir, '915')), ['calibration.json'], 'no temporary file stays');
+    } finally { t.done(); }
+  }
+  // a refusal (too few runs) after an earlier candidate leaves it too
+  const r = setup({ runs: fixture().slice(0, 15) });
+  try {
+    mkdirSync(join(r.stepsDir, '915'), { recursive: true });
+    writeFileSync(join(r.stepsDir, '915', 'calibration.json'), EARLIER);
+    assert.equal(await r.go(['--base', B14, '--n', '16']), 1);
+    assert.equal(readFileSync(join(r.stepsDir, '915', 'calibration.json'), 'utf8'), EARLIER);
+  } finally { r.done(); }
+  // a successful run replaces it
+  const ok = setup();
+  try {
+    mkdirSync(join(ok.stepsDir, '915'), { recursive: true });
+    writeFileSync(join(ok.stepsDir, '915', 'calibration.json'), EARLIER);
+    assert.equal(await ok.go(['--base', B14, '--n', '16']), 0);
+    assert.equal(readFileSync(join(ok.stepsDir, '915', 'calibration.json'), 'utf8'), readFileSync(CALIBRATION_FILE, 'utf8'));
+    assert.equal(statSync(join(ok.stepsDir, '915', 'calibration.json')).mode & 0o777, 0o600);
+  } finally { ok.done(); }
 });

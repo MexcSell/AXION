@@ -100,7 +100,7 @@ function DeptCard({ d, i, win, canEdit }: { d: DepartmentFacts; i: number; win: 
         <div className="dpa-fact" data-fact="staffed">
           <span className="dpa-fl">Staffed<HelpTrigger k="dept.staffed" /></span>
           <span><b className="tnum" data-v="staffed">{d.staffedAgents}</b><span className="dim"> of {members}</span></span>
-          <Link to="/missions?filter=active" className="dpa-link" data-v="missions" aria-label={`${d.activeMissions} active missions`}><Briefcase size={11} />{d.activeMissions} {d.activeMissions === 1 ? 'mission' : 'missions'}</Link>
+          <Link to="/missions?filter=active" className="dpa-link" data-v="missions" aria-label={`${d.activeMissions} active ${d.activeMissions === 1 ? 'mission' : 'missions'}`}><Briefcase size={11} />{d.activeMissions} {d.activeMissions === 1 ? 'mission' : 'missions'}</Link>
         </div>
         <div className="dpa-fact" data-fact="open">
           <span className="dpa-fl">Open tasks<HelpTrigger k="dept.openTasks" /></span>
@@ -140,9 +140,10 @@ function DeptCard({ d, i, win, canEdit }: { d: DepartmentFacts; i: number; win: 
 function StaffRing({ staffed, of, hue }: { staffed: number; of: number; hue: number }) {
   const size = 54, stroke = 6, r = (size - stroke) / 2 - 2, c = 2 * Math.PI * r;
   const frac = of > 0 ? Math.min(1, staffed / of) : 0;
+  const word = of === 1 ? 'member' : 'members';
   return (
-    <Tip label={`${staffed} of ${of} members staffed on active missions now`}>
-      <div className="dpa-ring" role="img" aria-label={`${staffed} of ${of} members staffed`} style={{ width: size, height: size }}>
+    <Tip label={`${staffed} of ${of} ${word} staffed on active missions now`}>
+      <div className="dpa-ring" role="img" aria-label={`${staffed} of ${of} ${word} staffed`} style={{ width: size, height: size }}>
         <svg width={size} height={size} viewBox={`0 0 ${size} ${size}`}>
           <circle cx={size / 2} cy={size / 2} r={r} fill="none" stroke="var(--panel-3)" strokeWidth={stroke} />
           <motion.circle cx={size / 2} cy={size / 2} r={r} fill="none" stroke={`hsl(${hue} 90% 62%)`} strokeWidth={stroke} strokeLinecap="round" transform={`rotate(-90 ${size / 2} ${size / 2})`}

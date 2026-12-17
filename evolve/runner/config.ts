@@ -199,6 +199,8 @@ export type RunnerPaths = {
   scorecard: string;
   /** step 6 (S6-P4): <root>/outcomes.jsonl: the outcome check's records (OutcomeRecord); append-only, the newest OUTCOMES_KEEP lines, mode 600 */
   outcomes: string;
+  /** step 16 (S16-R7): <root>/github-repo: the GitHub `owner/name` of the controller's origin remote, one line, mode 644; written by install.sh (absent when the remote is not a GitHub one); F6 `release` reads it */
+  githubRepo: string;
 };
 
 export function runnerPaths(env: Record<string, string | undefined> = process.env): RunnerPaths {
@@ -223,5 +225,6 @@ export function runnerPaths(env: Record<string, string | undefined> = process.en
     churn: join(root, 'churn.jsonl'),
     scorecard: join(root, 'scorecard.json'),
     outcomes: join(root, 'outcomes.jsonl'),
+    githubRepo: join(root, 'github-repo'),
   };
 }

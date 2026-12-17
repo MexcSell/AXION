@@ -103,7 +103,7 @@ export function Rail() {
           </div>
         ) : (
           <>
-            <Tip label={`System online · ${online}/${AGENTS.length} agents · ${active} missions`} side="right">
+            <Tip label={`System online · ${online}/${AGENTS.length} ${AGENTS.length === 1 ? 'agent' : 'agents'} · ${active} ${active === 1 ? 'mission' : 'missions'}`} side="right">
               <div className="core-mini" tabIndex={0}><Dot tone="good" pulse /></div>
             </Tip>
             {!isNarrow && (

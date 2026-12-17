@@ -1,0 +1,38 @@
+{
+ "schema": 1,
+ "pool": {
+  "reserveFile": "reserve.json",
+  "reserveVersion": 4,
+  "benchBase": "fe690691e47a46f085c5f129039c7b0c88e3ada4",
+  "excludeSet": {
+   "file": "tasks.json",
+   "version": 5,
+   "splits": [
+    "train",
+    "holdout"
+   ]
+  },
+  "poolSha256": "6aa22409a623d07fce631fe884a27750e0e50abd877c8fe7ad54db2de04dabee",
+  "poolCount": 26
+ },
+ "screening": {
+  "maxResults": 9,
+  "earlyStopSame": 6,
+  "countEarlierScreen": true,
+  "batchBResults": 6,
+  "capMin": 600,
+  "dailyCapMin": 240
+ },
+ "select": {
+  "pickLow": 0.2,
+  "pickHigh": 0.85,
+  "trainSize": 16,
+  "powerBound": 0.5
+ },
+ "calibration": {
+  "trainRuns": 16
+ },
+ "reviews": {
+  "perDay": 3
+ }
+}

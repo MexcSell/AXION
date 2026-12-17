@@ -64,6 +64,15 @@ const a = process.argv.slice(2);
 fs.appendFileSync(L, 'systemctl ' + a.join(' ') + '\\n');
 if (a[0] === 'daemon-reload') { st.reloads = (st.reloads || 0) + 1; st.units['axion-evolve.service'] ??= { enabled: 'disabled', active: 'inactive' }; fs.writeFileSync(S, JSON.stringify(st)); process.exit(0); }
 const u = st.units[a.at(-1)];
+if (a[0] === 'list-units') {
+  if (st.listFails) process.exit(1);
+  const pat = new RegExp('^' + a.at(-1).replace(/[.]/g, '\\\\.').replace(/[*]/g, '.*') + '$');
+  const states = (a.find((x) => x.startsWith('--state=')) || '--state=').slice(8).split(',');
+  const rows = Object.entries(st.units).filter(([n, x]) => pat.test(n) && states.includes(x.active));
+  process.stdout.write(rows.map(([n, x]) => n + '.service loaded ' + x.active + ' running ' + n + '\\n').join(''));
+  if (!a.includes('--no-legend')) process.stdout.write('\\nLegend: LOAD -> Reflects whether the unit definition was properly loaded.\\n' + rows.length + ' loaded units listed.\\n');
+  process.exit(0);
+}
 if (a[0] === 'list-unit-files') { if (u) process.stdout.write(a.at(-1) + ' ' + u.enabled + '\\n'); process.exit(0); }
 if (!u) process.exit(1);
 if (a[0] === 'is-enabled') { process.stdout.write(u.enabled + '\\n'); process.exit(u.enabled === 'enabled' ? 0 : 1); }
@@ -283,6 +292,38 @@ test('write_workshop_env: only CLAUDE_CODE_OAUTH_TOKEN=<TOKEN1>, mode 600, the v
   assert.ok(!existsSync(d2));
 });
 
+test('write_github_repo (S16-R7): https and ssh origins give owner/name, mode 644; no remote or another host writes nothing and is no error', () => {
+  const w = world({ networks: {}, containers: {} });
+  const mk = (name: string, url: string | null): string => {
+    const d = join(w.dir, name);
+    spawnSync('git', ['init', '-q', d]);
+    if (url !== null) spawnSync('git', ['-C', d, 'remote', 'add', 'origin', url]);
+    return join(d, '.git');
+  };
+  const cases: [string, string, string][] = [
+    ['https://github.com/own-9/repo.name.git', 'own-9/repo.name', 'https with .git'], ['https://github.com/own-9/repo-x', 'own-9/repo-x', 'https without .git'],
+    ['git@github.com:own-9/repo_x.git', 'own-9/repo_x', 'ssh with .git'], ['git@github.com:own-9/repo', 'own-9/repo', 'ssh without .git'],
+  ];
+  cases.forEach(([url, id, why], i) => {
+    const dest = join(w.dir, `repo-${i}`);
+    const r = w.run(`write_github_repo ${mk(`g${i}`, url)} ${dest}`);
+    assert.equal(r.code, 0, `${why}: ${r.err}`);
+    assert.equal(readFileSync(dest, 'utf8'), `${id}\n`, why);
+    assert.equal(statSync(dest).mode & 0o777, 0o644, why);
+    assert.ok(!existsSync(`${dest}.tmp`));
+  });
+  for (const [name, url] of [['none', null], ['other', 'https://example.org/own-9/repo.git'], ['odd', 'https://github.com/own-9'], ['evil', 'https://github.com/own-9/re po;x']] as const) {
+    const dest = join(w.dir, `repo-${name}`);
+    const r = w.run(`write_github_repo ${mk(name, url)} ${dest} || echo "rc=$?"`);
+    assert.ok(!/rc=/.test(r.out), `${name}: no error`);
+    assert.ok(!existsSync(dest), `${name}: nothing written`);
+  }
+  const keep = join(w.dir, 'repo-0');
+  w.run(`write_github_repo ${join(w.dir, 'g0', '.git')} ${keep}`);
+  w.run(`write_github_repo ${join(w.dir, 'none', '.git')} ${keep}`);
+  assert.equal(readFileSync(keep, 'utf8'), 'own-9/repo.name\n', 'an earlier file stays when nothing is written');
+});
+
 test('install_runner_unit (R36): installed + daemon-reload, NOT enabled and never started; idempotent', () => {
   const w = world({ networks: {}, containers: {} });
   const unit = new URL('../runner/axion-evolve.service', import.meta.url).pathname;
@@ -299,6 +340,23 @@ test('install_runner_unit (R36): installed + daemon-reload, NOT enabled and neve
   assert.match(b.out, /already done: .*axion-evolve\.service/);
   assert.equal(w.state().reloads, 1);
   assert.ok(!w.log().some((l) => /systemctl (enable|start|restart)/.test(l)));
+});
+
+test('final review M3 build_unit_running: a step build unit active, activating or deactivating, or systemd that cannot list, refuses the install (rc 0 + reason); none, or an inactive one, is rc 1', () => {
+  const q = (w: ReturnType<typeof world>) => w.run('if why=$(build_unit_running); then echo "busy: $why"; else echo free; fi').out.trim();
+  for (const active of ['active', 'activating', 'deactivating']) {
+    const w = world({ networks: {}, containers: {}, units: { 'axion-step16-f2-1': { enabled: 'static', active } } });
+    assert.match(q(w), /^busy: a step build unit \(axion-step\*-f2-\*\) is running/, active);
+    assert.ok(w.log().includes("systemctl list-units --state=active,activating,deactivating --plain --no-legend axion-step*-f2-*"), 'the exact list call (no legend on no match)');
+  }
+  assert.equal(q(world({ networks: {}, containers: {} })), 'free');
+  assert.equal(q(world({ networks: {}, containers: {}, units: { 'axion-step16-f2-1': { enabled: 'static', active: 'inactive' }, 'axion-evolve.service': { enabled: 'enabled', active: 'inactive' } } })), 'free');
+  assert.equal(q(world({ networks: {}, containers: {}, units: { 'axion-evolve.service': { enabled: 'enabled', active: 'active' } } })), 'free', 'another unit is no build');
+  assert.match(q(world({ networks: {}, containers: {}, listFails: true } as never)), /^busy: systemd cannot list the step build units/);
+  assert.match(readFileSync(new URL('../install.sh', import.meta.url), 'utf8'), /if why=\$\(build_unit_running\); then echo "install: refused: \$why" >&2; exit 2; fi/);
+  // the check comes before anything is changed (right after the runner and Guard deploy checks)
+  const sh = readFileSync(new URL('../install.sh', import.meta.url), 'utf8');
+  assert.ok(sh.indexOf('build_unit_running') < sh.indexOf('retire_native_units'));
 });
 
 test('runner_running: install.sh refuses while axion-evolve.service is active', () => {

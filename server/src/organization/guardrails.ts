@@ -35,6 +35,7 @@ function teams(edges: EdgeIn[], byId: Map<string, GuardAgent>): Map<string, stri
   for (const [m, rs] of out) out.set(m, rs.sort(cmp));
   return out;
 }
+const plural = (n: number, one: string, many: string) => (n === 1 ? one : many);
 const able = (a: GuardAgent | undefined) => !!a && a.status === 'active' && modelFamily(a.model) !== null;
 
 /** manager chain of `id` (nearest first) from a subordinate -> manager map; stops at the GM, a loop, or a dangling end. */
@@ -95,7 +96,7 @@ export function contractChecks(edges: EdgeIn[], agents: GuardAgent[], current: E
     if (a.status !== 'active' || a.id === GM || !over(a.id)) continue;
     const n = levelOf(a.id)!;
     if (over(up.get(a.id)!)) continue; // report only the first changed agent over the limit on each chain
-    const msg = `${a.id} would be ${n} levels below the GM, more than the limit of ${max}: an escalation would pass through ${n - 1} managers.`;
+    const msg = `${a.id} would be ${n} ${plural(n, 'level', 'levels')} below the GM, more than the limit of ${max}: an escalation would pass through ${n - 1} ${plural(n - 1, 'manager', 'managers')}.`;
     depthReasons.push(msg);
     errors.push({ code: 'ESCALATION_TOO_DEEP', agentId: a.id, message: msg });
   }
@@ -104,7 +105,7 @@ export function contractChecks(edges: EdgeIn[], agents: GuardAgent[], current: E
     errors,
     checks: [
       { code: 'REVIEWER_PER_TEAM', title: 'Every changed team keeps two members able to review', ok: reviewerReasons.length === 0, reasons: reviewerReasons },
-      { code: 'ESCALATION_WITHIN_LEVELS', title: enforced ? `Every changed chain of managers reaches the GM within ${max} levels` : 'Escalation depth is not enforced (the operator set the limit to 0)', ok: depthReasons.length === 0, reasons: depthReasons },
+      { code: 'ESCALATION_WITHIN_LEVELS', title: enforced ? `Every changed chain of managers reaches the GM within ${max} ${plural(max, 'level', 'levels')}` : 'Escalation depth is not enforced (the operator set the limit to 0)', ok: depthReasons.length === 0, reasons: depthReasons },
     ],
   };
 }

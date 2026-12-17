@@ -1857,14 +1857,14 @@ test('mission CLI step 15: step-state is shape-checked (step, rules with their p
   assert.deepEqual(last(), { argv: ['step-state'], body: null });
   assert.equal(r.step?.number, 915);
   assert.deepEqual(r.step?.golive, { gitDir: '/srv/x/repo.git', incomingRef: 'evolve-step915' });
-  assert.deepEqual(r.rules, { version: 2, rules: STEP_RULES, sha256: STEP_SHA, codePins: STEP_PINS });
+  assert.deepEqual(r.rules, { version: 2, rules: STEP_RULES, sha256: STEP_SHA, codePins: STEP_PINS, frozenAt: null }); // step 16: an answer without frozenAt (an older image) reads null
   assert.deepEqual(r.requests.map((q) => [q.id, q.fn, q.requestedBy, q.at]), [['q1', 'F3', 'u-1', '2026-12-10T10:00:00.000Z'], ['q2', 'F3', 'u-1', '2026-12-10T11:00:00.000Z'], ['q3', 'F1', 'u-owner', '2026-12-10T12:00:00.000Z']]);
   assert.deepEqual(r.requests[0].params, { base: B8, n: 16 }); // the stored params as they are (the step functions check them against the allow-list)
   // no step: empty
   answers['step-state'] = ok1({ step: null, rules: null, requests: [] });
-  assert.deepEqual(await w.fx.missions.stepState(), { step: null, rules: null, requests: [], claimed: [] }, 'an answer without claimed reads as none claimed');
+  assert.deepEqual(await w.fx.missions.stepState(), { step: null, rules: null, requests: [], claimed: [], ended: [], planRequests: [] }, 'an answer without claimed reads as none claimed (step 16: nor ended, nor plan requests)');
   answers['step-state'] = ok1({ step: null, rules: null, requests: [], claimed: [] });
-  assert.deepEqual(await w.fx.missions.stepState(), { step: null, rules: null, requests: [], claimed: [] });
+  assert.deepEqual(await w.fx.missions.stepState(), { step: null, rules: null, requests: [], claimed: [], ended: [], planRequests: [] });
   // bad shapes throw
   const bads: unknown[] = [
     { ...state, step: { ...state.step, state: 'open' } }, { ...state, step: { ...state.step, designState: 'x' } }, { ...state, step: { ...state.step, golive: { gitDir: 1 } } },
@@ -1924,7 +1924,7 @@ test('mission CLI step 15 (ruling R9): step-state\'s claimed requests are read a
     claimed: [{ id: 'q7', fn: 'F4', claimedAt: '2026-12-10T09:00:00.000Z' }, { id: 'q8', fn: 'F1', claimedAt: '2026-12-10T09:30:00.000Z' }] };
   const answers: Record<string, { code: number; stdout: string }> = { 'step-state': ok1(state) };
   const { w } = cliWorld(answers);
-  assert.deepEqual((await w.fx.missions.stepState()).claimed, state.claimed);
+  assert.deepEqual((await w.fx.missions.stepState()).claimed, state.claimed.map((c) => ({ ...c, phase: null, attempt: null }))); // step 16: no phase without a plan
   const bads: unknown[] = [
     { ...state, claimed: {} }, { ...state, claimed: [{ id: 'q7', fn: 'F9', claimedAt: '2026-12-10T09:00:00.000Z' }] }, { ...state, claimed: [{ id: 5, fn: 'F4', claimedAt: '2026-12-10T09:00:00.000Z' }] },
     { ...state, claimed: [{ id: 'q7', fn: 'F4', claimedAt: 'yesterday' }] }, { ...state, claimed: [{ id: 'q7', fn: 'F4' }] },
@@ -1948,7 +1948,7 @@ test('mission CLI step 15: step-events sends {number, kind?, since?} and reads i
   assert.deepEqual(await w.fx.missions.stepEvents({ number: 915 }), { events: [], firstAt: null });
   for (const bad of [
     { events: [ev('x1')], firstAt: null }, { events: [ev('1', { kind: 'F9' })], firstAt: null }, { events: [ev('1', { actor: 'anyone' })], firstAt: null },
-    { events: [ev('1', { at: 'nope' })], firstAt: null }, { events: [ev('1', { summary: { nested: { a: 1 } } })], firstAt: null }, { events: [ev('1', { summary: { s: 'x'.repeat(81) } })], firstAt: null },
+    { events: [ev('1', { at: 'nope' })], firstAt: null }, { events: [ev('1', { summary: { nested: { a: 1 } } })], firstAt: null }, { events: [ev('1', { summary: { reason: 'x'.repeat(81) } })], firstAt: null },
     { events: [ev('1', { textMd: 'a text body' })], firstAt: null }, { events: [ev('1')], firstAt: 'nope' }, { events: [ev('1')] }, { events: {}, firstAt: null }, {},
     { events: Array.from({ length: 501 }, (_, i) => ev(String(i))), firstAt: null },
   ]) {
@@ -1988,10 +1988,10 @@ test('mission CLI step 15: step-create, -publish, -golive and -event send their 
   assert.deepEqual(last(), { argv: ['step-golive'], body: { number: 915, gitDir: '/srv/x/repo.git', incomingRef: 'evolve-step915' } });
 
   answers['step-event'] = ok1({ ok: true, number: 915 });
-  const ev = { number: 915, fn: 'F3' as const, actor: 'runner' as const, summary: { runs: 16, power: 0.62, ok: true, rates: [0.5, 0.75], note: 'short' }, textMd: null };
+  const ev = { number: 915, fn: 'F3' as const, actor: 'runner' as const, summary: { runs: 16, power: 0.62, ok: true, rates: [0.5, 0.75], reason: 'short' }, textMd: null };
   assert.deepEqual(await w.fx.missions.stepEvent(ev), { ok: true });
   assert.deepEqual(last(), { argv: ['step-event'], body: ev });
-  for (const summary of [{ nested: { a: 1 } }, { long: 'x'.repeat(81) }, { bad: null }, { list: [1, 'a'] }, { 'bad key': 1 }]) {
+  for (const summary of [{ nested: { a: 1 } }, { reason: 'x'.repeat(81) }, { bad: null }, { list: [1, 'a'] }, { 'bad key': 1 }]) {
     answers['step-event'] = ok1({ ok: true });
     await assert.rejects(w.fx.missions.stepEvent({ ...ev, summary: summary as never }), /summary is not valid/);
   }

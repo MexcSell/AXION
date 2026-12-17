@@ -4,8 +4,8 @@
 # containers. It retires the native site's systemd units (step 0). Step 2 adds the runner (axion-evolve): the non-login
 # system users axion-ws (Workshop, typecheck, the Guard's checks and web build) and axion-egress (the egress proxy), the
 # Workshop network, image and token file, its directories and its systemd unit (installed, NOT enabled and NOT started:
-# Claude Code enables and starts it after the smoke; R36). It refuses while axion-evolve.service runs or a Guard deploy runs
-# or was left unfinished (the Guard copy and the egress proxy are replaced here). Usage:
+# Claude Code enables and starts it after the smoke; R36). It refuses while axion-evolve.service runs, a Guard deploy runs
+# or was left unfinished, or a step's build unit runs (the Guard copy and the egress proxy are replaced here). Usage:
 #   evolve/install.sh [--recreate-live-network] <git-dir-of-the-AXION-repo> <commit>
 #     e.g. evolve/install.sh /home/luca/AXION/.git evolve-step1
 #   --recreate-live-network  recreate an existing live network that lacks the host isolation (inhibit_ipv4): the front,
@@ -29,6 +29,8 @@ if runner_running "$ROOT/runner.lock"; then echo "install: the runner is running
 # I2: a Guard deploy the runner started keeps running after the runner stops (KillMode=process); replacing the Guard copy
 # or the egress proxy under it would break that deploy
 if why=$(guard_deploying "$ROOT"); then echo "install: refused: $why" >&2; exit 2; fi
+# step 16 (final review M3): a step's build unit runs the Guard copy's tree; replacing it under the build would run the new tree in its later children
+if why=$(build_unit_running); then echo "install: refused: $why" >&2; exit 2; fi
 done_() { echo "  already done: $*"; }
 step() { echo "== $*"; }
 SHA=$(git --git-dir="$GIT_SRC" rev-parse --verify "$REV^{commit}")
@@ -66,6 +68,8 @@ if [ "$cur" = "$SHA" ]; then done_ "guard at $SHA"
 else
   tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
   git --git-dir="$GIT_SRC" archive "$SHA" evolve .dockerignore | tar -x -C "$tmp"
+  # step 16 (S16-R9): the test-stack rehearsal driver and its test are never installed (they drive a fake host against an e2e database only)
+  rm -f "$tmp/evolve/runner/steps/rehearse.ts" "$tmp/evolve/runner/steps/rehearse.test.ts"
   install -d -m 755 "$tmp/tools"
   git --git-dir="$GIT_SRC" show "$SHA:server/scripts/db-backup.mjs" > "$tmp/tools/db-backup.mjs"
   pgv=$(git --git-dir="$GIT_SRC" show "$SHA:server/package-lock.json" | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{const l=JSON.parse(s);process.stdout.write(l.packages["node_modules/pg"].version)})')
@@ -133,6 +137,9 @@ ensure_workshop_image "axion-workshop:${SHA:0:12}" "$ROOT/guard/evolve/docker/wo
 # M9: the Workshop images of earlier Guard commits (only the axion-workshop repository, never forced)
 prune_workshop_images "axion-workshop:${SHA:0:12}"
 write_workshop_env "$SRC_ENV_ROOT" "$ROOT/secrets/workshop.env" || { echo "install: stopped: secrets/workshop.env (see above)" >&2; exit 1; }
+
+step "7b. the GitHub repository id (step 16, S16-R7): $ROOT/github-repo, from the origin remote of $GIT_SRC (F6's release commands read it; nothing is written when there is none)"
+write_github_repo "$GIT_SRC" "$ROOT/github-repo" || { echo "install: stopped: github-repo (see above)" >&2; exit 1; }
 
 step "8. the runner (step 2): directories, axion-evolve.service (installed; not enabled, not started: R36)"
 # work/ is the Guard's scratch dir (it empties it before every deploy); the runner's change trees live in changes/

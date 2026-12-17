@@ -54,14 +54,15 @@ test('stepScrubber stops (a fixed text, no content) on a task file it cannot par
 
 test('scrubSummary drops an object value, scrubs a string, keeps numbers, booleans and number lists', () => {
   const scrub = (x: string) => x.replace(/t901/g, '[task]');
-  const r = scrubSummary({ n: 3, ok: true, rates: [0.5, 1], note: 'ran t901 twice', nested: { a: 1 }, nothing: null, mixed: [1, 'a'], bad: Number.NaN }, scrub);
-  assert.deepEqual(r, { n: 3, ok: true, rates: [0.5, 1], note: 'ran [task] twice' });
+  const r = scrubSummary({ n: 3, ok: true, rates: [0.5, 1], reason: 'ran t901 twice', nested: { a: 1 }, nothing: null, mixed: [1, 'a'], bad: Number.NaN }, scrub);
+  assert.deepEqual(r, { n: 3, ok: true, rates: [0.5, 1], reason: 'ran [task] twice' });
   assert.deepEqual(scrubSummary({ t902: 1, keep: 2 }, scrub), { t902: 1, keep: 2 }, 'a key the scrubber does not change stays');
-  assert.deepEqual(scrubSummary({ s: 'x'.repeat(200) }, scrub), { s: 'x'.repeat(80) }, 'a string is cut to the summary limit');
+  assert.deepEqual(scrubSummary({ reason: 'x'.repeat(200) }, scrub), { reason: 'x'.repeat(80) }, 'a string is cut to the summary limit');
 });
 
-test('scrubSummary is null when the shape is wrong (not an object, a bad key, too many keys)', () => {
+test('scrubSummary is null when the shape is wrong (not an object, a bad key, too many keys, a string under a key outside the allow-list)', () => {
   const id = (x: string) => x;
+  assert.equal(scrubSummary({ other: 'x' }, id), null);
   assert.equal(scrubSummary([] as never, id), null);
   assert.equal(scrubSummary(null as never, id), null);
   assert.equal(scrubSummary({ 'bad key': 1 }, id), null);
@@ -79,7 +80,7 @@ test('stepScrubber normalizes like cleanText: an id split by a zero-width space,
     assert.equal(s('a t9\u200B01 b'), 'a [task] b');
     assert.equal(s('a \uFF54\uFF19\uFF10\uFF11 b'), 'a [task] b', 'fullwidth t901');
     assert.equal(s('M\u200B-9001 and M-90\u00AD02'), '[task] and [task]');
-    assert.deepEqual(scrubSummary({ note: 'ran t9\u200B01' }, s), { note: 'ran [task]' });
+    assert.deepEqual(scrubSummary({ reason: 'ran t9\u200B01' }, s), { reason: 'ran [task]' });
   } finally { d.done(); }
 });
 

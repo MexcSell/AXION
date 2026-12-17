@@ -1,0 +1,151 @@
+{
+  "note": "step 15 select fixture: aggregates under synthetic ids (T-901..); built by the controller from the live DB 2026-12-11",
+  "runs": 16,
+  "currentRates": [
+    1,
+    1,
+    0.9375,
+    0.3125,
+    1,
+    0.5,
+    1,
+    1,
+    0.25,
+    1,
+    0.875,
+    0.9375,
+    1,
+    1,
+    1,
+    1
+  ],
+  "batchA": {
+    "T-901": {
+      "solved": 0,
+      "of": 6
+    },
+    "T-902": {
+      "solved": 6,
+      "of": 6
+    },
+    "T-903": {
+      "solved": 6,
+      "of": 6
+    },
+    "T-904": {
+      "solved": 6,
+      "of": 6
+    },
+    "T-905": {
+      "solved": 6,
+      "of": 6
+    },
+    "T-906": {
+      "solved": 6,
+      "of": 6
+    },
+    "T-907": {
+      "solved": 5,
+      "of": 9
+    },
+    "T-908": {
+      "solved": 6,
+      "of": 6
+    },
+    "T-909": {
+      "solved": 6,
+      "of": 6
+    },
+    "T-910": {
+      "solved": 6,
+      "of": 6
+    },
+    "T-911": {
+      "solved": 6,
+      "of": 6
+    },
+    "T-912": {
+      "solved": 6,
+      "of": 6
+    },
+    "T-913": {
+      "solved": 0,
+      "of": 6
+    },
+    "T-914": {
+      "solved": 3,
+      "of": 9
+    },
+    "T-915": {
+      "solved": 6,
+      "of": 6
+    },
+    "T-916": {
+      "solved": 6,
+      "of": 6
+    },
+    "T-917": {
+      "solved": 0,
+      "of": 6
+    },
+    "T-918": {
+      "solved": 6,
+      "of": 6
+    },
+    "T-919": {
+      "solved": 6,
+      "of": 6
+    },
+    "T-920": {
+      "solved": 0,
+      "of": 6
+    },
+    "T-921": {
+      "solved": 6,
+      "of": 6
+    },
+    "T-922": {
+      "solved": 6,
+      "of": 6
+    },
+    "T-923": {
+      "solved": 6,
+      "of": 6
+    },
+    "T-924": {
+      "solved": 0,
+      "of": 6
+    },
+    "T-925": {
+      "solved": 6,
+      "of": 6
+    },
+    "T-926": {
+      "solved": 5,
+      "of": 9
+    }
+  },
+  "batchB": {
+    "T-907": {
+      "solved": 6,
+      "of": 6
+    },
+    "T-914": {
+      "solved": 0,
+      "of": 6
+    },
+    "T-926": {
+      "solved": 4,
+      "of": 6
+    }
+  },
+  "expected": {
+    "picked": 3,
+    "confirmed": 1,
+    "constant": 9,
+    "plus015": [
+      0.198,
+      0.177
+    ]
+  }
+}

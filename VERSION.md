@@ -1,7 +1,7 @@
 # AXION versions
 
-**Current release:** 1.12.0 (2026-12-11, tag `release_1.12.0`)
-**In progress:** 1.13.0, evolution step 16 (see [Unreleased](#unreleased-1130))
+**Current release:** 1.13.0 (2026-12-18, tag `release_1.13.0`)
+**In progress:** 1.14.0, evolution step 17 (see [Unreleased](#unreleased-1140))
 
 ## How versions work
 
@@ -15,14 +15,29 @@
 
 ### At every release
 
-1. Move the [Unreleased](#unreleased-1130) section below to a new dated entry, and start a new empty Unreleased section.
+1. Move the [Unreleased](#unreleased-1140) section below to a new dated entry, and start a new empty Unreleased section.
 2. Update **Current release** above and the version line in [README.md](README.md).
 3. Update anything in [README.md](README.md) that the release changed (features, layout, how to run).
 4. Push `main`, tag `release_<version>`, and publish the GitHub release with the same notes.
 
-## Unreleased (1.13.0)
+## Unreleased (1.14.0)
 
-**Evolution step 16.** Not started. Planned: steps continue from the website on their own (the site files every step function, F6 with typed parameters), then AXION runs its own steps.
+**Evolution step 17.** Built, not live yet. Planned: a patrol that runs fixed checks every ten minutes and keeps a
+ledger of findings that close themselves after a fix, the lineage of every artifact a mission makes, and a fix so that a
+mission title is never read as a usage-limit error.
+
+## 1.13.0 (2026-12-18)
+
+**Evolution step 16: Steps continue from the website on their own.** Seven of the eight exit checks pass. Check 6 fails on one item: a step text stored before the build names a mission that the build later made a task source. Report: `web/docs/evolve/step16-report.md`.
+
+- A frozen step follows its plan by itself: build, batch A, batch B, select and report, then it waits for the owner's close; nobody acted on step 16 between its freeze and ready
+- The build runs in its own systemd unit on a trial root the runner sets up; its pool is pinned into the step's rules as version 2, and the database refuses any other change to frozen rules
+- From Evolution › Steps the owner freezes a step, retries a failed phase, abandons or closes it; the page shows the phase map, where the step stands and its result text
+- The selection (F3) and the step's result text (F6) run as phases of the plan
+- Measured: 41 qualified tasks, 3 with a mid-range solve rate where about 12 are needed, so the candidate task set does not ship (power at +0.15 per task: 31% against the 50% target)
+- **Runner-built improvements** since the previous release: 41 changes, 40 measured as kept after they went live.
+- On `main` but not live yet: an administrator can turn a GM mission draft in chat into an Improve AXION mission. It goes
+  live with a later step.
 
 ## 1.12.0 (2026-12-11)
 

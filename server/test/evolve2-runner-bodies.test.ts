@@ -206,8 +206,8 @@ function realMissions(bodies: { cmd: string; body: unknown; code: number; out: u
     // step 13 (S13-R2): not exercised here (the screening step is not run by these stubs)
     async benchTaskCounts() { return { tasks: [], seconds: 0 }; },
     // step 15: not exercised here (the step commands have their own test: evolve15-step-cli.test.ts)
-    ...Object.fromEntries(['stepState', 'stepCreate', 'stepFreeze', 'stepPublish', 'stepGolive', 'stepEvent', 'stepRequest', 'stepTrainRuns', 'stepRequestsText', 'stepNotify', 'stepEvents', 'stepClose']
-      .map((k) => [k, async () => { throw new Error(`${k} is not used by these tests`); }])) as unknown as Pick<MissionCli, 'stepState' | 'stepCreate' | 'stepFreeze' | 'stepPublish' | 'stepGolive' | 'stepEvent' | 'stepRequest' | 'stepTrainRuns' | 'stepRequestsText' | 'stepNotify' | 'stepEvents' | 'stepClose'>,
+    ...Object.fromEntries(['stepState', 'stepCreate', 'stepFreeze', 'stepPublish', 'stepGolive', 'stepEvent', 'stepRequest', 'stepTrainRuns', 'stepRequestsText', 'stepNotify', 'stepEvents', 'stepClose', 'stepFile', 'stepPin']
+      .map((k) => [k, async () => { throw new Error(`${k} is not used by these tests`); }])) as unknown as Pick<MissionCli, 'stepState' | 'stepCreate' | 'stepFreeze' | 'stepPublish' | 'stepGolive' | 'stepEvent' | 'stepRequest' | 'stepTrainRuns' | 'stepRequestsText' | 'stepNotify' | 'stepEvents' | 'stepClose' | 'stepFile' | 'stepPin'>,
     async benchMargin(q) {
       const r = await call(['bench-margin'], q);
       if (r.code !== 0 || typeof r.out.flips !== 'number') throw new Error(`evolve-missions bench-margin: exit ${r.code} ${JSON.stringify(r.out)}`);
@@ -395,6 +395,7 @@ function fakeRunner(plan: Plan = {}) {
     async benchTasksOld(k: number) { return k === 1 ? { benchBase: BASE, built: '2026-11-29T00:00:00Z', tasks: plan.benchTasks ?? [], skipped: [], dropTests: [] } : null; },
     // step 13 (S13-R2): no reserve file in this test
     async benchReserve() { return null; },
+    async stepPool() { return null; },
     async benchReserveOld() { return null; },
     async benchPrepare(o) { attemptNow = 1; return { changeDir: `/bench/${o.run}/${o.task}`, sha: shaOf(7) }; },
     async benchJudgeCommit() { return shaOf(8); },

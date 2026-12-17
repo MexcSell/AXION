@@ -34,6 +34,10 @@ const CreateIn = z.object({ title: Str.min(1).max(120), hypothesis: Str.min(1).m
 const DecisionIn = z.object({ decision: z.enum(['promote', 'reject']), sha: z.string().max(128), note: Str.max(1000).optional(), overrideReason: Str.max(1000).optional(), evaluationSha: z.string().max(128).optional() }).strict();
 /** c47: promoting without a verified evaluation needs the administrator's reason (trimmed length). */
 export const MIN_OVERRIDE = 10;
+const plural = (n: number, one: string, many = one + 's') => `${n} ${n === 1 ? one : many}`;
+/** The 409 EVAL_WORSE sentence, with correct wording for one and for many lost cases. */
+export const evalWorseMessage = (losses: number, wins: number) =>
+  `The evaluation measured this candidate as worse than the active version (${plural(losses, 'case')} lost, ${wins} won). It cannot be promoted; reject it or propose another change.`;
 const RollbackIn = z.object({ toVersionId: z.string().max(64), why: Str.min(1).max(1000) }).strict();
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const TTL_DAYS = 14;
@@ -213,7 +217,7 @@ export default async function versionRoutes(app: FastifyInstance) {
         if (b.evaluationSha !== evaluationSha(ev))
           return refuse(c, ctx, A, pid, new ApiError('EVALUATION_CHANGED', 409, 'The evidence changed since you looked. Reload and review it again.'), seen);
         if (ev?.outcome === 'worse')
-          return refuse(c, ctx, A, pid, new ApiError('EVAL_WORSE', 409, `The evaluation measured this candidate as worse than the active version (${ev.losses} cases lost, ${ev.wins} won). It cannot be promoted; reject it or propose another change.`), seen);
+          return refuse(c, ctx, A, pid, new ApiError('EVAL_WORSE', 409, evalWorseMessage(ev.losses, ev.wins)), seen);
         if (ev?.outcome !== 'verified_better') {
           override = (b.overrideReason ?? '').trim();
           if (override.length < MIN_OVERRIDE)

@@ -980,3 +980,26 @@ test('fix round 2 (N1): a loop of restarts and failures (a hang, a Guard error, 
   for (const [d, n] of perDay) assert.ok(n <= 240 * 60, `${d}: ${n}`);
   assert.equal(charged, 600 * 60, 'the loop reached the total cap and stopped there');
 });
+
+test('S16-R3: a schema 2 governing step never falls through to the step 14 reserve run: an unpinned build pool is silent (off); a pinned one that fails its checks is refused and runs nothing', async () => {
+  const build = { source: 'build', build: { base: BASE, missionFrom: 314, missionTo: 400, excludeCommitted: true, maxCandidates: 200 } };
+  const rules2 = (pool: Record<string, unknown>) => ({
+    schema: 2, plan: { kind: 'measure', phases: ['build', 'batchA'] }, pool,
+    screening: { maxResults: 9, earlyStopSame: 6, countEarlierScreen: false, batchBResults: 6, capMin: 720, dailyCapMin: 240 },
+    select: { pickLow: 0.2, pickHigh: 0.85, trainSize: 16, powerBound: 0.5, currentSet: { version: 5, base: BASE } }, calibration: { trainRuns: 16 }, reviews: { perDay: 0 },
+  });
+  // control: with no governing step, this very world (a version 4 set, a version 4 reserve on another base) does run the step 14 reserve
+  const ctl = world({ reserve: RESERVE(RBASE, 4), oldReserves: { 1: RESERVE_V3() }, stepState: { step: null, rules: null, requests: [], claimed: [] } });
+  assert.equal((await screeningState(ctl.fx, SET(4), { steps: true })).kind, 'open');
+  for (const [pool, want] of [[build, 'off'], [{ ...build, poolSha256: 'c'.repeat(64), poolCount: 38, poolFileSha256: 'd'.repeat(64) }, 'refused']] as const) {
+    const t = stepTree();
+    const answer = t.answer();
+    const w = world({ reserve: RESERVE(RBASE, 4), oldReserves: { 1: RESERVE_V3() }, stepState: { ...answer, rules: { ...answer.rules!, rules: rules2(pool) as never } } });
+    const state = await screeningState(w.fx, SET(4), t.opts);
+    // (the stored sha256 is not the rules' hash here: a pinned step is refused, not run; the full pinned path is in screen16.test.ts)
+    assert.equal(want === 'off' ? state.kind : state.kind === 'step' ? state.screening.kind : state.kind, want);
+    assert.equal(await screeningStep(w.fx, SET(4), t.opts), 'none');
+    assert.deepEqual(w.starts, []);
+    assert.deepEqual(w.prepared, []);
+  }
+});

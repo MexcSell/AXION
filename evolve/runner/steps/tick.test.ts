@@ -1,4 +1,4 @@
-// Evolution step 15 (S15-R1, R3, R7, ruling R6, R9): the step tick against a fake mission CLI (every call recorded) and fake step functions.
+// Evolution step 15 (S15-R1, R3, R7, R9; ruling R6 of S15): the step tick against a fake mission CLI (every call recorded) and fake step functions.
 // Fixtures are synthetic (9xx ids and missions); nothing real is named.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -9,9 +9,12 @@ import { dirname, join } from 'node:path';
 import { F5_REFRESH_MS, STALE_CLAIM_MS, STEP_NONE_EARLY_QUIET_MS, STEP_NONE_QUIET_MS, STEP_TICK_QUIET_MS, TICK_REASONS, stepTick, stepTickKnown } from './tick.ts';
 import type { StepTickDeps } from './tick.ts';
 import { PINNED, rulesSha256 } from './rules.ts';
+import { PLAN_REASONS } from './plan.ts';
 import type { RunnerEffects } from '../loop.ts';
 
 const BASE = 'a'.repeat(40), SHA_B = 'b'.repeat(40), SHA_C = 'c'.repeat(40);
+/** a synthetic secret value (the fake effects' secrets/*.env); publish() redacts every form of it before the step scrubber */
+const SECRET = 'synthetic-secret-value-9xx-0001';
 const T0 = Date.parse('2026-12-10T12:00:00.000Z');
 const iso = (t: number) => new Date(t).toISOString();
 const task = (id: string, split: string, mission: string) => ({ id, split, missions: [mission], request: 'r', revertPatch: 'p', judgeTests: [], judgeFiles: {}, hiddenTests: [] });
@@ -26,10 +29,10 @@ const RULES = {
   reviews: { perDay: 3 },
 };
 
-type Req = { id: string; fn: string; params: Record<string, unknown>; requestedBy: string; at: string };
+type Req = { id: string; fn: string; params: Record<string, unknown>; requestedBy: string; at: string; phase?: string | null; attempt?: number | null };
 type Step = { number: number; state: string; title: string; goal: string; designMd: string | null; designState: string; golive: { gitDir: string; incomingRef: string } | null };
 
-function setup(o: { steps?: boolean; step?: Partial<Step> | null; requests?: Req[]; claimed?: { id: string; fn: string; claimedAt: string }[]; exit?: number | 'throws'; claimRefused?: boolean } = {}) {
+function setup(o: { steps?: boolean; step?: Partial<Step> | null; requests?: Req[]; claimed?: { id: string; fn: string; claimedAt: string; phase?: string | null; attempt?: number | null }[]; exit?: number | 'throws'; claimRefused?: boolean } = {}) {
   const dir = mkdtempSync(join(tmpdir(), 'step-tick-test-'));
   const root = join(dir, 'tree');
   const bench = join(root, 'evolve', 'bench');
@@ -47,12 +50,15 @@ function setup(o: { steps?: boolean; step?: Partial<Step> | null; requests?: Req
     steps: o.steps ?? true,
     step: o.step === null ? null : { number: 915, state: 'frozen', title: 'A step', goal: 'A goal', designMd: '# Design', designState: 'published', golive: null, ...(o.step ?? {}) } as Step | null,
     requests: [...(o.requests ?? [])], claimed: [...(o.claimed ?? [])],
-    exit: o.exit ?? 0, claimRefused: o.claimRefused ?? false, stateThrows: false, wrote: true, publishRefused: false, refuseThrows: '' as string,
+    exit: o.exit ?? 0, claimRefused: o.claimRefused ?? false, stateThrows: false, wrote: true, publishRefused: false, publishThrows: false, refuseThrows: '' as string,
+    freezeRefusal: null as string | null,
+    secrets: [SECRET] as string[] | 'throws',
     pendingDraft: null as { number: number; title: string; goal: string; designMd: string | null; designState: 'pending-scrub' } | null,
   };
   const fx = {
     now: () => now,
     log: (s: string) => { logs.push(s); },
+    async secrets() { if (world.secrets === 'throws') throw new Error('the secrets cannot be read'); return [...world.secrets]; },
     missions: {
       async config() { calls.push({ cmd: 'config' }); return { settings: null, revertRequests: [], queuedIdeas: 0, ...(world.steps ? { steps: true } : {}) }; },
       async stepState() {
@@ -63,6 +69,7 @@ function setup(o: { steps?: boolean; step?: Partial<Step> | null; requests?: Req
       },
       async stepPublish(b: unknown) {
         calls.push({ cmd: 'stepPublish', arg: b });
+        if (world.publishThrows) throw new Error('evolve-missions step-publish: failed (exit 1)');
         if (world.publishRefused) return { ok: false as const, refusal: { error: 'bad_state' } };
         const n = (b as { number: number }).number;
         if (world.pendingDraft?.number === n) world.pendingDraft = null;
@@ -83,7 +90,11 @@ function setup(o: { steps?: boolean; step?: Partial<Step> | null; requests?: Req
         world.claimed = world.claimed.filter((c) => c.id !== b.id);
         return { ok: true as const, id: b.id, state: b.state, fn: 'F5', params: {}, requestedBy: 'u-owner' };
       },
-      async stepFreeze(b: { rules: unknown }) { calls.push({ cmd: 'stepFreeze', arg: b }); return { ok: true as const, version: 1, sha256: rulesSha256(b.rules as never), previous: null }; },
+      async stepFreeze(b: { rules: unknown }) {
+        calls.push({ cmd: 'stepFreeze', arg: b });
+        if (world.freezeRefusal !== null) return { ok: false as const, refusal: { error: world.freezeRefusal } };
+        return { ok: true as const, version: 1, sha256: rulesSha256(b.rules as never), previous: null };
+      },
       async stepEvent(b: unknown) { calls.push({ cmd: 'stepEvent', arg: b }); return { ok: true as const }; },
     },
   } as unknown as RunnerEffects;
@@ -98,7 +109,7 @@ function setup(o: { steps?: boolean; step?: Partial<Step> | null; requests?: Req
     if (world.exit === 'throws') throw new Error('a failure that names t901');
     return { code: world.exit, wrote: world.wrote };
   };
-  const deps: StepTickDeps = { steps: o.steps === undefined ? true : o.steps, root, stepsDir, fns: { F3: fake('F3'), F4: fake('F4'), F5: fake('F5') }, refreshF5 };
+  const deps: StepTickDeps = { steps: o.steps === undefined ? true : o.steps, root, stepsDir, fns: { F3: fake('F3'), F4: fake('F4'), F5: fake('F5'), F6: fake('F6') }, refreshF5 };
   const cmds = () => calls.map((c) => c.cmd);
   const reqCalls = () => calls.filter((c) => c.cmd === 'stepRequest').map((c) => c.arg as { id: string; state: string; reason?: string });
   return {
@@ -195,6 +206,29 @@ test('review I1: a newer draft waiting for the scrub is published (scrubbed), th
     assert.equal(t.calls.filter((c) => c.cmd === 'stepPublish').length, 2);
     clean(t);
   } finally { t.done(); }
+});
+
+test('S16-R10 item 8: publish() redacts every form of a secret value before the step scrubber; secrets that cannot be read publish nothing', async () => {
+  const hex = Buffer.from(SECRET).toString('hex'), b64 = Buffer.from(SECRET).toString('base64'), rev = [...SECRET].reverse().join('');
+  const t = setup({ step: { designState: 'pending-scrub', designMd: `# Design\nplain ${SECRET}; hex ${hex}; base64 ${b64}; reversed ${rev}; and t901.`, title: `Title ${SECRET}`, goal: `Goal ${hex}` } });
+  try {
+    assert.equal(await t.tick({ part: 'early' }), 'published');
+    const p = t.calls.find((c) => c.cmd === 'stepPublish')!.arg as Record<string, string>;
+    for (const form of [SECRET, hex, b64.replace(/=+$/, ''), rev]) assert.ok(!JSON.stringify(p).includes(form), 'no form of the secret is published');
+    assert.match(p.designMd, /plain \[redacted\]; hex \[redacted\];/);
+    assert.match(p.designMd, /and \[task\]\.$/, 'the step scrubber still runs after the redaction');
+    assert.deepEqual([p.title, p.goal], ['Title [redacted]', 'Goal [redacted]']);
+    clean(t);
+  } finally { t.done(); }
+  for (const secrets of ['throws', []] as const) {
+    const u = setup({ step: { designState: 'pending-scrub', designMd: `# Design ${SECRET}` }, requests: [req('q1', 'F5')] });
+    try {
+      u.world.secrets = secrets === 'throws' ? 'throws' : [];
+      assert.equal(await u.tick(), 'served', 'not published (fail closed); the request is still served');
+      assert.ok(!u.cmds().includes('stepPublish'));
+      assert.equal(u.logs.filter((l) => /not published/.test(l)).length, 1);
+    } finally { u.done(); }
+  }
 });
 
 test('a draft whose scrubber cannot be built is not published (fail closed); the requests are still served', async () => {
@@ -303,7 +337,7 @@ test('a claim that is refused (another runner moved it) runs nothing', async () 
   } finally { t.done(); }
 });
 
-test('ruling R6: an F1 request is frozen with the pool and the pins of the installed tree, by the requesting owner; a pool that differs is refused', async () => {
+test('ruling R6 of S15: an F1 request is frozen with the pool and the pins of the installed tree, by the requesting owner; a pool that differs is refused', async () => {
   const t = setup({ requests: [req('f1', 'F1', { rules: RULES })] });
   try {
     assert.equal(await t.tick(), 'served');
@@ -321,6 +355,32 @@ test('ruling R6: an F1 request is frozen with the pool and the pins of the insta
     assert.deepEqual(u.reqCalls().at(-1), { id: 'f2', state: 'refused', reason: TICK_REASONS.poolDiffers });
     clean(u);
   } finally { u.done(); }
+});
+
+test('final review I-3: an F1 the CLI refuses because the build has started and the pool differs is refused with the fixed reason that names the word', async () => {
+  const t = setup({ requests: [req('f1', 'F1', { rules: RULES })] });
+  try {
+    t.world.freezeRefusal = 'build_started';
+    assert.equal(await t.tick(), 'served');
+    assert.deepEqual(t.reqCalls(), [{ id: 'f1', state: 'claimed' }, { id: 'f1', state: 'refused', reason: TICK_REASONS.freezeRefused('build_started') }]);
+    assert.equal(TICK_REASONS.freezeRefused('build_started'), 'the freeze was refused (build_started)');
+    clean(t);
+  } finally { t.done(); }
+});
+
+test('final review M5: a draft publish the CLI refuses or that throws never holds the plan: a stop (or any plan request) is still served that tick; unphased requests wait', async () => {
+  for (const how of ['refused', 'throws'] as const) {
+    const t = setup({ step: { designState: 'pending-scrub' }, requests: [req('s1', 'stop'), req('q5', 'F5')] });
+    try {
+      if (how === 'refused') t.world.publishRefused = true; else t.world.publishThrows = true;
+      assert.equal(await t.tick({ part: 'early' }), 'served', how);
+      assert.ok(t.cmds().includes('stepPublish'), how);
+      // planTick ran: this fake step has no frozen plan, so the stop is refused with the plan's fixed reason
+      assert.deepEqual(t.reqCalls(), [{ id: 's1', state: 'refused', reason: PLAN_REASONS.noPlan }], how);
+      assert.deepEqual(t.ran, [], `${how}: the unphased F5 waits (step 15: a refused publish ends the unphased part)`);
+      clean(t);
+    } finally { t.done(); }
+  }
 });
 
 test('ruling R9: a request claimed more than an hour ago is refused (the runner restarted while serving it); one claimed 59 minutes ago is left', async () => {
@@ -459,4 +519,71 @@ test('review M7: a publish the CLI refuses ends the early part\'s tick (no reque
     assert.deepEqual(t.ran, []);
     assert.ok(t.logs.some((l) => /not published \(bad_state\)/.test(l)));
   } finally { t.done(); }
+});
+
+// ---- step 16: the plan's requests, the owner's F6 result, the schema 2 freeze ----
+
+test('S16-R1: a request that carries a phase, and the owner\'s stop, are the plan\'s: serve() never sees them; on a step without a frozen plan, planTick refuses each unclaimed with a fixed reason (none sits forever)', async () => {
+  const t = setup({ requests: [
+    { ...req('p1', 'F2', { phase: 'build', attempt: 1 }), phase: 'build', attempt: 1 }, { ...req('p2', 'F3', { mode: 'select', phase: 'select', attempt: 1 }), phase: 'select', attempt: 1 },
+    { ...req('p3', 'F6', { kind: 'result', phase: 'report', attempt: 1 }), phase: 'report', attempt: 1 }, req('p4', 'stop'), { ...req('p5', 'plan', { phase: 'batchA', attempt: 2 }), phase: 'batchA', attempt: 2 },
+  ] });
+  try {
+    // this step has no schema 2 rules: planTick refuses them, one a tick, and serve() never runs or claims any of them
+    for (let i = 0; i < 5; i++) assert.equal(await t.tick({ part: 'early' }), 'served');
+    assert.equal(await t.tick({ part: 'early' }), 'none');
+    assert.equal(await t.tick({ part: 'late' }), 'none');
+    assert.deepEqual(t.reqCalls(), ['p1', 'p2', 'p3', 'p4', 'p5'].map((id) => ({ id, state: 'refused', reason: PLAN_REASONS.noPlan })));
+    assert.deepEqual(t.ran, []);
+  } finally { t.done(); }
+});
+
+test('S16-R4: the stale-claim refusal skips the plan\'s claims (a build claimed for hours, a stop); other claims over an hour are refused as before', async () => {
+  const old = iso(T0 - 5 * 3_600_000);
+  const t = setup({ claimed: [{ id: 'c1', fn: 'F2', claimedAt: old, phase: 'build', attempt: 1 }, { id: 'c2', fn: 'stop', claimedAt: old, phase: null, attempt: null }, { id: 'c3', fn: 'F4', claimedAt: old, phase: null, attempt: null }] });
+  try {
+    await t.tick({ part: 'early' });
+    assert.deepEqual(t.reqCalls(), [{ id: 'c3', state: 'refused', reason: TICK_REASONS.restarted }]);
+  } finally { t.done(); }
+});
+
+test('S16-R7: the owner\'s F6 `result` (no phase) is claimed and run in process (`--result --step <n>`); F6 in step 15\'s form and an unphased F2 are still refused unclaimed', async () => {
+  const t = setup({ requests: [req('r1', 'F6', { kind: 'result' }), req('r2', 'F6'), req('r3', 'F2', { phase: 'build', attempt: 1 })] });
+  try {
+    for (let i = 0; i < 3; i++) assert.equal(await t.tick({ part: 'early' }), 'served');
+    assert.deepEqual(t.ran, [{ fn: 'F6', args: ['--result', '--step', '915'] }]);
+    assert.deepEqual(t.reqCalls(), [{ id: 'r1', state: 'claimed' }, { id: 'r1', state: 'done' }, { id: 'r2', state: 'refused', reason: TICK_REASONS.f6 }, { id: 'r3', state: 'refused', reason: TICK_REASONS.f2 }]);
+    clean(t);
+  } finally { t.done(); }
+});
+
+test('S16-R2: the owner\'s F1 freeze of schema 2 rules: a reserve pool\'s hash and count are filled in from the installed tree; a build pool is frozen without a pool hash', async () => {
+  const draft = { schema: 2, plan: { kind: 'measure', phases: ['batchA', 'batchB', 'select'] },
+    pool: { source: 'reserve', reserveFile: 'reserve.json', reserveVersion: 4, benchBase: BASE, excludeSet: { file: 'tasks.json', version: 5, splits: ['train', 'holdout'] } },
+    screening: RULES.screening, select: { ...RULES.select, currentSet: { version: 5, base: SHA_B } }, calibration: RULES.calibration, reviews: RULES.reviews };
+  const t = setup({ requests: [req('f1', 'F1', { rules: draft })] });
+  try {
+    assert.equal(await t.tick(), 'served');
+    const f = t.calls.find((c) => c.cmd === 'stepFreeze')!.arg as { rules: { pool: Record<string, unknown> }; by: string };
+    assert.deepEqual(f.rules, { ...draft, pool: { ...draft.pool, poolSha256: RULES.pool.poolSha256, poolCount: 2 } });
+    assert.equal(f.by, 'u-owner');
+    assert.deepEqual(t.reqCalls().at(-1), { id: 'f1', state: 'done' });
+  } finally { t.done(); }
+  const build = { ...draft, plan: { kind: 'measure', phases: ['build', 'batchA', 'select'] }, pool: { source: 'build', build: { base: BASE, missionFrom: 901, missionTo: 950, excludeCommitted: true, maxCandidates: 40 } },
+    screening: { ...RULES.screening, countEarlierScreen: false } };
+  const u = setup({ requests: [req('f2', 'F1', { rules: build })] });
+  try {
+    assert.equal(await u.tick(), 'served');
+    const f = u.calls.find((c) => c.cmd === 'stepFreeze')!.arg as { rules: unknown };
+    assert.deepEqual(f.rules, build, 'version 1 of a build pool holds no pool hash (S16-R3)');
+    assert.ok(u.logs.some((l) => /a build pool, pinned after its build/.test(l)));
+    clean(u);
+  } finally { u.done(); }
+  // a reserve whose base is not the rules' base is refused, as for schema 1
+  const v = setup({ requests: [req('f3', 'F1', { rules: { ...draft, pool: { ...draft.pool, benchBase: SHA_C } } })] });
+  try {
+    assert.equal(await v.tick(), 'served');
+    assert.ok(!v.cmds().includes('stepFreeze'));
+    assert.deepEqual(v.reqCalls().at(-1), { id: 'f3', state: 'refused', reason: TICK_REASONS.poolBase });
+  } finally { v.done(); }
 });

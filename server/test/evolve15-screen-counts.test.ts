@@ -91,12 +91,9 @@ describe('bench-task-counts by step and batch', () => {
     expect(ok(await counts({ number: 901, batch: 'A', includeUnstamped: true }, 'd'.repeat(40)))).toEqual({ tasks: [], seconds: 637, secondsToday: 337, running: [] });
   });
 
-  it('without step the answer is step 13\'s: every screen run of the base, stamped or not, and no secondsToday', async () => {
+  it('without step the answer is step 13\'s: the unstamped screen runs of the base only (step 16, S16-R10 item 10: stamped runs are left out, their seconds too), and no secondsToday', async () => {
     const r = ok(await counts());
-    expect(r).toEqual({
-      tasks: [{ taskId: 'T-901', solved: 2, of: 3 }, { taskId: 'T-902', solved: 1, of: 2 }, { taskId: 'T-903', solved: 1, of: 1 }],
-      seconds: 40 + 100 + 200 + 30 + 300,
-    });
+    expect(r).toEqual({ tasks: [{ taskId: 'T-901', solved: 1, of: 1 }, { taskId: 'T-902', solved: 0, of: 1 }], seconds: 40 });
     expect(Object.keys(r).sort()).toEqual(['seconds', 'tasks']);
     expect(await benchTaskCounts(t.pool, TENANT, { benchBase: BASE, purpose: 'screen' })).toEqual(r);
   });
@@ -116,8 +113,8 @@ describe('bench-task-counts by step and batch', () => {
     await t.pool.query(`update evolve_bench_runs set state = 'stopped', engineer_seconds = 4800 where id = 'a-cut'`);
     const e = ok(await counts({ number: 901, batch: 'A', includeUnstamped: false }));
     expect([e.seconds, e.running]).toEqual([637 + 4800 + 400 + 900, []]);
-    // without step: step 13's sum of the run rows only
-    expect(ok(await counts()).seconds).toBe(40 + 100 + 200 + 30 + 300 + 4800 + 10 + 900);
+    // without step: step 13's sum of the unstamped run rows only (step 16, item 10)
+    expect(ok(await counts()).seconds).toBe(40);
   });
 
   it('strict input: a malformed step is exit 2', async () => {

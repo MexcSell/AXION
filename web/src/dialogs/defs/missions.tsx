@@ -269,7 +269,7 @@ function AttachDialog({ close, props }: DialogComponentProps<{ missionId: string
     setError('');
     try {
       await attachMissionFiles(m.id, files, m.rowVersion);
-      toast({ tone: 'success', title: `Added ${files.length} file(s) to ${m.id}` });
+      toast({ tone: 'success', title: `Added ${files.length} file${files.length === 1 ? '' : 's'} to ${m.id}` });
       close();
     } catch (e) {
       setError(e instanceof Error ? e.message : 'Could not attach the selected files.');

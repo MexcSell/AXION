@@ -78,7 +78,7 @@ export function MentoringPlanCard({ p, admin, index, showMentee = false, err, se
       </div>
       <div className="row wrap" style={{ gap: 6, margin: '8px 0 4px' }}>
         <span data-reeval={p.reevalOn}><Chip hue={225} icon={CalendarClock} size="sm" title="Re-evaluation date">re-evaluate {fmtDate(p.reevalOn)}</Chip></span>
-        <span data-progress={`${p.milestonesDone}/${p.milestonesTotal}`}><Chip hue={p.milestonesDone === p.milestonesTotal ? 145 : 205} size="sm" className="tnum">{p.milestonesDone} of {p.milestonesTotal} milestones done</Chip></span>
+        <span data-progress={`${p.milestonesDone}/${p.milestonesTotal}`}><Chip hue={p.milestonesDone === p.milestonesTotal ? 145 : 205} size="sm" className="tnum">{p.milestonesDone} of {p.milestonesTotal} {p.milestonesTotal === 1 ? 'milestone' : 'milestones'} done</Chip></span>
         {due && <Chip hue={38} icon={AlertOctagon} size="sm">re-evaluation due</Chip>}
       </div>
       <div className="bar thin" aria-hidden style={{ margin: '2px 0 8px' }}><motion.i initial={{ width: 0 }} animate={{ width: `${p.milestonesTotal ? (p.milestonesDone / p.milestonesTotal) * 100 : 0}%` }} transition={{ duration: .7 }} /></div>

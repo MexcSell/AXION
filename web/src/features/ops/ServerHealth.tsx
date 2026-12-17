@@ -54,7 +54,7 @@ export function ServerHealth() {
 
   const tiles = h ? [
     { icon: Server, label: 'API', value: 'Up', sub: `v${h.version} · up ${dur(h.api.uptimeSec)}`, tone: 'good' as const },
-    { icon: Database, label: 'Database', value: h.db.status === 'up' ? 'Up' : 'Down', sub: `${mb(h.db.sizeBytes)} · ${h.db.missions ?? 0} missions`, tone: h.db.status === 'up' ? 'good' as const : 'bad' as const },
+    { icon: Database, label: 'Database', value: h.db.status === 'up' ? 'Up' : 'Down', sub: `${mb(h.db.sizeBytes)} · ${h.db.missions ?? 0} ${(h.db.missions ?? 0) === 1 ? 'mission' : 'missions'}`, tone: h.db.status === 'up' ? 'good' as const : 'bad' as const },
     { icon: ScrollText, label: 'Event log', value: h.events.count.toLocaleString(), sub: `last ${ago(h.events.lastAt)}`, tone: 'good' as const },
     { icon: Radio, label: 'Live streams', value: String(h.sse.clients), sub: 'open tabs receiving updates', tone: 'good' as const },
     { icon: HardDriveDownload, label: 'Last backup', value: ago(h.backup.last), sub: h.backup.file ? `${h.backup.count} kept · ${h.backup.file}` : 'run npm run db:backup', tone: h.backup.last && Date.now() - new Date(h.backup.last).getTime() < 86400000 * 2 ? 'good' as const : 'warn' as const },
@@ -123,7 +123,7 @@ export function ServerHealth() {
                 <b style={{ fontSize: 13 }}>Public suffix list</b>
                 <HelpTrigger k="ops.publicSuffix" />
                 <span className="spacer" />
-                <Tip label={ps ? `Snapshot of ${ps.date}, ${ps.ageDays} days old. Refreshing is a reviewed code change with a new manifest.` : 'The server could not work out how old the public suffix list snapshot is.'}><b className={!ps || ps.stale ? 'warn' : 'good'} style={{ fontSize: 14 }}>{ps ? `${ps.ageDays} d old` : 'Age unavailable'}</b></Tip>
+                <Tip label={ps ? `Snapshot of ${ps.date}, ${ps.ageDays} ${ps.ageDays === 1 ? 'day' : 'days'} old. Refreshing is a reviewed code change with a new manifest.` : 'The server could not work out how old the public suffix list snapshot is.'}><b className={!ps || ps.stale ? 'warn' : 'good'} style={{ fontSize: 14 }}>{ps ? `${ps.ageDays} d old` : 'Age unavailable'}</b></Tip>
               </div>
               <div className="dim ellipsis" style={{ fontSize: 11.5, marginTop: 4 }} title={ps ? (ps.stale ? `Older than ${ps.warnAfterDays} days: refresh it` : `${ps.rules.toLocaleString()} rules`) : 'The age could not be read: check the server log'}>
                 {ps ? (ps.stale ? `snapshot ${ps.date} · older than ${ps.warnAfterDays} days: refresh it` : `snapshot ${ps.date} · ${ps.rules.toLocaleString()} rules`) : 'could not be read: do not assume it is fresh'}

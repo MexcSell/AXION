@@ -4,6 +4,7 @@
 // the current task set, in file order, each `split: 'train'`, on base `--base`; version 3, skipped []. The result is checked with
 // parseTaskSet. Every error text is fixed: no task id, task text, check name or rate is ever printed.
 // Step 14 (S14-R1, S14-R2): reserveNext, the second form (--next), see below.
+// Step 16 (S16-R3): poolOf, the third form (--pool), see below.
 
 import { readFileSync, realpathSync, writeFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
@@ -110,6 +111,62 @@ async function mainNext(argv: string[], out: (s: string) => void, err: (s: strin
   }
 }
 
+// ---- Step 16 (S16-R3): the pool a step's build produces ----
+//   node evolve/bench/reserve.ts --pool --qualified <file> --base <40-hex> --out <file>
+// The step's build (build-tasks.ts --qualified-only) writes the qualified file ({version: 3, benchBase, dropTests, qualifying: [task without split]});
+// every qualifying task, in file order, each `split: 'train'`, becomes the step's pool file: a task set of version 3 on `--base` (which must be the
+// qualified file's own base: the pool is built and screened on the one commit), skipped [], the drop list as the file has it. It is checked with
+// parseTaskSet (a duplicate id, a task of a bad shape or a pool of no task throws). Every error text is fixed: no id, text, check name or rate.
+
+export function poolOf(qualified: unknown, o: { benchBase: string; built: string }): BenchTaskSet {
+  if (!isRec(qualified) || qualified.version !== 3 || !Array.isArray(qualified.qualifying) || !Array.isArray(qualified.dropTests)) throw new ReserveError('the qualified file is not a version 3 qualifying-tasks file');
+  if (qualified.benchBase !== o.benchBase) throw new ReserveError('the qualified file and the pool have different bench bases');
+  const drop = qualified.dropTests as unknown[];
+  if (!drop.every((p) => typeof p === 'string')) throw new ReserveError('the qualified file has a bad drop list');
+  if (qualified.qualifying.length === 0) throw new ReserveError('the qualified file holds no task');
+  const tasks = (qualified.qualifying as unknown[]).map((t) => (isRec(t) ? { ...t, split: 'train' } : t));
+  try {
+    return parseTaskSet({ version: 3, benchBase: o.benchBase, built: o.built, tasks, skipped: [], dropTests: drop });
+  } catch {
+    throw new ReserveError('the pool is not a valid task set');
+  }
+}
+
+export const USAGE_POOL = 'usage: node evolve/bench/reserve.ts --pool --qualified <file> --base <40-hex> --out <file>';
+
+export function parsePoolArgs(argv: string[]): { qualified: string; base: string; out: string } {
+  const o: Record<string, string> = {};
+  const keys = ['--qualified', '--base', '--out'];
+  if (argv[0] !== '--pool') throw new UsageError('unknown or repeated option');
+  for (let i = 1; i < argv.length; i += 2) {
+    const k = argv[i];
+    if (!keys.includes(k) || argv[i + 1] === undefined || k in o) throw new UsageError('unknown or repeated option');
+    o[k] = argv[i + 1];
+  }
+  for (const k of keys) if (o[k] === undefined || o[k] === '') throw new UsageError(`${k} is required`);
+  if (!/^[0-9a-f]{40}$/.test(o['--base'])) throw new UsageError('--base must be a full 40-hex commit id');
+  return { qualified: o['--qualified'], base: o['--base'], out: o['--out'] };
+}
+
+async function mainPool(argv: string[], out: (s: string) => void, err: (s: string) => void, io: Io): Promise<number> {
+  let a: ReturnType<typeof parsePoolArgs>;
+  try { a = parsePoolArgs(argv); } catch (e) {
+    err(`reserve: ${e instanceof UsageError ? e.message : 'bad arguments'}\n${USAGE_POOL}\n`);
+    return 2;
+  }
+  try {
+    let qualified: unknown;
+    try { qualified = JSON.parse(readFileSync(a.qualified, 'utf8')); } catch { throw new ReserveError('the qualified file cannot be read'); }
+    const set = poolOf(qualified, { benchBase: a.base, built: new Date(io.now?.() ?? Date.now()).toISOString() });
+    try { writeFileSync(a.out, `${JSON.stringify(set, null, 1)}\n`); } catch { throw new ReserveError('the output file cannot be written'); }
+    out(`${JSON.stringify({ out: a.out, tasks: set.tasks.length })}\n`);
+    return 0;
+  } catch (e) {
+    err(`reserve: ${e instanceof ReserveError ? e.message : 'failed'}\n`);
+    return 1;
+  }
+}
+
 export const USAGE = 'usage: node evolve/bench/reserve.ts --qualified <file> --tasks <tasks.json> --base <40-hex> --out <file>';
 
 export function parseArgs(argv: string[]): { qualified: string; tasks: string; base: string; out: string } {
@@ -131,6 +188,7 @@ export async function main(argv: string[], io: Io = {}): Promise<number> {
   const out = io.out ?? ((s: string) => { process.stdout.write(s); });
   const err = io.err ?? ((s: string) => { process.stderr.write(s); });
   if (argv.includes('--next')) return mainNext(argv, out, err, io);
+  if (argv.includes('--pool')) return mainPool(argv, out, err, io);
   let a: ReturnType<typeof parseArgs>;
   try { a = parseArgs(argv); } catch (e) {
     err(`reserve: ${e instanceof UsageError ? e.message : 'bad arguments'}\n${USAGE}\n`);

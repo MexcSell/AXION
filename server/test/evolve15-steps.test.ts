@@ -115,10 +115,10 @@ describe('the step contract (pure)', () => {
     expect(parseStepRequest({ fn: 'F4', from: BASE, to: 'd'.repeat(40), model: false })).toEqual({ fn: 'F4', from: BASE, to: 'd'.repeat(40), model: false });
     expect(parseStepRequest({ fn: 'F5' })).toEqual({ fn: 'F5' });
     expect(parseStepRequest({ fn: 'F1', rules: clone(RULES) })).toEqual({ fn: 'F1', rules: RULES });
-    expect(parseStepRequest({ fn: 'F6' })).toEqual({ fn: 'F6' });
+    expect(parseStepRequest({ fn: 'F6', kind: 'result' })).toEqual({ fn: 'F6', kind: 'result' }); // step 16 (S16-R7): F6 names its kind
     const bad: [string, unknown][] = [
       ['unknown fn', { fn: 'F9' }], ['F1 without rules', { fn: 'F1' }], ['F1 with bad rules', { fn: 'F1', rules: { ...clone(RULES), extra: 1 } }],
-      ['F1 with an extra key', { fn: 'F1', rules: RULES, by: 'u-1' }], ['F1 with uppercase hex', { fn: 'F1', rules: withField('pool', 'benchBase', 'A'.repeat(40)) }], ['F2 (CLI only)', { fn: 'F2' }], ['no fn', {}],
+      ['F1 with an extra key', { fn: 'F1', rules: RULES, by: 'u-1' }], ['F1 with uppercase hex', { fn: 'F1', rules: withField('pool', 'benchBase', 'A'.repeat(40)) }], ['F2 without its phase', { fn: 'F2' }], ['F6 without its kind', { fn: 'F6' }], ['no fn', {}],
       ['n as a string', { fn: 'F3', base: BASE, n: '16' }], ['n below the range', { fn: 'F3', base: BASE, n: STEP_RULE_RANGES.trainRuns[0] - 1 }],
       ['n above the range', { fn: 'F3', base: BASE, n: STEP_RULE_RANGES.trainRuns[1] + 1 }], ['negative n', { fn: 'F3', base: BASE, n: -1 }],
       ['a sha with ;', { fn: 'F3', base: 'a'.repeat(39) + ';', n: 16 }], ['a path', { fn: 'F3', base: '../../etc/passwd', n: 16 }],
@@ -187,7 +187,7 @@ describe('migration 0075', () => {
       await s.pool.query(read(UP));
       expect(await schemaSnap(s.pool)).toEqual(after);
       await s.pool.query(read(DOWN));
-      await migrate(s.pool, 'up'); // and through the runner
+      await migrate(s.pool, 'up', 75); // and through the runner (to this migration: later ones, 0076 on, have their own up/down tests)
       expect(await schemaSnap(s.pool)).toEqual(after);
     } finally { await s.drop(); }
   });
@@ -217,6 +217,19 @@ const step = (n: number, o: { state?: string; design?: string; designState?: str
     [TENANT, n, o.design ?? '# Design', o.designState ?? 'published', o.state ?? 'draft']);
 const freeze = (n: number, r: StepRules, by = 'u-owner') => tx(t.pool, (c) => freezeRules(c, TENANT, n, r, by, PINS));
 const versions = async (n: number) => (await q(`select version, rules_sha256 from evolve_step_rules where tenant_id = $1 and step_number = $2 order by version`, [TENANT, n])).rows;
+/**
+ * S16-R10 item 3: a race test waits on a condition, not on a sleep: the backend `pid` is blocked on a lock (pg_stat_activity), polled every 25 ms with a
+ * 5 s ceiling; past the ceiling the test fails instead of going on with an order it did not make.
+ */
+async function blockedOnLock(pid: number, ceilingMs = 5000): Promise<void> {
+  const until = Date.now() + ceilingMs;
+  for (;;) {
+    const r = await q(`select wait_event_type from pg_stat_activity where pid = $1`, [pid]);
+    if (r.rows[0]?.wait_event_type === 'Lock') return;
+    if (Date.now() > until) throw new Error(`the second transaction did not block on a lock within ${ceilingMs} ms`);
+    await new Promise((res) => setTimeout(res, 25));
+  }
+}
 /** a bench run inserted the way the step 14 image does (no new column named), or stamped */
 const run = (id: string, stamp?: { n: number; sha: string; batch: string }) => stamp
   ? q(`insert into evolve_bench_runs (tenant_id, id, strategy_version, split, bench_base, state, purpose, step_number, rules_sha256, step_batch)
@@ -306,14 +319,18 @@ describe('the DB rules of 0075 (triggers)', () => {
     const a = await t.pool.connect(), b = await t.pool.connect();
     try {
       await a.query('begin'); await b.query('begin');
+      const waiter = (await b.query('select pg_backend_pid() as pid')).rows[0].pid as number;
       await a.query(`insert into evolve_bench_runs (tenant_id, id, strategy_version, split, bench_base, state, purpose, step_number, rules_sha256, step_batch)
         values ($1, 'r-904', 1, 'train', $2, 'running', 'screen', 904, $3, 'A')`, [TENANT, BASE, rulesSha256(RULES)]);
       const second = freezeRules(b, TENANT, 904, RULES2, 'u-owner', PINS).then(() => 'frozen', (e: Error) => e.message);
-      await new Promise((r) => setTimeout(r, 300));
+      await blockedOnLock(waiter);
       await a.query('commit');
       expect(await second).toMatch(/rules are final/);
       await b.query('rollback');
-    } finally { a.release(); b.release(); }
+    } finally {
+      await a.query('rollback').catch(() => {}); await b.query('rollback').catch(() => {});
+      a.release(); b.release();
+    }
     expect((await versions(904)).length).toBe(1);
   });
 
@@ -324,13 +341,19 @@ describe('the DB rules of 0075 (triggers)', () => {
     const a = await t.pool.connect(), b = await t.pool.connect();
     try {
       await a.query('begin'); await b.query('begin');
+      const waiter = (await b.query('select pg_backend_pid() as pid')).rows[0].pid as number;
       expect(await freezeRules(a, TENANT, 905, RULES2, 'u-owner', PINS)).toMatchObject({ kind: 'ok', version: 2 });
       const second = freezeRules(b, TENANT, 905, RULES3, 'u-owner', PINS);
-      await new Promise((r) => setTimeout(r, 300));
+      second.catch(() => {}); // when blockedOnLock throws first, the waiter's later rejection is not an unhandled one (the await below still sees it)
+      await blockedOnLock(waiter);
       await a.query('commit');
       expect(await second).toMatchObject({ kind: 'ok', version: 3, previous: rulesSha256(RULES2) });
       await b.query('commit');
-    } finally { a.release(); b.release(); }
+    } finally {
+      // on a failure before the commits: end a first (it holds the lock b waits on), then b; after the commits both are no-ops
+      await a.query('rollback').catch(() => {}); await b.query('rollback').catch(() => {});
+      a.release(); b.release();
+    }
     expect((await versions(905)).map((r) => r.version)).toEqual([1, 2, 3]);
   });
 
@@ -445,7 +468,7 @@ describe('the routes /evolve/steps', () => {
     const r = await kai.req('POST', '/evolve/steps/15/freeze', { rules: RULES });
     expect(r.status).toBe(403);
     expect(r.body.message).toBe('Only the owner (the first administrator) can do this.');
-    expect((await kai.req('POST', '/evolve/steps/15/requests', { fn: 'F6' })).status).toBe(200);
+    expect((await kai.req('POST', '/evolve/steps/15/requests', { fn: 'F6', kind: 'result' })).status).toBe(200);
     expect((await q(`select count(*)::int as n from evolve_step_requests where fn = 'F1'`)).rows[0].n).toBe(0);
     expect((await owner.req('POST', '/evolve/steps/15/freeze', { rules: RULES })).status).toBe(200);
   });
@@ -454,7 +477,7 @@ describe('the routes /evolve/steps', () => {
     const { owner, kai } = await routeSetup();
     const r = await owner.req('PUT', '/evolve/steps/15', DRAFT);
     expect(r.status).toBe(200);
-    expect(r.body).toEqual({ number: 15, title: DRAFT.title, goal: DRAFT.goal, state: 'draft', designMd: DRAFT.designMd, designState: 'pending-scrub', rules: null, events: [], requests: [], golive: null });
+    expect(r.body).toEqual({ number: 15, title: DRAFT.title, goal: DRAFT.goal, state: 'draft', designMd: DRAFT.designMd, designState: 'pending-scrub', rules: null, events: [], requests: [], golive: null, draftRules: null, phases: [], waitingOn: 'runner', attention: false }); // a pending-scrub draft waits for the runner's scrub
     expect((await q(`select design_state, design_by from evolve_steps where number = 15`)).rows[0].design_state).toBe('pending-scrub');
     // another administrator sees neither the design nor its title and goal (all unscrubbed free text) until the scrub publishes it
     const other = (await kai.req('GET', '/evolve/steps/15')).body;
@@ -471,7 +494,7 @@ describe('the routes /evolve/steps', () => {
     expect((await kai.req('GET', '/evolve/steps/15')).body).toMatchObject({ title: DRAFT.title, goal: DRAFT.goal, designMd: DRAFT.designMd });
   });
 
-  it('the freeze files an owner F1 request (ruling R6); the runner\'s freeze then makes the version; refusals: 409 pending, equal, final, PUT on frozen; 400 invalid', async () => {
+  it('the freeze files an owner F1 request (ruling R6 of S15); the runner\'s freeze then makes the version; refusals: 409 pending, equal, final, PUT on frozen; 400 invalid', async () => {
     const { owner, ownerId } = await routeSetup();
     await owner.req('PUT', '/evolve/steps/15', DRAFT);
     await publish(15);

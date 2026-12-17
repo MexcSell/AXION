@@ -719,7 +719,7 @@ describe('API coverage run', () => {
       await call(admin, 'POST', '/evolve/pause', '/evolve/pause', { body: { paused: false } });
       await call(admin, 'GET', '/evolve/settings', '/evolve/settings');
       // step 15: a step (draft, a request refused by the runner, an F5 and a note event, the published design, the runner's freeze with pins,
-      // the owner's amendment request through the freeze route (ruling R6), a second request)
+      // the owner's amendment request through the freeze route (ruling R6 of S15), a second request)
       const stepRules = { schema: 1, pool: { reserveFile: 'reserve.json', reserveVersion: 4, benchBase: 'd'.repeat(40), excludeSet: { file: 'tasks.json', version: 5, splits: ['train', 'holdout'] },
         poolSha256: 'e'.repeat(64), poolCount: 26 }, screening: { maxResults: 9, earlyStopSame: 6, countEarlierScreen: true, batchBResults: 6, capMin: 600, dailyCapMin: 240 },
         select: { pickLow: 0.2, pickHigh: 0.85, trainSize: 16, powerBound: 0.5 }, calibration: { trainRuns: 16 }, reviews: { perDay: 3 } };
@@ -739,6 +739,57 @@ describe('API coverage run', () => {
       await call(admin, 'POST', '/evolve/steps/:n/requests', '/evolve/steps/901/requests', { body: { fn: 'F3', base: 'd'.repeat(40), n: 16 } });
       await call(admin, 'GET', '/evolve/steps', '/evolve/steps');
       await call(admin, 'GET', '/evolve/steps/:n', '/evolve/steps/901');
+      // step 16: a plan's steps (schema 2 draft rules, the runner's plan events): a failed phase to retry (902), a running build to stop (903), a ready
+      // plan to close (904); each frozen as the runner would (the pool pin comes later, so no pin field here)
+      const D = 'd'.repeat(40), E = 'e'.repeat(64);
+      const reserveDraft = { source: 'reserve', reserveFile: 'reserve.json', reserveVersion: 4, benchBase: D, excludeSet: { file: 'tasks.json', version: 5, splits: ['train', 'holdout'] } };
+      const buildPool = { source: 'build', build: { base: D, missionFrom: 901, missionTo: 905, excludeCommitted: true, maxCandidates: 40 } };
+      const rules2 = (phases: string[], pool: unknown) => ({ schema: 2, plan: { kind: 'measure', phases }, pool, screening: { ...stepRules.screening, countEarlierScreen: (pool as { source: string }).source === 'reserve' }, // a build pool never counts earlier screens
+        select: { ...stepRules.select, currentSet: { version: 3, base: D } }, calibration: stepRules.calibration, reviews: stepRules.reviews });
+      const planEvent = (n: number, summary: Record<string, string | number>) => tx(t.app.db, (c) => appendStepEvent(c, 't-1', n, { fn: 'plan', actor: 'runner', summary, textMd: null }));
+      for (const [n, rules, frozen] of [
+        [902, rules2(['batchA'], reserveDraft), rules2(['batchA'], { ...reserveDraft, poolSha256: E, poolCount: 26 })],
+        [903, rules2(['build', 'batchA'], buildPool), rules2(['build', 'batchA'], buildPool)],
+        [904, rules2(['batchA'], reserveDraft), rules2(['batchA'], { ...reserveDraft, poolSha256: E, poolCount: 26 })],
+        [906, rules2(['batchA'], reserveDraft), rules2(['batchA'], { ...reserveDraft, poolSha256: E, poolCount: 26 })],
+      ] as [number, unknown, unknown][]) {
+        await call(admin, 'PUT', '/evolve/steps/:n', `/evolve/steps/${n}`, { body: { ...draft, rules } });
+        await t.pool.query(`update evolve_steps set design_state = 'published' where tenant_id = 't-1' and number = $1`, [n]);
+        await tx(t.app.db, (c) => freezeRules(c, 't-1', n, frozen as StepRules, A.adminId, { 'evolve/runner/screen.ts': '1'.repeat(40) }, 'runner'));
+      }
+      // what the owner's calls below must be able to show: a go-live event with its line and checks, and a refused request with its reason, on each step
+      for (const n of [902, 903, 904]) {
+        await tx(t.app.db, async (c) => {
+          await appendStepEvent(c, 't-1', n, { fn: 'F5', actor: 'runner', textMd: 'the go-live line',
+            summary: { check_runner: true, check_merged: true, check_outcome: true, check_sessions: true, stale: false, sha12: 'f'.repeat(12) } });
+          await c.query(`insert into evolve_step_requests (id, tenant_id, step_number, fn, state, reason, requested_by) values ($1, 't-1', $2, 'F5', 'refused', 'coverage: refused on purpose', $3)`, [`cov-refused-${n}`, n, A.adminId]);
+        });
+      }
+      await planEvent(902, { phase: 'batchA', attempt: 1, mark: 'start', waitingOn: 'runner' });
+      await planEvent(902, { phase: 'batchA', attempt: 1, mark: 'failed', reason: 'the cap ended it', waitingOn: 'owner-retry' });
+      await call(admin, 'GET', '/evolve/steps/:n', '/evolve/steps/902'); // a frozen step with a failed phase: its time, reason, waitingOn, draft rules, go-live and request reason
+      await call(admin, 'POST', '/evolve/steps/:n/requests', '/evolve/steps/902/requests', { body: { fn: 'F6', kind: 'result' } });
+      // the owner's amendment of a frozen plan step (a draft-form body, the reserve version changed), and the freeze of a published draft from its own draft rules (905)
+      await call(admin, 'POST', '/evolve/steps/:n/freeze', '/evolve/steps/902/freeze', { body: { rules: rules2(['batchA'], { ...reserveDraft, reserveVersion: 5 }) } });
+      await call(admin, 'PUT', '/evolve/steps/:n', '/evolve/steps/905', { body: { ...draft, rules: rules2(['batchA'], reserveDraft) } });
+      await t.pool.query(`update evolve_steps set design_state = 'published' where tenant_id = 't-1' and number = 905`);
+      await call(admin, 'POST', '/evolve/steps/:n/freeze', '/evolve/steps/905/freeze', { body: {} });
+      await call(admin, 'POST', '/evolve/steps/:n/retry', '/evolve/steps/902/retry', { body: { phase: 'batchA' } });
+      await planEvent(903, { phase: 'build', attempt: 1, mark: 'start', waitingOn: 'runner' });
+      // the build runs: the plan's F2 of that attempt is claimed (final review I-1: a start whose request ended runs nothing, and is not stoppable)
+      await t.pool.query(`insert into evolve_step_requests (id, tenant_id, step_number, fn, params, state, requested_by, phase, attempt) values ('cov-f2-903', 't-1', 903, 'F2', $1::jsonb, 'claimed', 'runner', 'build', 1)`,
+        [JSON.stringify({ phase: 'build', attempt: 1 })]);
+      await call(admin, 'POST', '/evolve/steps/:n/stop', '/evolve/steps/903/stop', { body: {} });
+      await planEvent(904, { phase: 'batchA', attempt: 1, mark: 'done', waitingOn: 'runner' });
+      await planEvent(904, { mark: 'ready', waitingOn: 'owner-close' });
+      await call(admin, 'POST', '/evolve/steps/:n/requests', '/evolve/steps/904/requests', { body: { fn: 'F5' } }); // a pending request for the close to refuse with its reason
+      await call(admin, 'POST', '/evolve/steps/:n/close', '/evolve/steps/904/close', { body: { outcome: 'closed' } });
+      // a plan whose select ships: ready waits for the controller's code go-live, which a close does not end
+      await planEvent(906, { phase: 'batchA', attempt: 1, mark: 'done', waitingOn: 'runner' });
+      await planEvent(906, { mark: 'ready', waitingOn: 'controller' });
+      await call(admin, 'POST', '/evolve/steps/:n/close', '/evolve/steps/906/close', { body: { outcome: 'closed' } });
+      await call(admin, 'GET', '/evolve/steps/:n', '/evolve/steps/903');
+      await call(admin, 'GET', '/evolve/steps', '/evolve/steps'); // after the block: every step above, in every state
     }
 
     // ---- member sweep: EVERY checked route is replayed as a member, with the real ids and bodies of its happy call.

@@ -251,7 +251,7 @@ function AllUsersPanel({ me }: { me: Account }) {
               <UserAvatar account={a} size={32} />
               <div className="grow" style={{ minWidth: 0 }}>
                 <div className="row" style={{ gap: 6 }}><b className="ellipsis">{a.name}</b>{a.id === me.id && <span className="dim" style={{ fontSize: 11 }}>(you)</span>}</div>
-                <div className="dim" style={{ fontSize: 11.5 }}>{ok}/{a.devices.length} devices · {owned[a.id] ?? 0} missions</div>
+                <div className="dim" style={{ fontSize: 11.5 }}>{ok}/{a.devices.length} {a.devices.length === 1 ? 'device' : 'devices'} · {owned[a.id] ?? 0} {(owned[a.id] ?? 0) === 1 ? 'mission' : 'missions'}</div>
               </div>
               <Chip hue={STATUS_HUE[a.status]}>{a.status}</Chip>
               <Tip label={lastAdmin ? 'The last administrator cannot be demoted' : a.role === 'admin' ? 'Make member' : 'Make administrator'}>

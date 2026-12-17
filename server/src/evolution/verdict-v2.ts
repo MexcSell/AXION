@@ -212,7 +212,7 @@ export function verdictV2(input: VerdictV2Input): VerdictV2 {
     if (n < P.minCases) {
       reason = `${plural(n, 'case')} scored on both versions; the policy needs ${P.minCases}`;
     } else if (sign.p >= P.alpha) {
-      reason = `not significant: sign test p = ${r4(sign.p)} on ${wins} wins and ${losses} losses (${plural(ties, 'tie')} excluded); the policy needs p < ${P.alpha}`;
+      reason = `not significant: sign test p = ${r4(sign.p)} on ${plural(wins, 'win')} and ${losses} ${losses === 1 ? 'loss' : 'losses'} (${plural(ties, 'tie')} excluded); the policy needs p < ${P.alpha}`;
     } else if (losses > wins) {
       outcome = 'not_better';
       reason = `significantly worse: it lost ${plural(losses, 'case')} and won ${wins} (p = ${r4(sign.p)})`;
@@ -259,15 +259,17 @@ export function verdictV2(input: VerdictV2Input): VerdictV2 {
       // c61 fix round: leaving cases out can manufacture a verdict (ungraded attempts are often the hard or failed ones). A verdict that
       // rests on the cases that remained must also survive the worst case for it: every excluded case imputed against the verdict.
       if (excludedCases > 0) {
+        const one = excludedCases === 1;
+        const leftOut = `${plural(excludedCases, 'case')} had an ungraded attempt and ${one ? 'was' : 'were'} left out`;
         const impute = (baseVal: number, candVal: number) => shared.map((id) => [B.get(id)!.some((a) => a.ungraded) ? baseVal : caseMean(B.get(id)!), C.get(id)!.some((a) => a.ungraded) ? candVal : caseMean(C.get(id)!)] as const);
         if (outcome === 'verified_better' && decide(impute(100, 0)).outcome !== 'verified_better') {
           outcome = 'inconclusive'; robust = false;
-          reasons.push(`not established: ${plural(excludedCases, 'case')} had an ungraded attempt and were left out, and if the candidate had lost every one of them (and the base had won) the gain would not hold (worst case)`);
+          reasons.push(`not established: ${leftOut}, and if the candidate had lost ${one ? 'it' : 'every one of them'} (and the base had won) the gain would not hold (worst case)`);
         }
         if (d0.isWorse && !decide(impute(0, 100)).isWorse) {
           if (outcome === 'not_better') outcome = 'inconclusive';
           worse = false; robust = false;
-          reasons.push(`not established: ${plural(excludedCases, 'case')} had an ungraded attempt and were left out, and if the candidate had won every one of them the loss would not hold (worst case)`);
+          reasons.push(`not established: ${leftOut}, and if the candidate had won ${one ? 'it' : 'every one of them'} the loss would not hold (worst case)`);
         }
       }
     }

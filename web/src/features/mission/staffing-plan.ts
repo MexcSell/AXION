@@ -115,10 +115,12 @@ export function advance(m: Mission, now: number, names: ReadonlyMap<string, stri
       lastEvent: `${name(next.agentId)} joined`, lastEventAgoMin: 0,
     };
   }
+  const all = s.plan.length + 1;
+  const led = s.plan.length;
   return {
     status: m.status === 'planning' ? 'running' : m.status, progress: Math.max(m.progress, 4),
-    staffing: { ...s, stage: 'working', log: [...s.log, { at: now, by: m.executorId, text: `All ${s.plan.length + 1} agents are working. Each records tokens, time, CPU and RAM.` }] },
-    summary: `${name(m.executorId)} leads ${s.plan.length} agents. The first verified checkpoint will update this summary.`, summaryAgoMin: 0,
+    staffing: { ...s, stage: 'working', log: [...s.log, { at: now, by: m.executorId, text: `All ${all} ${all === 1 ? 'agent is' : 'agents are'} working. Each records tokens, time, CPU and RAM.` }] },
+    summary: `${name(m.executorId)} leads ${led} ${led === 1 ? 'agent' : 'agents'}. The first verified checkpoint will update this summary.`, summaryAgoMin: 0,
     lastEvent: 'Staffing complete · work started', lastEventAgoMin: 0,
   };
 }

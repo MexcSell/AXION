@@ -46,6 +46,9 @@
 #                                   names a live pid of this boot (or holds no pid), or state.json has `deploying` (or cannot be
 #                                   read); 1 = no deploy. The Guard runs detached and survives a stop of the runner
 #                                   (KillMode=process), so runner_running alone does not see it.
+#   build_unit_running              step 16 (final review M3): 0 (the reason on stdout) while a step's build unit (axion-step*-f2-*) is active,
+#                                   activating or deactivating, or when systemd cannot list them (fail closed); 1 = none. A reinstall would swap the
+#                                   Guard copy under a running build, whose later children would run the new tree
 #   prune_workshop_images <keep>    M9: removes every axion-workshop:<tag> image except <keep> (never -f, never another
 #                                   repository); an image still in use is kept with a warning
 
@@ -210,6 +213,27 @@ write_workshop_env() {
   echo "  written $(basename "$dest") (mode 600, one key: CLAUDE_CODE_OAUTH_TOKEN; the value is not shown)"
 }
 
+# step 16 (S16-R7): <root>/github-repo, the GitHub `owner/name` of the controller's origin remote, for F6's release commands. https
+# (https://github.com/<owner>/<name>[.git]) and ssh (git@github.com:<owner>/<name>[.git]) forms only; anything else, or no remote, writes nothing
+# (and is no error: F6 then prints a placeholder). Mode 644 (the repository id is public); an earlier file is left as it is when nothing is written.
+write_github_repo() {
+  local gitdir=$1 dest=$2 url id
+  url=$(git --git-dir="$gitdir" remote get-url origin 2>/dev/null) || url=""
+  url=${url%$'\r'}
+  case "$url" in
+    https://github.com/*) id=${url#https://github.com/} ;;
+    git@github.com:*) id=${url#git@github.com:} ;;
+    *) id="" ;;
+  esac
+  id=${id%/}; id=${id%.git}
+  if ! [[ "$id" =~ ^[A-Za-z0-9-]+/[A-Za-z0-9._-]+$ ]]; then echo "  no GitHub origin remote in $gitdir: $(basename "$dest") not written"; return 0; fi
+  rm -f "$dest.tmp"
+  printf '%s\n' "$id" > "$dest.tmp" || return 1
+  chmod 644 "$dest.tmp" || return 1
+  mv -f "$dest.tmp" "$dest" || return 1
+  echo "  written $(basename "$dest") (mode 644: $id)"
+}
+
 install_runner_unit() {
   local src=$1 dir=${2:-/etc/systemd/system} name
   name=$(basename "$src")
@@ -239,6 +263,17 @@ require_nologin_user() {
   esac
   echo "  refusing: uid $uid ($name) resolves to the account ${line%%:*} with the login shell ${shell:-?}: its processes could read" >&2
   echo "  the environment of a container running as that uid (/proc/<pid>/environ) and write into it. Give $name its own non-login uid." >&2
+  return 1
+}
+
+build_unit_running() {
+  local out
+  if ! out=$(systemctl list-units --state=active,activating,deactivating --plain --no-legend 'axion-step*-f2-*' 2>/dev/null); then
+    echo "systemd cannot list the step build units (axion-step*-f2-*); check systemctl before installing"; return 0
+  fi
+  if [ -n "$(printf '%s' "$out" | tr -d '[:space:]')" ]; then
+    echo "a step build unit (axion-step*-f2-*) is running; wait until its build ends, or stop it on the site (Stop build), then install"; return 0
+  fi
   return 1
 }
 

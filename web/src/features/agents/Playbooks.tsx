@@ -174,7 +174,7 @@ function SkillRow({ s, admin, index }: { s: SkillDto; admin: boolean; index: num
       <div className="row" style={{ gap: 8 }}>
         <b style={{ fontSize: 13.5 }}>{s.name}</b><Chip hue={225} size="sm" className="tnum">v{s.version}</Chip>
         <Chip hue={S.hue} icon={S.icon} size="sm" solid={s.status === 'approved'}>{S.label}</Chip>
-        <span className="dim" style={{ fontSize: 12 }}>{s.steps.length} steps · by {s.proposedByName} · {since(s.createdAt)}{s.approvedByName ? ` · approved by ${s.approvedByName}` : ''}</span>
+        <span className="dim" style={{ fontSize: 12 }}>{s.steps.length} step{s.steps.length === 1 ? '' : 's'} · by {s.proposedByName} · {since(s.createdAt)}{s.approvedByName ? ` · approved by ${s.approvedByName}` : ''}</span>
         <span className="spacer" />
         {admin && s.status === 'draft' && <>
           <button className="btn sm primary" disabled={!s.canDecide || busy} title={s.canDecide ? 'Approve this skill' : why ?? undefined} aria-label={`Approve skill ${s.name}`} onClick={() => run(() => approveSkill(s.id), `${s.name} approved`)}><Check size={13} />Approve</button>

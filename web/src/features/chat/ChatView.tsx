@@ -583,7 +583,7 @@ export function ChatThreadView({ title, headRight, messages, isRight, typing, co
       <div className="thread-head">
         <span className="row" style={{ gap: 6, minWidth: 0 }}>{title}</span>
         <span className="spacer" />
-        <span className="dim thread-count nowrap" style={{ fontSize: 11 }} title={total !== undefined && total > messages.length ? `${messages.length} loaded — scroll up for older messages` : undefined}>{total ?? messages.length} msgs</span>
+        <span className="dim thread-count nowrap" style={{ fontSize: 11 }} title={total !== undefined && total > messages.length ? `${messages.length} loaded — scroll up for older messages` : undefined}>{total ?? messages.length} {(total ?? messages.length) === 1 ? 'msg' : 'msgs'}</span>
         {headRight}
         {controls}
       </div>

@@ -13,6 +13,7 @@ import { EmptyState } from '@/components/ui/EmptyState';
 import { useAgentsCatalog } from '@/api/agents';
 import { useOrgProposals, useOrgPlan, decideProposal, withdrawProposal } from '@/api/orgProposals';
 import { PlanSection } from './PlanSection';
+import { expiryLabel } from './expiry';
 import { isAdmin, useMe } from '@/store/auth';
 import { openDialog, toast } from '@/store/ui';
 import { ago, cx } from '@/lib/format';
@@ -85,7 +86,6 @@ function ProposalCard({ p, active, meId, admin, index, err, setErr, highlight }:
     toast({ tone: 'success', title: done });
   };
   const ageMin = (Date.now() - new Date(p.createdAt).getTime()) / 60_000;
-  const leftH = Math.max(0, (new Date(p.expiresAt).getTime() - Date.now()) / 3_600_000);
   return (
     <motion.article ref={ref} layout className={cx('subpanel glass-card hoverable oa-pcard', highlight && 'oa-hl')} data-proposal={p.id} data-status={p.status} data-highlight={highlight ? '1' : undefined}
       initial={{ opacity: 0, y: 14 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, scale: .97 }} transition={{ delay: Math.min(index, 8) * .05 }}>
@@ -102,7 +102,7 @@ function ProposalCard({ p, active, meId, admin, index, err, setErr, highlight }:
         <Chip hue={225} size="sm" title="The org revision that was active when this was proposed">base rev {p.baseRevision}</Chip>
         {stale && <Chip hue={0} icon={AlertTriangle} size="sm" title="The organisation changed since: this proposal can only be rejected or withdrawn">stale: rev {active} is active</Chip>}
         {p.appliedRevision !== null && <Chip hue={145} icon={CheckCircle2} size="sm">applied as rev {p.appliedRevision}</Chip>}
-        {pending && <Chip hue={260} icon={Hourglass} size="sm" title={new Date(p.expiresAt).toLocaleString()}>expires in {leftH >= 48 ? `${Math.round(leftH / 24)} d` : `${Math.ceil(leftH)} h`}</Chip>}
+        {pending && <Chip hue={260} icon={Hourglass} size="sm" title={new Date(p.expiresAt).toLocaleString()}>{expiryLabel(new Date(p.expiresAt).getTime(), Date.now())}</Chip>}
       </div>
       <Statements baseline={p.baseline} cost={p.expectedCost} />
       <DryRunView r={p.result} asOf={p.createdAt} />
