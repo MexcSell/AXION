@@ -32,5 +32,6 @@ export async function churnStatus(c: Tx | Db, tenantId: string, lines: number, s
 }
 
 const span = (min: number) => (min >= 120 ? `${Math.ceil(min / 60)} hours` : min === 60 ? '1 hour' : `${min} ${min === 1 ? 'minute' : 'minutes'}`);
-export const cooldownMessage = (ch: OrgChurn) => `An organisation change was approved less than ${ch.cooldownHours} hours ago. A new restructure proposal can be made in ${span(ch.cooldownEndsInMinutes!)}. This pause is set by the operator.`;
-export const budgetMessage = (ch: OrgChurn) => `This proposal changes ${ch.linesChanged} reporting ${ch.linesChanged === 1 ? 'line' : 'lines'}. The operator allows ${ch.budget} per ${ch.windowHours} hours, and ${ch.usedInWindow} ${ch.usedInWindow === 1 ? 'was' : 'were'} already changed in that time. Split it, or wait.`;
+const hours = (h: number | null) => `${h} ${h === 1 ? 'hour' : 'hours'}`;
+export const cooldownMessage = (ch: OrgChurn) => `An organisation change was approved less than ${hours(ch.cooldownHours)} ago. A new restructure proposal can be made in ${span(ch.cooldownEndsInMinutes!)}. This pause is set by the operator.`;
+export const budgetMessage = (ch: OrgChurn) => `This proposal changes ${ch.linesChanged} reporting ${ch.linesChanged === 1 ? 'line' : 'lines'}. The operator allows ${ch.budget} per ${hours(ch.windowHours)}, and ${ch.usedInWindow} ${ch.usedInWindow === 1 ? 'was' : 'were'} already changed in that time. Split it, or wait.`;
