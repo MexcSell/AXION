@@ -20,6 +20,7 @@ import { toast } from '@/store/ui';
 import { ago, cx } from '@/lib/format';
 import { ServerMentoringList } from '@/features/agents/Mentoring';
 import { PlaybookPanel } from '@/features/agents/Playbooks';
+import { expiryLabel } from './expiry';
 import '@/theme/pages/overview-org-agent.css';
 
 /* Improvement cycle 5 (api mode): agent version proposals. Only stored facts are shown: base → candidate (skills and
@@ -137,7 +138,6 @@ export function VersionProposalCard({ p, meId, admin, index, err, setErr, showAg
     toast({ tone: 'success', title: done });
   };
   const ageMin = (Date.now() - new Date(p.createdAt).getTime()) / 60_000;
-  const leftH = Math.max(0, (new Date(p.expiresAt).getTime() - Date.now()) / 3_600_000);
   return (
     <motion.article layout className="subpanel glass-card hoverable oa-pcard" data-version-proposal={p.id} data-status={p.status} data-agent={p.agentId}
       initial={{ opacity: 0, y: 14 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, scale: .97 }} transition={{ delay: Math.min(index, 8) * .05 }}>
@@ -156,7 +156,7 @@ export function VersionProposalCard({ p, meId, admin, index, err, setErr, showAg
         <ArrowRight size={12} className="dim" aria-hidden />
         {p.promotedVersionLabel ? <Chip hue={145} icon={CheckCircle2} size="sm" className="mono" title="The version this promotion created">{p.promotedVersionLabel}</Chip> : <Chip hue={290} size="sm" title="Becomes the next version when promoted">candidate</Chip>}
         {p.stale && <Chip hue={0} icon={AlertTriangle} size="sm" title="The agent changed since: this proposal can only be rejected or withdrawn">stale: base is no longer active</Chip>}
-        {pending && <Chip hue={260} icon={Hourglass} size="sm" title={new Date(p.expiresAt).toLocaleString()}>expires in {leftH >= 48 ? `${Math.round(leftH / 24)} d` : `${Math.ceil(leftH)} h`}</Chip>}
+        {pending && <Chip hue={260} icon={Hourglass} size="sm" title={new Date(p.expiresAt).toLocaleString()}>{expiryLabel(new Date(p.expiresAt).getTime(), Date.now())}</Chip>}
         <VersionDiffView d={p.diff} />
       </div>
       <div>{p.evaluation ? <EvaluationView e={p.evaluation} /> : <NoEvaluation />}</div>
